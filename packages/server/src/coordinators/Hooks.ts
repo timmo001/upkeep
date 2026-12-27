@@ -56,12 +56,20 @@ interface SessionsImpl {
   ) => Effect.Effect<Session, NoRunner | LinkFailed>;
   /**
    * After a coordinator's fresh session is attached: the old session's
-   * running workers report to the new one, and the coordinator's idle
-   * sessions are archived.
+   * running workers report to the new one. Answers with what's left, which
+   * archives the coordinator's idle sessions and the old one.
    */
   readonly settleFresh: (s: {
     readonly replaced: SessionId;
     readonly successor: SessionId;
+  }) => Effect.Effect<Effect.Effect<void>>;
+  /**
+   * Archives a session a fresh start made after it had given up, moving what's
+   * stored for it to `current`.
+   */
+  readonly discardFresh: (s: {
+    readonly session: SessionId;
+    readonly current?: SessionId;
   }) => Effect.Effect<void>;
   /** The models a limit holds off now, as `<provider>/<id>`. */
   readonly cooled: Effect.Effect<ReadonlySet<string>>;
@@ -126,10 +134,8 @@ export class CoordinatorHooks extends Context.Service<
     readonly startFresh: (
       s: StartFresh,
     ) => Effect.Effect<Session, NoRunner | LinkFailed>;
-    readonly settleFresh: (s: {
-      readonly replaced: SessionId;
-      readonly successor: SessionId;
-    }) => Effect.Effect<void>;
+    readonly settleFresh: SessionsImpl["settleFresh"];
+    readonly discardFresh: SessionsImpl["discardFresh"];
     readonly cooled: Effect.Effect<ReadonlySet<string>>;
     readonly session: (id: SessionId) => Effect.Effect<Session | undefined>;
   }
@@ -215,16 +221,21 @@ export const layer = Layer.effect(
       return yield* new NoRunner({});
     });
 
-    const settleFresh = Effect.fn("CoordinatorHooks.settleFresh")(
-      function* (s: {
-        readonly replaced: SessionId;
-        readonly successor: SessionId;
-      }) {
-        const impl = yield* Ref.get(sessions);
+    const settleFresh = Effect.fn("CoordinatorHooks.settleFresh")(function* (
+      s: Parameters<SessionsImpl["settleFresh"]>[0],
+    ) {
+      const impl = yield* Ref.get(sessions);
 
-        if (impl) yield* impl.settleFresh(s);
-      },
-    );
+      return impl ? yield* impl.settleFresh(s) : Effect.void;
+    });
+
+    const discardFresh = Effect.fn("CoordinatorHooks.discardFresh")(function* (
+      s: Parameters<SessionsImpl["discardFresh"]>[0],
+    ) {
+      const impl = yield* Ref.get(sessions);
+
+      if (impl) yield* impl.discardFresh(s);
+    });
 
     const session = Effect.fn("CoordinatorHooks.session")(function* (
       id: SessionId,
@@ -250,6 +261,7 @@ export const layer = Layer.effect(
       wake,
       startFresh,
       settleFresh,
+      discardFresh,
       cooled,
     });
   }),

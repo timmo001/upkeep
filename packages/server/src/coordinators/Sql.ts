@@ -62,6 +62,7 @@ import {
   DateTime,
   Duration,
   Effect,
+  Fiber,
   Layer,
   PubSub,
   Schema,
@@ -1159,6 +1160,12 @@ export const layerSql = Layer.effect(
       return found;
     };
 
+    const scope = yield* Effect.scope;
+
+    // An OpenCode reload alone holds calls for up to 40 seconds
+    const startLimit = Duration.minutes(2);
+    const handoverLimit = Duration.minutes(1);
+
     /** Hands what a fresh start that waited was carrying to the session started meanwhile; undefined when it can't. */
     const joinSession = Effect.fnUntraced(function* (
       input: FreshSession,
@@ -1172,16 +1179,82 @@ export const layerSql = Layer.effect(
       )
         return found;
 
-      const woken = yield* hooks.wake({
-        coordinator: input.coordinator,
-        reason: input.reason === "request" ? "ask" : "handover",
-        message: input.handover ?? "(no words; files attached)",
-        startsFresh: true,
-        ...(input.files !== undefined && { files: input.files }),
-      });
+      const woken = yield* hooks
+        .wake({
+          coordinator: input.coordinator,
+          reason: input.reason === "request" ? "ask" : "handover",
+          message: input.handover ?? "(no words; files attached)",
+          startsFresh: true,
+          ...(input.files !== undefined && { files: input.files }),
+        })
+        .pipe(
+          // Left to arrive: cutting the send short could lose it
+          Effect.forkIn(scope),
+          Effect.flatMap(Fiber.join),
+          Effect.timeoutOrElse({
+            duration: handoverLimit,
+            orElse: () => Effect.succeed(true),
+          }),
+        );
 
       return woken ? found : undefined;
     });
+
+    /** Makes a fresh start's session the current one; answers with the archiving still to do. */
+    const takeOver = Effect.fnUntraced(function* (
+      coordinator: CoordinatorId,
+      before: string | null,
+      session: SessionId,
+    ) {
+      yield* attachSession({ coordinator, session }, true).pipe(Effect.orDie);
+
+      return before === null
+        ? Effect.void
+        : yield* hooks.settleFresh({
+            replaced: SessionId.make(before),
+            successor: session,
+          });
+    }, Effect.uninterruptible);
+
+    /**
+     * A start that answers after its fresh start gave up: its session is taken
+     * as the current one when nothing else has started since, and archived
+     * otherwise, so two are never left live.
+     */
+    const takeLate = Effect.fnUntraced(
+      function* (
+        coordinator: CoordinatorId,
+        before: string | null,
+        answer: ReturnType<typeof hooks.startFresh>,
+      ) {
+        const late = yield* answer;
+
+        const rest = yield* oneFreshAtATime(coordinator).withPermit(
+          Effect.gen(function* () {
+            const row = yield* requireCoordinator(coordinator);
+
+            // A wake may have attached it already, its predecessor being ended
+            if (
+              row.state !== "retired" &&
+              (row.session === before || row.session === late.id)
+            )
+              return yield* takeOver(coordinator, before, late.id);
+
+            return hooks.discardFresh({
+              session: late.id,
+              ...(row.session !== null && {
+                current: SessionId.make(row.session),
+              }),
+            });
+          }),
+        );
+
+        yield* rest;
+      },
+      Effect.catchCause((cause) =>
+        Effect.logWarning("Coordinators: a late fresh start failed", cause),
+      ),
+    );
 
     /** `arrived` is the session the coordinator had when the call came in. */
     const startOrJoin = Effect.fnUntraced(function* (
@@ -1197,7 +1270,7 @@ export const layerSql = Layer.effect(
       if (row.session !== null && row.session !== arrived) {
         const joined = yield* joinSession(input, SessionId.make(row.session));
 
-        if (joined !== undefined) return joined;
+        if (joined !== undefined) return { started: joined, rest: Effect.void };
       }
 
       const saved = yield* hooks.wikiState(input.coordinator);
@@ -1222,39 +1295,50 @@ export const layerSql = Layer.effect(
         ...(input.files !== undefined && { files: input.files }),
       };
 
-      const started = yield* hooks.startFresh(
-        row.session === null
-          ? start
-          : { ...start, replaces: SessionId.make(row.session) },
-      );
+      // Never cut short: a worker that answers late may still have made a session
+      const starting = yield* hooks
+        .startFresh(
+          row.session === null
+            ? start
+            : { ...start, replaces: SessionId.make(row.session) },
+        )
+        .pipe(Effect.forkIn(scope));
 
-      // What follows runs to its end, though the session asking may be archived under it
-      yield* Effect.uninterruptible(
-        Effect.gen(function* () {
-          yield* attachSession(
-            { coordinator: input.coordinator, session: started.id },
-            true,
-          ).pipe(Effect.orDie);
-
-          if (row.session !== null)
-            yield* hooks.settleFresh({
-              replaced: SessionId.make(row.session),
-              successor: started.id,
-            });
+      const started = yield* Fiber.join(starting).pipe(
+        Effect.timeoutOrElse({
+          duration: startLimit,
+          orElse: () =>
+            takeLate(input.coordinator, row.session, Fiber.join(starting)).pipe(
+              Effect.forkIn(scope),
+              Effect.andThen(Effect.fail(new NoRunner({}))),
+            ),
         }),
       );
 
-      return started;
+      return {
+        started,
+        rest: yield* takeOver(input.coordinator, row.session, started.id),
+      };
     });
 
     const freshSession = Effect.fn("Coordinators.freshSession")(function* (
       input: FreshSession,
     ) {
-      const arrived = (yield* requireCoordinator(input.coordinator)).session;
+      // Detached: a caller cut short, as one whose own session is archived is, loses nothing
+      const run = yield* Effect.gen(function* () {
+        const arrived = (yield* requireCoordinator(input.coordinator)).session;
 
-      return yield* oneFreshAtATime(input.coordinator).withPermit(
-        startOrJoin(input, arrived),
-      );
+        const { started, rest } = yield* oneFreshAtATime(
+          input.coordinator,
+        ).withPermit(startOrJoin(input, arrived));
+
+        // Outside the permit, so archiving holds up no later fresh start
+        yield* rest;
+
+        return started;
+      }).pipe(Effect.forkIn(scope));
+
+      return yield* Fiber.join(run);
     });
 
     const retire = Effect.fn("Coordinators.retire")(function* (input: Retire) {

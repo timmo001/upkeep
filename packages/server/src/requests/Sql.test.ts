@@ -544,7 +544,8 @@ test("a slow send is answered either way, and the thread is told of one that may
 
             return yield* Deferred.await(handover);
           }),
-        settleFresh: () => Effect.void,
+        settleFresh: () => Effect.succeed(Effect.void),
+        discardFresh: () => Effect.void,
         startFresh: () => Effect.die("Nothing starts here"),
         session: () => Effect.succeed(undefined),
       });
@@ -643,7 +644,8 @@ test("the user's own, light users' and speakers' go to the coordinator Settings 
 
             return true;
           }),
-        settleFresh: () => Effect.void,
+        settleFresh: () => Effect.succeed(Effect.void),
+        discardFresh: () => Effect.void,
         startFresh: () => Effect.die("Nothing starts here"),
         session: () => Effect.succeed(undefined),
       });

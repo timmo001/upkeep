@@ -1910,6 +1910,164 @@ test("two fresh starts at once start one session, both get it, and what the seco
   ]);
 });
 
+const startFresh = (handover: string) =>
+  Coordinators.Service.use((coordinators) =>
+    coordinators.freshSession({
+      coordinator: upkeep,
+      handover,
+      reason: "by-hand",
+    }),
+  );
+
+test("an archive that hangs holds up no later fresh start, and is a warning in the Log after a minute", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const log = yield* Log.Service;
+
+      yield* startFresh("one");
+      yield* Ref.set(fixture.stopGate, Effect.never);
+
+      const second = yield* startFresh("two").pipe(Effect.forkChild);
+      yield* settle;
+      const third = yield* startFresh("three").pipe(Effect.forkChild);
+      yield* settle;
+
+      const startsWhileArchiving = (yield* fixture.started).length;
+
+      yield* TestClock.adjust("1 minute");
+      yield* settle;
+      yield* Fiber.join(second);
+      yield* Fiber.join(third);
+
+      return {
+        startsWhileArchiving,
+        lines: (yield* log.read({ limit: 200 })).entries.map((entry) => [
+          entry.level,
+          entry.text,
+        ]),
+      };
+    }),
+  );
+
+  expect(result.startsWhileArchiving).toBe(3);
+  expect(
+    result.lines.filter(
+      ([level, text]) =>
+        level === "warn" && text?.startsWith("Couldn't archive "),
+    ),
+  ).toHaveLength(2);
+  expect(
+    result.lines.filter(([, text]) => text?.startsWith("Archived ")),
+  ).toHaveLength(0);
+});
+
+test("a start that answers after its two minutes leaves one live session, whether or not another has started since", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const sessions = yield* Service;
+      const coordinators = yield* Coordinators.Service;
+
+      const current = Effect.gen(function* () {
+        const live = (yield* sessions.list({})).filter(
+          (each) => each.role === "coordinator" && each.state !== "ended",
+        );
+
+        return {
+          session: (yield* coordinators.get({ coordinator: upkeep })).session,
+          live: live.map((each) => each.id),
+        };
+      });
+
+      /** A start that's given up on, still waiting on the worker. */
+      const hung = Effect.gen(function* () {
+        const gate = yield* Deferred.make<void>();
+        yield* Ref.set(fixture.startGate, Deferred.await(gate));
+
+        const start = yield* startFresh("hung").pipe(
+          Effect.flip,
+          Effect.forkChild,
+        );
+
+        yield* settle;
+        yield* TestClock.adjust("2 minutes");
+        yield* settle;
+
+        const failed = yield* Fiber.join(start);
+        yield* Ref.set(fixture.startGate, Effect.void);
+
+        return {
+          failed: failed._tag,
+          answer: Deferred.succeed(gate, undefined).pipe(
+            Effect.andThen(settle),
+          ),
+        };
+      });
+
+      yield* startFresh("one");
+
+      const passed = yield* hung;
+      const next = yield* startFresh("two");
+      yield* passed.answer;
+      const archived = yield* current;
+
+      const alone = yield* hung;
+      yield* alone.answer;
+
+      return {
+        failed: [passed.failed, alone.failed],
+        next: next.id,
+        archived,
+        taken: yield* current,
+        stops: yield* fixture.stops,
+        late: (yield* fixture.started).map((start) => start.session),
+      };
+    }),
+  );
+
+  expect(result.failed).toEqual(["NoRunner", "NoRunner"]);
+  expect(result.archived.session).toBe(result.next);
+  expect(result.archived.live.map(String)).toEqual([String(result.next)]);
+  expect(result.stops).toContain(result.late[1] ?? "");
+  expect(String(result.taken.session)).toBe(result.late[3] ?? "");
+  expect(result.taken.live.map(String)).toEqual([result.late[3] ?? ""]);
+});
+
+test("a fresh start that was waiting hands over to the live session though its caller is cut", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const coordinators = yield* Coordinators.Service;
+      const gate = yield* Deferred.make<void>();
+
+      yield* startFresh("zero");
+      yield* Ref.set(fixture.startGate, Deferred.await(gate));
+
+      const first = yield* startFresh("one").pipe(Effect.forkChild);
+      yield* settle;
+      const second = yield* startFresh("two").pipe(Effect.forkChild);
+      yield* settle;
+      yield* Fiber.interrupt(first);
+      yield* Fiber.interrupt(second);
+      yield* Deferred.succeed(gate, undefined);
+      yield* settle;
+
+      return {
+        session: (yield* coordinators.get({ coordinator: upkeep })).session,
+        delivered: (yield* fixture.delivered).map((delivery) => [
+          delivery.session,
+          delivery.message,
+        ]),
+      };
+    }),
+  );
+
+  expect<ReadonlyArray<ReadonlyArray<unknown>>>(result.delivered).toEqual([
+    [result.session, "two"],
+  ]);
+});
+
 test("a wake for a coordinator whose session ended goes to its other live one, which becomes its current session", async () => {
   const result = await run(
     Effect.gen(function* () {

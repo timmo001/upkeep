@@ -8,7 +8,7 @@
 import { ServerRpcs } from "@upkeep/api/server";
 import { Service } from "@upkeep/api/coordinators/Service";
 import * as Sessions from "@upkeep/api/sessions/Service";
-import { Effect, Layer, Stream } from "effect";
+import { Effect, Fiber, Layer, Stream } from "effect";
 import { claiming, Files } from "../requests/Files.ts";
 import { threadFor } from "../requests/thread.ts";
 import { requireScope } from "../tokens/scope.ts";
@@ -171,16 +171,18 @@ export const layer = Layer.mergeAll(
     Effect.gen(function* () {
       const coordinators = yield* Service;
       const files = yield* Files;
+      const scope = yield* Effect.scope;
 
       return (input) =>
         requireScope(...messaging).pipe(
           Effect.flatMap((caller) =>
-            coordinators
-              .freshSession(input)
-              .pipe(
-                claiming(threadFor(caller), input.files),
-                Effect.provideService(Files, files),
-              ),
+            coordinators.freshSession(input).pipe(
+              claiming(threadFor(caller), input.files),
+              Effect.provideService(Files, files),
+              // The claim too runs to its end when the caller goes
+              Effect.forkIn(scope),
+              Effect.flatMap(Fiber.join),
+            ),
           ),
         );
     }),

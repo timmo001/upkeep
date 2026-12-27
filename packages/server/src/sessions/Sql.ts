@@ -356,6 +356,9 @@ class MachineGone extends Schema.TaggedError<MachineGone>()("MachineGone", {
 const retries = 3;
 const retryEvery = Duration.seconds(1);
 
+/** How long a fresh start waits for a session to be archived. */
+const archiveLimit = Duration.minutes(1);
+
 /**
  * A start waits this many `retryEvery`s for a machine whose link has just
  * dropped: after a server freeze, links were back within 7 seconds.
@@ -2771,12 +2774,13 @@ export const layerSql = Layer.effectContext(
 
     /**
      * After a coordinator's fresh session is attached: the workers started
-     * under the old session that are still live report to the new one, then
-     * the coordinator's idle sessions are archived: workers whose work is
-     * done or that have none, and idle subagents. An idle worker on work
-     * still open keeps its context, and a session with something running
-     * below it stays. The old session was ended when the new one began; it's
-     * archived in OpenCode too, unless a subagent is still running under it.
+     * under the old session that are still live report to the new one. What it
+     * answers with then archives the coordinator's idle sessions: workers
+     * whose work is done or that have none, and idle subagents. An idle worker
+     * on work still open keeps its context, and a session with something
+     * running below it stays. The old session was ended when the new one
+     * began; it's archived in OpenCode too, unless a subagent is still running
+     * under it.
      */
     const settleFresh = Effect.fnUntraced(function* (input: {
       readonly replaced: SessionId;
@@ -2784,9 +2788,7 @@ export const layerSql = Layer.effectContext(
     }) {
       const old = yield* rowOf(input.replaced);
 
-      if (old === undefined) return;
-
-      const coordinator = decodeCoordinatorId(old.owner_coordinator);
+      if (old === undefined) return Effect.void;
 
       const workers =
         yield* sql<Row>`SELECT * FROM sessions WHERE parent = ${old.id} AND state != 'ended'
@@ -2800,6 +2802,36 @@ export const layerSql = Layer.effectContext(
         );
         yield* publish(worker.id);
       }
+
+      return archiveReplaced(old, input.successor);
+    });
+
+    /** Whether `archiving` ended within its time; when not, the Log says so. */
+    const inTime = <E, R>(row: Row, archiving: Effect.Effect<void, E, R>) =>
+      archiving.pipe(
+        Effect.timeoutOption(archiveLimit),
+        Effect.tap((done) =>
+          Option.isNone(done)
+            ? note(
+                `Couldn't archive ${row.title} (${row.id}) within a minute`,
+                row,
+                "warn",
+              )
+            : Effect.void,
+        ),
+        Effect.map(Option.isSome),
+      );
+
+    const stopInOpenCode = (row: Row) =>
+      viaWorker(row.machine, (worker) =>
+        worker["worker.stopSession"]({ session: decodeSessionId(row.id) }),
+      ).pipe(Effect.ignore);
+
+    const archiveReplaced = Effect.fnUntraced(function* (
+      old: Row,
+      successor: SessionId,
+    ) {
+      const coordinator = decodeCoordinatorId(old.owner_coordinator);
 
       const idle =
         yield* sql<Row>`SELECT * FROM sessions WHERE owner_coordinator = ${coordinator}
@@ -2818,8 +2850,11 @@ export const layerSql = Layer.effectContext(
 
         if (yield* busyBelow(row.id, true)) continue;
 
-        yield* end({ session: decodeSessionId(row.id) }).pipe(
-          Effect.catchTag("SessionNotFound", () => Effect.void),
+        yield* inTime(
+          row,
+          end({ session: decodeSessionId(row.id) }).pipe(
+            Effect.catchTag("SessionNotFound", () => Effect.void),
+          ),
         );
       }
 
@@ -2830,10 +2865,40 @@ export const layerSql = Layer.effectContext(
           "warn",
         );
 
-      yield* viaWorker(old.machine, (worker) =>
-        worker["worker.stopSession"]({ session: input.replaced }),
-      ).pipe(Effect.ignore);
-      yield* note(`Archived ${old.title}, replaced by ${input.successor}`, old);
+      if (yield* inTime(old, stopInOpenCode(old)))
+        yield* note(`Archived ${old.title}, replaced by ${successor}`, old);
+    });
+
+    /** Archives a session that started after its fresh start had given up on it. */
+    const discardFresh = Effect.fnUntraced(function* (input: {
+      readonly session: SessionId;
+      readonly current?: SessionId;
+    }) {
+      const row = yield* rowOf(input.session);
+
+      if (row === undefined) return;
+
+      // It took what was stored for the one before it
+      if (input.current !== undefined) {
+        yield* delivery.withPermits(1)(
+          sql`UPDATE session_wakes SET session = ${input.current} WHERE session = ${row.id}`.pipe(
+            Effect.orDie,
+          ),
+        );
+        yield* deliverStored(input.current);
+      }
+
+      const archived = yield* inTime(row, stopInOpenCode(row));
+
+      // Ended either way, so nothing takes it for the coordinator's session
+      yield* markEnded(row);
+
+      if (archived)
+        yield* note(
+          `Archived ${row.title} (${row.id}), which started after its fresh start had given up`,
+          row,
+          "warn",
+        );
     });
 
     // ---- reading --------------------------------------------------------
@@ -6000,7 +6065,17 @@ export const layerSql = Layer.effectContext(
           ),
         ),
       settleFresh: (input) =>
-        settleFresh(input).pipe(logged("settling a fresh session")),
+        settleFresh(input).pipe(
+          Effect.map(logged("settling a fresh session")),
+          Effect.catchCause((cause) =>
+            Effect.logError(
+              "Sessions: settling a fresh session failed",
+              cause,
+            ).pipe(Effect.as(Effect.void)),
+          ),
+        ),
+      discardFresh: (input) =>
+        discardFresh(input).pipe(logged("archiving a late session")),
       startFresh: (input) =>
         Effect.gen(function* () {
           const replaced =
