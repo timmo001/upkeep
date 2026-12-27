@@ -992,7 +992,8 @@ export const layerSql = Layer.effect(
         VALUES (${input.repo}, ${input.number}, ${input.setting ?? null},
           ${input.hours ?? null}, 'watching', NULL, NULL, ${at}, ${now})
         ON CONFLICT (repo, number) DO UPDATE SET
-          setting = excluded.setting, hours = excluded.hours,
+          setting = COALESCE(excluded.setting, setting),
+          hours = COALESCE(excluded.hours, hours),
           state = 'watching', stopped = NULL, updated_at = excluded.updated_at`.pipe(
         Effect.orDie,
       );

@@ -852,6 +852,7 @@ test("Shepherd's add, record, update and stop round-trip, and a stopped pull req
   expect(result.handedBack).toMatchObject({
     state: "watching",
     setting: "light",
+    hours: "any",
     seen: { reviews: 1 },
   });
 
