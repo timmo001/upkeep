@@ -322,14 +322,20 @@ export const miseTasks = Effect.fnUntraced(function* (path: string) {
   return [];
 });
 
-/** What to check a change with: the configured commands, else `mise run check` where the repository has that task. */
+/**
+ * What to check a change with: the configured commands, else the repository's
+ * `check` task where it has one. Forced, as a night's updates share a worktree
+ * and mise skips a task whose sources leave out the lock file that moved.
+ */
 export const commandsFor = Effect.fnUntraced(function* (
   configured: ReadonlyArray<string> | undefined,
   path: string,
 ) {
   if (configured !== undefined) return configured;
 
-  return (yield* miseTasks(path)).includes("check") ? ["mise run check"] : [];
+  return (yield* miseTasks(path)).includes("check")
+    ? ["mise run --force check"]
+    : [];
 });
 
 /** Runs a command in a worktree to its end; only a failure to start fails. */

@@ -26,7 +26,7 @@ const none = Effect.succeed({});
 
 /** What a step reads of a repository's setup: its checks, generated files and regression opt-in. */
 export const RepoCommands = {
-  /** The commands that check a change, else `mise run check` where the repository has that task. */
+  /** The commands that check a change, else `mise run --force check` where the repository has that task. */
   checks: ByRepo(Commands).pipe(Schema.withDecodingDefaultKey(none)),
   /** The commands that rebuild files committed from the dependencies, run before the checks. */
   generate: ByRepo(Commands).pipe(Schema.withDecodingDefaultKey(none)),
