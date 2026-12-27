@@ -120,8 +120,10 @@ import * as Work from "@upkeep/api/work/Service";
 import { WorkNotFound } from "@upkeep/api/work/Schema";
 import {
   Context,
+  Clock,
   Data,
   DateTime,
+  Deferred,
   Duration,
   Effect,
   Exit,
@@ -253,6 +255,30 @@ interface WakeRow {
   readonly at: string;
   readonly files: string | null;
   readonly sent: string | null;
+  readonly opencode: string | null;
+}
+
+/** The one stored message a session is being sent. */
+interface Claim {
+  readonly row: Row;
+  readonly wake: WakeRow;
+  readonly client: WorkerClient;
+  readonly opencode: string;
+  /** For a wake sent as it arrives: passes it on instead, when its session turns out to have ended. */
+  readonly unsent?: Effect.Effect<void, SessionEnded | NoRunner> | undefined;
+  /** For a wake sent as it arrives: that open pages are told if it stays stored. */
+  readonly news?: boolean | undefined;
+}
+
+/** A session's messages being sent, one at a time: its lock, there only while it's held. */
+interface Turn {
+  /** Something asked for a send while this one was under way. */
+  again: boolean;
+  /** Who waits for their own message's first try, by its id. */
+  readonly waiting: Map<
+    string,
+    Deferred.Deferred<void, SessionEnded | NoRunner>
+  >;
 }
 
 /** What a stored message goes with besides its files: its skills, or the command it runs. */
@@ -355,6 +381,36 @@ class MachineGone extends Schema.TaggedError<MachineGone>()("MachineGone", {
 
 const retries = 3;
 const retryEvery = Duration.seconds(1);
+
+/** How long a worker has to answer a send; its own limit is 60 seconds, so this is for one that never does. */
+const sendLimit = Duration.seconds(90);
+
+/** How long a worker's fetch of each file a message goes with may take. */
+const fileLimit = Duration.minutes(5);
+
+/** How long after each failed send in a row a stored message is tried again. */
+const tryAgainAfter = [
+  Duration.seconds(15),
+  Duration.seconds(30),
+  Duration.minutes(1),
+] as const;
+
+const limitFor = (files: ReadonlyArray<unknown> | undefined) =>
+  Duration.sum(sendLimit, Duration.times(fileLimit, files?.length ?? 0));
+
+/**
+ * An id OpenCode takes a prompt by, returning the first message when it's sent
+ * again: `msg_` and the time as its own ids carry it, so a transcript still
+ * sorts by age, like the dashboard's `messageId`.
+ */
+const openCodeId = Effect.gen(function* () {
+  const at = yield* Clock.currentTimeMillis;
+  const random = (yield* newId("msg")).slice(-14);
+
+  return `msg_${BigInt.asUintN(48, BigInt(at) * BigInt(4096))
+    .toString(16)
+    .padStart(12, "0")}${random}`;
+});
 
 /** How long a fresh start waits for a session to be archived. */
 const archiveLimit = Duration.minutes(1);
@@ -641,7 +697,18 @@ export const layerSql = Layer.effectContext(
         }),
       );
 
-    const delivery = yield* Semaphore.make(1);
+    /** Held for database work only, never across a call to a worker. */
+    const state = yield* Semaphore.make(1);
+    const turns = new Map<string, Turn>();
+    /** The stored messages being sent, which stay where they are until answered. */
+    const inFlight = new Set<string>();
+
+    /** The sessions whose last send failed: how many have in a row, whether another try is due, and whether it hung. */
+    const unanswered = new Map<
+      string,
+      { tries: number; due: boolean; hung: boolean }
+    >();
+
     const returning = yield* Semaphore.make(1);
     /** One pass over the waiting starts at a time, so none is launched twice. */
     const draining = yield* Semaphore.make(1);
@@ -1338,137 +1405,420 @@ export const layerSql = Layer.effectContext(
       return files.length === 0 ? {} : { files };
     });
 
-    /** Sends a session's stored wakes, oldest first, while its machine is connected and it's neither ended nor compacting. The caller holds `delivery`. */
-    const deliverUnlocked = Effect.fnUntraced(function* (
-      id: string,
-      /** Takes the name and reason of each command the session refused. */
-      refused: Array<{ readonly name: string; readonly why: string }>,
+    /**
+     * Makes this the one message its session is being sent. The caller holds
+     * `state`. One that moved gets a new id, as OpenCode refuses an id in a
+     * second session.
+     */
+    const claim = Effect.fnUntraced(function* (
+      row: Row,
+      wake: WakeRow,
+      client: WorkerClient,
     ) {
-      const row = yield* rowOf(id);
+      const opencode =
+        wake.opencode ||
+        (wake.opencode === null && wake.id.startsWith("msg_")
+          ? wake.id
+          : yield* openCodeId);
 
-      if (
-        row === undefined ||
-        row.queued === 1 ||
-        row.state === "ended" ||
-        row.state === "compacting" ||
-        (yield* copies.leaving).has(id)
-      )
-        return "nothing" as const;
+      yield* sql`UPDATE session_wakes SET opencode = ${opencode} WHERE id = ${wake.id}`.pipe(
+        Effect.orDie,
+      );
+      inFlight.add(wake.id);
 
-      const client = yield* channel.worker(MachineId.make(row.machine));
+      return { row, wake, client, opencode };
+    });
 
-      if (Option.isNone(client)) return "nothing" as const;
+    /** Claims a session's oldest stored wake, while its machine is connected and it's neither ended nor compacting. */
+    const claimNext = (id: string) =>
+      state.withPermits(1)(
+        Effect.gen(function* () {
+          const row = yield* rowOf(id);
 
-      for (const wake of yield* wakesOf(id)) {
-        const extra = wake.sent === null ? {} : decodeStored(wake.sent);
+          if (
+            row === undefined ||
+            row.queued === 1 ||
+            row.state === "ended" ||
+            row.state === "compacting" ||
+            (yield* copies.leaving).has(id)
+          )
+            return undefined;
 
-        const files = yield* attached(
-          wake.files === null ? undefined : decodeFileIds(wake.files),
-        );
+          const client = yield* channel.worker(MachineId.make(row.machine));
 
-        const command = extra.command;
+          if (Option.isNone(client)) return undefined;
 
-        const sent = yield* (
-          command === undefined
-            ? client.value["worker.message"]({
-                key: wake.id,
-                session: decodeSessionId(id),
+          const wake = (yield* wakesOf(id))[0];
+
+          return wake === undefined
+            ? undefined
+            : yield* claim(row, wake, client.value);
+        }),
+      );
+
+    /** One try of a claimed message; none when it goes unanswered past its limit. */
+    const transmit = Effect.fnUntraced(function* ({
+      row,
+      wake,
+      client,
+      opencode,
+    }: Claim) {
+      const extra = wake.sent === null ? {} : decodeStored(wake.sent);
+      const ids = wake.files === null ? undefined : decodeFileIds(wake.files);
+      const files = yield* attached(ids);
+      const command = extra.command;
+      const session = decodeSessionId(row.id);
+
+      return yield* (
+        command === undefined
+          ? viaWorker(row.machine, (worker) =>
+              worker["worker.message"]({
+                key: opencode,
+                session,
                 message: wake.message,
                 ...(extra.skills !== undefined && { skills: extra.skills }),
                 ...files,
-              }).pipe(Effect.as(undefined))
-            : client.value["worker.command"]({
-                key: command.key,
-                session: command.session,
-                name: command.name,
-                text: command.text,
-                ...(command.skills !== undefined && { skills: command.skills }),
-                ...(command.steer !== undefined && { steer: command.steer }),
-                ...files,
-              })
-        ).pipe(Effect.result);
-
-        if (
-          Result.isFailure(sent) &&
-          // A command the session refuses would hold up all behind it
-          !(
-            command !== undefined &&
-            Predicate.isTagged(sent.failure, "RunnerFailed")
-          )
-        ) {
-          return Predicate.isTagged(sent.failure, "NotRunningHere")
-            ? ("ended" as const)
-            : ("nothing" as const);
-        }
-
-        if (
-          command !== undefined &&
-          Result.isSuccess(sent) &&
-          sent.success?.message !== undefined
-        )
-          yield* recordCommand(sent.success.message, command);
-
-        yield* sql`DELETE FROM session_wakes WHERE id = ${wake.id}`.pipe(
-          Effect.orDie,
-        );
-
-        if (
-          command !== undefined &&
-          Result.isFailure(sent) &&
-          Predicate.isTagged(sent.failure, "RunnerFailed")
-        )
-          refused.push({ name: command.name, why: sent.failure.message });
-      }
-
-      return "nothing" as const;
+              }),
+            ).pipe(Effect.as(undefined))
+          : client["worker.command"]({
+              key: command.key,
+              session,
+              name: command.name,
+              text: command.text,
+              ...(command.skills !== undefined && { skills: command.skills }),
+              ...(command.steer !== undefined && { steer: command.steer }),
+              ...files,
+            })
+      ).pipe(
+        answeredAt(row.machine),
+        Effect.result,
+        Effect.timeoutOption(limitFor(ids)),
+      );
     });
 
-    const deliverStored = Effect.fnUntraced(function* (
-      id: string,
-    ): Effect.fn.Return<void> {
-      // Stored wakes are about to be handed to it, so it goes back up first
-      if ((yield* wakesOf(id)).length > 0) yield* goBack(id);
+    /** Sends a claimed message and deals with how that ends; false once nothing more should follow it for now. */
+    const attempt = (claimed: Claim, turn: Turn) =>
+      Effect.gen(function* () {
+        const { row, wake } = claimed;
+        const extra = wake.sent === null ? {} : decodeStored(wake.sent);
+        const command = extra.command;
+        const answer = yield* transmit(claimed);
 
-      const refused: Array<{ readonly name: string; readonly why: string }> =
-        [];
+        const failure =
+          Option.isSome(answer) && Result.isFailure(answer.value)
+            ? answer.value.failure
+            : undefined;
 
-      const outcome = yield* delivery.withPermits(1)(
-        deliverUnlocked(id, refused),
-      );
+        const delivered =
+          Option.isSome(answer) && Result.isSuccess(answer.value)
+            ? answer.value
+            : undefined;
 
-      // Told once, as the command is gone, and outside the lock a wake takes
-      for (const each of refused) {
-        const row = yield* rowOf(id);
+        // A command takes no id, so one that may have run isn't sent again,
+        // and one the session refuses would hold up all behind it
+        const dropped =
+          command === undefined
+            ? undefined
+            : Option.isNone(answer)
+              ? `${row.title} (${row.id}) didn't answer /${command.name}, which was kept for it, so it may or may not have run. Check before sending it again.`
+              : !Predicate.isTagged(failure, "RunnerFailed")
+                ? undefined
+                : // The worker's words for a command cut off during its call
+                  failure.message.includes("isn't known whether")
+                  ? `${row.title} (${row.id}) was sent /${command.name}, which was kept for it: ${failure.message}`
+                  : `${row.title} (${row.id}) refused /${command.name}, which was kept for it, so it didn't run: ${failure.message}`;
 
-        if (row !== undefined)
+        const next = yield* state.withPermits(1)(
+          Effect.gen(function* () {
+            inFlight.delete(wake.id);
+
+            const current = yield* rowOf(row.id);
+            const ended = current === undefined || current.state === "ended";
+            const gone = Predicate.isTagged(failure, "NotRunningHere");
+            const done = delivered !== undefined || dropped !== undefined;
+
+            const takenBack =
+              !done && claimed.unsent !== undefined && (gone || ended);
+
+            if (done || takenBack)
+              yield* sql`DELETE FROM session_wakes WHERE id = ${wake.id}`.pipe(
+                Effect.orDie,
+              );
+
+            if (
+              command !== undefined &&
+              delivered?.success?.message !== undefined
+            )
+              yield* recordCommand(delivered.success.message, command);
+
+            if (done) return "done" as const;
+
+            if (takenBack) return "takenBack" as const;
+
+            if (ended) return "ended" as const;
+
+            return gone ? ("gone" as const) : ("unanswered" as const);
+          }),
+        );
+
+        const waiting = turn.waiting.get(wake.id);
+
+        turn.waiting.delete(wake.id);
+
+        if (next === "takenBack" && claimed.unsent !== undefined) {
+          const passed = yield* Effect.exit(claimed.unsent);
+
+          if (waiting !== undefined) yield* Deferred.done(waiting, passed);
+
+          return { more: true, told: Effect.void };
+        }
+
+        if (next === "unanswered") {
+          if (claimed.news === true) yield* publish(row.id);
+
+          yield* tryLater(row.id, Option.isNone(answer));
+        } else {
+          unanswered.delete(row.id);
+        }
+
+        if (dropped !== undefined)
           yield* wakeCoordinator(
             decodeCoordinatorId(row.owner_coordinator),
             "worker",
-            `${row.title} (${row.id}) refused /${each.name}, which was kept for it, so it didn't run: ${each.why}`,
+            dropped,
           );
-      }
 
-      if (outcome === "ended") {
-        const row = yield* rowOf(id);
+        const latest = yield* rowOf(row.id);
 
-        if (row !== undefined) yield* markEnded(row);
-      }
+        if (next === "gone" && latest !== undefined) yield* markEnded(latest);
+
+        if (next === "ended" && latest !== undefined) yield* passOn(latest);
+
+        return {
+          more: next !== "unanswered",
+          // Told once the turn is let go, if nothing follows
+          told:
+            waiting === undefined
+              ? Effect.void
+              : Deferred.succeed(waiting, undefined),
+        };
+      }).pipe(
+        Effect.ensuring(Effect.sync(() => inFlight.delete(claimed.wake.id))),
+      );
+
+    const drain = (
+      id: string,
+      turn: Turn,
+      first: Claim | undefined,
+    ): Effect.Effect<void> =>
+      Effect.gen(function* () {
+        let next = first ?? (yield* claimNext(id));
+
+        for (;;) {
+          let told: Effect.Effect<unknown> = Effect.void;
+
+          if (next !== undefined) {
+            const tried = yield* attempt(next, turn);
+
+            told = tried.told;
+
+            if (!tried.more) {
+              turns.delete(id);
+              yield* told;
+
+              return;
+            }
+          } else {
+            unanswered.delete(id);
+          }
+
+          turn.again = false;
+          next = yield* claimNext(id);
+
+          if (next === undefined) {
+            // Looked at and let go in one step, so no send asked for is missed
+            const over = yield* Effect.sync(() => {
+              if (turn.again) return false;
+
+              turns.delete(id);
+
+              return true;
+            });
+
+            if (over) {
+              unanswered.delete(id);
+              yield* told;
+
+              return;
+            }
+          }
+
+          yield* told;
+        }
+      });
+
+    /** Gives the caller a session's turn to send, or none while something is being sent there, whose sender then goes round again. */
+    const takeTurn = (id: string) =>
+      Effect.sync(() => {
+        const busy = turns.get(id);
+
+        if (busy !== undefined) {
+          busy.again = true;
+
+          return undefined;
+        }
+
+        const turn: Turn = { again: false, waiting: new Map() };
+
+        turns.set(id, turn);
+
+        return turn;
+      });
+
+    /** Sends a session's stored messages in a fiber of its own, keeping the turn until there's none it can send. */
+    const run = (id: string, turn: Turn, first?: Claim) =>
+      drain(id, turn, first).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logError("Sessions: sending stored messages failed", cause),
+        ),
+        Effect.ensuring(
+          Effect.suspend(() => {
+            if (turns.get(id) === turn) turns.delete(id);
+
+            return Effect.forEach(
+              turn.waiting.values(),
+              (waiting) => Deferred.succeed(waiting, undefined),
+              { discard: true },
+            );
+          }),
+        ),
+        Effect.forkIn(scope, { startImmediately: true }),
+        Effect.asVoid,
+      );
+
+    /**
+     * Sends a session's stored messages, oldest first and one at a time. With
+     * `own`, one the caller just stored, waits for its first try, unless
+     * something is already being sent there or the last send hung, so nothing
+     * waits behind a send that hangs.
+     */
+    const deliverStored = Effect.fnUntraced(function* (
+      id: string,
+      own?: string,
+    ): Effect.fn.Return<void> {
+      if ((yield* wakesOf(id)).length === 0) return;
+
+      // Stored wakes are about to be handed to it, so it goes back up first
+      yield* goBack(id);
+
+      const waited = yield* Effect.uninterruptible(
+        Effect.gen(function* () {
+          const turn = yield* takeTurn(id);
+
+          if (turn === undefined) return undefined;
+
+          const done =
+            own === undefined || unanswered.get(id)?.hung === true
+              ? undefined
+              : yield* Deferred.make<void, SessionEnded | NoRunner>();
+
+          if (own !== undefined && done !== undefined)
+            turn.waiting.set(own, done);
+
+          yield* run(id, turn);
+
+          return done;
+        }),
+      );
+
+      if (waited !== undefined)
+        yield* Deferred.await(waited).pipe(Effect.orDie);
     });
+
+    /** Tries again later what a session didn't take; its machine reconnecting tries sooner. */
+    const tryLater = (id: string, hung: boolean): Effect.Effect<void> =>
+      Effect.suspend(() => {
+        const entry = unanswered.get(id) ?? { tries: 0, due: false, hung };
+
+        entry.hung = hung;
+        unanswered.set(id, entry);
+
+        if (entry.due) return Effect.void;
+
+        const wait = tryAgainAfter[entry.tries] ?? tryAgainAfter[2];
+
+        entry.tries += 1;
+        entry.due = true;
+
+        return Effect.sleep(wait).pipe(
+          Effect.andThen(
+            Effect.suspend(() => {
+              entry.due = false;
+
+              return deliverStored(id);
+            }),
+          ),
+          Effect.catchCause((cause) =>
+            Effect.logError("Sessions: trying a send again failed", cause),
+          ),
+          Effect.forkIn(scope),
+          Effect.asVoid,
+        );
+      });
+
+    /** A session's stored wakes, but for the one being sent. The caller holds `state`. */
+    const unsentOn = (id: string) =>
+      wakesOf(id).pipe(
+        Effect.map((wakes) => wakes.filter((wake) => !inFlight.has(wake.id))),
+      );
+
+    /** Moves those to another session, where they need new OpenCode ids. The caller holds `state`. */
+    const moveWakes = Effect.fnUntraced(function* (from: string, to: string) {
+      for (const wake of yield* unsentOn(from))
+        yield* sql`UPDATE session_wakes SET session = ${to}, opencode = '' WHERE id = ${wake.id}`.pipe(
+          Effect.orDie,
+        );
+    });
+
+    /** Passes on what an ended session was being sent, now that has failed: to its live successor, or as any ending session's. */
+    const passOn = (row: Row): Effect.Effect<void> =>
+      Effect.gen(function* () {
+        const found =
+          (yield* liveSuccessor(row)) ??
+          (row.role === "coordinator"
+            ? yield* liveSessionOf(decodeCoordinatorId(row.owner_coordinator))
+            : undefined);
+
+        if (found === undefined) return yield* moveEndedWakes(row);
+
+        const moved = yield* state.withPermits(1)(
+          Effect.gen(function* () {
+            if ((yield* rowOf(found.id))?.state === "ended") return false;
+
+            yield* moveWakes(row.id, found.id);
+
+            return true;
+          }),
+        );
+
+        return yield* moved ? deliverStored(found.id) : passOn(row);
+      });
 
     /**
      * His replies are never archived away: when a session ends, the replies
      * still waiting on it go to its coordinator's current session, said to
      * come from it. Other wakes die with the session. With nowhere to go the
      * replies stay stored, for a fresh session to inherit. Moving them holds
-     * `delivery`, so a wake being stored for the session can't slip in after.
+     * `state`, so a wake being stored for the session can't slip in after. One
+     * being sent stays until it's answered.
      */
     const moveEndedWakes = Effect.fnUntraced(function* (
       row: Row,
     ): Effect.fn.Return<void> {
-      // Puts an ended current session right first: under `delivery` it can't
+      // Puts an ended current session right first: under `state` it can't
       yield* liveSessionOf(decodeCoordinatorId(row.owner_coordinator));
 
-      const target = yield* delivery.withPermits(1)(
+      const target = yield* state.withPermits(1)(
         Effect.gen(function* () {
           const coordinator = decodeCoordinatorId(row.owner_coordinator);
           const current = yield* currentSessionOf(coordinator);
@@ -1483,14 +1833,20 @@ export const layerSql = Layer.effectContext(
                 ? yield* liveSuccessor(currentRow)
                 : currentRow;
 
-          yield* sql`DELETE FROM session_wakes WHERE session = ${row.id} AND reason != 'reply'`.pipe(
-            Effect.orDie,
-          );
+          const wakes = yield* unsentOn(row.id);
+
+          for (const wake of wakes)
+            if (wake.reason !== "reply")
+              yield* sql`DELETE FROM session_wakes WHERE id = ${wake.id}`.pipe(
+                Effect.orDie,
+              );
 
           if (found === undefined) return undefined;
 
-          for (const wake of yield* wakesOf(row.id)) {
-            yield* sql`UPDATE session_wakes SET session = ${found.id},
+          for (const wake of wakes) {
+            if (wake.reason !== "reply") continue;
+
+            yield* sql`UPDATE session_wakes SET session = ${found.id}, opencode = '',
               message = ${`From ${row.title}, which ended: ${wake.message}`} WHERE id = ${wake.id}`.pipe(
               Effect.orDie,
             );
@@ -1506,11 +1862,11 @@ export const layerSql = Layer.effectContext(
     // ---- wake -----------------------------------------------------------
 
     /**
-     * Sends or stores a wake for a session that was live when asked. Under
-     * `delivery` it reads the session again: an ended one sends the wake on
-     * to its successor instead of storing it, and a live one with wakes
-     * already stored stores this one behind them, so no wake overtakes an
-     * older one.
+     * Stores a wake for a session that was live when asked, then sends it.
+     * Under `state` it reads the session again: an ended one sends the wake on
+     * to its successor instead of storing it. It goes behind any already
+     * stored, so no wake overtakes an older one, and is only waited for when
+     * nothing is being sent there.
      */
     const wakeLive = Effect.fnUntraced(function* (
       row: Row,
@@ -1529,70 +1885,77 @@ export const layerSql = Layer.effectContext(
 
       yield* goBack(row.id);
 
-      const outcome = yield* delivery.withPermits(1)(
+      const done = yield* Deferred.make<void, SessionEnded | NoRunner>();
+
+      // For one sent as it arrives, so it isn't lost with a session that has ended
+      const unsent: Effect.Effect<void, SessionEnded | NoRunner> = Effect.gen(
+        function* () {
+          const latest = (yield* rowOf(row.id)) ?? row;
+
+          if (latest.state !== "ended") yield* markEnded(latest);
+
+          return yield* wakeEnded(latest, input);
+        },
+      );
+
+      const outcome = yield* Effect.uninterruptible(
         Effect.gen(function* () {
-          const current = yield* rowOf(row.id);
+          const stored = yield* state.withPermits(1)(
+            Effect.gen(function* () {
+              const current = yield* rowOf(row.id);
 
-          if (current === undefined || current.state === "ended")
-            return "ended" as const;
+              if (current === undefined || current.state === "ended")
+                return "ended" as const;
 
-          const store = keepWake(key, row.id, input);
+              const news = yield* storeWake(key, row.id, input);
+              const client = yield* channel.worker(MachineId.make(row.machine));
 
-          if (
-            current.state === "compacting" ||
-            current.queued === 1 ||
-            (yield* copies.leaving).has(row.id)
-          ) {
-            yield* store;
+              const turn =
+                current.state === "compacting" ||
+                current.queued === 1 ||
+                (yield* copies.leaving).has(row.id) ||
+                Option.isNone(client)
+                  ? undefined
+                  : yield* takeTurn(row.id);
 
-            return "stored" as const;
-          }
+              if (turn === undefined || Option.isNone(client))
+                return { news, turn: undefined, first: undefined };
 
-          const client = yield* channel.worker(MachineId.make(row.machine));
+              const wakes = yield* wakesOf(row.id);
+              const own = wakes.length === 1 ? wakes[0] : undefined;
 
-          if (Option.isNone(client)) {
-            yield* store;
+              const first: Claim | undefined =
+                own === undefined
+                  ? undefined
+                  : {
+                      ...(yield* claim(current, own, client.value)),
+                      unsent,
+                      news,
+                    };
 
-            return "stored" as const;
-          }
-
-          if ((yield* wakesOf(row.id)).length > 0) {
-            yield* store;
-
-            return "queued" as const;
-          }
-
-          const files = yield* attached(input.files);
-
-          const sent = yield* viaWorker(row.machine, (worker) =>
-            worker["worker.message"]({
-              key,
-              session: decodeSessionId(row.id),
-              message: input.message,
-              ...files,
+              return { news: false, turn, first };
             }),
-          ).pipe(Effect.result);
+          );
 
-          if (Result.isSuccess(sent)) return "sent" as const;
+          if (stored === "ended" || stored.turn === undefined) return stored;
 
-          if (Predicate.isTagged(sent.failure, "NotRunningHere"))
-            return "gone" as const;
+          const wait =
+            stored.first !== undefined || unanswered.get(row.id)?.hung !== true;
 
-          yield* store;
+          if (wait) stored.turn.waiting.set(key, done);
 
-          return "stored" as const;
+          yield* run(row.id, stored.turn, stored.first);
+
+          return wait ? ("wait" as const) : stored;
         }),
       );
 
-      if (outcome === "queued") return yield* deliverStored(row.id);
+      if (outcome === "wait") return yield* Deferred.await(done);
 
-      if (outcome === "ended" || outcome === "gone") {
-        const latest = (yield* rowOf(row.id)) ?? row;
+      if (outcome === "ended")
+        return yield* wakeEnded((yield* rowOf(row.id)) ?? row, input);
 
-        if (outcome === "gone") yield* markEnded(latest);
-
-        return yield* wakeEnded(latest, input);
-      }
+      if (outcome.news) yield* publish(row.id);
     });
 
     /** An ended session's wake goes to its newest successor, or for a coordinator's to the session it has now; else it fails `SessionEnded`. */
@@ -2157,7 +2520,7 @@ export const layerSql = Layer.effectContext(
     const cancelQueued = Effect.fnUntraced(function* (
       row: Row,
     ): Effect.fn.Return<boolean> {
-      const cancelled = yield* delivery.withPermits(1)(
+      const cancelled = yield* state.withPermits(1)(
         Effect.gen(function* () {
           if ((yield* rowOf(row.id))?.queued !== 1) return false;
 
@@ -2250,7 +2613,7 @@ export const layerSql = Layer.effectContext(
         ...(under !== undefined && { parent: under }),
       };
 
-      yield* delivery.withPermits(1)(
+      yield* state.withPermits(1)(
         sql`UPDATE sessions SET owner = ${encodeJson(moved)}, owner_coordinator = ${heir.id}, parent = ${under ?? null} WHERE id = ${row.id} AND queued = 1`.pipe(
           Effect.orDie,
         ),
@@ -2389,7 +2752,7 @@ export const layerSql = Layer.effectContext(
       const now = yield* DateTime.now;
       const at = DateTime.formatIso(now);
 
-      const successor = yield* delivery.withPermits(1)(
+      const successor = yield* state.withPermits(1)(
         Effect.gen(function* () {
           const current = yield* rowOf(row.id);
 
@@ -2418,7 +2781,7 @@ export const layerSql = Layer.effectContext(
                 yield* writeSession(next);
                 yield* sql`DELETE FROM session_queued WHERE session = ${row.id}`;
                 yield* sql`UPDATE sessions SET state = 'ended', ended_at = ${at}, state_at = ${at}, queued = NULL WHERE id = ${row.id}`;
-                yield* sql`UPDATE session_wakes SET session = ${started.id} WHERE session = ${row.id}`;
+                yield* moveWakes(row.id, started.id);
               }),
             )
             .pipe(Effect.orDie);
@@ -2734,17 +3097,17 @@ export const layerSql = Layer.effectContext(
       yield* insertSession(successor);
       yield* passedOver(successor.id, models, profile, position, refused);
 
-      yield* delivery.withPermits(1)(
-        Effect.gen(function* () {
-          const at = yield* nowIso;
+      yield* state.withPermits(1)(
+        sql
+          .withTransaction(
+            Effect.gen(function* () {
+              const at = yield* nowIso;
 
-          yield* sql`UPDATE sessions SET state = 'ended', ended_at = ${at}, state_at = ${at} WHERE id = ${old.id} AND state != 'ended'`.pipe(
-            Effect.orDie,
-          );
-          yield* sql`UPDATE session_wakes SET session = ${successor.id} WHERE session = ${old.id}`.pipe(
-            Effect.orDie,
-          );
-        }),
+              yield* sql`UPDATE sessions SET state = 'ended', ended_at = ${at}, state_at = ${at} WHERE id = ${old.id} AND state != 'ended'`;
+              yield* moveWakes(old.id, successor.id);
+            }),
+          )
+          .pipe(Effect.orDie),
       );
 
       yield* publish(old.id);
@@ -2880,11 +3243,7 @@ export const layerSql = Layer.effectContext(
 
       // It took what was stored for the one before it
       if (input.current !== undefined) {
-        yield* delivery.withPermits(1)(
-          sql`UPDATE session_wakes SET session = ${input.current} WHERE session = ${row.id}`.pipe(
-            Effect.orDie,
-          ),
-        );
+        yield* state.withPermits(1)(moveWakes(row.id, input.current));
         yield* deliverStored(input.current);
       }
 
@@ -4715,7 +5074,7 @@ export const layerSql = Layer.effectContext(
       if (said.length > 0) return;
 
       if (yield* keptBack(row)) {
-        yield* delivery.withPermits(1)(
+        yield* state.withPermits(1)(
           keepWake(
             input.key,
             row.id,
@@ -4725,7 +5084,7 @@ export const layerSql = Layer.effectContext(
         );
         yield* claimKey(input.key, row.id);
         // It may have come back while this was being kept
-        yield* deliverStored(row.id);
+        yield* deliverStored(row.id, input.key);
 
         return;
       }
@@ -4746,6 +5105,10 @@ export const layerSql = Layer.effectContext(
           ...(input.steer !== undefined && { steer: input.steer }),
         }),
       ).pipe(
+        Effect.timeoutOrElse({
+          duration: limitFor(input.files),
+          orElse: () => Effect.fail(new MachineGone({ machine: row.machine })),
+        }),
         Effect.catchTag("NotRunningHere", () =>
           markEnded(row).pipe(
             Effect.andThen(
@@ -4893,7 +5256,7 @@ export const layerSql = Layer.effectContext(
       }
 
       if (yield* keptBack(row)) {
-        yield* delivery.withPermits(1)(
+        yield* state.withPermits(1)(
           keepWake(
             key,
             row.id,
@@ -4902,7 +5265,7 @@ export const layerSql = Layer.effectContext(
           ),
         );
         yield* claimKey(key, row.id);
-        yield* deliverStored(row.id);
+        yield* deliverStored(row.id, key);
 
         return {};
       }
@@ -4918,10 +5281,27 @@ export const layerSql = Layer.effectContext(
         row.machine,
         "run commands",
         (worker) => worker["worker.command"]({ ...command, ...files }),
-      ).pipe(Effect.result);
+      ).pipe(
+        Effect.timeoutOption(limitFor(ids)),
+        Effect.flatMap(
+          Option.match({
+            onNone: () =>
+              Effect.fail(
+                new CommandFailed({
+                  message: `/${input.name} got no answer in time, so it may or may not have run. Check before running it again.`,
+                }),
+              ),
+            onSome: Effect.succeed,
+          }),
+        ),
+        Effect.result,
+      );
 
       if (Result.isFailure(done)) {
-        if (Predicate.isTagged(done.failure, "WorkerOutdated"))
+        if (
+          Predicate.isTagged(done.failure, "WorkerOutdated") ||
+          Predicate.isTagged(done.failure, "CommandFailed")
+        )
           return yield* done.failure;
 
         if (Predicate.isTagged(done.failure, "NotRunningHere")) {
@@ -5060,85 +5440,81 @@ export const layerSql = Layer.effectContext(
      * step, so it's sent once. A session that recorded the answer itself
      * already has it.
      */
-    const tellCoordinator = Effect.fnUntraced(function* (item: HeldItem) {
+    const tellCoordinator = Effect.fnUntraced(function* (
+      item: HeldItem,
+    ): Effect.fn.Return<boolean> {
       const key = `held:${item.id}`;
 
-      const outcome = yield* delivery.withPermits(1)(
-        Effect.gen(function* () {
-          const pending = yield* sql<{
-            readonly key: string;
-          }>`SELECT key FROM session_says WHERE key = ${key} AND message = ${waiting}`.pipe(
-            Effect.orDie,
-          );
-
-          if (pending.length === 0) return "done" as const;
-
-          const heir =
-            (yield* heirOf(item.coordinator))?.id ?? item.coordinator;
-
-          const own = yield* liveSessionOf(heir);
-          const row = own ?? (yield* liveSessionOf(general));
-
-          if (row === undefined) return "waiting" as const;
-
-          const to = own === undefined ? general : heir;
-
-          const meant =
-            to === item.coordinator ? "" : ` for ${item.coordinator}`;
-
-          const session = item.about.session;
-
-          const asker =
-            session === undefined ? undefined : yield* rowOf(session);
-
-          const from =
-            asker === undefined ? "" : `From ${asker.title}, which ended: `;
-
-          const scope =
-            item.answer?.choice === "allow-for" &&
-            item.answer.scope !== undefined
-              ? ` for ${item.answer.scope}`
-              : "";
-
-          const about = [item.id, item.about.work].filter(
-            (id) => id !== undefined,
-          );
-
-          const agent = item.answer?.decidedBy;
-
-          const message =
-            item.kind === "permission"
-              ? `${agent === undefined ? "The user" : `The agent ${agent.name}, not the user,`} allowed "${item.title}"${meant}${session === undefined ? "" : ` from session ${session}`}: ${item.answer?.choice}${scope}. Make the wider config change and report done.`
-              : `${from}${agent === undefined ? "Answered" : `The agent ${agent.name}, not the user, answered`} "${item.title}"${meant} (${about.join(", ")}): ${answerText(item)}`;
-
-          // The session that answered knows already
-          const known =
-            item.kind !== "permission" &&
-            (agent ?? item.answer?.recordedBy)?.session === row.id;
-
-          const told = yield* sql
-            .withTransaction(
-              Effect.gen(function* () {
-                const news =
-                  !known &&
-                  (yield* storeWake(key, row.id, { reason: "reply", message }));
-
-                yield* sql`UPDATE session_says SET message = NULL WHERE key = ${key}`;
-
-                return news;
-              }),
-            )
-            .pipe(Effect.orDie);
-
-          if (told) yield* publish(row.id);
-
-          return known ? ("done" as const) : row;
-        }),
+      const pending = yield* sql<{
+        readonly key: string;
+      }>`SELECT key FROM session_says WHERE key = ${key} AND message = ${waiting}`.pipe(
+        Effect.orDie,
       );
 
-      if (outcome === "waiting") return false;
+      if (pending.length === 0) return true;
 
-      if (outcome !== "done") yield* deliverStored(outcome.id);
+      const heir = (yield* heirOf(item.coordinator))?.id ?? item.coordinator;
+      const own = yield* liveSessionOf(heir);
+      const row = own ?? (yield* liveSessionOf(general));
+
+      if (row === undefined) return false;
+
+      const to = own === undefined ? general : heir;
+      const meant = to === item.coordinator ? "" : ` for ${item.coordinator}`;
+      const session = item.about.session;
+
+      const asker = session === undefined ? undefined : yield* rowOf(session);
+
+      const from =
+        asker === undefined ? "" : `From ${asker.title}, which ended: `;
+
+      const scope =
+        item.answer?.choice === "allow-for" && item.answer.scope !== undefined
+          ? ` for ${item.answer.scope}`
+          : "";
+
+      const about = [item.id, item.about.work].filter((id) => id !== undefined);
+      const agent = item.answer?.decidedBy;
+
+      const message =
+        item.kind === "permission"
+          ? `${agent === undefined ? "The user" : `The agent ${agent.name}, not the user,`} allowed "${item.title}"${meant}${session === undefined ? "" : ` from session ${session}`}: ${item.answer?.choice}${scope}. Make the wider config change and report done.`
+          : `${from}${agent === undefined ? "Answered" : `The agent ${agent.name}, not the user, answered`} "${item.title}"${meant} (${about.join(", ")}): ${answerText(item)}`;
+
+      // The session that answered knows already
+      const known =
+        item.kind !== "permission" &&
+        (agent ?? item.answer?.recordedBy)?.session === row.id;
+
+      const outcome = yield* state.withPermits(1)(
+        sql
+          .withTransaction(
+            Effect.gen(function* () {
+              if ((yield* rowOf(row.id))?.state === "ended")
+                return "ended" as const;
+
+              // Claimed by whoever clears it, so it's told once
+              const claimed = yield* sql<{
+                readonly key: string;
+              }>`UPDATE session_says SET message = NULL WHERE key = ${key} AND message = ${waiting} RETURNING key`;
+
+              if (claimed.length === 0) return "done" as const;
+
+              return !known &&
+                (yield* storeWake(key, row.id, { reason: "reply", message }))
+                ? ("news" as const)
+                : ("stored" as const);
+            }),
+          )
+          .pipe(Effect.orDie),
+      );
+
+      // It ended while the answer was being written for it
+      if (outcome === "ended") return yield* tellCoordinator(item);
+
+      if (outcome === "news") yield* publish(row.id);
+
+      if (outcome !== "done" && !known) yield* deliverStored(row.id);
 
       return true;
     });

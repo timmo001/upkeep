@@ -125,4 +125,6 @@ export const columns: ReadonlyArray<Column> = [
   { table: "sessions", name: "queued", type: "INTEGER" },
   /** What a stored message goes with besides its files, as JSON: its skills, or the command it runs. */
   { table: "session_wakes", name: "sent", type: "TEXT" },
+  /** The id OpenCode takes a stored message by, in the session it's on; empty once it moves to another. */
+  { table: "session_wakes", name: "opencode", type: "TEXT" },
 ];

@@ -158,6 +158,10 @@ export class Fixture extends Context.Service<
     readonly attempts: Effect.Effect<ReadonlyArray<string>>;
     /** Every `worker.startSession` call, dropped or not, by key. */
     readonly startAttempts: Effect.Effect<ReadonlyArray<string>>;
+    /** The next `worker.message` is never answered, either lost on the way or arrived. */
+    readonly hang: Ref.Ref<"lost" | "late" | undefined>;
+    /** The keys of the messages that arrived and were never answered. */
+    readonly unanswered: Effect.Effect<ReadonlyArray<string>>;
     /** What a worker delivered: a repeated key is delivered once. */
     readonly delivered: Effect.Effect<ReadonlyArray<Delivery>>;
     /** Sessions started, by key. */
@@ -316,6 +320,8 @@ export const standIns = Layer.effectContext(
     const focusGone = yield* Ref.make(false);
     const focused = yield* Ref.make<ReadonlySet<string>>(new Set());
     const drop = yield* Ref.make(0);
+    const hang = yield* Ref.make<"lost" | "late" | undefined>(undefined);
+    const unanswered = yield* Ref.make<ReadonlyArray<string>>([]);
     const stopping = yield* Ref.make(0);
     const runnerFails = yield* Ref.make(false);
     const startGate = yield* Ref.make<Effect.Effect<void>>(Effect.void);
@@ -757,7 +763,26 @@ export const standIns = Layer.effectContext(
                 ? Ref.update(attempts, (all) => [...all, input.key]).pipe(
                     Effect.andThen(Effect.fail(droppedLink())),
                   )
-                : client["worker.message"](input, options),
+                : Ref.getAndSet(hang, undefined).pipe(
+                    Effect.flatMap((how) => {
+                      if (how === undefined)
+                        return client["worker.message"](input, options);
+
+                      const arrived =
+                        how === "late"
+                          ? client["worker.message"](input, options).pipe(
+                              Effect.andThen(
+                                Ref.update(unanswered, (all) => [
+                                  ...all,
+                                  input.key,
+                                ]),
+                              ),
+                            )
+                          : Effect.void;
+
+                      return arrived.pipe(Effect.andThen(Effect.never));
+                    }),
+                  ),
             ),
           ),
         // The landing happens, and its answer is lost with the link
@@ -870,6 +895,8 @@ export const standIns = Layer.effectContext(
       refusals,
       attempts: Ref.get(attempts),
       startAttempts: Ref.get(startAttempts),
+      hang,
+      unanswered: Ref.get(unanswered),
       delivered: Ref.get(delivered),
       started: Ref.get(starts).pipe(
         Effect.map((all) =>

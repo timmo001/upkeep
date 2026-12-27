@@ -1563,7 +1563,8 @@ test("a wake is delivered once, retried under one key when the link drops, and s
     "three",
     "four",
   ]);
-  expect(result.delivered[2]?.key).toBe(result.storedAfterThree[0]?.id);
+  // A stored one goes under the id OpenCode takes it by
+  expect(result.delivered[2]?.key).toStartWith("msg_");
   expect(new Set(result.delivered.map((delivery) => delivery.key)).size).toBe(
     4,
   );
@@ -2474,6 +2475,8 @@ test("end moves a pending reply to the coordinator's current session, and drops 
       const pending = yield* wakeRows;
 
       yield* sessions.end({ session: worker.id });
+      // The reply is sent without the end waiting for it
+      yield* settle;
 
       return {
         own,
@@ -2493,7 +2496,8 @@ test("end moves a pending reply to the coordinator's current session, and drops 
   expect(result.delivered).toEqual([
     {
       machine: "alpha",
-      key: result.pending[0]?.id ?? "",
+      // Under an id of its own for the session it moved to
+      key: expect.stringMatching(/^msg_/),
       session: result.own.id,
       message: "From Away, which ended: yes, do it",
     },
@@ -3489,6 +3493,63 @@ test("a wake never overtakes an older one still stored for the session", async (
 
   expect(result.waiting).toHaveLength(1);
   expect(result.delivered).toEqual(["older", "newer"]);
+  expect(result.left).toEqual([]);
+});
+
+test("a send that hangs holds up nothing but its own session", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const sessions = yield* Service;
+      const coordinators = yield* Coordinators.Service;
+      const own = yield* coordinatorOf(upkeep);
+      const other = yield* begin();
+      const ending = yield* begin({ title: "Ending" });
+
+      yield* Ref.set(fixture.hang, "lost");
+
+      const hung = yield* Effect.forkChild(
+        sessions.wake({ session: own.id, reason: "ask", message: "hung" }),
+      );
+
+      yield* settle;
+
+      // The clock stands still, so none of these can be waiting out the limit
+      yield* sessions.wake({
+        session: other.id,
+        reason: "ask",
+        message: "elsewhere",
+      });
+      yield* sessions.end({ session: ending.id });
+
+      const fresh = yield* coordinators.freshSession({
+        coordinator: upkeep,
+        reason: "by-hand",
+      });
+
+      yield* settle;
+
+      const meanwhile = (yield* fixture.delivered).map((each) => each.message);
+
+      yield* TestClock.adjust("90 seconds");
+      yield* Fiber.join(hung);
+      yield* settle;
+
+      return {
+        fresh,
+        meanwhile,
+        hung: (yield* fixture.delivered).filter(
+          (each) => each.message === "hung",
+        ),
+        left: yield* wakeRows,
+      };
+    }),
+  );
+
+  expect(result.meanwhile).toContain("elsewhere");
+  expect(result.meanwhile).not.toContain("hung");
+  // Once, to the session that replaced the one that never answered
+  expect(result.hung.map((each) => each.session)).toEqual([result.fresh.id]);
   expect(result.left).toEqual([]);
 });
 
