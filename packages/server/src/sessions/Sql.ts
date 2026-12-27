@@ -3249,8 +3249,13 @@ export const layerSql = Layer.effectContext(
 
         if (yield* busyBelow(row.id, true)) continue;
 
-        // Archiving the ones before it takes long enough for it to be woken
-        if ((yield* rowOf(row.id))?.state !== "idle") continue;
+        // Archiving the ones before it takes long enough for it to be woken, and
+        // one with a message it hasn't taken yet still reads as idle
+        if (
+          (yield* rowOf(row.id))?.state !== "idle" ||
+          (yield* wakesOf(row.id)).length > 0
+        )
+          continue;
 
         yield* inTime(
           row,
