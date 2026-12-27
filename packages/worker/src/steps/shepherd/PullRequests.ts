@@ -1065,7 +1065,8 @@ export const eventsOf = Effect.fnUntraced(function* (
         trusted: yield* trusted({ kind: "thread", by: last, thread }),
         botsOnly: thread.comments.nodes.every(
           (comment) =>
-            comment.author?.login === full.viewer || isBot(comment.author),
+            comment.author?.login.toLowerCase() === full.viewer.toLowerCase() ||
+            isBot(comment.author),
         ),
         at: timeOf(last.createdAt, now),
         asked: {
