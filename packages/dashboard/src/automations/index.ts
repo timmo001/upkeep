@@ -48,6 +48,7 @@ import * as Automations from "@upkeep/api/automations/Service";
 import { AutomationId, RepoSlug, type RunId, WikiPath } from "@upkeep/api/ids";
 import type { Entry, Page, Read } from "@upkeep/api/log/Schema";
 import * as Log from "@upkeep/api/log/Service";
+import { foldedText } from "@upkeep/api/runs/folded";
 import {
   Fired,
   GateDecision,
@@ -1923,7 +1924,8 @@ export class AutomationsSheet extends LitElement {
                         data-state=${run.state}
                       >
                         ${run.id}, ${run.state}, queued
-                        ${since(DateTime.toEpochMillis(run.queuedAt), now)} ago
+                        ${since(DateTime.toEpochMillis(run.queuedAt), now)}
+                        ago${foldedText(run)}
                       </li>`,
                   )}
                 </ul>`

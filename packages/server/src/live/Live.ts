@@ -24,6 +24,7 @@ import {
   type LiveKey,
 } from "@upkeep/api/live/Schema";
 import { Service } from "@upkeep/api/live/Service";
+import { foldedText } from "@upkeep/api/runs/folded";
 import type { Run } from "@upkeep/api/runs/Schema";
 import { Fired, RunChange } from "@upkeep/api/runs/Schema";
 import * as Runs from "@upkeep/api/runs/Service";
@@ -169,7 +170,7 @@ export const layer = Layer.effect(
         coordinator: run.coordinator,
         ...(work !== undefined && { work }),
         ...(machine !== undefined && { machine }),
-        why: `${run.definition.title}: ${firedText(run.fired)}`,
+        why: `${run.definition.title}: ${firedText(run.fired)}${foldedText(run)}`,
         until: untilText(run),
         since: run.startedAt ?? run.queuedAt,
         run: run.id,
