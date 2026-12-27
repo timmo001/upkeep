@@ -6,10 +6,11 @@
  * new (the last 1,000 keys are remembered); transcripts are read and followed
  * where the session runs; a stop interrupts, archives and, for Herdr, closes
  * the terminal, while an interrupt only stops the turn and leaves the session
- * and its terminal open; a steered message interrupts first, under the same
- * lock as every message, so nothing lands between the two. A service that's
- * down or refuses is `RunnerFailed`, a session
- * it doesn't have `NotRunningHere`, never a defect.
+ * and its terminal open; messages and commands go one at a time for each
+ * session, and a steered one interrupts first under the same lock, so nothing
+ * lands between the two. Each has a time limit, so an OpenCode that doesn't
+ * answer holds up only its own session. A service that's down or refuses is
+ * `RunnerFailed`, a session it doesn't have `NotRunningHere`, never a defect.
  */
 import {
   NotRunningHere,
@@ -26,6 +27,7 @@ import {
 import * as ModelState from "@upkeep/opencode-client/ModelState";
 import type * as Wire from "@upkeep/opencode-client/Schema";
 import {
+  Duration,
   Effect,
   Exit,
   FileSystem,
@@ -33,6 +35,7 @@ import {
   Option,
   Path,
   Predicate,
+  RcMap,
   Schema,
   Semaphore,
 } from "effect";
@@ -58,6 +61,20 @@ export const sentKeys = 1_000;
 /** How many sessions start at once: each may boot a folder in OpenCode, which takes seconds. */
 const startsAtOnce = 4;
 
+// Together they stay under the 90 seconds the server gives a send, files aside
+const settledWithin = Duration.seconds(15);
+const sendWithin = Duration.seconds(60);
+const afterCommandWithin = Duration.seconds(5);
+
+/** For OpenCode's calls that send one message, all of them together. */
+const inTime = Effect.timeoutOrElse({
+  duration: sendWithin,
+  orElse: () =>
+    Effect.fail(
+      new RunnerFailed({ message: "OpenCode didn't answer within a minute" }),
+    ),
+});
+
 const decodeSession = Schema.decodeUnknownSync(SessionIdSchema);
 
 /** For a command OpenCode may have run without saying so. */
@@ -78,7 +95,12 @@ export const layer = Layer.effect(
     const terminals = yield* Herdr.make(runners.herdr?.attach);
     const starts = yield* Semaphore.make(startsAtOnce);
     const startLocks = new Map<string, Semaphore.Semaphore>();
-    const messageLock = yield* Semaphore.make(1);
+
+    // A session's lock is dropped once nothing holds or waits for it
+    const messageLocks = yield* RcMap.make({
+      lookup: (_session: string) => Semaphore.make(1),
+    });
+
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const attachments = yield* Attachments;
@@ -131,6 +153,28 @@ export const layer = Layer.effect(
             }),
         ),
       );
+
+    const oneAtATime =
+      (session: string) =>
+      <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+        Effect.scoped(
+          Effect.flatMap(RcMap.get(messageLocks, session), (lock) =>
+            lock.withPermits(1)(effect),
+          ),
+        );
+
+    const settled = guard.settled.pipe(
+      Effect.timeoutOrElse({
+        duration: settledWithin,
+        orElse: () =>
+          Effect.fail(
+            new RunnerFailed({
+              message:
+                "This machine is still checking its sessions since it reconnected",
+            }),
+          ),
+      }),
+    );
 
     // The inbox first, so one delivered between the two reads is still seen
     const userMessages = Effect.fnUntraced(function* (session: SessionId) {
@@ -285,8 +329,8 @@ export const layer = Layer.effect(
         // no other message lands between them. Not until the sessions here
         // have been checked since the link came back
         Effect.andThen(
-          guard.settled,
-          messageLock.withPermits(1)(
+          settled,
+          oneAtATime(session)(
             Effect.suspend(() =>
               sent.has(key)
                 ? Effect.void
@@ -305,7 +349,7 @@ export const layer = Layer.effect(
                         id: key.startsWith("msg_") ? key : undefined,
                         skills,
                       });
-                    }).pipe(onSession(session));
+                    }).pipe(onSession(session), inTime);
 
                     keep(sent, key, true);
                   }),
@@ -335,8 +379,8 @@ export const layer = Layer.effect(
         }),
       command: ({ key, session, name, text, files, skills, steer }) =>
         Effect.andThen(
-          guard.settled,
-          messageLock.withPermits(1)(
+          settled,
+          oneAtATime(session)(
             Effect.suspend(() => {
               const before = commanded.get(key);
 
@@ -356,32 +400,32 @@ export const layer = Layer.effect(
                   files ?? [],
                 );
 
-                return yield* Effect.gen(function* () {
+                const run = (pictures: ReadonlyArray<PromptFile>) =>
+                  Effect.suspend(() => {
+                    keep(commanded, key, Option.none());
+
+                    return oc.command(session, {
+                      name,
+                      text: inert(apart ? text : prompt.text),
+                      files: pictures,
+                      skills,
+                    });
+                  }).pipe(
+                    // Refused, so it didn't run and the same key may try again
+                    Effect.tapError((error) =>
+                      Effect.sync(() => {
+                        if (!Predicate.isTagged(error, "OpenCodeUnavailable"))
+                          commanded.delete(key);
+                      }),
+                    ),
+                  );
+
+                const had = yield* Effect.gen(function* () {
                   if (steer === true) yield* oc.interrupt(session);
 
                   // OpenCode doesn't say what a command made, so it's the user
                   // message that wasn't there before
                   const had = new Set(yield* userMessages(session));
-
-                  const run = (pictures: ReadonlyArray<PromptFile>) =>
-                    Effect.suspend(() => {
-                      keep(commanded, key, Option.none());
-
-                      return oc.command(session, {
-                        name,
-                        text: inert(apart ? text : prompt.text),
-                        files: pictures,
-                        skills,
-                      });
-                    }).pipe(
-                      // Refused, so it didn't run and the same key may try again
-                      Effect.tapError((error) =>
-                        Effect.sync(() => {
-                          if (!Predicate.isTagged(error, "OpenCodeUnavailable"))
-                            commanded.delete(key);
-                        }),
-                      ),
-                    );
 
                   yield* run(prompt.files).pipe(
                     Effect.catchTag("OpenCodeRejected", (error) =>
@@ -391,36 +435,38 @@ export const layer = Layer.effect(
                     ),
                   );
 
-                  keep(commanded, key, Option.some({}));
+                  return had;
+                }).pipe(onSession(session), inTime);
 
-                  // The command has run, so nothing from here on may fail it
-                  const message = (yield* userMessages(session).pipe(
-                    Effect.catch((error) =>
+                keep(commanded, key, Option.some({}));
+
+                // The command has run, so nothing from here on may fail it
+                const message = (yield* userMessages(session).pipe(
+                  Effect.timeout(afterCommandWithin),
+                  Effect.catch((error) =>
+                    Effect.logWarning(
+                      "Reading a command's message failed",
+                      error,
+                    ).pipe(Effect.as([])),
+                  ),
+                )).find((id) => !had.has(id));
+
+                const made = message === undefined ? {} : { message };
+
+                keep(commanded, key, Option.some(made));
+
+                if (apart)
+                  yield* oc.prompt(session, prompt.text, []).pipe(
+                    Effect.timeout(afterCommandWithin),
+                    Effect.catchCause((cause) =>
                       Effect.logWarning(
-                        "Reading a command's message failed",
-                        error,
-                      ).pipe(Effect.as([])),
+                        "Listing a command's files failed",
+                        cause,
+                      ),
                     ),
-                  )).find((id) => !had.has(id));
+                  );
 
-                  const made = message === undefined ? {} : { message };
-
-                  keep(commanded, key, Option.some(made));
-
-                  if (apart)
-                    yield* oc
-                      .prompt(session, prompt.text, [])
-                      .pipe(
-                        Effect.catchCause((cause) =>
-                          Effect.logWarning(
-                            "Listing a command's files failed",
-                            cause,
-                          ),
-                        ),
-                      );
-
-                  return made;
-                }).pipe(onSession(session));
+                return made;
               }).pipe(
                 // Still unsettled: the call was made and nothing says how it ended
                 Effect.catchTag("RunnerFailed", (error) =>

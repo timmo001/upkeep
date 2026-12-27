@@ -563,6 +563,45 @@ test("overlapping messages with one key send it once", async () => {
   await runtime.dispose();
 });
 
+test("a prompt OpenCode doesn't answer holds up only its own session, and ends at its limit", async () => {
+  const runtime = open();
+
+  const start = (key: string) =>
+    runtime.runPromise(
+      Effect.flatMap(SessionRunner, (runner) => runner.start(run(key))),
+    );
+
+  const one = await start("one");
+  const other = await start("other");
+
+  const send = (session: string, key: string) =>
+    Effect.flatMap(SessionRunner, (runner) =>
+      runner.message({ key, session: decodeSession(session), message: key }),
+    );
+
+  const started = fake.count(promptRoute);
+
+  fake.promptGate = new Promise<void>(() => {});
+
+  const hung = runtime.runPromiseExit(send(one.id, "stuck"));
+
+  await until(() => fake.count(promptRoute) > started);
+  fake.promptGate = undefined;
+
+  await runtime.runPromise(send(other.id, "through"));
+
+  await runtime.runPromise(TestClock.adjust("60 seconds"));
+  expect(Exit.isFailure(await hung)).toBe(true);
+
+  await runtime.runPromise(send(one.id, "next"));
+  expect(fake.prompts.slice(started).map((prompt) => prompt.text)).toEqual([
+    "through",
+    "next",
+  ]);
+
+  await runtime.dispose();
+});
+
 test("a steered message interrupts the turn before it prompts, and a queued one doesn't", async () => {
   const runtime = open();
 
