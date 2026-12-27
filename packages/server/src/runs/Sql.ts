@@ -937,6 +937,8 @@ export const layerSql = Layer.effect(
           row.machine,
           whole ? null : [row.coalesce_key, row.bindings],
           row.steps,
+          // A held run changes nothing, so it can't do another's work
+          row.hold,
         ]);
 
         const missed = !workTime.allows(when, now);
@@ -945,6 +947,7 @@ export const layerSql = Layer.effect(
           ? (yield* sql<{ readonly id: string }>`SELECT id FROM runs
               WHERE state = 'deferred' AND automation = ${row.automation}
                 AND machine IS ${row.machine} AND steps = ${row.steps}
+                AND hold = ${row.hold}
                 AND (${whole ? 1 : 0} = 1 OR
                   (coalesce_key IS ${row.coalesce_key} AND bindings = ${row.bindings}))
               ORDER BY queued_at, id LIMIT 1`)[0]?.id
