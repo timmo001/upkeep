@@ -1,6 +1,6 @@
 # upkeep-connector, the client the Home Assistant integration uses, for PyPI.
 [build-system]
-requires = ["setuptools==84.1.0"]
+requires = ["setuptools==84.2.1"]
 build-backend = "setuptools.build_meta"
 
 [project]
