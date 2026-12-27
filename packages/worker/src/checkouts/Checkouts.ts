@@ -1328,6 +1328,39 @@ export const make = (config: CheckoutsConfig) =>
       });
     };
 
+    /**
+     * What a push goes with: to the worktree's own repository, the token git
+     * has for it; to any other, such as the user's fork, the user's own login
+     * and no other credential, or the push fails. A fork's CI is held for a
+     * maintainer's approval when whoever pushed, as the App would be, has
+     * nothing merged in the base repository.
+     */
+    const pushAuth = Effect.fnUntraced(function* (
+      repo: RepoSlug,
+      destination: RepoSlug,
+    ) {
+      if (destination === repo) {
+        const token = yield* tokenFor(repo, "push");
+
+        return token === undefined ? {} : { token };
+      }
+
+      const token = yield* auth.token({
+        repo: destination,
+        use: "push",
+        asUser: true,
+      });
+
+      if (Option.isNone(token))
+        return yield* new Git.GitFailed({
+          command: `git push to ${destination}`,
+          exitCode: -1,
+          message: `Couldn't read your own GitHub login (gh auth token), the only one a push to ${destination} goes with`,
+        });
+
+      return { token: token.value, onlyToken: true };
+    });
+
     /** What git pushes to: the mirror's own remote, or another repository's address. */
     const remoteOf = (repo: RepoSlug, destination: RepoSlug) =>
       destination === repo
@@ -1366,7 +1399,7 @@ export const make = (config: CheckoutsConfig) =>
         });
       }
 
-      const token = yield* tokenFor(destination, "push");
+      const credentials = yield* pushAuth(target.repo, destination);
 
       return yield* locked(
         target.repo,
@@ -1403,7 +1436,7 @@ export const make = (config: CheckoutsConfig) =>
               remoteOf(target.repo, destination),
               `HEAD:refs/heads/${input.branch}`,
             ],
-            options(target.path, token),
+            { ...options(target.path), ...credentials },
           );
 
           const refs = Porcelain.parse(out.stdout);
@@ -1465,7 +1498,7 @@ export const make = (config: CheckoutsConfig) =>
           });
       }
 
-      const token = yield* tokenFor(destination, "push");
+      const credentials = yield* pushAuth(repo, destination);
 
       return yield* locked(
         repo,
@@ -1514,7 +1547,7 @@ export const make = (config: CheckoutsConfig) =>
                 (move, index) => `${heads[index]}:refs/heads/${move.branch}`,
               ),
             ],
-            options(directory, token),
+            { ...options(directory), ...credentials },
           );
 
           const refs = Porcelain.parse(out.stdout);

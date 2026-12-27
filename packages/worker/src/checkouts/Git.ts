@@ -33,6 +33,8 @@ export interface Options {
   readonly cwd?: string;
   readonly env?: Readonly<Record<string, string>>;
   readonly token?: Redacted.Redacted;
+  /** Give git no other credential than `token`; see {@link onlyAuthEnv}. */
+  readonly onlyToken?: boolean;
 }
 
 /** The environment that gives git a token for github.com over HTTPS. */
@@ -40,6 +42,24 @@ export const authEnv = (token: Redacted.Redacted) => ({
   GIT_CONFIG_COUNT: "1",
   GIT_CONFIG_KEY_0: "http.https://github.com/.extraheader",
   GIT_CONFIG_VALUE_0: `AUTHORIZATION: basic ${btoa(`x-access-token:${Redacted.value(token)}`)}`,
+});
+
+/**
+ * {@link authEnv} with every other credential git could use turned off: a
+ * configured header, a credential helper, an askpass program and, for a remote
+ * rewritten to SSH, the machine's keys. A push goes as the token's login or
+ * not at all.
+ */
+export const onlyAuthEnv = (token: Redacted.Redacted) => ({
+  GIT_CONFIG_COUNT: "3",
+  GIT_CONFIG_KEY_0: "http.https://github.com/.extraheader",
+  GIT_CONFIG_VALUE_0: "",
+  GIT_CONFIG_KEY_1: "http.https://github.com/.extraheader",
+  GIT_CONFIG_VALUE_1: authEnv(token).GIT_CONFIG_VALUE_0,
+  GIT_CONFIG_KEY_2: "credential.helper",
+  GIT_CONFIG_VALUE_2: "",
+  GIT_ASKPASS: "",
+  GIT_SSH_COMMAND: "false",
 });
 
 /** The submodule commits in `git ls-files --stage -z` output, by path. */
@@ -112,7 +132,10 @@ export const make = Effect.gen(function* () {
             extendEnv: true,
             env: {
               ...options.env,
-              ...(options.token !== undefined && authEnv(options.token)),
+              ...(options.token !== undefined &&
+                (options.onlyToken === true ? onlyAuthEnv : authEnv)(
+                  options.token,
+                )),
             },
           }),
         );

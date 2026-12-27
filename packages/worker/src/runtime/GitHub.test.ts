@@ -179,6 +179,12 @@ test("an App token is reused until five minutes before it expires", async () => 
       yield* TestClock.adjust(4 * minute);
 
       const early = yield* tokenOf(access);
+
+      // A push to a fork asks as the user, which never mints an App token
+      const own = yield* access
+        .token({ repo, use: "push", asUser: true })
+        .pipe(Effect.map(Option.map(Redacted.value)));
+
       const afterEarly = yield* Ref.get(calls);
 
       yield* TestClock.adjust(minute);
@@ -187,6 +193,7 @@ test("an App token is reused until five minutes before it expires", async () => 
         first,
         second,
         early,
+        own,
         afterEarly,
         refreshed: yield* tokenOf(access),
         total: yield* Ref.get(calls),
@@ -198,6 +205,7 @@ test("an App token is reused until five minutes before it expires", async () => 
     first: Option.some("app-1"),
     second: Option.some("app-1"),
     early: Option.some("app-1"),
+    own: Option.some("machine-1"),
     afterEarly: 1,
     refreshed: Option.some("app-2"),
     total: 2,

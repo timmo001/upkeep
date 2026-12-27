@@ -25,6 +25,7 @@ import {
   Logger,
   Option,
   Predicate,
+  Redacted,
   Schema,
   Scope,
 } from "effect";
@@ -42,6 +43,7 @@ import { GitAuth } from "./GitAuth.ts";
 import { isRepositoryGone } from "./Git.ts";
 import {
   layer,
+  layerUser,
   listedWorktrees,
   originOf,
   repoSlug,
@@ -1163,7 +1165,7 @@ const syncPull = (repo: string, fork: string) =>
     "+refs/heads/feature:refs/pull/1/head",
   ]);
 
-test("a fork's pull request is pushed to the fork with its own token, stamping only the run's commits", async () => {
+test("a fork's pull request is pushed to the fork as the user, stamping only the run's commits", async () => {
   const { repo, fork, sync } = seedFork();
   const asked: Array<string> = [];
 
@@ -1172,10 +1174,12 @@ test("a fork's pull request is pushed to the fork with its own token, stamping o
   const auth = Layer.succeed(
     GitAuth,
     GitAuth.of({
-      token: ({ repo: of, use }) => {
-        asked.push(`${of}:${use}`);
+      token: ({ repo: of, use, asUser }) => {
+        asked.push(`${of}:${use}${asUser === true ? ":user" : ""}`);
 
-        return Effect.succeed(Option.none());
+        return Effect.succeed(
+          asUser === true ? Option.some(Redacted.make("user")) : Option.none(),
+        );
       },
     }),
   );
@@ -1244,11 +1248,15 @@ test("a fork's pull request is pushed to the fork with its own token, stamping o
   expect(messagesOn(root, fork, "feature")).toContain(
     "Fix\n\nUpkeep-Run: run-one",
   );
-  expect(asked).toContain("me/site:push");
-  expect(asked).not.toContain("acme/site:push");
+  // Pushed as the user, never with the token either repository's pushes get, such as the App's
+  expect(asked).toContain("me/site:push:user");
+  expect(asked.filter((each) => each.includes(":push"))).toEqual([
+    "me/site:push:user",
+    "me/site:push:user",
+  ]);
 });
 
-test("a push to a fork never drops or rewrites what's on its branch", async () => {
+test("a push to a fork fails when the user's login can't be read", async () => {
   const { repo, fork, theirs, sync } = seedFork();
 
   sync();
@@ -1264,17 +1272,57 @@ test("a push to a fork never drops or rewrites what's on its branch", async () =
         run: one,
       });
 
-      const move = {
-        worktree: made,
-        branch: "feature",
-        target: fork,
-        expected: sha(theirs),
-      };
+      write(made, "fix.txt", "fix");
+      yield* checkouts.commit(made, { message: "Fix", run: one });
 
-      sh(made.path, ["commit", "--quiet", "--amend", "-m", "Rewritten"]);
-
-      return yield* Effect.exit(checkouts.pushMany(one, [move]));
+      return yield* Effect.exit(
+        checkouts.pushMany(one, [
+          {
+            worktree: made,
+            branch: "feature",
+            target: fork,
+            expected: sha(theirs),
+          },
+        ]),
+      );
     }),
+  );
+
+  expect(failureOf(seen)).toMatchObject({
+    message: expect.stringContaining("your own GitHub login"),
+  });
+  expect(tipOn(root, fork, "feature")).toBe(theirs);
+});
+
+test("a push to a fork never drops or rewrites what's on its branch", async () => {
+  const { repo, fork, theirs, sync } = seedFork();
+
+  sync();
+
+  const seen = await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const checkouts = yield* Checkouts;
+
+        const made = yield* checkouts.worktree({
+          repo,
+          ref: "refs/pull/1/head",
+          name: "f",
+          run: one,
+        });
+
+        const move = {
+          worktree: made,
+          branch: "feature",
+          target: fork,
+          expected: sha(theirs),
+        };
+
+        sh(made.path, ["commit", "--quiet", "--amend", "-m", "Rewritten"]);
+
+        return yield* Effect.exit(checkouts.pushMany(one, [move]));
+      }),
+    ).pipe(Effect.provide(layer(root, { auth: layerUser }))),
   );
 
   expect(failureOf(seen)).toMatchObject({

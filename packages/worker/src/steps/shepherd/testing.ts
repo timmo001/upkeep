@@ -65,8 +65,8 @@ import {
   Checkouts,
   layer as checkoutsLayer,
 } from "../../checkouts/Checkouts.ts";
-import { layerAmbient } from "../../checkouts/GitAuth.ts";
 import {
+  layerUser,
   outsidePush,
   removeRoot,
   seedOrigin,
@@ -842,7 +842,7 @@ export const makeRuntime = (
     worktrees: `${root}/worktrees`,
     remote: `file://${root}/origins/{repo}.git`,
     author: { name: "Upkeep", email: "upkeep@example.test" },
-  }).pipe(Layer.provide(layerAmbient), Layer.provide(BunServices.layer));
+  }).pipe(Layer.provide(layerUser), Layer.provide(BunServices.layer));
 
   return ManagedRuntime.make(
     Layer.mergeAll(

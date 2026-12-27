@@ -10,10 +10,10 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { BunServices } from "@effect/platform-bun";
 import { RepoSlug } from "@upkeep/api/ids";
-import { Layer, Schema } from "effect";
+import { Effect, Layer, Option, Redacted, Schema } from "effect";
 import { TestClock } from "effect/testing";
 import { layer as checkoutsLayer } from "./Checkouts.ts";
-import { type GitAuth, layerAmbient } from "./GitAuth.ts";
+import { GitAuth, layerAmbient } from "./GitAuth.ts";
 
 export const start = Date.parse("2026-12-18T12:00:00.000Z");
 
@@ -159,6 +159,17 @@ export interface Options {
   /** Where git's tokens come from, instead of nowhere. */
   readonly auth?: Layer.Layer<GitAuth>;
 }
+
+/** A {@link GitAuth} with no token but the user's own, for pushes to a fork. */
+export const layerUser = Layer.succeed(
+  GitAuth,
+  GitAuth.of({
+    token: ({ asUser }) =>
+      Effect.succeed(
+        asUser === true ? Option.some(Redacted.make("user")) : Option.none(),
+      ),
+  }),
+);
 
 /** The real Checkouts over `root`'s origins, mirrors and worktrees, on a test clock. */
 export const layer = (root: string, options: Options = {}) =>

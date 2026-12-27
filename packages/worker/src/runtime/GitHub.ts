@@ -131,11 +131,12 @@ export class GitHubAccess extends Context.Service<
     /**
      * The token git uses for `repo`: the App's, else the machine's login,
      * else none when neither can be read, so git falls back to the machine's
-     * own credentials.
+     * own credentials. With `asUser`, the machine's login or none.
      */
     readonly token: (input: {
       readonly repo: RepoSlug;
       readonly use: Use;
+      readonly asUser?: boolean;
     }) => Effect.Effect<Option.Option<Redacted.Redacted>>;
   }
 >()("@upkeep/worker/runtime/GitHub/GitHubAccess") {}
@@ -242,8 +243,11 @@ export const layer = Layer.effect(
     return GitHubAccess.of({
       client: ({ repo, use }) => cached(`${repo}:${use}`, tokenFor(repo, use)),
       asUser: () => cached("user", reuse("user", readMachine)),
-      token: ({ repo, use }) =>
-        tokenFor(repo, use).pipe(
+      token: ({ repo, use, asUser }) =>
+        (asUser === true
+          ? reuse("user", readMachine)
+          : tokenFor(repo, use)
+        ).pipe(
           Effect.map((token) => Redacted.make(token)),
           // Such as a permission the App's installation isn't granted: git then has no token
           Effect.tapError((error) =>
