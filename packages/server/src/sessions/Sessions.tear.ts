@@ -85,7 +85,9 @@ type Act =
       kind: "running" | "starting" | "waiting";
       coordinator: Owner;
     }
-  | { op: "advance"; minutes: number };
+  | { op: "advance"; minutes: number }
+  // A message its machine never answers, while others go on
+  | { op: "hang"; n: number; late: boolean; send: "reply" | "wake" };
 
 const Reply = Schema.Struct({
   op: Schema.String,
@@ -129,6 +131,8 @@ interface DeliveryView {
   readonly session: number;
   readonly sessionCoordinator: string;
   readonly message: string;
+  /** Unanswered by a session since ended, so sent again to the one after it. */
+  readonly superseded: boolean;
 }
 
 interface Snap {
@@ -194,8 +198,18 @@ const wakeRows = Effect.gen(function* () {
     readonly reason: string;
     readonly role: string;
     readonly state: string;
-  }>`SELECT w.session AS session, w.message AS message, w.reason AS reason, s.role AS role, s.state AS state
+    readonly opencode: string | null;
+  }>`SELECT w.session AS session, w.message AS message, w.reason AS reason, s.role AS role, s.state AS state, w.opencode AS opencode
     FROM session_wakes w JOIN sessions s ON s.id = w.session ORDER BY w.rowid`;
+});
+
+/** Each message a worker has or the server keeps: one that arrived unanswered is both. */
+const sentOrKept = Effect.gen(function* () {
+  const delivered = yield* (yield* Fixture).delivered;
+  const keys = new Set(delivered.map((delivery) => delivery.key));
+  const kept = (yield* wakeRows).filter((row) => !keys.has(row.opencode ?? ""));
+
+  return [...delivered, ...kept];
 });
 
 const liveSuccessor = (
@@ -301,6 +315,7 @@ const sessionsHost = host<App, Act, Reply, Snap>({
         return {
           all,
           delivered: yield* fixture.delivered,
+          unanswered: yield* fixture.unanswered,
           pending: yield* wakeRows,
         };
       }),
@@ -308,7 +323,7 @@ const sessionsHost = host<App, Act, Reply, Snap>({
 
     if (!Exit.isSuccess(exit)) throw new Error("list failed");
 
-    const { all, delivered, pending } = exit.value;
+    const { all, delivered, unanswered, pending } = exit.value;
 
     const coordinatorOf = new Map<string, string>(
       all.map((session) => [session.id, session.owner.coordinator]),
@@ -329,6 +344,12 @@ const sessionsHost = host<App, Act, Reply, Snap>({
         session: number(app, delivery.session),
         sessionCoordinator: coordinatorOf.get(delivery.session) ?? "",
         message: delivery.message,
+        superseded:
+          unanswered.includes(delivery.key) &&
+          all.some(
+            (session) =>
+              session.id === delivery.session && session.state === "ended",
+          ),
       })),
       pending: pending.map((row) => row.message),
       stranded: pending
@@ -519,14 +540,10 @@ const call = async (app: App, a: Act): Promise<Reply> => {
           const sessions = yield* Service;
           const coordinators = yield* Coordinators.Service;
           const work = yield* Work.Service;
-          const fixture = yield* Fixture;
           const coordinator = CoordinatorId.make(a.coordinator);
 
           const closures = Effect.gen(function* () {
-            const delivered = yield* fixture.delivered;
-            const stored = yield* wakeRows;
-
-            return [...delivered, ...stored].filter((each) =>
+            return (yield* sentOrKept).filter((each) =>
               each.message.includes("wiki.saveState"),
             ).length;
           });
@@ -567,11 +584,7 @@ const call = async (app: App, a: Act): Promise<Reply> => {
       const after = await on(
         app,
         Effect.gen(function* () {
-          const fixture = yield* Fixture;
-          const delivered = yield* fixture.delivered;
-          const stored = yield* wakeRows;
-
-          return [...delivered, ...stored].filter((each) =>
+          return (yield* sentOrKept).filter((each) =>
             each.message.includes("wiki.saveState"),
           ).length;
         }),
@@ -727,11 +740,7 @@ const call = async (app: App, a: Act): Promise<Reply> => {
       const counted = await on(
         app,
         Effect.gen(function* () {
-          const fixture = yield* Fixture;
-          const delivered = yield* fixture.delivered;
-          const pending = yield* wakeRows;
-
-          return [...delivered, ...pending].filter(
+          return (yield* sentOrKept).filter(
             (each) =>
               each.message.includes(`(${started.value})`) &&
               /looks stuck|waiting \d+ minutes|starting for \d+ minutes/.test(
@@ -760,6 +769,33 @@ const call = async (app: App, a: Act): Promise<Reply> => {
 
       return { ...blank, op: "advance" };
     }
+
+    case "hang": {
+      const set = (how: "lost" | "late" | undefined) =>
+        on(
+          app,
+          Effect.gen(function* () {
+            yield* Ref.set((yield* Fixture).hang, how);
+          }),
+        );
+
+      await set(a.late ? "late" : "lost");
+
+      const sending = call(
+        app,
+        a.send === "reply"
+          ? { op: "reply", n: a.n }
+          : { op: "wake", n: a.n, reason: "ask" },
+      );
+
+      await tick(40);
+      // Taken or not, nothing sent after this hangs
+      await set(undefined);
+      await tick(40);
+      await on(app, TestClock.adjust(Duration.minutes(2)));
+
+      return { ...(await sending), op: "hang" };
+    }
   }
 };
 
@@ -775,6 +811,7 @@ const allowed = new Map<string, ReadonlyArray<string>>([
   ["reply", ["ok"]],
   ["stall", ["ok", "NoRunner", "LinkFailed"]],
   ["advance", ["ok"]],
+  ["hang", ["ok", "SessionEnded", "NoRunner", "SessionNotFound"]],
 ]);
 
 export default test<
@@ -838,6 +875,11 @@ export default test<
       choice<Act>({ op: "fresh", n: item.n }),
       choice<Act>({ op: "end", n: item.n }),
       choice<Act>({ op: "reply", n: item.n }, 4),
+      ...[false, true].flatMap((late) =>
+        (["reply", "wake"] as const).map((send) =>
+          choice<Act>({ op: "hang", n: item.n, late, send }),
+        ),
+      ),
       ...machines.map((machine) =>
         choice<Act>({
           op: "start",
@@ -946,10 +988,13 @@ export default test<
         message.includes(reply.marker),
       );
 
+      // OpenCode takes one id once, but can't tell a second session it has it
+      const current = delivered.filter((delivery) => !delivery.superseded);
+
       assert(
-        delivered.length <= 1,
+        current.length <= 1,
         "a-reply-is-delivered-at-most-once",
-        `${reply.marker} was delivered ${delivered.length} times`,
+        `${reply.marker} was delivered ${current.length} times`,
       );
 
       assert(
