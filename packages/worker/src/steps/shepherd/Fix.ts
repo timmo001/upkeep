@@ -800,6 +800,7 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
                 target: pushRepo,
                 run,
                 hold: true,
+                expected: decodeSha(onto),
               })
             : checkouts
                 .pushMany(run, [

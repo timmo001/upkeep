@@ -124,6 +124,8 @@ export interface PushInput {
   readonly run: RunId;
   /** Push nothing and say what would go. */
   readonly hold: boolean;
+  /** With `hold`, a tip the remote is already at, whose commits wouldn't go. */
+  readonly expected?: Sha;
   /**
    * Only for a rebase: a non-fast-forward is allowed, but only over the tip
    * that was read. Git's `--force` would drop the lease, so it isn't passed.
@@ -1391,7 +1393,10 @@ export const make = (config: CheckoutsConfig) =>
       const destination = input.target ?? target.repo;
 
       if (input.hold) {
-        const own = yield* unpublished(target);
+        const own = yield* unpublished(
+          target,
+          input.expected === undefined ? [] : [input.expected],
+        );
 
         return WouldPush.make({
           title: `Would push ${own.length} commits to ${destination} ${input.branch}`,
