@@ -1573,7 +1573,9 @@ export const layerSql = Layer.effectContext(
               // Under the session it ran in, which a fresh start may have changed
               yield* recordCommand(
                 delivered.success.message,
-                Object.assign({}, command, { session: decodeSessionId(row.id) }),
+                Object.assign({}, command, {
+                  session: decodeSessionId(row.id),
+                }),
               );
 
             if (done) return "done" as const;
