@@ -2259,7 +2259,8 @@ test("the scheduler never fires at boot, fires a due schedule once, catches a mi
     AutomationId.make("hourly"),
   ]);
   expect(result.first[0]?.fired).toMatchObject({ _tag: "Schedule" });
-  expect(result.later).toHaveLength(5);
+  // nothing claims them, so the five firings wait as one run
+  expect(result.later).toMatchObject([{ merged: 4 }]);
   expect(result.nothingFromOff).toEqual([]);
 });
 

@@ -56,6 +56,7 @@ const input = (overrides: Partial<GateInput> = {}): GateInput => ({
   fired: github({ sha: shaOf(1) }),
   parks: [],
   open: [],
+  tried: new Set(),
   pushedBy: new Set(),
   failures: [],
   queuedLastHour: [],

@@ -58,6 +58,8 @@ Find why the workflow failed and fix it in the checkout.
 | `machine`     | Optional. Runs only on this machine, such as a machine's own update stages                   |
 | `source`      | Optional. Where the definition came from. An imported one lands switched off, in plain sight |
 
+Scheduled runs still waiting that would do the same work always fold into one, whatever `coalesce` says.
+
 ### Triggers
 
 Each trigger is a map with one key. An automation may have several.

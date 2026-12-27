@@ -9,9 +9,11 @@
  * coalescing key matches a run that hasn't started and isn't held merges into
  * it (per head SHA, per release burst), before any deferring, so a night of
  * events makes one deferred run per key, and a newer release that merges into
- * a burst's run replaces the one it carries (`supersedes`); a time the
- * definition's `when` doesn't allow is
- * deferred to the next one it does (fixes may run overnight, reads wait); a
+ * a burst's run replaces the one it carries (`supersedes`); whatever its
+ * coalescing, a schedule's firing also merges into a waiting run a schedule
+ * fired that would do the same (`repeats`); a time the definition's `when`
+ * doesn't allow is deferred to the next one it does (fixes may run overnight,
+ * reads wait); a
  * release burst waits to gather; then backoff defers an automation that
  * keeps failing or firing (a machine's `first-party` update is never held
  * back for firing too often, only for failing: a pushed fix must go live, and
@@ -24,7 +26,7 @@
  */
 import type { Automation, Definition } from "@upkeep/api/automations/Schema";
 import type { RepoSlug, RunId } from "@upkeep/api/ids";
-import { bindingsOf } from "@upkeep/api/runs/bind";
+import { bind, bindingsOf } from "@upkeep/api/runs/bind";
 import {
   GateDecision,
   type Fired,
@@ -34,7 +36,7 @@ import {
 } from "@upkeep/api/runs/Schema";
 import type { Bindings } from "@upkeep/api/steps";
 import { compareVersions, type Version, versionOf } from "@upkeep/api/versions";
-import { DateTime, Duration, Option, Predicate } from "effect";
+import { DateTime, Duration, Equal, Option, Predicate, Result } from "effect";
 import type { WorkTime } from "./schedule.ts";
 
 export interface GateInput {
@@ -43,6 +45,8 @@ export interface GateInput {
   readonly parks: ReadonlyArray<Park>;
   /** Open runs of this automation, for coalescing. */
   readonly open: ReadonlyArray<Run>;
+  /** Those of them a machine has claimed and kept, or let lapse. */
+  readonly tried: ReadonlySet<RunId>;
   /** Runs Upkeep made that pushed, for telling its own echoes apart. */
   readonly pushedBy: ReadonlySet<RunId>;
   /** This automation's consecutive latest failures, newest first, for backoff. */
@@ -180,6 +184,25 @@ const later = (a: DateTime.Utc, b: DateTime.Utc) => DateTime.max(a, b);
 export const wasWanted = (fired: Fired) =>
   Predicate.isTagged(fired, "ByHand") || Predicate.isTagged(fired, "TryIt");
 
+/**
+ * Whether a schedule's firing would only do what a waiting run a schedule also
+ * fired will: the same steps on the same machine, and not one a machine has
+ * tried, which may have left work behind.
+ */
+const repeats = ({ automation, fired, tried }: GateInput, run: Run) => {
+  if (
+    !Predicate.isTagged(fired, "Schedule") ||
+    !Predicate.isTagged(run.fired, "Schedule") ||
+    tried.has(run.id) ||
+    run.machine !== automation.definition.machine
+  )
+    return false;
+
+  const steps = bind(automation.definition.steps, bindingsOf(fired));
+
+  return Result.isSuccess(steps) && Equal.equals(run.steps, steps.success);
+};
+
 export const gate: Gate = (input) => {
   const { automation, fired, now } = input;
   const { definition } = automation;
@@ -213,24 +236,26 @@ export const gate: Gate = (input) => {
 
   const key = coalesceKey(definition, bindingsOf(fired));
 
-  if (key !== undefined) {
-    const mergeable = input.open
-      .filter(
-        (run) =>
-          // A held run changes nothing, so the firing's work wouldn't be done
-          !run.hold &&
-          coalesceKey(definition, run.bindings) === key &&
-          (run.state === "queued" || run.state === "deferred"),
-      )
-      .toSorted(
-        (a, b) =>
-          DateTime.toEpochMillis(a.queuedAt) -
-            DateTime.toEpochMillis(b.queuedAt) || a.id.localeCompare(b.id),
-      )[0];
+  const waiting = input.open
+    .filter(
+      (run) =>
+        // A held run changes nothing, so the firing's work wouldn't be done
+        !run.hold && (run.state === "queued" || run.state === "deferred"),
+    )
+    .toSorted(
+      (a, b) =>
+        DateTime.toEpochMillis(a.queuedAt) -
+          DateTime.toEpochMillis(b.queuedAt) || a.id.localeCompare(b.id),
+    );
 
-    if (mergeable !== undefined)
-      return GateDecision.cases.Merged.make({ into: mergeable.id });
-  }
+  const mergeable =
+    (key === undefined
+      ? undefined
+      : waiting.find((run) => coalesceKey(definition, run.bindings) === key)) ??
+    waiting.find((run) => repeats(input, run));
+
+  if (mergeable !== undefined)
+    return GateDecision.cases.Merged.make({ into: mergeable.id });
 
   const timeUntil = input.workTime.allows(definition.when, now)
     ? undefined

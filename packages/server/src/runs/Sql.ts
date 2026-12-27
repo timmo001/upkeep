@@ -549,8 +549,16 @@ export const layerSql = Layer.effect(
             const parks = (yield* sql<ParkRow>`SELECT * FROM run_parks
               WHERE until IS NULL OR until > ${nowIso}`).map(toPark);
 
-            const open = (yield* sql<Row>`SELECT * FROM runs
-              WHERE automation = ${definition.id}`).map(toRun);
+            const found = yield* sql<Row>`SELECT * FROM runs
+              WHERE automation = ${definition.id}`;
+
+            const open = found.map(toRun);
+
+            const tried = new Set(
+              found
+                .filter((row) => row.attempt > 0 || row.lapses > 0)
+                .map((row) => RunId.make(row.id)),
+            );
 
             const pushers = yield* sql<{
               readonly run: string;
@@ -567,6 +575,7 @@ export const layerSql = Layer.effect(
               fired: input.fired,
               parks,
               open,
+              tried,
               pushedBy: new Set(pushers.map((row) => RunId.make(row.run))),
               failures,
               queuedLastHour,
@@ -890,7 +899,8 @@ export const layerSql = Layer.effect(
      * it could take that has missed its window waits for the next one, and
      * never-started runs of one automation doing the same work on the same
      * machine fold into one, so a machine back from a few nights off doesn't
-     * run each of them.
+     * run each of them. An `any-time` run has no window to miss, so only a
+     * schedule's fold.
      */
     const holdMissed = Effect.fnUntraced(function* (
       machine: MachineId,
@@ -912,7 +922,11 @@ export const layerSql = Layer.effect(
         const run = toRun(row);
         const when = whens.get(run.automation) ?? run.definition.when;
 
-        if (when === "any-time" || wasWanted(run.fired)) continue;
+        if (
+          wasWanted(run.fired) ||
+          (when === "any-time" && !Predicate.isTagged(run.fired, "Schedule"))
+        )
+          continue;
 
         // What fired it, and the key it was queued under, don't change what a
         // run that reads every repository does
@@ -1720,6 +1734,7 @@ export const layerSql = Layer.effect(
           fired: run.fired,
           parks: [],
           open: [],
+          tried: new Set(),
           pushedBy: new Set(),
           failures,
           queuedLastHour,

@@ -1495,9 +1495,13 @@ test("out of work time Shepherd's sweep is scheduled only while a pull request i
     Effect.gen(function* () {
       const github = yield* GitHub;
       const runs = yield* Runs;
-      const count = Effect.map(runs.list({}), (open) => open.length);
 
-      /** How many runs are queued by the hourly firings up to a time. */
+      // Waiting sweeps fold into one run, so each merged firing counts too
+      const count = Effect.map(runs.list({}), (open) =>
+        open.reduce((total, run) => total + 1 + run.merged, 0),
+      );
+
+      /** How many firings were queued, by the hour, up to a time. */
       const firedBy = Effect.fnUntraced(function* (time: string) {
         const before = yield* count;
 
