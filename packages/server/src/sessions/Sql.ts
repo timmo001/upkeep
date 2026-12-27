@@ -703,10 +703,10 @@ export const layerSql = Layer.effectContext(
     /** The stored messages being sent, which stay where they are until answered. */
     const inFlight = new Set<string>();
 
-    /** The sessions whose last send failed: how many have in a row, whether another try is due, and whether it hung. */
+    /** The sessions whose last send failed: how many have in a row, whether another try is due, and whether it stalled. */
     const unanswered = new Map<
       string,
-      { tries: number; due: boolean; hung: boolean }
+      { tries: number; due: boolean; stalled: boolean }
     >();
 
     const returning = yield* Semaphore.make(1);
@@ -1576,7 +1576,12 @@ export const layerSql = Layer.effectContext(
         if (next === "unanswered") {
           if (claimed.news === true) yield* publish(row.id);
 
-          yield* tryLater(row.id, Option.isNone(answer));
+          // The worker's own limit comes back as RunnerFailed; a dropped link fails fast
+          yield* tryLater(
+            row.id,
+            Option.isNone(answer) ||
+              Predicate.isTagged(failure, "RunnerFailed"),
+          );
         } else {
           unanswered.delete(row.id);
         }
@@ -1699,8 +1704,8 @@ export const layerSql = Layer.effectContext(
     /**
      * Sends a session's stored messages, oldest first and one at a time. With
      * `own`, one the caller just stored, waits for its first try, unless
-     * something is already being sent there or the last send hung, so nothing
-     * waits behind a send that hangs.
+     * something is already being sent there or the last send stalled, so
+     * nothing waits behind a send that hangs.
      */
     const deliverStored = Effect.fnUntraced(function* (
       id: string,
@@ -1718,7 +1723,7 @@ export const layerSql = Layer.effectContext(
           if (turn === undefined) return undefined;
 
           const done =
-            own === undefined || unanswered.get(id)?.hung === true
+            own === undefined || unanswered.get(id)?.stalled === true
               ? undefined
               : yield* Deferred.make<void, SessionEnded | NoRunner>();
 
@@ -1736,11 +1741,11 @@ export const layerSql = Layer.effectContext(
     });
 
     /** Tries again later what a session didn't take; its machine reconnecting tries sooner. */
-    const tryLater = (id: string, hung: boolean): Effect.Effect<void> =>
+    const tryLater = (id: string, stalled: boolean): Effect.Effect<void> =>
       Effect.suspend(() => {
-        const entry = unanswered.get(id) ?? { tries: 0, due: false, hung };
+        const entry = unanswered.get(id) ?? { tries: 0, due: false, stalled };
 
-        entry.hung = hung;
+        entry.stalled = stalled;
         unanswered.set(id, entry);
 
         if (entry.due) return Effect.void;
@@ -1940,7 +1945,8 @@ export const layerSql = Layer.effectContext(
           if (stored === "ended" || stored.turn === undefined) return stored;
 
           const wait =
-            stored.first !== undefined || unanswered.get(row.id)?.hung !== true;
+            stored.first !== undefined ||
+            unanswered.get(row.id)?.stalled !== true;
 
           if (wait) stored.turn.waiting.set(key, done);
 
