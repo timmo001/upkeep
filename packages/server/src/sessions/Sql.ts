@@ -809,11 +809,23 @@ export const layerSql = Layer.effectContext(
 
       if (successor !== undefined) return successor;
 
-      const other =
-        (yield* sql<Row>`SELECT * FROM sessions WHERE owner_coordinator = ${coordinator}
-          AND role = 'coordinator' AND state != 'ended' ORDER BY started_at DESC, rowid DESC LIMIT 1`.pipe(
+      const others =
+        yield* sql<Row>`SELECT * FROM sessions WHERE owner_coordinator = ${coordinator}
+          AND role = 'coordinator' AND state != 'ended' ORDER BY started_at DESC, rowid DESC`.pipe(
           Effect.orDie,
-        ))[0];
+        );
+
+      // The newest whose machine is connected, or else the newest of all
+      let other = others[0];
+
+      for (const each of others) {
+        if (
+          Option.isSome(yield* channel.worker(MachineId.make(each.machine)))
+        ) {
+          other = each;
+          break;
+        }
+      }
 
       if (other !== undefined)
         yield* coordinators

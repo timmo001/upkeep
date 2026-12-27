@@ -1919,6 +1919,16 @@ test("a wake for a coordinator whose session ended goes to its other live one, w
       const hooks = yield* CoordinatorHooks;
 
       const other = yield* begin({ role: "coordinator", coordinator: upkeep });
+
+      // Newer than the other, on a machine that's then off
+      yield* fixture.connect("beta");
+      yield* begin({
+        role: "coordinator",
+        coordinator: upkeep,
+        machine: beta,
+      });
+      yield* fixture.disconnect("beta");
+
       const current = yield* coordinatorOf(upkeep);
 
       yield* sessions.end({ session: current.id });
