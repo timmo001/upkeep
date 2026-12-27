@@ -29,7 +29,7 @@
     "@alchemy.run/github": "2.0.0-beta.88",
     "@effect/platform-bun": "4.2.2",
     "alchemy": "2.0.0-beta.88",
-    "astro": "7.5.2",
+    "astro": "7.5.3",
     "effect": "4.2.2",
     "wrangler": "4.175.0"
   },
