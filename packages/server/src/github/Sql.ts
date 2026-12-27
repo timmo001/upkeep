@@ -19,6 +19,7 @@ import { Ran } from "@upkeep/api/checks/Schema";
 import { Service as Checks } from "@upkeep/api/checks/Service";
 import type { Remit } from "@upkeep/api/coordinators/Schema";
 import { Service as Coordinators } from "@upkeep/api/coordinators/Service";
+import { GitHub as GitHubClient, Graphql } from "@timmo001/effect-gh";
 import {
   type AddShepherd,
   AttentionChange,
@@ -37,9 +38,11 @@ import {
   type ShepherdFilter,
   ShepherdPr,
   type ShepherdRef,
+  ShepherdRefused,
   type TokenRequest,
   type UpdateShepherd,
 } from "@upkeep/api/github/Schema";
+import { ForkData, forkQuery, forkTarget } from "@upkeep/api/github/fork";
 import { Service } from "@upkeep/api/github/Service";
 import { Service as Held } from "@upkeep/api/held/Service";
 import type { Instant, RepoSlug } from "@upkeep/api/ids";
@@ -56,6 +59,7 @@ import {
   Predicate,
   PubSub,
   Ref,
+  Result,
   Schedule,
   Schema,
   Semaphore,
@@ -66,6 +70,7 @@ import { WorkTimeCalendar } from "../runs/WorkTimeCalendar.ts";
 import { AppTokens } from "./Tokens.ts";
 import { match } from "./match.ts";
 import { AttentionSearch, type Hit } from "./Search.ts";
+import { UserGitHub } from "./UserGitHub.ts";
 
 interface EventRow {
   readonly delivery: string;
@@ -291,6 +296,7 @@ export const layerSql = Layer.effect(
     const calendar = yield* WorkTimeCalendar;
     const tokens = yield* AppTokens;
     const search = yield* AttentionSearch;
+    const userGitHub = yield* Effect.serviceOption(UserGitHub);
 
     const changes = yield* Effect.acquireRelease(
       PubSub.unbounded<AttentionChange>(),
@@ -919,9 +925,54 @@ export const layerSql = Layer.effect(
               .pipe(Effect.ignore);
       });
 
+    // Asked as the user, so nothing is taken on that a fix couldn't push to
+    const checkFork = Effect.fnUntraced(function* (input: AddShepherd) {
+      if (Option.isNone(userGitHub) || !(yield* userGitHub.value.available))
+        return;
+
+      const refuse = (reason: string) =>
+        new ShepherdRefused({
+          repo: input.repo,
+          number: input.number,
+          reason,
+        });
+
+      const [owner = "", name = ""] = input.repo.split("/");
+      const pr = `${input.repo}#${input.number}`;
+
+      const data = yield* userGitHub.value
+        .use((client) =>
+          Graphql.query(
+            forkQuery,
+            { owner, name, number: input.number },
+            ForkData,
+          ).pipe(Effect.provideService(GitHubClient, client)),
+        )
+        .pipe(
+          Effect.mapError((error) =>
+            refuse(`Couldn't check ${pr} on GitHub: ${error.message}`),
+          ),
+        );
+
+      const pull = data.repository?.pullRequest;
+
+      if (pull === null || pull === undefined)
+        return yield* refuse(`${pr} wasn't found`);
+
+      if (!pull.isCrossRepository) return;
+
+      const target = forkTarget(pull.headRepository, data.viewer.login);
+
+      if (Result.isFailure(target))
+        return yield* refuse(`Shepherd can't push to ${pr}: ${target.failure}`);
+    });
+
     const shepherdAdd = Effect.fn("GitHub.shepherdAdd")(function* (
       input: AddShepherd,
     ) {
+      // An import keeps what was already looked after; the worker checks before it pushes
+      if (input.at === undefined) yield* checkFork(input);
+
       const now = iso(yield* DateTime.now);
       const at = input.at === undefined ? now : iso(input.at);
 

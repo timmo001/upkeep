@@ -43,6 +43,8 @@ import { layerTest as configLayer } from "./config.ts";
 import { layerSql } from "./Sql.ts";
 import { layer as searchLayer } from "./Search.ts";
 import { layer as tokensLayer } from "./Tokens.ts";
+import { layer as userGitHubLayer } from "./UserGitHub.ts";
+import { UserToken } from "./UserToken.ts";
 import { definition, recordedHttp, type Reply, type Seen } from "./testing.ts";
 
 const start = Date.parse("2026-12-18T09:00:00.000Z");
@@ -96,6 +98,8 @@ interface Options {
   readonly queued?: Array<Queue>;
   readonly reply?: (seen: Seen) => Reply;
   readonly seen?: Array<Seen>;
+  /** Answers the user's own GitHub; without it the server has none. */
+  readonly user?: (seen: Seen) => Reply;
   readonly config?: Parameters<typeof configLayer>[0];
 }
 
@@ -129,6 +133,23 @@ const run = <A, E>(
     }).pipe(
       Effect.provide(
         layerSql.pipe(
+          Layer.provide(
+            options.user === undefined
+              ? Layer.empty
+              : // Fresh, or the search's own, which has no token, is shared with it
+                Layer.fresh(userGitHubLayer).pipe(
+                  Layer.provide(
+                    Layer.succeed(
+                      UserToken,
+                      UserToken.of({
+                        get: Effect.succeedSome(Redacted.make("user")),
+                        reread: Effect.succeedSome(Redacted.make("user")),
+                      }),
+                    ),
+                  ),
+                  Layer.provide(recordedHttp(options.user, options.seen)),
+                ),
+          ),
           Layer.provideMerge(checksLayer),
           Layer.provideMerge(
             Layer.mergeAll(tokensLayer, searchLayer).pipe(
@@ -952,6 +973,84 @@ test("an imported pull request keeps its time, writes nothing to the Log and sta
   );
   expect(result.logged).toBe(0);
   expect(queued).toEqual([]);
+});
+
+test("Shepherd takes on the user's own fork and refuses one it couldn't push to", async () => {
+  const head = (owner: string) => ({
+    nameWithOwner: `${owner}/upkeep`,
+    isArchived: false,
+    owner: { login: owner },
+    viewerPermission: "WRITE",
+  });
+
+  // By pull request number: the user's fork, someone else's (which GitHub would let them push to), a deleted one and none at all
+  const pulls = new Map<number, unknown>([
+    [1, { isCrossRepository: true, headRepository: head("me") }],
+    [2, { isCrossRepository: true, headRepository: head("them") }],
+    [3, { isCrossRepository: true, headRepository: null }],
+    [4, null],
+  ]);
+
+  const asked = Schema.decodeUnknownSync(
+    Schema.fromJsonString(
+      Schema.Struct({ variables: Schema.Struct({ number: Schema.Int }) }),
+    ),
+  );
+
+  const seen: Array<Seen> = [];
+
+  const result = await run(
+    {
+      definitions: [shepherd],
+      user: (call) => ({
+        status: 200,
+        body: {
+          data: {
+            viewer: { login: "Me" },
+            repository: {
+              pullRequest: pulls.get(asked(call.body).variables.number),
+            },
+          },
+        },
+      }),
+      seen,
+    },
+    Effect.gen(function* () {
+      const github = yield* GitHub;
+
+      const add = (number: number) =>
+        github.shepherdAdd({ repo: upkeep, number }).pipe(
+          Effect.map((pr) => pr.state),
+          Effect.catchTag("ShepherdRefused", (error) =>
+            Effect.succeed(error.message),
+          ),
+        );
+
+      const answers = [yield* add(1), yield* add(2), yield* add(3)];
+
+      answers.push(yield* add(4));
+
+      // An import was already looked after, so nothing is asked for it
+      yield* github.shepherdAdd({
+        repo: upkeep,
+        number: 2,
+        at: DateTime.makeUnsafe("2026-11-02T08:30:00.000Z"),
+      });
+
+      return { answers, listed: yield* github.shepherdList({}) };
+    }),
+  );
+
+  expect(result.answers).toEqual([
+    "watching",
+    expect.stringContaining("them/upkeep, which isn't your fork"),
+    expect.stringContaining("its fork has been deleted"),
+    expect.stringContaining("#4 wasn't found"),
+  ]);
+  expect(
+    result.listed.map((each) => each.number).toSorted((a, b) => a - b),
+  ).toEqual([1, 2]);
+  expect(seen).toHaveLength(4);
 });
 
 test("concurrent Shepherd updates each keep their own fields", async () => {

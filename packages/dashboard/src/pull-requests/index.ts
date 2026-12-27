@@ -1122,7 +1122,13 @@ export class UpkeepPullRequests extends LitElement {
         ),
       );
     } catch (error) {
-      throw new Error("Couldn't hand it to Shepherd.", { cause: error });
+      // A refusal says why, such as someone else's fork
+      throw new Error(
+        Predicate.isTagged(error, "ShepherdRefused") && error instanceof Error
+          ? error.message
+          : "Couldn't hand it to Shepherd.",
+        { cause: error },
+      );
     }
 
     this.note(item, "Gave to Shepherd");

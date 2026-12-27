@@ -1162,7 +1162,8 @@ const shepherdPrs = Effect.fn("Import.shepherdPrs")(function* (
         if (hours !== undefined && Option.isSome(hours))
           input.hours = hours.value;
 
-        yield* ctx.svc.github.shepherdAdd(input);
+        // An import carries `at`, which is never refused
+        yield* ctx.svc.github.shepherdAdd(input).pipe(Effect.orDie);
       }
 
       if (stopped)

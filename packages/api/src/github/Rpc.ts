@@ -25,6 +25,7 @@ import {
   ShepherdFilter,
   ShepherdPr,
   ShepherdRef,
+  ShepherdRefused,
   Token,
   TokenRequest,
   UpdateShepherd,
@@ -60,7 +61,11 @@ export class Rpcs extends RpcGroup.make(
     payload: ShepherdFilter,
     success: Schema.Array(ShepherdPr),
   }),
-  Rpc.make("github.shepherdAdd", { payload: AddShepherd, success: ShepherdPr }),
+  Rpc.make("github.shepherdAdd", {
+    payload: AddShepherd,
+    success: ShepherdPr,
+    error: ShepherdRefused,
+  }),
   Rpc.make("github.shepherdUpdate", {
     payload: UpdateShepherd,
     success: ShepherdPr,

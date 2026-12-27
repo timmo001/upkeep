@@ -26,6 +26,7 @@ import type {
   ShepherdFilter,
   ShepherdPr,
   ShepherdRef,
+  ShepherdRefused,
   Token,
   TokenRequest,
   UpdateShepherd,
@@ -51,8 +52,13 @@ export interface Interface {
   readonly shepherdList: (
     input: ShepherdFilter,
   ) => Effect.Effect<ReadonlyArray<ShepherdPr>>;
-  /** Hands a pull request to Shepherd; adding one already there changes its mode. */
-  readonly shepherdAdd: (input: AddShepherd) => Effect.Effect<ShepherdPr>;
+  /**
+   * Hands a pull request to Shepherd; adding one already there changes its
+   * mode. One on a fork that isn't the user's to push to is refused.
+   */
+  readonly shepherdAdd: (
+    input: AddShepherd,
+  ) => Effect.Effect<ShepherdPr, ShepherdRefused>;
   readonly shepherdUpdate: (
     input: UpdateShepherd,
   ) => Effect.Effect<ShepherdPr, NotShepherded>;

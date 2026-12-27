@@ -289,6 +289,16 @@ export class NotShepherded extends Schema.TaggedError<NotShepherded>()(
   { repo: RepoSlug, number: Schema.Int },
 ) {}
 
+/** Shepherd won't take a pull request on: it couldn't push to its branch, or couldn't tell. */
+export class ShepherdRefused extends Schema.TaggedError<ShepherdRefused>()(
+  "ShepherdRefused",
+  { repo: RepoSlug, number: Schema.Int, reason: Schema.String },
+) {
+  override get message() {
+    return this.reason;
+  }
+}
+
 export class NoInstallation extends Schema.TaggedError<NoInstallation>()(
   "NoInstallation",
   { repo: RepoSlug },
