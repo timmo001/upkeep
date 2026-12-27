@@ -4865,6 +4865,87 @@ test("starting a stopped coordinator fresh takes its card back", async () => {
   expect(result.old.stopped).toBeUndefined();
 });
 
+test("a model switch that hangs holds up only its own session, and is no pick once it goes through", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const sessions = yield* Service;
+
+      yield* listed([opus, copilot], {
+        "claude-agent/opus": 100_000,
+        "github-copilot/claude-opus-5.5": 400_000,
+      });
+
+      const worker = yield* begin();
+      const other = yield* begin({ title: "Other" });
+
+      const idle = sessions.observe({
+        session: worker.id,
+        state: "idle",
+        contextPct: 10,
+      });
+
+      yield* failedWith(worker.id, blocked);
+      yield* idle;
+      yield* TestClock.adjust("61 minutes");
+      yield* Ref.set(fixture.switchGate, Effect.never);
+
+      const waking = yield* Effect.forkChild(
+        sessions.wake({ session: worker.id, reason: "ask", message: "mine" }),
+      );
+
+      yield* settle;
+
+      // The clock stands still, so this isn't waiting out the limit
+      yield* sessions.wake({
+        session: other.id,
+        reason: "ask",
+        message: "elsewhere",
+      });
+
+      const stored = (yield* wakeRows).map((row) => row.session);
+      const meanwhile = (yield* fixture.delivered).map((each) => each.message);
+
+      yield* TestClock.adjust("15 seconds");
+      yield* Fiber.join(waking);
+
+      const after = (yield* fixture.delivered).map((each) => each.message);
+      const held = yield* sessions.get({ session: worker.id });
+
+      // The switch had gone through, so the next turn is on the model it asked for
+      yield* Ref.set(fixture.switchGate, Effect.void);
+      yield* Ref.set(fixture.transcript, [
+        {
+          id: "m",
+          role: "assistant",
+          text: "Done",
+          parts: [],
+          model: "claude-agent/opus",
+          at: yield* DateTime.now,
+        },
+      ]);
+
+      return {
+        worker: worker.id,
+        stored,
+        meanwhile,
+        after,
+        held: held.profile,
+        back: (yield* idle).profile,
+        log: yield* logged,
+      };
+    }),
+  );
+
+  expect<ReadonlyArray<string>>(result.stored).toEqual([result.worker]);
+  expect(result.meanwhile).toContain("elsewhere");
+  expect(result.meanwhile).not.toContain("mine");
+  expect(result.after).toContain("mine");
+  expect<string>(result.held).toBe(copilot);
+  expect<string>(result.back).toBe(opus);
+  expect(result.log).toContain(`Back on ${opus}: Worker`);
+});
+
 test("a session moved down its list goes back an hour on, or at the limit's reset, between turns and only where it fits, and a hand-picked model stays", async () => {
   const result = await run(
     Effect.gen(function* () {

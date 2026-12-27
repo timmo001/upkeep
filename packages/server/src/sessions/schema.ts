@@ -127,4 +127,6 @@ export const columns: ReadonlyArray<Column> = [
   { table: "session_wakes", name: "sent", type: "TEXT" },
   /** The id OpenCode takes a stored message by, in the session it's on; empty once it moves to another. */
   { table: "session_wakes", name: "opencode", type: "TEXT" },
+  /** The model a switch back up the list was sent for and not answered in time. */
+  { table: "sessions", name: "switching", type: "TEXT" },
 ];

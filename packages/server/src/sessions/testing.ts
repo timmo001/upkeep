@@ -150,6 +150,8 @@ export class Fixture extends Context.Service<
     readonly startGate: Ref.Ref<Effect.Effect<void>>;
     /** What `stopSession` waits on, once the session is stopped and before it answers. */
     readonly stopGate: Ref.Ref<Effect.Effect<void>>;
+    /** Run once a model switch has taken effect, before it's answered. */
+    readonly switchGate: Ref.Ref<Effect.Effect<void>>;
     /** Holds a machine back, so it takes nothing that doesn't name it, or lets it go. */
     readonly busy: (machine: string, busy: boolean) => Effect.Effect<void>;
     /** `startSession` fails `RunnerFailed` with the message here for a profile that has one, as OpenCode refusing that model does. */
@@ -326,6 +328,7 @@ export const standIns = Layer.effectContext(
     const runnerFails = yield* Ref.make(false);
     const startGate = yield* Ref.make<Effect.Effect<void>>(Effect.void);
     const stopGate = yield* Ref.make<Effect.Effect<void>>(Effect.void);
+    const switchGate = yield* Ref.make<Effect.Effect<void>>(Effect.void);
     const moved = yield* PubSub.unbounded<void>();
     const modelsDie = yield* Ref.make(false);
     const refusals = yield* Ref.make<ReadonlyMap<string, string>>(new Map());
@@ -538,6 +541,7 @@ export const standIns = Layer.effectContext(
                 { machine, session, model },
               ]),
             ),
+            Effect.andThen(Ref.get(switchGate).pipe(Effect.flatten)),
           ),
         "worker.focusSession": (input) =>
           Effect.gen(function* () {
@@ -877,6 +881,7 @@ export const standIns = Layer.effectContext(
       runnerFails,
       startGate,
       stopGate,
+      switchGate,
       busy: (machine, busy) =>
         Ref.update(connections, (all) => {
           const known = all.get(machine);

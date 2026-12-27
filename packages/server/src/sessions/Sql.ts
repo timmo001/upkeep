@@ -221,6 +221,7 @@ interface Row {
   readonly moved: string | null;
   readonly stopped: string | null;
   readonly queued: number | null;
+  readonly switching: string | null;
 }
 
 interface QueuedRow {
@@ -269,6 +270,11 @@ interface Claim {
   /** For a wake sent as it arrives: that open pages are told if it stays stored. */
   readonly news?: boolean | undefined;
 }
+
+/** A wake stored as it arrived with nothing ahead of it, until its session's sender claims it. */
+type Direct = Required<Pick<Claim, "unsent" | "news">> & {
+  readonly id: string;
+};
 
 /** A session's messages being sent, one at a time: its lock, there only while it's held. */
 interface Turn {
@@ -384,6 +390,9 @@ const retryEvery = Duration.seconds(1);
 
 /** How long a worker has to answer a send; its own limit is 60 seconds, so this is for one that never does. */
 const sendLimit = Duration.seconds(90);
+
+/** How long going back up a list may wait on its machine; a send goes on without it. */
+const goBackLimit = Duration.seconds(15);
 
 /** How long a worker's fetch of each file a message goes with may take. */
 const fileLimit = Duration.minutes(5);
@@ -709,7 +718,12 @@ export const layerSql = Layer.effectContext(
       { tries: number; due: boolean; stalled: boolean }
     >();
 
-    const returning = yield* Semaphore.make(1);
+    /** One going back up a list at a time for each session, its lock there only while waited on. */
+    const returning = new Map<
+      string,
+      { readonly lock: Semaphore.Semaphore; users: number }
+    >();
+
     /** One pass over the waiting starts at a time, so none is launched twice. */
     const draining = yield* Semaphore.make(1);
     const nudge = yield* Queue.sliding<void>(1);
@@ -1430,7 +1444,10 @@ export const layerSql = Layer.effectContext(
     });
 
     /** Claims a session's oldest stored wake, while its machine is connected and it's neither ended nor compacting. */
-    const claimNext = (id: string) =>
+    const claimNext = (
+      id: string,
+      direct: Direct | undefined,
+    ): Effect.Effect<Claim | undefined> =>
       state.withPermits(1)(
         Effect.gen(function* () {
           const row = yield* rowOf(id);
@@ -1450,9 +1467,13 @@ export const layerSql = Layer.effectContext(
 
           const wake = (yield* wakesOf(id))[0];
 
-          return wake === undefined
-            ? undefined
-            : yield* claim(row, wake, client.value);
+          if (wake === undefined) return undefined;
+
+          const claimed = yield* claim(row, wake, client.value);
+
+          return wake.id === direct?.id
+            ? { ...claimed, unsent: direct.unsent, news: direct.news }
+            : claimed;
         }),
       );
 
@@ -1614,10 +1635,16 @@ export const layerSql = Layer.effectContext(
     const drain = (
       id: string,
       turn: Turn,
-      first: Claim | undefined,
+      direct: Direct | undefined,
     ): Effect.Effect<void> =>
       Effect.gen(function* () {
-        let next = first ?? (yield* claimNext(id));
+        // Before the first send, and off the path of whoever stored the message
+        yield* goBack(id);
+
+        let next = yield* claimNext(id, direct);
+
+        // Kept rather than sent, so open pages are told of it
+        if (next === undefined && direct?.news === true) yield* publish(id);
 
         for (;;) {
           let told: Effect.Effect<unknown> = Effect.void;
@@ -1638,7 +1665,7 @@ export const layerSql = Layer.effectContext(
           }
 
           turn.again = false;
-          next = yield* claimNext(id);
+          next = yield* claimNext(id, direct);
 
           if (next === undefined) {
             // Looked at and let go in one step, so no send asked for is missed
@@ -1681,8 +1708,8 @@ export const layerSql = Layer.effectContext(
       });
 
     /** Sends a session's stored messages in a fiber of its own, keeping the turn until there's none it can send. */
-    const run = (id: string, turn: Turn, first?: Claim) =>
-      drain(id, turn, first).pipe(
+    const run = (id: string, turn: Turn, direct?: Direct) =>
+      drain(id, turn, direct).pipe(
         Effect.catchCause((cause) =>
           Effect.logError("Sessions: sending stored messages failed", cause),
         ),
@@ -1712,9 +1739,6 @@ export const layerSql = Layer.effectContext(
       own?: string,
     ): Effect.fn.Return<void> {
       if ((yield* wakesOf(id)).length === 0) return;
-
-      // Stored wakes are about to be handed to it, so it goes back up first
-      yield* goBack(id);
 
       const waited = yield* Effect.uninterruptible(
         Effect.gen(function* () {
@@ -1888,8 +1912,6 @@ export const layerSql = Layer.effectContext(
 
       if (!known && row.queued !== 1) return yield* noRunner(row);
 
-      yield* goBack(row.id);
-
       const done = yield* Deferred.make<void, SessionEnded | NoRunner>();
 
       // For one sent as it arrives, so it isn't lost with a session that has ended
@@ -1923,34 +1945,27 @@ export const layerSql = Layer.effectContext(
                   ? undefined
                   : yield* takeTurn(row.id);
 
-              if (turn === undefined || Option.isNone(client))
-                return { news, turn: undefined, first: undefined };
+              if (turn === undefined)
+                return { news, turn: undefined, direct: undefined };
 
-              const wakes = yield* wakesOf(row.id);
-              const own = wakes.length === 1 ? wakes[0] : undefined;
+              const direct: Direct | undefined =
+                (yield* wakesOf(row.id)).length === 1
+                  ? { id: key, unsent, news }
+                  : undefined;
 
-              const first: Claim | undefined =
-                own === undefined
-                  ? undefined
-                  : {
-                      ...(yield* claim(current, own, client.value)),
-                      unsent,
-                      news,
-                    };
-
-              return { news: false, turn, first };
+              return { news: false, turn, direct };
             }),
           );
 
           if (stored === "ended" || stored.turn === undefined) return stored;
 
           const wait =
-            stored.first !== undefined ||
+            stored.direct !== undefined ||
             unanswered.get(row.id)?.stalled !== true;
 
           if (wait) stored.turn.waiting.set(key, done);
 
-          yield* run(row.id, stored.turn, stored.first);
+          yield* run(row.id, stored.turn, stored.direct);
 
           return wait ? ("wait" as const) : stored;
         }),
@@ -3678,7 +3693,7 @@ export const layerSql = Layer.effectContext(
       const position =
         models === undefined ? undefined : positionOf(models, profile);
 
-      yield* sql`UPDATE sessions SET profile = ${profile}, position = ${position ?? null} WHERE id = ${row.id}`.pipe(
+      yield* sql`UPDATE sessions SET profile = ${profile}, position = ${position ?? null}, switching = NULL WHERE id = ${row.id}`.pipe(
         Effect.orDie,
       );
     });
@@ -3750,7 +3765,44 @@ export const layerSql = Layer.effectContext(
       )
         return;
 
-      const message = (yield* lookAt(row))?.message;
+      // One limit for all that's asked of the machine
+      const until =
+        (yield* Clock.currentTimeMillis) + Duration.toMillis(goBackLimit);
+
+      const beforeLimit = <A, E, R>(asking: Effect.Effect<A, E, R>) =>
+        Effect.flatMap(Clock.currentTimeMillis, (at) =>
+          asking.pipe(
+            Effect.timeoutOption(Duration.millis(Math.max(0, until - at))),
+          ),
+        );
+
+      const looked = yield* beforeLimit(lookAt(row));
+
+      if (Option.isNone(looked)) return;
+
+      const message = looked.value?.message;
+      const cooled = yield* cooledNow();
+
+      /** Records that it's back at, or nearer, the top of its list. */
+      const wentUp = Effect.fnUntraced(function* (index: number, to: Profile) {
+        yield* recordModel(row, to);
+        // Part of the way up, it's below the top for what holds the top back now,
+        // not for the failure that moved it down
+        yield* saveMoved(
+          id,
+          index === 0
+            ? undefined
+            : {
+                from: models[0],
+                to,
+                reason: cooled.has(modelOf(models[0])) ? "limit" : "context",
+                at: now,
+                backAt: yield* returnAt(models.slice(0, index)),
+              },
+        );
+        yield* publish(id);
+        yield* note(`Back on ${to}: ${row.title}`, row, "info", false);
+      });
 
       if (
         message?.role === "assistant" &&
@@ -3767,6 +3819,16 @@ export const layerSql = Layer.effectContext(
           message.model !== modelOf(profile) &&
           (message.model !== modelOf(moved.from) || message.error === undefined)
         ) {
+          // A switch that went through after the limit is no pick
+          const index =
+            message.model === row.switching
+              ? models.findIndex((each) => modelOf(each) === message.model)
+              : -1;
+
+          const ours = models[index];
+
+          if (ours !== undefined) return yield* wentUp(index, ours);
+
           yield* recordModel(row, Profile.make(message.model));
           yield* saveMoved(id, undefined);
           yield* publish(id);
@@ -3775,11 +3837,13 @@ export const layerSql = Layer.effectContext(
         }
       }
 
-      const limits = yield* limitsOf(row.machine);
+      const read = yield* beforeLimit(limitsOf(row.machine));
+
+      if (Option.isNone(read)) return;
+
+      const limits = read.value;
       const own = limits.get(modelOf(profile));
       const capacity = own === undefined ? undefined : capacityOf(own);
-
-      const cooled = yield* cooledNow();
 
       const next = choose({
         models,
@@ -3802,41 +3866,50 @@ export const layerSql = Layer.effectContext(
         return;
       }
 
-      const switched = yield* viaNewerWorker(
-        row.machine,
-        "list or switch models",
-        (worker) =>
+      const switched = yield* beforeLimit(
+        viaNewerWorker(row.machine, "list or switch models", (worker) =>
           worker["worker.setSessionModel"]({
             session: decodeSessionId(id),
             model: refOf(next.profile),
           }),
-      ).pipe(Effect.result);
-
-      if (Result.isFailure(switched)) return;
-
-      yield* recordModel(row, next.profile);
-      // Part of the way up, it's below the top for what holds the top back now,
-      // not for the failure that moved it down
-      yield* saveMoved(
-        id,
-        next.index === 0
-          ? undefined
-          : {
-              from: models[0],
-              to: next.profile,
-              reason: cooled.has(modelOf(models[0])) ? "limit" : "context",
-              at: now,
-              backAt: yield* returnAt(models.slice(0, next.index)),
-            },
+        ).pipe(Effect.result),
       );
-      yield* publish(id);
-      yield* note(`Back on ${next.profile}: ${row.title}`, row, "info", false);
+
+      if (Option.isNone(switched)) {
+        // It may still go through, and a later turn on it is then no pick
+        yield* sql`UPDATE sessions SET switching = ${modelOf(next.profile)} WHERE id = ${id}`.pipe(
+          Effect.orDie,
+        );
+
+        return;
+      }
+
+      if (Result.isSuccess(switched.value))
+        yield* wentUp(next.index, next.profile);
     });
 
     const goBack = (id: string, turnEnded = false): Effect.Effect<void> =>
-      returning
-        .withPermits(1)(goBackUnlocked(id, turnEnded))
-        .pipe(logged("going back up a list"));
+      Effect.suspend(() => {
+        const entry = returning.get(id) ?? {
+          lock: Semaphore.makeUnsafe(1),
+          users: 0,
+        };
+
+        returning.set(id, entry);
+        entry.users += 1;
+
+        return entry.lock
+          .withPermits(1)(goBackUnlocked(id, turnEnded))
+          .pipe(
+            Effect.ensuring(
+              Effect.sync(() => {
+                entry.users -= 1;
+
+                if (entry.users === 0) returning.delete(id);
+              }),
+            ),
+          );
+      }).pipe(logged("going back up a list"));
 
     // ---- failures -------------------------------------------------------
 
