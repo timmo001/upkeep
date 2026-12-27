@@ -113,7 +113,7 @@
         "@timmo001/groundwork-ui": "0.113.0",
         "@upkeep/api": "workspace:*",
         "@upkeep/report-page": "workspace:*",
-        "cronstrue": "3.70.0",
+        "cronstrue": "3.71.0",
         "effect": "4.2.2",
         "lit": "3.3.3",
         "marked": "18.4.2",
@@ -1647,7 +1647,7 @@
 
     "crelt": ["crelt@1.0.7", "", {}, "sha512-aK6BbWfhf4U/wCcLHKPJl/xa6VkVstRaPywWtMKGwuOLc/wZTyQYuoxgvZnNsBvv7Kg3YTBQYYBCggcviQczuA=="],
 
-    "cronstrue": ["cronstrue@3.70.0", "", { "bin": { "cronstrue": "bin/cli.js" } }, "sha512-CiV9/3LTXco7UBsKzB3aRuNRlrVUUwesmx1oNejPdYkFkqWbiRc3oElOKGlXMFk1qNwp0hWdudV31tb+BE/mbA=="],
+    "cronstrue": ["cronstrue@3.71.0", "", { "bin": { "cronstrue": "bin/cli.js" } }, "sha512-tcpiy342wbrjgXy0l6V5tq/B/H19yoDaCiiWKZfhmkeD2Zp9DrSCP2EEr67le310V8Skwo2PQI7Yat6y5jqMIw=="],
 
     "cross-spawn": ["cross-spawn@7.1.2", "", { "dependencies": { "path-key": "^3.1.0", "shebang-command": "^2.0.0", "which": "^2.0.1" } }, "sha512-8BPK2r+sKWC8sDinRwLwrFMq2lXTBBwzYYEB9LiCznfMurOi4FOvQflq3XOLGG+HPdMSVpe+k/s96+AtDEOgPg=="],
 
