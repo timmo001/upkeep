@@ -13,7 +13,7 @@ import { RepoSlug } from "@upkeep/api/ids";
 import { Layer, Schema } from "effect";
 import { TestClock } from "effect/testing";
 import { layer as checkoutsLayer } from "./Checkouts.ts";
-import { layerAmbient } from "./GitAuth.ts";
+import { type GitAuth, layerAmbient } from "./GitAuth.ts";
 
 export const start = Date.parse("2026-12-18T12:00:00.000Z");
 
@@ -156,6 +156,8 @@ export interface Options {
   readonly now?: number;
   /** Where `{repo}` is cloned from, instead of `root`'s origins. */
   readonly remote?: string;
+  /** Where git's tokens come from, instead of nowhere. */
+  readonly auth?: Layer.Layer<GitAuth>;
 }
 
 /** The real Checkouts over `root`'s origins, mirrors and worktrees, on a test clock. */
@@ -166,7 +168,7 @@ export const layer = (root: string, options: Options = {}) =>
     remote: options.remote ?? `file://${root}/origins/{repo}.git`,
     author: { name: "Upkeep", email: "upkeep@example.test" },
   }).pipe(
-    Layer.provide(layerAmbient),
+    Layer.provide(options.auth ?? layerAmbient),
     Layer.provide(BunServices.layer),
     Layer.provideMerge(
       Layer.effectDiscard(TestClock.setTime(options.now ?? start)),

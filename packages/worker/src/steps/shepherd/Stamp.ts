@@ -31,7 +31,8 @@ const strip = [
 
 /**
  * Take another run's trailer off the commits the worktree would push, the
- * ones in its history that its base and origin don't have, and rewrite them
+ * ones in its history that its base, origin and `exclude` (such as a fork
+ * branch's tip) don't have, and rewrite them
  * from the first. Commits before the first one another run stamped are left
  * as they are, those from it on lose any trailer (the push stamps its head
  * as this run's). Returns whether anything was rewritten.
@@ -40,6 +41,7 @@ export const unstamp = Effect.fnUntraced(function* (
   git: Git.Git,
   worktree: Worktree,
   run: string,
+  exclude: ReadonlyArray<string> = [],
 ) {
   const out = yield* git.run(
     [
@@ -50,6 +52,7 @@ export const unstamp = Effect.fnUntraced(function* (
       "--not",
       worktree.base,
       "--remotes=origin",
+      ...exclude,
     ],
     { cwd: worktree.path },
   );

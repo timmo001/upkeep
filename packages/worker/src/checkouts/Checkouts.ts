@@ -119,6 +119,8 @@ export interface CommitInput {
 
 export interface PushInput {
   readonly branch: string;
+  /** The repository to push to, when it isn't the worktree's own: the user's fork a pull request's branch is on. */
+  readonly target?: RepoSlug;
   readonly run: RunId;
   /** Push nothing and say what would go. */
   readonly hold: boolean;
@@ -140,7 +142,13 @@ export interface PushInput {
 export interface PushMove {
   readonly worktree: Worktree;
   readonly branch: string;
-  /** The branch's tip on the remote as read, or absent for a branch that must not exist yet. */
+  /** As {@link PushInput.target}. */
+  readonly target?: RepoSlug;
+  /**
+   * The branch's tip on the remote as read, or absent for a branch that must
+   * not exist yet. Commits it already has are never stamped, and a push to
+   * another `target` must keep them.
+   */
   readonly expected?: Sha;
 }
 
@@ -1124,15 +1132,25 @@ export const make = (config: CheckoutsConfig) =>
       );
     });
 
-    /** The commits since the worktree started that the remote doesn't have, as of the last fetch. */
-    const unpublished = (target: Worktree) =>
-      listIn(target.path, ["HEAD", "--not", target.base, "--remotes=origin"]);
+    /** The commits since the worktree started that the remote doesn't have, as of the last fetch, nor `exclude`. */
+    const unpublished = (
+      target: Worktree,
+      exclude: ReadonlyArray<string> = [],
+    ) =>
+      listIn(target.path, [
+        "HEAD",
+        "--not",
+        target.base,
+        "--remotes=origin",
+        ...exclude,
+      ]);
 
     const stampAll = Effect.fnUntraced(function* (
       target: Worktree,
       run: RunId,
+      exclude?: ReadonlyArray<string>,
     ) {
-      const own = yield* unpublished(target);
+      const own = yield* unpublished(target, exclude);
 
       for (const each of own)
         if (each.run !== undefined && each.run !== run)
@@ -1259,7 +1277,11 @@ export const make = (config: CheckoutsConfig) =>
         );
 
       for (const [index, move] of order.entries()) {
-        yield* stampAll(move.worktree, run);
+        yield* stampAll(
+          move.worktree,
+          run,
+          move.expected === undefined ? [] : [move.expected],
+        );
 
         const original = originals[index];
         const after = yield* headOf(move.worktree);
@@ -1306,6 +1328,12 @@ export const make = (config: CheckoutsConfig) =>
       });
     };
 
+    /** What git pushes to: the mirror's own remote, or another repository's address. */
+    const remoteOf = (repo: RepoSlug, destination: RepoSlug) =>
+      destination === repo
+        ? "origin"
+        : cfg.remote.replaceAll("{repo}", destination);
+
     const lease = (branch: string, expected: Sha | undefined) =>
       `--force-with-lease=refs/heads/${branch}:${expected ?? ""}`;
 
@@ -1327,16 +1355,18 @@ export const make = (config: CheckoutsConfig) =>
           message: `Not a usable run id: ${input.run}`,
         });
 
+      const destination = input.target ?? target.repo;
+
       if (input.hold) {
         const own = yield* unpublished(target);
 
         return WouldPush.make({
-          title: `Would push ${own.length} commits to ${target.repo} ${input.branch}`,
+          title: `Would push ${own.length} commits to ${destination} ${input.branch}`,
           summary: own.map((each) => each.subject).join("\n"),
         });
       }
 
-      const token = yield* tokenFor(target.repo, "push");
+      const token = yield* tokenFor(destination, "push");
 
       return yield* locked(
         target.repo,
@@ -1356,7 +1386,7 @@ export const make = (config: CheckoutsConfig) =>
 
             if (forward.exitCode !== 0)
               return yield* new PushRejected({
-                repo: target.repo,
+                repo: destination,
                 branch: input.branch,
                 reason: "moved",
                 message: "non-fast-forward",
@@ -1370,7 +1400,7 @@ export const make = (config: CheckoutsConfig) =>
               "--atomic",
               "--no-recurse-submodules",
               lease(input.branch, expected),
-              "origin",
+              remoteOf(target.repo, destination),
               `HEAD:refs/heads/${input.branch}`,
             ],
             options(target.path, token),
@@ -1380,7 +1410,7 @@ export const make = (config: CheckoutsConfig) =>
 
           if (out.exitCode !== 0 || refs.some((each) => !each.ok))
             return yield* rejected(
-              target.repo,
+              destination,
               input.branch,
               refs,
               `${out.stderr}\n${out.stdout}`,
@@ -1396,7 +1426,7 @@ export const make = (config: CheckoutsConfig) =>
           pushed.set(`${target.path}\0${input.branch}`, sha);
 
           return Output.cases.Push.make({
-            repo: target.repo,
+            repo: destination,
             branch: input.branch,
             sha,
           });
@@ -1413,6 +1443,7 @@ export const make = (config: CheckoutsConfig) =>
       if (first === undefined) return [];
 
       const repo = first.worktree.repo;
+      const destination = first.target ?? repo;
 
       if (!Trailer.isSafe(run))
         return yield* new InvalidInput({
@@ -1420,7 +1451,10 @@ export const make = (config: CheckoutsConfig) =>
         });
 
       for (const move of moves) {
-        if (move.worktree.repo !== repo)
+        if (
+          move.worktree.repo !== repo ||
+          (move.target ?? repo) !== destination
+        )
           return yield* new InvalidInput({
             message: "pushMany pushes one repository's branches",
           });
@@ -1431,7 +1465,7 @@ export const make = (config: CheckoutsConfig) =>
           });
       }
 
-      const token = yield* tokenFor(repo, "push");
+      const token = yield* tokenFor(destination, "push");
 
       return yield* locked(
         repo,
@@ -1444,6 +1478,30 @@ export const make = (config: CheckoutsConfig) =>
             headOf(move.worktree),
           );
 
+          // Nothing rewrites a fork's branch: what's on it is the user's, so a push there only adds to it
+          if (destination !== repo)
+            for (const [index, move] of moves.entries()) {
+              if (move.expected === undefined) continue;
+
+              const forward = yield* git.attempt(
+                [
+                  "merge-base",
+                  "--is-ancestor",
+                  move.expected,
+                  `${heads[index]}`,
+                ],
+                options(directory),
+              );
+
+              if (forward.exitCode !== 0)
+                return yield* new PushRejected({
+                  repo: destination,
+                  branch: move.branch,
+                  reason: "moved",
+                  message: "non-fast-forward",
+                });
+            }
+
           const out = yield* git.attempt(
             [
               "push",
@@ -1451,7 +1509,7 @@ export const make = (config: CheckoutsConfig) =>
               "--atomic",
               "--no-recurse-submodules",
               ...moves.map((move) => lease(move.branch, move.expected)),
-              "origin",
+              remoteOf(repo, destination),
               ...moves.map(
                 (move, index) => `${heads[index]}:refs/heads/${move.branch}`,
               ),
@@ -1463,7 +1521,7 @@ export const make = (config: CheckoutsConfig) =>
 
           if (out.exitCode !== 0 || refs.some((each) => !each.ok))
             return yield* rejected(
-              repo,
+              destination,
               first.branch,
               refs,
               `${out.stderr}\n${out.stdout}`,
@@ -1475,7 +1533,7 @@ export const make = (config: CheckoutsConfig) =>
             pushed.set(`${move.worktree.path}\0${move.branch}`, sha);
 
             return Output.cases.Push.make({
-              repo,
+              repo: destination,
               branch: move.branch,
               sha,
             });

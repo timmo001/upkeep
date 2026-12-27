@@ -21,6 +21,7 @@ import {
   DateTime,
   Effect,
   Exit,
+  Layer,
   Logger,
   Option,
   Predicate,
@@ -37,10 +38,12 @@ import {
   WouldPush,
   type Worktree,
 } from "./Checkouts.ts";
+import { GitAuth } from "./GitAuth.ts";
 import { isRepositoryGone } from "./Git.ts";
 import {
   layer,
   listedWorktrees,
+  originOf,
   repoSlug,
   seedOrigin,
   messagesOn,
@@ -1132,4 +1135,152 @@ test("a repository the remote answers 404 for is told apart from one it can't se
   await server.stop(true);
 
   expect([missing, broken]).toEqual([true, false]);
+});
+
+/** `me/site` as a fork of `acme/site`, with the user's commit on `feature` and the base's ref for pull request 1. */
+const seedFork = () => {
+  const repo = seedOrigin(root, "acme/site");
+  const fork = repoSlug("me/site");
+
+  sh(root, [
+    "clone",
+    "--quiet",
+    "--bare",
+    originOf(root, repo),
+    originOf(root, fork),
+  ]);
+
+  const theirs = outsidePush(root, fork, "feature", "f.txt", "f");
+
+  return { repo, fork, theirs, sync: () => syncPull(repo, fork) };
+};
+
+const syncPull = (repo: string, fork: string) =>
+  sh(originOf(root, repo), [
+    "fetch",
+    "--quiet",
+    originOf(root, fork),
+    "+refs/heads/feature:refs/pull/1/head",
+  ]);
+
+test("a fork's pull request is pushed to the fork with its own token, stamping only the run's commits", async () => {
+  const { repo, fork, sync } = seedFork();
+  const asked: Array<string> = [];
+
+  sync();
+
+  const auth = Layer.succeed(
+    GitAuth,
+    GitAuth.of({
+      token: ({ repo: of, use }) => {
+        asked.push(`${of}:${use}`);
+
+        return Effect.succeed(Option.none());
+      },
+    }),
+  );
+
+  let moved = "";
+  let later = "";
+
+  const seen = await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const checkouts = yield* Checkouts;
+
+        const made = yield* checkouts.worktree({
+          repo,
+          ref: "refs/pull/1/head",
+          name: "f",
+          run: one,
+        });
+
+        // The user pushes again while a fix is held, and the fix is put on top
+        moved = outsidePush(root, fork, "feature", "g.txt", "g");
+        sync();
+        yield* checkouts.fetchRef(repo, "refs/pull/1/head");
+        sh(made.path, ["checkout", "--quiet", "--detach", moved]);
+        write(made, "fix.txt", "fix");
+        sh(made.path, ["add", "-A"]);
+        sh(made.path, ["commit", "--quiet", "-m", "Fix"]);
+
+        const move = { worktree: made, branch: "feature", target: fork };
+
+        const would = yield* checkouts.push(made, {
+          branch: "feature",
+          target: fork,
+          run: one,
+          hold: true,
+        });
+
+        const landed = yield* checkouts.pushMany(one, [
+          { ...move, expected: sha(moved) },
+        ]);
+
+        const head = sh(made.path, ["rev-parse", "HEAD"]);
+
+        // And moves the fork once more before the next push
+        later = outsidePush(root, fork, "feature", "h.txt", "h");
+        write(made, "more.txt", "more");
+        yield* checkouts.commit(made, { message: "More", run: one });
+
+        const stale = yield* Effect.exit(
+          checkouts.pushMany(one, [{ ...move, expected: sha(head) }]),
+        );
+
+        return { would, stale, landed, head };
+      }),
+    ).pipe(Effect.provide(layer(root, { auth }))),
+  );
+
+  expect(seen.would).toMatchObject({
+    title: expect.stringContaining("to me/site feature"),
+  });
+  expect(seen.landed[0]).toMatchObject({ repo: fork, sha: sha(seen.head) });
+  expect(failureOf(seen.stale)).toMatchObject({ reason: "moved" });
+  expect(tipOn(root, fork, "feature")).toBe(later);
+  expect(tipOn(root, repo, "feature")).toBeUndefined();
+  expect(sh(originOf(root, fork), ["rev-parse", `${seen.head}^`])).toBe(moved);
+  expect(messagesOn(root, fork, "feature")).toContain(
+    "Fix\n\nUpkeep-Run: run-one",
+  );
+  expect(asked).toContain("me/site:push");
+  expect(asked).not.toContain("acme/site:push");
+});
+
+test("a push to a fork never drops or rewrites what's on its branch", async () => {
+  const { repo, fork, theirs, sync } = seedFork();
+
+  sync();
+
+  const seen = await program(
+    Effect.gen(function* () {
+      const checkouts = yield* Checkouts;
+
+      const made = yield* checkouts.worktree({
+        repo,
+        ref: "refs/pull/1/head",
+        name: "f",
+        run: one,
+      });
+
+      const move = {
+        worktree: made,
+        branch: "feature",
+        target: fork,
+        expected: sha(theirs),
+      };
+
+      sh(made.path, ["commit", "--quiet", "--amend", "-m", "Rewritten"]);
+
+      return yield* Effect.exit(checkouts.pushMany(one, [move]));
+    }),
+  );
+
+  expect(failureOf(seen)).toMatchObject({
+    reason: "moved",
+    repo: fork,
+    message: "non-fast-forward",
+  });
+  expect(tipOn(root, fork, "feature")).toBe(theirs);
 });
