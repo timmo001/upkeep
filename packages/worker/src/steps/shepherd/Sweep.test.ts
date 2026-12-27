@@ -9,12 +9,16 @@ import { Service as GitHubRecords } from "@upkeep/api/github/Service";
 import { Service as Log } from "@upkeep/api/log/Service";
 import type { Finding } from "@upkeep/api/steps";
 import { Effect } from "effect";
+import { TestClock } from "effect/testing";
 import { seenOf } from "./Store.ts";
 import {
   actOn,
   branch,
   close,
+  comment,
   decodeRepo,
+  night,
+  on,
   open,
   pass,
   repoName,
@@ -259,5 +263,31 @@ test("a pull request stopped by hand stays listed with its reason while it's ope
 
     expect((await pass(env, "sweep")).failure).toBeUndefined();
     expect((await recordOf(env, 1))?.state).toBe("stopped");
+  });
+});
+
+test("out of work time a sweep reads only the pull requests set to any hours", async () => {
+  await withEnv("night", async (env) => {
+    await env.runtime.runPromise(
+      Effect.gen(function* () {
+        const records = yield* GitHubRecords;
+        const repo = decodeRepo(repoName);
+
+        yield* records.shepherdAdd({ repo, number: 1, hours: "any" });
+        yield* records.shepherdAdd({ repo, number: 3, hours: "any" });
+        yield* records.shepherdStop({ repo, number: 3 });
+      }),
+    );
+
+    comment(env);
+    await on(env, TestClock.setTime(night));
+
+    const swept = await pass(env, "sweep");
+
+    expect(swept.failure).toBeUndefined();
+    expect(new Set(env.world.asked)).toEqual(new Set([1]));
+    expect(swept.out?.findings.map((each) => each.kind)).toContain("comment");
+    expect((await recordOf(env, 2))?.state).toBe("off-hours");
+    expect((await recordOf(env, 3))?.state).toBe("stopped");
   });
 });

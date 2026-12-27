@@ -68,7 +68,9 @@ Old dashboard paths are not redirected: the dashboard is [one page](/dashboard).
 
 Work time is the hours in **Settings**, in the server's zone: weekdays 07:00
 to 22:00 until you change it. Reads and Shepherd wait for it, and fixes may
-run outside it. If `UPKEEP_WORK_TIME_COMMAND` is set, its answer counts too, so
+run outside it. A pull request handed to Shepherd with hours `any` is the one
+exception: while there is one, its hourly sweep runs outside work time too, and
+reads only those. If `UPKEEP_WORK_TIME_COMMAND` is set, its answer counts too, so
 a day off stops work time. Its answer is cached for 10 minutes. With no command,
 or when it fails, only the hours count.
 

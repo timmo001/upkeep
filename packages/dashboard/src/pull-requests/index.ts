@@ -312,7 +312,7 @@ const hoursItems = (pr: ShepherdPr) =>
   (["work", "any"] as const).map((hours) => ({
     value: hours,
     label: hoursWords[hours],
-    checked: pr.hours === hours,
+    checked: (pr.hours ?? "work") === hours,
   }));
 
 const linkActions = (link: string): ReadonlyArray<RowAction> => [
@@ -1733,11 +1733,9 @@ export class UpkeepPullRequests extends LitElement {
     const { pr } = found;
     const held = this.heldOfPr(pr);
     const link = linkOf(found.url);
-    const own = (words: string | undefined) => words ?? "its repository's";
+    const setting = `Setting: ${pr.setting === undefined ? "its repository's" : settingWords[pr.setting]}`;
 
-    const setting = `Setting: ${own(pr.setting === undefined ? undefined : settingWords[pr.setting])}`;
-
-    const hours = `Hours: ${own(pr.hours === undefined ? undefined : hoursWords[pr.hours])}`;
+    const hours = `Hours: ${hoursWords[pr.hours ?? "work"]}`;
 
     return [
       ...(held === undefined
@@ -2478,7 +2476,7 @@ export class UpkeepPullRequests extends LitElement {
         <gw-menu-button
           size="small"
           appearance="outlined"
-          label=${`Hours: ${pr.hours === undefined ? "its repository's" : hoursWords[pr.hours]}`}
+          label=${`Hours: ${hoursWords[pr.hours ?? "work"]}`}
           heading="When Shepherd reads and fixes it"
           data-action="shepherd-hours"
           .items=${hoursItems(pr)}

@@ -66,6 +66,7 @@ import {
   Stream,
 } from "effect";
 import { SqlClient } from "effect/sql";
+import { AutomationHooks } from "../automations/Hooks.ts";
 import { WorkTimeCalendar } from "../runs/WorkTimeCalendar.ts";
 import { AppTokens } from "./Tokens.ts";
 import { match } from "./match.ts";
@@ -883,6 +884,16 @@ export const layerSql = Layer.effect(
         Effect.orDie,
         Effect.map((rows) => rows[0]),
       );
+
+    const hooks = yield* AutomationHooks;
+
+    yield* hooks.registerGitHub({
+      shepherdsAnyHours: sql`SELECT 1 FROM shepherd_prs
+        WHERE state != 'stopped' AND hours = 'any' LIMIT 1`.pipe(
+        Effect.map((rows) => rows.length > 0),
+        Effect.orDie,
+      ),
+    });
 
     const shepherdList = Effect.fn("GitHub.shepherdList")(function* (
       input: ShepherdFilter,

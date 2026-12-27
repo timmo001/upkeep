@@ -18,14 +18,15 @@ with a `mode`:
   to a fix.
 - `fix`: fixes it, code first and an agent for the rest, and lands each fix by
   the pull request's setting.
-- `sweep`: hourly, in work time. Catches up on every pull request, lets go of
-  merged and closed ones, and resumes those held back outside work time. It
+- `sweep`: hourly. Catches up on every pull request, lets go of merged and
+  closed ones, and resumes those held back outside work time. Outside work time
+  it runs only while a pull request is set to `any`, and reads only those. It
   reads one in full only when something moved since the last read: a new commit,
   its checks, a review or comment, or a conflict with its base.
 
-It runs on events plus the hourly sweep, in work time only, and the automations
-have no schedule while they're off. It never merges by itself. Once it looks
-after a pull request, don't watch or fix its CI and reviews yourself.
+It runs on events plus the hourly sweep, and the automations have no schedule
+while they're off. It never merges by itself. Once it looks after a pull
+request, don't watch or fix its CI and reviews yourself.
 
 Trusted people are those with write access, Copilot and the worker's `trusted`
 list. Where GitHub refuses to say who has write access (`home-assistant/core`),
@@ -52,7 +53,8 @@ A pull request's **setting** says how much Shepherd does without asking:
 | `strict`    | Only the safest: tests, base merges and small docs         |
 
 One with no setting takes its repository's, else `standard`. Its **hours** are
-`work`, so it's read and fixed only in work time, or `any`. A fix lands as
+`work` (the default), so it's read and fixed only in work time, or `any`, which
+is swept and fixed at night, at weekends and on days off too. A fix lands as
 **ship** (pushed), **show** (pushed and pointed out), **ask** (held until the user
 approves) or **follow-up** (left for an issue or pull request of its own),
 by the row the fix falls in and the setting. A bigger or riskier fix can only

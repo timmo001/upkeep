@@ -31,7 +31,10 @@ export const ShepherdConfig = Schema.Struct({
   settings: Schema.Record(RepoSlug, ShepherdSettingSchema).pipe(
     Schema.withDecodingDefaultKey(Effect.succeed({})),
   ),
-  /** Repositories whose pull requests are only read and fixed in work time. */
+  /**
+   * No longer read: a pull request with no hours of its own waits for work
+   * time wherever it is. Kept so a config that names them still reads.
+   */
   workRepos: Schema.Array(RepoSlug).pipe(
     Schema.withDecodingDefaultKey(Effect.succeed([])),
   ),
@@ -131,18 +134,15 @@ export const settingOf = (
 ): ShepherdSetting =>
   record.setting ?? config.settings[record.repo] ?? "standard";
 
-/** The hours a pull request is read in: its own, else work for a work repository, else any time. */
-export const hoursOf = (
-  record: ShepherdPr,
-  config: ShepherdConfig,
-): ShepherdHours =>
-  record.hours ?? (config.workRepos.includes(record.repo) ? "work" : "any");
+/** The hours a pull request is read in: its own, else work time only. */
+export const hoursOf = (record: ShepherdPr): ShepherdHours =>
+  record.hours ?? "work";
 
 export const track = (record: ShepherdPr, config: ShepherdConfig): Tracked => ({
   record,
   seen: seenOf(record),
   setting: settingOf(record, config),
-  hours: hoursOf(record, config),
+  hours: hoursOf(record),
 });
 
 /** The step's store: its records are the GitHub service's, so any machine can run a pass. */

@@ -108,7 +108,7 @@ const run = <A, E>(
   body: Effect.Effect<
     A,
     E,
-    GitHub | Held | Checks | Coordinators | SqlClient.SqlClient
+    GitHub | Held | Checks | Coordinators | Runs | SqlClient.SqlClient
   >,
 ) =>
   Effect.runPromise(
@@ -1471,4 +1471,60 @@ test("an installation that doesn't grant what a use asks for is said so, apart f
     expect(error.message).toContain("approve what's missing");
     expect(error.retryAfter).toBeUndefined();
   }
+});
+
+const sweep = definition(
+  "shepherd-sweep",
+  [Trigger.cases.Schedule.make({ cron: "0 * * * *" })],
+  [StepCall.cases.shepherd.make({ mode: "sweep" })],
+  CoordinatorId.make("general"),
+);
+
+test("out of work time Shepherd's sweep is scheduled only while a pull request is set to any hours", async () => {
+  const settle = Effect.forEach(
+    Array.from({ length: 300 }, (_, index) => index),
+    () => Effect.yieldNow,
+    { discard: true },
+  );
+
+  const at = (time: string) =>
+    Effect.andThen(TestClock.setTime(Date.parse(time)), settle);
+
+  const result = await run(
+    { definitions: [sweep] },
+    Effect.gen(function* () {
+      const github = yield* GitHub;
+      const runs = yield* Runs;
+      const count = Effect.map(runs.list({}), (open) => open.length);
+
+      /** How many runs are queued by the hourly firings up to a time. */
+      const firedBy = Effect.fnUntraced(function* (time: string) {
+        const before = yield* count;
+
+        yield* at(time);
+
+        return (yield* count) - before;
+      });
+
+      // A Saturday: one kept to work time, one with no hours, one stopped
+      yield* at("2026-12-19T01:00:00.000Z");
+      yield* github.shepherdAdd({ repo: upkeep, number: 1, hours: "work" });
+      yield* github.shepherdAdd({ repo: upkeep, number: 2 });
+      yield* github.shepherdAdd({ repo: upkeep, number: 3, hours: "any" });
+      yield* github.shepherdStop({ repo: upkeep, number: 3 });
+      const without = yield* firedBy("2026-12-19T04:00:00.000Z");
+
+      yield* github.shepherdAdd({ repo: upkeep, number: 4, hours: "any" });
+      const withOne = yield* firedBy("2026-12-19T07:00:00.000Z");
+
+      // In work time it's queued whatever the hours
+      yield* github.shepherdStop({ repo: upkeep, number: 4 });
+      yield* at("2026-12-21T10:00:00.000Z");
+      const monday = yield* firedBy("2026-12-21T12:00:00.000Z");
+
+      return { without, withOne, monday };
+    }),
+  );
+
+  expect(result).toEqual({ without: 0, withOne: 3, monday: 2 });
 });

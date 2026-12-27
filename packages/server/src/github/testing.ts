@@ -13,11 +13,12 @@ export const definition = (
   id: string,
   triggers: Definition["triggers"],
   steps: Definition["steps"] = [StepCall.cases.noop.make({})],
+  coordinator: Definition["coordinator"] = "by-repo",
 ): Definition => ({
   id: AutomationId.make(id),
   title: id,
   description: "",
-  coordinator: "by-repo",
+  coordinator,
   enabled: true,
   triggers,
   when: "any-time",

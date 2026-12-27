@@ -142,6 +142,8 @@ export interface World {
   stacked: boolean;
   /** Set when GitHub won't say who can write: what reading CODEOWNERS answers. */
   codeowners?: { readonly status: number; readonly text: string };
+  /** The number of each pull request GitHub was asked about. */
+  readonly asked: Array<unknown>;
   readonly comments: Array<Comment>;
   /** Reviews asking for changes. */
   readonly reviews: Array<Comment>;
@@ -221,6 +223,7 @@ export const newWorld = (root: string): World => ({
   failHead: null,
   stacked: false,
   comments: [],
+  asked: [],
   reviews: [],
   threads: [],
   draft: null,
@@ -463,6 +466,8 @@ export const newClient = (world: World, writes: { n: number }) =>
       }
 
       const head = headOf(world);
+
+      world.asked.push(variables?.["number"]);
       const failing = world.failHead === head;
       const full = query.includes("reviewThreads");
 

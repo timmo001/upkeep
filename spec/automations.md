@@ -41,7 +41,7 @@ An agent session a run starts (`owner.run`) ends when the run finishes, with any
 | `skill-consumers`            | `upkeep`         | `true`  | `work-time` | `repo`          | `github` (`push` on `timmo001/skills`), `by-hand`                                                  | `skills` (`consumers`)                                                                                              |
 | `skill-updates`              | `upkeep`         | `true`  | `work-time` | `repo`          | `schedule` (`40 */3 * * *`), `by-hand`                                                             | `skills` (`changes`), `agent` (`builder`, `change`)                                                                 |
 | `shepherd`                   | `by-repo`        | `true`  | `work-time` | `repo`          | `github` (PR, review, comment, check, workflow failures), `by-hand`                                | `shepherd` (`watch`), `shepherd` (`fix`)                                                                            |
-| `shepherd-sweep`             | `upkeep`         | `true`  | `work-time` | `repo`          | `schedule` (`5 * * * *`), `by-hand`                                                                | `shepherd` (`sweep`), `shepherd` (`fix`)                                                                            |
+| `shepherd-sweep`             | `upkeep`         | `true`  | `any-time`  | `repo`          | `schedule` (`5 * * * *`), `by-hand`                                                                | `shepherd` (`sweep`), `shepherd` (`fix`)                                                                            |
 | `review`                     | `by-repo`        | `true`  | `any-time`  | `none`          | `by-hand`                                                                                          | `review`                                                                                                            |
 | `wiki-filing`                | `upkeep`         | `true`  | `any-time`  | `none`          | `schedule` (`10 * * * *`), `upkeep` (`wiki.proposed`), `by-hand`                                   | `wiki-filing` (`batch: 10`)                                                                                         |
 | `wiki-check`                 | `upkeep`         | `true`  | `work-time` | `none`          | `schedule` (`0 10 * * 1-5`), `by-hand`                                                             | `wiki-check`                                                                                                        |
@@ -613,10 +613,10 @@ Event-driven half of Shepherd (run-volume cut 4). Acts only on pull requests exp
 ---
 id: shepherd-sweep
 title: Shepherd sweep
-description: Hourly work-time sweep of watched pull requests to catch missed events, resume off-hours PRs and drop merged ones
+description: Hourly sweep of watched pull requests to catch missed events, resume off-hours PRs and drop merged ones; outside work time only for those set to any hours
 coordinator: upkeep
 enabled: true
-when: work-time
+when: any-time
 coalesce: repo
 triggers:
   - schedule:
@@ -629,7 +629,7 @@ steps:
       mode: fix
 ---
 
-Replaces the legacy `*/5` Shepherd schedule (run-volume cut 4). Runs hourly in work time only, and queues nothing while disabled.
+Replaces the legacy `*/5` Shepherd schedule (run-volume cut 4). Runs hourly, and queues nothing while disabled. Outside work time the server drops the scheduled firing unless a pull request is set to `hours: any`, and the sweep reads only those.
 ```
 
 ### 17. `automations/review.md`

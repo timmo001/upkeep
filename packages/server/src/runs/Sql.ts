@@ -1769,6 +1769,7 @@ export const layerSql = Layer.effect(
 
     const schedulePass = Effect.gen(function* () {
       const now = yield* DateTime.now;
+      const workTime = yield* calendar.current;
 
       const all = yield* automations
         .list({})
@@ -1809,6 +1810,18 @@ export const layerSql = Layer.effect(
             WHERE automation = ${automation.definition.id} AND cron = ${trigger.cron}`.pipe(
             Effect.orDie,
           );
+
+          // Out of work time Shepherd's sweep reads only the pull requests set
+          // to any hours, so without one the firing is dropped, not deferred
+          if (
+            automation.definition.steps.some(
+              (step) =>
+                Predicate.isTagged(step, "shepherd") && step.mode === "sweep",
+            ) &&
+            !workTime.allows("work-time", now) &&
+            !(yield* hooks.shepherdsAnyHours)
+          )
+            continue;
 
           yield* queue({
             automation: automation.definition.id,

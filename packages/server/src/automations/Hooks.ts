@@ -2,10 +2,12 @@
  * The hooks that break the cycles between Automations and its neighbours:
  * Runs needs Automations (definitions, the switch) and Automations needs
  * Runs for Try it and each automation's last and next run; saving needs the
- * Wiki, which needs Automations to reload. So neither side is a dependency of
- * the other's layer: this is a registry with no dependencies that Runs (S7)
- * and the Wiki (S10) fill in when their layers build. Until then Try it dies,
- * `times` is empty and saving fails with why.
+ * Wiki, which needs Automations to reload; and Runs asks GitHub, which needs
+ * Runs, whether Shepherd's sweep has anything to do out of work time. So
+ * neither side is a dependency of the other's layer: this is a registry with
+ * no dependencies that Runs (S7), the Wiki (S10) and GitHub fill in when
+ * their layers build. Until then Try it dies, `times` is empty, saving fails
+ * with why and no pull request is set to any hours.
  */
 import type { AutomationId } from "@upkeep/api/ids";
 import type {
@@ -34,11 +36,18 @@ interface WikiImpl {
   readonly write: (input: Save) => Effect.Effect<void, SaveFailed>;
 }
 
+interface GitHubImpl {
+  /** Whether Shepherd looks after a pull request at any hour. */
+  readonly shepherdsAnyHours: Effect.Effect<boolean>;
+}
+
 export class AutomationHooks extends Context.Service<
   AutomationHooks,
   {
     readonly registerRuns: (impl: RunsImpl) => Effect.Effect<void>;
     readonly registerWiki: (impl: WikiImpl) => Effect.Effect<void>;
+    readonly registerGitHub: (impl: GitHubImpl) => Effect.Effect<void>;
+    readonly shepherdsAnyHours: Effect.Effect<boolean>;
     readonly tryIt: (input: TryIt) => Effect.Effect<Queued, AutomationNotFound>;
     readonly times: (automation: AutomationId) => Effect.Effect<Times>;
     readonly reevaluate: (automation: AutomationId) => Effect.Effect<void>;
@@ -51,6 +60,13 @@ export const layer: Layer.Layer<AutomationHooks> = Layer.effect(
   Effect.gen(function* () {
     const runs = yield* Ref.make<RunsImpl | undefined>(undefined);
     const wiki = yield* Ref.make<WikiImpl | undefined>(undefined);
+    const github = yield* Ref.make<GitHubImpl | undefined>(undefined);
+
+    const shepherdsAnyHours = Effect.gen(function* () {
+      const impl = yield* Ref.get(github);
+
+      return impl === undefined ? false : yield* impl.shepherdsAnyHours;
+    });
 
     const tryIt = Effect.fn("AutomationHooks.tryIt")(function* (input: TryIt) {
       const impl = yield* Ref.get(runs);
@@ -91,6 +107,8 @@ export const layer: Layer.Layer<AutomationHooks> = Layer.effect(
     return AutomationHooks.of({
       registerRuns: (impl) => Ref.set(runs, impl),
       registerWiki: (impl) => Ref.set(wiki, impl),
+      registerGitHub: (impl) => Ref.set(github, impl),
+      shepherdsAnyHours,
       tryIt,
       times,
       reevaluate,

@@ -107,7 +107,8 @@ means off on every path. The gate decides, in order:
    folds its firings by the one repository the definition's steps name.
 6. **Deferred by `when`**: `work-time` waits for work time, `overnight` waits
    until it isn't work time, and `any-time` never waits. Fixes may run
-   overnight; reads and Shepherd wait for work time.
+   overnight; reads and Shepherd wait for work time, except a pull request
+   handed to Shepherd with hours `any`.
 7. **Gathering**: a `release-burst` waits half an hour for more releases, and a
    newer one replaces the release the run carries, so a burst rolls out its
    newest release. A stable release beats a prerelease, and a release of another
@@ -142,8 +143,9 @@ The gate, the schedule and the triggers keep volume down as behaviour:
   an open failure, and folds a burst on one commit into one run.
 - Dependency updates and release roll-outs wait for the night, and a burst of
   releases makes one roll-out for each consumer.
-- Reads wait for work time, and Shepherd runs on events and an hourly sweep in
-  work time only.
+- Reads wait for work time, and Shepherd runs on events and an hourly sweep.
+  Outside work time the sweep is queued only while a pull request is set to any
+  hours.
 - A failing automation backs off instead of looping.
 
 ## Try it
@@ -252,8 +254,8 @@ Shepherd does without asking:
 | `strict`    | Pushes only the safest fixes, such as tests and base merges, and holds almost everything else for you |
 
 A pull request with no setting of its own takes its repository's, else
-`standard`. The hours are `work`, so it's read and fixed only in work time, or
-`any`. A repository can be marked as work.
+`standard`. Its hours are `work` unless it's set to `any`: a `work` one is read
+and fixed only in work time.
 
 The agent picks the row a fix lands in from a table of kinds of fix, and the
 rules can only move it somewhere stricter: a fix of 60 or more lines, 3 or more
@@ -280,10 +282,11 @@ The three modes:
   fix.
 - `fix`: fixes it, code first and an agent for the rest, and lands each fix by
   the setting.
-- `sweep`, hourly in work time: catches up on every pull request, lets go of
-  merged and closed ones, and resumes those held back outside work time. It
-  reads one in full only when something moved since the last read: a new commit,
-  its checks, a review or comment, or a conflict with its base.
+- `sweep`, hourly: catches up on every pull request, lets go of merged and
+  closed ones, and resumes those held back outside work time. Outside work time
+  it runs only while a pull request is set to any hours, and reads only those.
+  It reads one in full only when something moved since the last read: a new
+  commit, its checks, a review or comment, or a conflict with its base.
 
 Shepherd has no schedule while it's off. Comments are acted on only from people
 with write access, Copilot, and anyone named in the step's `trusted` setting in

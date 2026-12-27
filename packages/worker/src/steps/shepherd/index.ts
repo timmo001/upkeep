@@ -140,6 +140,22 @@ const setup = Effect.gen(function* () {
   return { section, store };
 });
 
+/** Records that a pull request is left until work time, once. */
+const leaveOffHours = Effect.fnUntraced(function* (
+  store: ShepherdStore,
+  tracked: Tracked,
+  context: StepContext,
+) {
+  if (tracked.record.state === "off-hours" || context.hold) return;
+
+  const runLog = yield* RunLog;
+
+  yield* store.update(tracked, { state: "off-hours" });
+  yield* runLog.info(
+    `${tracked.record.repo}#${tracked.record.number} keeps to work time, and it isn't: leaving it until it is`,
+  );
+});
+
 /**
  * Whether a pull request may be read and fixed now: not when its hours say
  * work and it isn't work time, when it becomes `off-hours` and the run log
@@ -153,17 +169,11 @@ const inHours = Effect.fnUntraced(function* (
   if (tracked.hours !== "work") return true;
 
   const runs = yield* Runs;
-  const runLog = yield* RunLog;
   const status = yield* runs.workTime();
 
   if (status.workTime) return true;
 
-  if (tracked.record.state !== "off-hours" && !context.hold) {
-    yield* store.update(tracked, { state: "off-hours" });
-    yield* runLog.info(
-      `${tracked.record.repo}#${tracked.record.number} is work, and it isn't work time: leaving it until it is`,
-    );
-  }
+  yield* leaveOffHours(store, tracked, context);
 
   return false;
 });
@@ -546,12 +556,23 @@ const sweepCheck = Effect.fnUntraced(function* (
 ) {
   const { section, store } = yield* setup;
   const runs = yield* Runs;
+  const { workTime } = yield* runs.workTime();
   const findings: Array<Finding> = [];
 
   for (const tracked of yield* store.list(
     input.repo === undefined ? {} : { repo: input.repo },
   )) {
     const { repo, number, state } = tracked.record;
+
+    // Outside work time only those set to any hours are read at all
+    if (!workTime) {
+      if (state === "stopped") continue;
+
+      if (tracked.hours !== "any") {
+        yield* leaveOffHours(store, tracked, context);
+        continue;
+      }
+    }
 
     const readPull = clientFor(repo).pipe(
       Effect.flatMap((read) => read(PullRequests.glance(repo, number))),
@@ -595,18 +616,14 @@ const sweepCheck = Effect.fnUntraced(function* (
 
     if (state === "stopped") continue;
 
-    if (state === "off-hours") {
-      if (tracked.hours === "work" && !(yield* runs.workTime()).workTime)
-        continue;
-
+    if (state === "off-hours")
       findings.push({
         key: `${repo}#${number}:${Kind.resume}:${mark}`,
         kind: Kind.resume,
-        summary: `${repo}#${number} is back in work time`,
+        summary: `${repo}#${number} is back in its hours`,
         repo,
         data: { number, mark, branch: pull.branch },
       });
-    } else if (!(yield* inHours(store, tracked, context))) continue;
     else if (state === "pending")
       findings.push({
         key: `${repo}#${number}:${Kind.watch}:${mark}`,
