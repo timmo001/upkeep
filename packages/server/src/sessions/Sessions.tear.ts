@@ -456,14 +456,31 @@ const call = async (app: App, a: Act): Promise<Reply> => {
 
           const old = yield* sessions.get({ session: oldId });
 
+          // A fresh start asked for twice at once must start one session
+          const twice = (coordinator: CoordinatorId) =>
+            Effect.all(
+              ["Carry on", undefined].map((handover) =>
+                coordinators.freshSession({
+                  coordinator,
+                  ...(handover !== undefined && { handover }),
+                  reason: "by-hand",
+                }),
+              ),
+              { concurrency: 2 },
+            ).pipe(
+              Effect.flatMap(([one, two]) =>
+                one !== undefined && one.id === two?.id
+                  ? Effect.succeed(one)
+                  : Effect.die(
+                      "Two fresh starts at once started two sessions",
+                    ),
+              ),
+            );
+
           const asked: Effect.Effect<Session, { readonly _tag: string }> =
             a.op === "fresh"
               ? sessions.fresh({ session: oldId, handover: "Carry on" })
-              : coordinators.freshSession({
-                  coordinator: CoordinatorId.make(a.coordinator),
-                  handover: "Carry on",
-                  reason: "by-hand",
-                });
+              : twice(CoordinatorId.make(a.coordinator));
 
           const fresh = yield* Effect.result(asked);
 

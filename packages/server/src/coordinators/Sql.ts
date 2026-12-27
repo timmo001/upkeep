@@ -65,6 +65,7 @@ import {
   Layer,
   PubSub,
   Schema,
+  Semaphore,
   Stream,
 } from "effect";
 import { SqlClient } from "effect/sql";
@@ -1147,13 +1148,55 @@ export const layerSql = Layer.effect(
       return coordinatorOf(yield* requireCoordinator(input.coordinator));
     });
 
-    const freshSession = Effect.fn("Coordinators.freshSession")(function* (
+    // Two at once must not each start a coordinator a session, and one
+    // coordinator never holds up another
+    const freshening = new Map<CoordinatorId, Semaphore.Semaphore>();
+
+    const oneFreshAtATime = (coordinator: CoordinatorId) => {
+      const found = freshening.get(coordinator) ?? Semaphore.makeUnsafe(1);
+      freshening.set(coordinator, found);
+
+      return found;
+    };
+
+    /** Hands what a fresh start that waited was carrying to the session started meanwhile; undefined when it can't. */
+    const joinSession = Effect.fnUntraced(function* (
       input: FreshSession,
+      session: SessionId,
+    ) {
+      const found = yield* hooks.session(session);
+
+      if (
+        found === undefined ||
+        (input.handover === undefined && input.files === undefined)
+      )
+        return found;
+
+      const woken = yield* hooks.wake({
+        coordinator: input.coordinator,
+        reason: input.reason === "request" ? "ask" : "handover",
+        message: input.handover ?? "(no words; files attached)",
+        ...(input.files !== undefined && { files: input.files }),
+      });
+
+      return woken ? found : undefined;
+    });
+
+    /** `arrived` is the session the coordinator had when the call came in. */
+    const startOrJoin = Effect.fnUntraced(function* (
+      input: FreshSession,
+      arrived: string | null,
     ) {
       const row = yield* requireCoordinator(input.coordinator);
 
       if (row.state === "retired") {
         return yield* retiredError(input.coordinator, row.successor);
+      }
+
+      if (row.session !== null && row.session !== arrived) {
+        const joined = yield* joinSession(input, SessionId.make(row.session));
+
+        if (joined !== undefined) return joined;
       }
 
       const saved = yield* hooks.wikiState(input.coordinator);
@@ -1201,6 +1244,16 @@ export const layerSql = Layer.effect(
       );
 
       return started;
+    });
+
+    const freshSession = Effect.fn("Coordinators.freshSession")(function* (
+      input: FreshSession,
+    ) {
+      const arrived = (yield* requireCoordinator(input.coordinator)).session;
+
+      return yield* oneFreshAtATime(input.coordinator).withPermit(
+        startOrJoin(input, arrived),
+      );
     });
 
     const retire = Effect.fn("Coordinators.retire")(function* (input: Retire) {

@@ -1858,6 +1858,57 @@ test("a fresh coordinator session is attached, given a rebuilt brief, and freshS
   expect(result.briefs.every((brief) => brief !== undefined)).toBe(true);
 });
 
+test("two fresh starts at once start one session, both get it, and what the second carried is delivered once", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const coordinators = yield* Coordinators.Service;
+
+      const twice = (words: string) =>
+        Effect.all(
+          [`${words} one`, `${words} two`].map((handover) =>
+            coordinators.freshSession({
+              coordinator: upkeep,
+              handover,
+              reason: "request",
+            }),
+          ),
+          { concurrency: "unbounded" },
+        );
+
+      const none = yield* twice("request");
+      const startsForNone = (yield* fixture.started).length;
+      const replaced = yield* twice("again");
+      yield* settle;
+
+      return {
+        none,
+        startsForNone,
+        replaced,
+        starts: (yield* fixture.started).length,
+        session: (yield* coordinators.get({ coordinator: upkeep })).session,
+        delivered: (yield* fixture.delivered).map((delivery) => [
+          delivery.session,
+          delivery.message,
+        ]),
+      };
+    }),
+  );
+
+  const [first, second] = result.none.map((session) => session.id);
+  const [third, fourth] = result.replaced.map((session) => session.id);
+
+  expect(second).toBe(first);
+  expect(fourth).toBe(third);
+  expect(result.replaced[0]?.replaces).toBe(first);
+  expect(result.startsForNone).toBe(1);
+  expect(result.starts).toBe(2);
+  expect(result.session).toBe(third);
+  expect<ReadonlyArray<ReadonlyArray<unknown>>>(result.delivered).toEqual([
+    [first, "request two"],
+    [third, "again two"],
+  ]);
+});
 test("a fresh coordinator session takes over the running workers, archives the idle ones whose work is done and the old session, and leaves an idle worker on open work", async () => {
   const result = await run(
     Effect.gen(function* () {

@@ -63,6 +63,7 @@ interface SessionsImpl {
   }) => Effect.Effect<void>;
   /** The models a limit holds off now, as `<provider>/<id>`. */
   readonly cooled: Effect.Effect<ReadonlySet<string>>;
+  readonly session: (id: SessionId) => Effect.Effect<Session | undefined>;
 }
 
 /** What Coordinators knows when it asks for the rest of a brief. */
@@ -128,6 +129,7 @@ export class CoordinatorHooks extends Context.Service<
       readonly successor: SessionId;
     }) => Effect.Effect<void>;
     readonly cooled: Effect.Effect<ReadonlySet<string>>;
+    readonly session: (id: SessionId) => Effect.Effect<Session | undefined>;
   }
 >()("@upkeep/server/coordinators/Hooks") {}
 
@@ -222,7 +224,16 @@ export const layer = Layer.effect(
       },
     );
 
+    const session = Effect.fn("CoordinatorHooks.session")(function* (
+      id: SessionId,
+    ) {
+      const impl = yield* Ref.get(sessions);
+
+      return impl ? yield* impl.session(id) : undefined;
+    });
+
     return CoordinatorHooks.of({
+      session,
       registerBrief: (impl) => Ref.set(brief, impl),
       registerState: (read) => Ref.set(state, read),
       registerTiles: (read) => Ref.set(tiles, read),

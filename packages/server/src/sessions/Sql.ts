@@ -5870,6 +5870,10 @@ export const layerSql = Layer.effectContext(
 
     yield* hooks.registerSessions({
       cooled: cooledNow(),
+      session: (id) =>
+        rowOf(id).pipe(
+          Effect.map((row) => (row === undefined ? undefined : toSession(row))),
+        ),
       wake: (input) =>
         tryWakeCoordinator(
           input.coordinator,

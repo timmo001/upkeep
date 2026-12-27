@@ -546,6 +546,7 @@ test("a slow send is answered either way, and the thread is told of one that may
           }),
         settleFresh: () => Effect.void,
         startFresh: () => Effect.die("Nothing starts here"),
+        session: () => Effect.succeed(undefined),
       });
 
       const { token } = yield* infra.issueToken({
@@ -644,6 +645,7 @@ test("the user's own, light users' and speakers' go to the coordinator Settings 
           }),
         settleFresh: () => Effect.void,
         startFresh: () => Effect.die("Nothing starts here"),
+        session: () => Effect.succeed(undefined),
       });
 
       const issue = (
