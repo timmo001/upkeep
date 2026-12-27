@@ -1165,7 +1165,6 @@ export const layerSql = Layer.effect(
 
     // An OpenCode reload alone holds calls for up to 40 seconds
     const startLimit = Duration.minutes(2);
-    const handoverLimit = Duration.minutes(1);
 
     /** Hands what a fresh start that waited was carrying to the session started meanwhile; undefined when it can't. */
     const joinSession = Effect.fnUntraced(function* (
@@ -1180,23 +1179,13 @@ export const layerSql = Layer.effect(
       )
         return found;
 
-      const woken = yield* hooks
-        .wake({
-          coordinator: input.coordinator,
-          reason: input.reason === "request" ? "ask" : "handover",
-          message: input.handover ?? "(no words; files attached)",
-          startsFresh: true,
-          ...(input.files !== undefined && { files: input.files }),
-        })
-        .pipe(
-          // Left to arrive: cutting the send short could lose it
-          Effect.forkIn(scope),
-          Effect.flatMap(Fiber.join),
-          Effect.timeoutOrElse({
-            duration: handoverLimit,
-            orElse: () => Effect.succeed(true),
-          }),
-        );
+      const woken = yield* hooks.wake({
+        coordinator: input.coordinator,
+        reason: input.reason === "request" ? "ask" : "handover",
+        message: input.handover ?? "(no words; files attached)",
+        startsFresh: true,
+        ...(input.files !== undefined && { files: input.files }),
+      });
 
       return woken ? found : undefined;
     });
