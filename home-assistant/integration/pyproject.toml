@@ -15,7 +15,7 @@ dev = [
   "habluetooth==7.1.2",
   "mypy==2.5.0",
   "pytest-homeassistant-custom-component==0.13.375",
-  "ruff==0.17.5",
+  "ruff==0.17.8",
   "upkeep-connector",
   # What conversation, assist_pipeline and zeroconf need in that Home Assistant version
   "gazetteer-matcher==1.1.0",
