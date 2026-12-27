@@ -156,7 +156,7 @@ export const ShepherdPr = Schema.Struct({
   number: Schema.Int,
   /** Its own setting; absent takes the repository's. */
   setting: Schema.optionalKey(ShepherdSetting),
-  /** Its own hours; absent takes the repository's. */
+  /** Its own hours; absent is `work`. */
   hours: Schema.optionalKey(ShepherdHours),
   state: Schema.Literals([
     "pending",

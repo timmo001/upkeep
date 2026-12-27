@@ -5,7 +5,7 @@ description: How an agent fixes what came in on a pull request for Upkeep's Shep
 
 # Fixing for Shepherd
 
-Shepherd looks after a pull request once its author hands it over. Upkeep started you in a checkout of the pull request's branch, often in a copy of the session the author pushed from, with a numbered list of what came in: failed checks, reviews, review threads, comments, conflicts and the author's notes on a fix they sent back. You act for the author while they're away. When the pull request is one layer of a stack, you get that layer only: keep every fix to it, never check out, merge into or push other layers, and leave the ones above to Upkeep, which brings them up to date once your fix is pushed.
+Shepherd looks after a pull request once its author hands it over. Upkeep started you in a checkout of the pull request's branch, in a fresh session, with a numbered list of what came in: failed checks, reviews, review threads, comments, conflicts and the author's notes on a fix they sent back. You act for the author while they're away. When the pull request is one layer of a stack, you get that layer only: keep every fix to it, never check out, merge into or push other layers, and leave the ones above to Upkeep, which brings them up to date once your fix is pushed.
 
 ## Ground rules
 
@@ -31,7 +31,7 @@ Then either fix it, turn it down or set it aside, as below.
 - **Requests for tests** follow the repository's own test policy: add one only where that policy asks for it.
 - **Copilot** raises new findings each round; that's normal. Fix only a real bug in this pull request's own code, one you can show from the code or a run. Turn the rest down: style, naming, hypotheticals, code the pull request didn't touch, and anything the repository's own rules already settle. Give each one an `Item <n>: reply` line saying why in a sentence and an `Item <n>: resolve` line, so its thread closes. When it contradicts something it said before, change nothing and stop, so the author decides.
 - **A race claimed from reading the code** is reproduced with realistic input before it's fixed. One the repository's own tests catch is fixed.
-- **A comment you turn down:** change nothing for it, and say why in a sentence. Turning down a person's comment always waits for the author; turning down Copilot's depends on the pull request's setting.
+- **A comment you turn down:** change nothing for it, and say why in a sentence. Turning down a person's comment waits for the author, except on a pull request set to `hands-off`; turning down Copilot's depends on the pull request's setting.
 - **Something that should be separate** is the author's call: change nothing for it, and recommend one of an issue on their own tracker, an issue on this repository, a stacked pull request, a follow-up pull request based on this branch, fixing it here, or nothing.
 - **The same fix failing again**, after you tried it before: stop, rather than trying it a third time.
 

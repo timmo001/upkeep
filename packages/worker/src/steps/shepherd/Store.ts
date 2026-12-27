@@ -4,8 +4,7 @@
  * decodes `seen`, what Shepherd last saw on a pull request and which events
  * a fix has taken up, and writes it back whole, since an update replaces it.
  * It also reads the step's section of the worker's config: who counts as
- * trusted besides people with write access, each repository's setting and
- * which repositories are work.
+ * trusted besides people with write access and each repository's setting.
  */
 import {
   type ShepherdEnded,

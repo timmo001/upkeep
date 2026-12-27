@@ -3,10 +3,11 @@
  * those. `watch` (on a pull request, review or check event) reads one,
  * records what came in and passes what trusted people and checks raised on to
  * `fix` mode, which fixes it: code first, an agent for the rest, and lands
- * each fix by the pull request's setting. `sweep` (hourly, in work time)
- * catches up on every pull request, lets go of merged and closed ones, and
- * resumes those held back outside work time. The records are the GitHub
- * service's, so any machine can run a pass.
+ * each fix by the pull request's setting. `sweep` (hourly) catches up on
+ * every pull request, lets go of merged and closed ones, and resumes those
+ * held back outside work time; outside work time it reads only those set to
+ * `any` hours. The records are the GitHub service's, so any machine can run a
+ * pass.
  */
 import { Api, GitHub, type GitHubError } from "@timmo001/effect-gh";
 import { Service as Coordinators } from "@upkeep/api/coordinators/Service";
