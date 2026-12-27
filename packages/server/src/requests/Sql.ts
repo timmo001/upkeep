@@ -289,26 +289,34 @@ export const layerSql = Layer.effect(
       const files =
         sent.length === 0 ? {} : { files: sent.map((file) => file.id) };
 
-      return hooks.wake({ coordinator, reason: "ask", message, ...files }).pipe(
-        Effect.flatMap((woken) =>
-          woken
-            ? Effect.succeed(true)
-            : coordinators
-                .freshSession({
-                  coordinator,
-                  reason: "request",
-                  handover: message,
-                  ...files,
-                })
-                .pipe(Effect.as(true)),
-        ),
-        Effect.catchCause((cause) =>
-          Effect.logWarning(
-            `A request didn't reach ${coordinator}`,
-            cause,
-          ).pipe(Effect.as(false)),
-        ),
-      );
+      return hooks
+        .wake({
+          coordinator,
+          reason: "ask",
+          message,
+          startsFresh: true,
+          ...files,
+        })
+        .pipe(
+          Effect.flatMap((woken) =>
+            woken
+              ? Effect.succeed(true)
+              : coordinators
+                  .freshSession({
+                    coordinator,
+                    reason: "request",
+                    handover: message,
+                    ...files,
+                  })
+                  .pipe(Effect.as(true)),
+          ),
+          Effect.catchCause((cause) =>
+            Effect.logWarning(
+              `A request didn't reach ${coordinator}`,
+              cause,
+            ).pipe(Effect.as(false)),
+          ),
+        );
     };
 
     /** Forgets a message that didn't go, leaving its files to go with another. */

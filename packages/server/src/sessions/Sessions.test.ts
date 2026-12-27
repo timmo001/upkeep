@@ -1909,6 +1909,94 @@ test("two fresh starts at once start one session, both get it, and what the seco
     [third, "again two"],
   ]);
 });
+
+test("a wake for a coordinator whose session ended goes to its other live one, which becomes its current session", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const sessions = yield* Service;
+      const coordinators = yield* Coordinators.Service;
+      const hooks = yield* CoordinatorHooks;
+
+      const other = yield* begin({ role: "coordinator", coordinator: upkeep });
+      const current = yield* coordinatorOf(upkeep);
+
+      yield* sessions.end({ session: current.id });
+      // As a doubled fresh start left it: attached, and already ended
+      yield* coordinators.attachSession({
+        coordinator: upkeep,
+        session: current.id,
+      });
+
+      const woken = yield* hooks.wake({
+        coordinator: upkeep,
+        reason: "ask",
+        message: "still there?",
+      });
+
+      yield* settle;
+
+      return {
+        other,
+        woken,
+        session: (yield* coordinators.get({ coordinator: upkeep })).session,
+        delivered: (yield* fixture.delivered).filter(
+          (delivery) => delivery.message === "still there?",
+        ),
+      };
+    }),
+  );
+
+  expect(result.woken).toBe(true);
+  expect(result.session).toBe(result.other.id);
+  expect(result.delivered.map((delivery) => delivery.session)).toEqual([
+    result.other.id,
+  ]);
+});
+
+test("a coordinator with no live session has one item in Decisions however many wakes fail, gone once it has a session", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      yield* ready;
+      const sessions = yield* Service;
+      const coordinators = yield* Coordinators.Service;
+      const hooks = yield* CoordinatorHooks;
+      const held = yield* Held.Service;
+      const open = held.list({ kinds: ["failure"], states: ["open"] });
+
+      const current = yield* coordinatorOf(upkeep);
+      yield* sessions.end({ session: current.id });
+
+      const wake = hooks.wake({
+        coordinator: upkeep,
+        reason: "ask",
+        message: "still there?",
+      });
+
+      const woken = [yield* wake, yield* wake];
+      const lost = yield* open;
+
+      yield* coordinators.freshSession({
+        coordinator: upkeep,
+        reason: "by-hand",
+      });
+      yield* settle;
+
+      return { current, woken, lost, after: yield* open };
+    }),
+  );
+
+  expect(result.woken).toEqual([false, false]);
+  expect(result.lost).toMatchObject([
+    {
+      coordinator: upkeep,
+      about: { session: result.current.id },
+      choices: [{ id: "fresh" }, { id: "leave" }],
+    },
+  ]);
+  expect(result.after).toEqual([]);
+});
+
 test("a fresh coordinator session takes over the running workers, archives the idle ones whose work is done and the old session, and leaves an idle worker on open work", async () => {
   const result = await run(
     Effect.gen(function* () {

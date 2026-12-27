@@ -1176,6 +1176,7 @@ export const layerSql = Layer.effect(
         coordinator: input.coordinator,
         reason: input.reason === "request" ? "ask" : "handover",
         message: input.handover ?? "(no words; files attached)",
+        startsFresh: true,
         ...(input.files !== undefined && { files: input.files }),
       });
 

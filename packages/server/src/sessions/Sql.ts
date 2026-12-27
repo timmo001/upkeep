@@ -789,6 +789,40 @@ export const layerSql = Layer.effectContext(
         : current;
     });
 
+    /**
+     * The coordinator's current session while it's live, or the live one that
+     * replaced it. With neither, its newest live coordinator session is
+     * attached in its place, so that's put right once.
+     */
+    const liveSessionOf = Effect.fnUntraced(function* (
+      coordinator: CoordinatorId,
+    ) {
+      const session = yield* currentSessionOf(coordinator);
+
+      const row = session === undefined ? undefined : yield* rowOf(session);
+
+      if (row === undefined) return undefined;
+
+      if (row.state !== "ended") return row;
+
+      const successor = yield* liveSuccessor(row);
+
+      if (successor !== undefined) return successor;
+
+      const other =
+        (yield* sql<Row>`SELECT * FROM sessions WHERE owner_coordinator = ${coordinator}
+          AND role = 'coordinator' AND state != 'ended' ORDER BY started_at DESC, rowid DESC LIMIT 1`.pipe(
+          Effect.orDie,
+        ))[0];
+
+      if (other !== undefined)
+        yield* coordinators
+          .attachSession({ coordinator, session: decodeSessionId(other.id) })
+          .pipe(Effect.catchTag("CoordinatorNotFound", () => Effect.void));
+
+      return other;
+    });
+
     /** The row to read a session from: a waiting start that has launched is read from what it became. */
     const readable = (row: Row) =>
       waitingStart(row.id) && row.state === "ended"
@@ -1050,6 +1084,11 @@ export const layerSql = Layer.effectContext(
     });
 
     // ---- failed turns nothing carried on --------------------------------
+
+    const freshOrLeave = [
+      { id: "fresh", label: "Start fresh" },
+      { id: "leave", label: "Leave it" },
+    ];
 
     const heldStopped = (session: string) =>
       held
@@ -1411,6 +1450,9 @@ export const layerSql = Layer.effectContext(
     const moveEndedWakes = Effect.fnUntraced(function* (
       row: Row,
     ): Effect.fn.Return<void> {
+      // Puts an ended current session right first: under `delivery` it can't
+      yield* liveSessionOf(decodeCoordinatorId(row.owner_coordinator));
+
       const target = yield* delivery.withPermits(1)(
         Effect.gen(function* () {
           const coordinator = decodeCoordinatorId(row.owner_coordinator);
@@ -1538,12 +1580,16 @@ export const layerSql = Layer.effectContext(
       }
     });
 
-    /** An ended session's wake goes to its newest successor, or fails `SessionEnded`. */
+    /** An ended session's wake goes to its newest successor, or for a coordinator's to the session it has now; else it fails `SessionEnded`. */
     const wakeEnded = Effect.fnUntraced(function* (
       row: Row,
       input: Sent,
     ): Effect.fn.Return<void, SessionEnded | NoRunner> {
-      const successor = yield* liveSuccessor(row);
+      const successor =
+        (yield* liveSuccessor(row)) ??
+        (row.role === "coordinator"
+          ? yield* liveSessionOf(decodeCoordinatorId(row.owner_coordinator))
+          : undefined);
 
       if (successor === undefined)
         return yield* new SessionEnded({ session: decodeSessionId(row.id) });
@@ -1564,12 +1610,65 @@ export const layerSql = Layer.effectContext(
         : wakeLive(row, input);
     });
 
+    /** Says in Decisions that nothing sent to a coordinator arrives, once for each session it was lost with. */
+    const holdUnreachable = Effect.fnUntraced(function* (
+      coordinator: CoordinatorId,
+      session: SessionId,
+    ) {
+      const found = yield* coordinators
+        .get({ coordinator })
+        .pipe(Effect.option);
+
+      if (Option.isNone(found) || found.value.state !== "active") return;
+
+      if ((yield* heldStopped(session)).length > 0) return;
+
+      yield* held.hold({
+        key: `${stoppedSubject(session)}:unreachable`,
+        kind: "failure",
+        coordinator,
+        title: `${found.value.name} can't be woken`,
+        summary: `${found.value.name}'s session has ended and it has no other, so nothing sent to it arrives. Start fresh, and its unread messages are in its brief.`,
+        choices: freshOrLeave,
+        about: { session, subject: stoppedSubject(session) },
+      });
+    });
+
+    /** Takes that back once the coordinator has a live session again. */
+    const withdrawUnreachable = Effect.fnUntraced(function* (
+      coordinator: CoordinatorId,
+    ) {
+      const open = yield* held.list({
+        kinds: ["failure"],
+        states: ["open"],
+        area: "all",
+      });
+
+      for (const item of open) {
+        const session = item.about.session;
+
+        if (
+          item.coordinator !== coordinator ||
+          session === undefined ||
+          item.about.subject !== stoppedSubject(session)
+        )
+          continue;
+
+        // A failed turn's item goes as its session ends, so this one's ended session is unreachable
+        if ((yield* rowOf(session))?.state !== "ended") continue;
+
+        if (yield* hasLiveSession(coordinator))
+          yield* held.withdraw({ held: item.id }).pipe(Effect.ignore);
+      }
+    });
+
     /** Wakes the coordinator's current session; false, after a warning in the Log, when it couldn't be sent or stored. */
     const tryWakeCoordinator = Effect.fnUntraced(function* (
       coordinator: CoordinatorId,
       reason: Wake["reason"],
       message: string,
       files?: ReadonlyArray<string>,
+      startsFresh?: boolean,
     ) {
       const session = yield* currentSessionOf(coordinator);
 
@@ -1584,11 +1683,15 @@ export const layerSql = Layer.effectContext(
 
       return yield* wake({ session, reason, message, files }).pipe(
         Effect.as(true),
-        Effect.catch((error) =>
-          warn(`Couldn't wake ${coordinator}: ${error._tag}`, coordinator).pipe(
-            Effect.as(false),
-          ),
+        Effect.tapError((error) =>
+          warn(`Couldn't wake ${coordinator}: ${error._tag}`, coordinator),
         ),
+        Effect.tapErrorTag("SessionEnded", () =>
+          startsFresh === true
+            ? Effect.void
+            : holdUnreachable(coordinator, session),
+        ),
+        Effect.orElseSucceed(() => false),
       );
     });
 
@@ -1597,19 +1700,6 @@ export const layerSql = Layer.effectContext(
       reason: Wake["reason"],
       message: string,
     ) => tryWakeCoordinator(coordinator, reason, message).pipe(Effect.asVoid);
-
-    /** The coordinator's current session while it's live, or the live one that replaced it. */
-    const liveSessionOf = Effect.fnUntraced(function* (
-      coordinator: CoordinatorId,
-    ) {
-      const session = yield* currentSessionOf(coordinator);
-
-      const row = session === undefined ? undefined : yield* rowOf(session);
-
-      if (row === undefined) return undefined;
-
-      return row.state !== "ended" ? row : yield* liveSuccessor(row);
-    });
 
     const hasLiveSession = (coordinator: CoordinatorId) =>
       liveSessionOf(coordinator).pipe(Effect.map((row) => row !== undefined));
@@ -3546,10 +3636,7 @@ export const layerSql = Layer.effectContext(
           coordinator,
           title: `${row.title} stopped with an error`,
           summary: `${row.title} stopped on ${current} and won't carry on by itself: ${why}. Send it a message, or Start fresh.\n\nThe provider said: ${said}`,
-          choices: [
-            { id: "fresh", label: "Start fresh" },
-            { id: "leave", label: "Leave it" },
-          ],
+          choices: freshOrLeave,
           about: {
             session: decodeSessionId(row.id),
             subject: stoppedSubject(row.id),
@@ -5860,6 +5947,17 @@ export const layerSql = Layer.effectContext(
       Effect.forkScoped,
     );
 
+    yield* coordinators.changes().pipe(
+      Stream.runForEach((change) =>
+        Predicate.isTagged(change, "Coordinator")
+          ? withdrawUnreachable(change.coordinator.id).pipe(
+              logged("taking back what said a coordinator can't be woken"),
+            )
+          : Effect.void,
+      ),
+      Effect.forkScoped,
+    );
+
     yield* channel.changes.pipe(
       Stream.filter((change) => change.connected),
       Stream.runForEach((change) =>
@@ -5880,6 +5978,7 @@ export const layerSql = Layer.effectContext(
           input.reason,
           input.message,
           input.files,
+          input.startsFresh,
         ).pipe(
           Effect.catchCause((cause) =>
             Effect.logError(

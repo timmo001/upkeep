@@ -35,6 +35,8 @@ export interface Wake {
   readonly message: string;
   /** Request files that go with it, by id, read as it's delivered. */
   readonly files?: ReadonlyArray<string> | undefined;
+  /** The sender starts a fresh session if this can't be woken. */
+  readonly startsFresh?: boolean;
 }
 
 export interface StartFresh {
