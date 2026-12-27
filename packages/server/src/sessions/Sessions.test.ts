@@ -2035,6 +2035,42 @@ test("a start that answers after its two minutes leaves one live session, whethe
   expect(result.taken.live.map(String)).toEqual([result.late[3] ?? ""]);
 });
 
+test("a worker woken while the ones before it are archived isn't ended", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const sessions = yield* Service;
+      const gate = yield* Deferred.make<void>();
+
+      const own = yield* startFresh("one");
+
+      const first = yield* begin({ title: "First", parent: own.id });
+
+      yield* TestClock.adjust("1 second");
+
+      const second = yield* begin({ title: "Second", parent: own.id });
+
+      yield* sessions.observe({ session: first.id, state: "idle" });
+      yield* sessions.observe({ session: second.id, state: "idle" });
+      yield* Ref.set(fixture.stopGate, Deferred.await(gate));
+
+      const fresh = yield* startFresh("two").pipe(Effect.forkChild);
+
+      yield* settle;
+      yield* sessions.observe({ session: second.id, state: "running" });
+      yield* Deferred.succeed(gate, undefined);
+      yield* Fiber.join(fresh);
+
+      return {
+        first: (yield* sessions.get({ session: first.id })).state,
+        second: (yield* sessions.get({ session: second.id })).state,
+      };
+    }),
+  );
+
+  expect(result).toEqual({ first: "ended", second: "running" });
+});
+
 test("a fresh start that was waiting hands over to the live session though its caller is cut", async () => {
   const result = await run(
     Effect.gen(function* () {

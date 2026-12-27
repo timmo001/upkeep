@@ -3187,7 +3187,14 @@ export const layerSql = Layer.effectContext(
         yield* publish(worker.id);
       }
 
-      return archiveReplaced(old, input.successor);
+      // Listed now, so none started after the fresh start is among them
+      const idle =
+        yield* sql<Row>`SELECT * FROM sessions WHERE owner_coordinator = ${old.owner_coordinator}
+        AND state = 'idle' AND role != 'coordinator' AND owner_run IS NULL ORDER BY started_at, id`.pipe(
+          Effect.orDie,
+        );
+
+      return archiveReplaced(old, input.successor, idle);
     });
 
     /** Whether `archiving` ended within its time; when not, the Log says so. */
@@ -3214,15 +3221,8 @@ export const layerSql = Layer.effectContext(
     const archiveReplaced = Effect.fnUntraced(function* (
       old: Row,
       successor: SessionId,
+      idle: ReadonlyArray<Row>,
     ) {
-      const coordinator = decodeCoordinatorId(old.owner_coordinator);
-
-      const idle =
-        yield* sql<Row>`SELECT * FROM sessions WHERE owner_coordinator = ${coordinator}
-        AND state = 'idle' AND role != 'coordinator' AND owner_run IS NULL ORDER BY started_at, id`.pipe(
-          Effect.orDie,
-        );
-
       for (const row of idle) {
         if (row.owner_work !== null) {
           const found = yield* works
@@ -3233,6 +3233,9 @@ export const layerSql = Layer.effectContext(
         }
 
         if (yield* busyBelow(row.id, true)) continue;
+
+        // Archiving the ones before it takes long enough for it to be woken
+        if ((yield* rowOf(row.id))?.state !== "idle") continue;
 
         yield* inTime(
           row,
