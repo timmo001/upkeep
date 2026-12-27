@@ -606,6 +606,8 @@ export class OpenCode extends Context.Service<
           done(
             send("POST", sessionPath(session, "prompt"), {
               session,
+              // Without an id, a second send would be a second message
+              once: options?.id === undefined,
               body: {
                 ...(options?.id !== undefined && { id: options.id }),
                 text,
