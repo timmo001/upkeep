@@ -809,6 +809,7 @@ test("a fresh session without Sessions fails NoRunner; with it, it starts from t
         handover: `Your saved state, coordinators/kestrel/state:\n\n## Open work\n\nNothing.\n\n---\n\nMind the branch`,
         reason: "age",
         replaces: SessionId.make("old"),
+        commit: expect.anything(),
       });
       expect(yield* Ref.get(settled)).toEqual([
         { replaced: SessionId.make("old"), successor: session.id },

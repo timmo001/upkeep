@@ -46,6 +46,12 @@ export interface StartFresh {
   readonly replaces?: SessionId;
   /** Files that go with the handover, by id. */
   readonly files?: ReadonlyArray<string> | undefined;
+  /**
+   * Asked once the new session is launched, before anything of the old one
+   * changes. False once the caller has given up: the new session is then ended
+   * and archived, and the start fails. True means the caller waits it out.
+   */
+  readonly commit: Effect.Effect<boolean>;
 }
 
 interface SessionsImpl {
@@ -63,14 +69,6 @@ interface SessionsImpl {
     readonly replaced: SessionId;
     readonly successor: SessionId;
   }) => Effect.Effect<Effect.Effect<void>>;
-  /**
-   * Archives a session a fresh start made after it had given up, moving what's
-   * stored for it to `current`.
-   */
-  readonly discardFresh: (s: {
-    readonly session: SessionId;
-    readonly current?: SessionId;
-  }) => Effect.Effect<void>;
   /** The models a limit holds off now, as `<provider>/<id>`. */
   readonly cooled: Effect.Effect<ReadonlySet<string>>;
   readonly session: (id: SessionId) => Effect.Effect<Session | undefined>;
@@ -135,7 +133,6 @@ export class CoordinatorHooks extends Context.Service<
       s: StartFresh,
     ) => Effect.Effect<Session, NoRunner | LinkFailed>;
     readonly settleFresh: SessionsImpl["settleFresh"];
-    readonly discardFresh: SessionsImpl["discardFresh"];
     readonly cooled: Effect.Effect<ReadonlySet<string>>;
     readonly session: (id: SessionId) => Effect.Effect<Session | undefined>;
   }
@@ -229,14 +226,6 @@ export const layer = Layer.effect(
       return impl ? yield* impl.settleFresh(s) : Effect.void;
     });
 
-    const discardFresh = Effect.fn("CoordinatorHooks.discardFresh")(function* (
-      s: Parameters<SessionsImpl["discardFresh"]>[0],
-    ) {
-      const impl = yield* Ref.get(sessions);
-
-      if (impl) yield* impl.discardFresh(s);
-    });
-
     const session = Effect.fn("CoordinatorHooks.session")(function* (
       id: SessionId,
     ) {
@@ -261,7 +250,6 @@ export const layer = Layer.effect(
       wake,
       startFresh,
       settleFresh,
-      discardFresh,
       cooled,
     });
   }),

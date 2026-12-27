@@ -57,7 +57,6 @@ export const recordSessions = Effect.gen(function* () {
       Ref.update(settled, (all) => [...all, input]).pipe(
         Effect.as(Effect.void),
       ),
-    discardFresh: () => Effect.void,
     startFresh: (spec) =>
       Effect.gen(function* () {
         if ((yield* Ref.get(general)) === "unreachable")

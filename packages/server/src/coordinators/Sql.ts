@@ -61,6 +61,7 @@ import * as Work from "@upkeep/api/work/Service";
 import {
   Cause,
   DateTime,
+  Deferred,
   Duration,
   Effect,
   Fiber,
@@ -1206,46 +1207,6 @@ export const layerSql = Layer.effect(
           });
     }, Effect.uninterruptible);
 
-    /**
-     * A start that answers after its fresh start gave up: its session is taken
-     * as the current one when nothing else has started since, and archived
-     * otherwise, so two are never left live.
-     */
-    const takeLate = Effect.fnUntraced(
-      function* (
-        coordinator: CoordinatorId,
-        before: string | null,
-        answer: ReturnType<typeof hooks.startFresh>,
-      ) {
-        const late = yield* answer;
-
-        const rest = yield* oneFreshAtATime(coordinator).withPermit(
-          Effect.gen(function* () {
-            const row = yield* requireCoordinator(coordinator);
-
-            // A wake may have attached it already, its predecessor being ended
-            if (
-              row.state !== "retired" &&
-              (row.session === before || row.session === late.id)
-            )
-              return yield* takeOver(coordinator, before, late.id);
-
-            return hooks.discardFresh({
-              session: late.id,
-              ...(row.session !== null && {
-                current: SessionId.make(row.session),
-              }),
-            });
-          }),
-        );
-
-        yield* rest;
-      },
-      Effect.catchCause((cause) =>
-        Effect.logWarning("Coordinators: a late fresh start failed", cause),
-      ),
-    );
-
     /** `arrived` is the session the coordinator had when the call came in. */
     const startOrJoin = Effect.fnUntraced(function* (
       input: FreshSession,
@@ -1275,6 +1236,11 @@ export const layerSql = Layer.effect(
         .filter((part) => part !== "")
         .join("\n\n---\n\n");
 
+      // Decided once: either the limit passes first, or the start replaces
+      // the old session and is waited out
+      const decided = yield* Deferred.make<void>();
+      const decide = Deferred.succeed(decided, undefined);
+
       const start = {
         coordinator: input.coordinator,
         handover:
@@ -1282,6 +1248,7 @@ export const layerSql = Layer.effect(
             ? "No state page was saved: carry on from your brief."
             : handover,
         reason: input.reason,
+        commit: decide,
         ...(input.files !== undefined && { files: input.files }),
       };
 
@@ -1298,9 +1265,8 @@ export const layerSql = Layer.effect(
         Effect.timeoutOrElse({
           duration: startLimit,
           orElse: () =>
-            takeLate(input.coordinator, row.session, Fiber.join(starting)).pipe(
-              Effect.forkIn(scope),
-              Effect.andThen(Effect.fail(new NoRunner({}))),
+            Effect.flatMap(decide, (gaveUp) =>
+              gaveUp ? Effect.fail(new NoRunner({})) : Fiber.join(starting),
             ),
         }),
       );

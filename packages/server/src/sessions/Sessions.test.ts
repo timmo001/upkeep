@@ -1963,76 +1963,61 @@ test("an archive that hangs holds up no later fresh start, and is a warning in t
   ).toHaveLength(0);
 });
 
-test("a start that answers after its two minutes leaves one live session, whether or not another has started since", async () => {
+test("a start that answers after its two minutes changes nothing: the old session is still the only live one, with what was stored for it", async () => {
   const result = await run(
     Effect.gen(function* () {
       const fixture = yield* ready;
       const sessions = yield* Service;
       const coordinators = yield* Coordinators.Service;
+      const gate = yield* Deferred.make<void>();
 
-      const current = Effect.gen(function* () {
-        const live = (yield* sessions.list({})).filter(
-          (each) => each.role === "coordinator" && each.state !== "ended",
-        );
+      const old = yield* startFresh("one");
 
-        return {
-          session: (yield* coordinators.get({ coordinator: upkeep })).session,
-          live: live.map((each) => each.id),
-        };
+      yield* sessions.compact({ session: old.id });
+      yield* sessions.wake({
+        session: old.id,
+        reason: "ask",
+        message: "later",
       });
+      yield* Ref.set(fixture.startGate, Deferred.await(gate));
 
-      /** A start that's given up on, still waiting on the worker. */
-      const hung = Effect.gen(function* () {
-        const gate = yield* Deferred.make<void>();
-        yield* Ref.set(fixture.startGate, Deferred.await(gate));
+      const start = yield* startFresh("hung").pipe(
+        Effect.flip,
+        Effect.forkChild,
+      );
 
-        const start = yield* startFresh("hung").pipe(
-          Effect.flip,
-          Effect.forkChild,
-        );
+      yield* settle;
+      yield* TestClock.adjust("2 minutes");
+      yield* settle;
 
-        yield* settle;
-        yield* TestClock.adjust("2 minutes");
-        yield* settle;
+      const failed = yield* Fiber.join(start);
 
-        const failed = yield* Fiber.join(start);
-        yield* Ref.set(fixture.startGate, Effect.void);
-
-        return {
-          failed: failed._tag,
-          answer: Deferred.succeed(gate, undefined).pipe(
-            Effect.andThen(settle),
-          ),
-        };
-      });
-
-      yield* startFresh("one");
-
-      const passed = yield* hung;
-      const next = yield* startFresh("two");
-      yield* passed.answer;
-      const archived = yield* current;
-
-      const alone = yield* hung;
-      yield* alone.answer;
+      yield* Deferred.succeed(gate, undefined);
+      yield* settle;
 
       return {
-        failed: [passed.failed, alone.failed],
-        next: next.id,
-        archived,
-        taken: yield* current,
+        failed: failed._tag,
+        old: old.id,
+        current: (yield* coordinators.get({ coordinator: upkeep })).session,
+        live: (yield* sessions.list({})).flatMap((each) =>
+          each.role === "coordinator" && each.state !== "ended"
+            ? [each.id]
+            : [],
+        ),
+        stored: yield* wakeRows,
         stops: yield* fixture.stops,
-        late: (yield* fixture.started).map((start) => start.session),
+        late: (yield* fixture.started)[1]?.session,
       };
     }),
   );
 
-  expect(result.failed).toEqual(["NoRunner", "NoRunner"]);
-  expect(result.archived.session).toBe(result.next);
-  expect(result.archived.live.map(String)).toEqual([String(result.next)]);
-  expect(result.stops).toContain(result.late[1] ?? "");
-  expect(String(result.taken.session)).toBe(result.late[3] ?? "");
-  expect(result.taken.live.map(String)).toEqual([result.late[3] ?? ""]);
+  expect(result.failed).toBe("NoRunner");
+  expect(result.current).toBe(result.old);
+  expect(result.live).toEqual([result.old]);
+  expect(result.stored.map((wake) => String(wake.session))).toEqual([
+    String(result.old),
+  ]);
+  expect(result.stops).toEqual([result.late ?? ""]);
 });
 
 test("a worker woken while the ones before it are archived isn't ended", async () => {

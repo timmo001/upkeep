@@ -2866,6 +2866,7 @@ export const layerSql = Layer.effectContext(
     const startWith = Effect.fnUntraced(function* (
       spec: StartSpec,
       fileIds: ReadonlyArray<string> | undefined,
+      commit: Effect.Effect<boolean> = Effect.succeed(true),
     ) {
       const owner = yield* ownerForStart({
         role: spec.role,
@@ -2926,6 +2927,12 @@ export const layerSql = Layer.effectContext(
         state: started.state,
         startedAt: yield* DateTime.now,
       };
+
+      if (!(yield* commit)) {
+        yield* discardLate(session);
+
+        return yield* noRunner(session);
+      }
 
       yield* insertSession(session);
       yield* passedOver(session.id, models, profile, position, refused);
@@ -3050,6 +3057,7 @@ export const layerSql = Layer.effectContext(
       input: Fresh,
       attach: boolean,
       fileIds?: ReadonlyArray<string>,
+      commit: Effect.Effect<boolean> = Effect.succeed(true),
     ) {
       const old = yield* requireRow(input.session);
 
@@ -3112,10 +3120,17 @@ export const layerSql = Layer.effectContext(
         directory: started.directory,
         state: started.state,
         startedAt: yield* DateTime.now,
-        replaces: session.id,
       };
 
-      yield* insertSession(successor);
+      if (!(yield* commit)) {
+        yield* discardLate(successor);
+
+        return yield* noRunner(old);
+      }
+
+      yield* insertSession(
+        Object.assign({}, successor, { replaces: session.id }),
+      );
       yield* passedOver(successor.id, models, profile, position, refused);
 
       yield* state.withPermits(1)(
@@ -3256,27 +3271,19 @@ export const layerSql = Layer.effectContext(
         yield* note(`Archived ${old.title}, replaced by ${successor}`, old);
     });
 
-    /** Archives a session that started after its fresh start had given up on it. */
-    const discardFresh = Effect.fnUntraced(function* (input: {
-      readonly session: SessionId;
-      readonly current?: SessionId;
-    }) {
-      const row = yield* rowOf(input.session);
+    /**
+     * A session launched after its fresh start gave up is kept as ended,
+     * replacing nothing, so nothing takes it for the coordinator's session, and
+     * then archived.
+     */
+    const discardLate = Effect.fnUntraced(function* (session: Session) {
+      const ended = { state: "ended" as const, endedAt: yield* DateTime.now };
 
-      if (row === undefined) return;
+      yield* insertSession(Object.assign({}, session, ended));
 
-      // It took what was stored for the one before it
-      if (input.current !== undefined) {
-        yield* state.withPermits(1)(moveWakes(row.id, input.current));
-        yield* deliverStored(input.current);
-      }
+      const row = yield* requireRow(session.id).pipe(Effect.orDie);
 
-      const archived = yield* inTime(row, stopInOpenCode(row));
-
-      // Ended either way, so nothing takes it for the coordinator's session
-      yield* markEnded(row);
-
-      if (archived)
+      if (yield* inTime(row, stopInOpenCode(row)))
         yield* note(
           `Archived ${row.title} (${row.id}), which started after its fresh start had given up`,
           row,
@@ -6532,8 +6539,6 @@ export const layerSql = Layer.effectContext(
             ).pipe(Effect.as(Effect.void)),
           ),
         ),
-      discardFresh: (input) =>
-        discardFresh(input).pipe(logged("archiving a late session")),
       startFresh: (input) =>
         Effect.gen(function* () {
           const replaced =
@@ -6543,6 +6548,7 @@ export const layerSql = Layer.effectContext(
                   { session: input.replaces, handover: input.handover },
                   false,
                   input.files,
+                  input.commit,
                 ).pipe(
                   Effect.catchTag("SessionNotFound", () =>
                     Effect.succeed(undefined),
@@ -6560,6 +6566,7 @@ export const layerSql = Layer.effectContext(
               coordinator: input.coordinator,
             },
             input.files,
+            input.commit,
           ).pipe(
             Effect.catchTags({
               WorkNotFound: (error) =>
