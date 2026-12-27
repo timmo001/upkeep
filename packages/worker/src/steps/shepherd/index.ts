@@ -13,7 +13,7 @@ import { Service as Coordinators } from "@upkeep/api/coordinators/Service";
 import { ShepherdEnded } from "@upkeep/api/github/Schema";
 import { Service as GitHubRecords } from "@upkeep/api/github/Service";
 import { Service as Held } from "@upkeep/api/held/Service";
-import type { RepoSlug } from "@upkeep/api/ids";
+import { RepoSlug } from "@upkeep/api/ids";
 import { Service as Inbox } from "@upkeep/api/inbox/Service";
 import { Service as Log } from "@upkeep/api/log/Service";
 import { Fired } from "@upkeep/api/runs/Schema";
@@ -304,6 +304,8 @@ const watchCheck = Effect.fnUntraced(function* (
   return (yield* look(store, section, tracked, context, false)).findings;
 });
 
+const isRepo = Schema.is(RepoSlug);
+
 /** Whether a fix is running on a branch, by its claim. */
 const fixing = Effect.fnUntraced(function* (repo: RepoSlug, branch: string) {
   const work = yield* Work;
@@ -463,7 +465,11 @@ const fixCheck = Effect.fnUntraced(function* (
 
     if (pull.state !== "OPEN") continue;
 
-    const claim = yield* fixing(repo, pull.branch);
+    const claim =
+      (yield* fixing(repo, pull.branch)) ??
+      (pull.fork && isRepo(pull.headRepo)
+        ? yield* fixing(pull.headRepo, pull.branch)
+        : undefined);
 
     if (claim !== undefined) {
       yield* runLog.info(

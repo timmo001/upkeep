@@ -7,6 +7,7 @@
  * gives the same keys and one a fix took up is never found again.
  */
 import { Api, GitHub, type GitHubError, Graphql } from "@timmo001/effect-gh";
+import { ForkData, forkQuery, forkTarget } from "@upkeep/api/github/fork";
 import { StepFailed } from "@upkeep/api/steps";
 import { Effect, Predicate, Schema } from "effect";
 import { githubFailure } from "../../runtime/GitHub.ts";
@@ -357,6 +358,25 @@ export const glance = Effect.fnUntraced(function* (
     checks: pull.commits.nodes[0]?.commit.statusCheckRollup?.state ?? "NONE",
     stack: placeOf(pull.number, pull.stack),
   } satisfies Glance;
+});
+
+/** The fork to push a pull request's branch to, or why it can't be; ask with the user's own client. */
+export const forkPush = Effect.fnUntraced(function* (
+  repo: string,
+  number: number,
+) {
+  const data = yield* Graphql.query(
+    forkQuery,
+    variables(repo, number),
+    ForkData,
+  );
+
+  const pull = data.repository?.pullRequest;
+
+  if (pull === null || pull === undefined)
+    return yield* new PullRequestMissing({ repo, number });
+
+  return forkTarget(pull.headRepository, data.viewer.login);
 });
 
 /**

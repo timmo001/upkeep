@@ -70,6 +70,7 @@ import {
   outsidePush,
   removeRoot,
   seedOrigin,
+  sh,
   tempRoot,
   tipOn,
 } from "../../checkouts/testing.ts";
@@ -81,6 +82,9 @@ import { CurrentRun } from "../../runtime/Steps.ts";
 import { step } from "./index.ts";
 
 export const repoName = "acme/widgets";
+
+/** The user's fork of it, once a test moves the branch there with {@link toFork}. */
+export const forkName = "me/widgets";
 
 export const branch = "feature";
 
@@ -141,6 +145,8 @@ export interface World {
   readonly threads: Array<Thread>;
   /** Who made it a draft and when, or null when it isn't one. */
   draft: { readonly by: "Bot" | "User"; readonly at: number } | null;
+  /** The fork the pull request's branch is on, and who owns it; see {@link toFork}. */
+  fork: { readonly owner: string; readonly deleted: boolean } | null;
   /** What GitHub won't do. */
   readonly refuses: Set<"reply" | "resolve" | "ready">;
   /** What was sent to Inbox threads. */
@@ -162,6 +168,8 @@ export interface Probe {
   row: Row;
   mid: Mid;
   workOn: string | null;
+  /** The repository `workOn` takes the branch of. */
+  workOnRepo: string;
   work: WorkId | null;
   /** The files it writes and commits, or one small file by default. */
   files: ReadonlyArray<{ readonly name: string; readonly content: string }>;
@@ -192,6 +200,7 @@ export const newProbe = (): Probe => ({
   row: "ship",
   mid: "none",
   workOn: null,
+  workOnRepo: repoName,
   work: null,
   files: [],
   talk: "",
@@ -212,6 +221,7 @@ export const newWorld = (root: string): World => ({
   reviews: [],
   threads: [],
   draft: null,
+  fork: null,
   refuses: new Set(),
   inbox: [],
   inboxDown: false,
@@ -259,8 +269,50 @@ const iso = (at: number) => new Date(at).toISOString();
 export const originOf = (world: World) =>
   `${world.root}/origins/${repoName}.git`;
 
-export const headOf = (world: World) =>
-  tipOn(world.root, repoName, branch) ?? "";
+export const forkOrigin = (world: World, repo = forkName) =>
+  `${world.root}/origins/${repo}.git`;
+
+/** The pull request's head; on a fork, the base's `refs/pull/1/head` is brought up to it, as GitHub does. */
+export const headOf = (world: World) => {
+  if (world.fork === null) return tipOn(world.root, repoName, branch) ?? "";
+
+  if (!world.fork.deleted)
+    sh(originOf(world), [
+      "fetch",
+      "--quiet",
+      forkOrigin(world),
+      `+refs/heads/${branch}:refs/pull/1/head`,
+    ]);
+
+  return sh(originOf(world), ["rev-parse", "refs/pull/1/head"]);
+};
+
+/** Moves pull request 1's branch to a fork, leaving the base repository only its ref. */
+export const toFork = (world: World, owner = "me") => {
+  sh(world.root, [
+    "clone",
+    "--quiet",
+    "--bare",
+    originOf(world),
+    forkOrigin(world),
+  ]);
+  world.fork = { owner, deleted: false };
+  headOf(world);
+  sh(originOf(world), ["update-ref", "-d", `refs/heads/${branch}`]);
+};
+
+const headRepositoryOf = (world: World) => {
+  if (world.fork === null) return { nameWithOwner: repoName };
+
+  return world.fork.deleted
+    ? null
+    : {
+        nameWithOwner: forkName,
+        isArchived: false,
+        owner: { login: world.fork.owner },
+        viewerPermission: "WRITE",
+      };
+};
 
 /** A pull request stacked on `feature`, as the stack walk finds it. */
 const layerNode = {
@@ -367,6 +419,19 @@ export const newClient = (world: World, writes: { n: number }) =>
         return json(request, 200, mutate(world, query, variables, writes.n));
       }
 
+      if (query.includes("viewerPermission"))
+        return json(request, 200, {
+          data: {
+            viewer: { login: "me" },
+            repository: {
+              pullRequest: {
+                isCrossRepository: world.fork !== null,
+                headRepository: headRepositoryOf(world),
+              },
+            },
+          },
+        });
+
       if (query.includes("timelineItems"))
         return json(request, 200, {
           data: {
@@ -443,9 +508,9 @@ export const newClient = (world: World, writes: { n: number }) =>
               headRefOid: head,
               headRefName: branch,
               baseRefName: "main",
-              isCrossRepository: false,
+              isCrossRepository: world.fork !== null,
               maintainerCanModify: true,
-              headRepository: { nameWithOwner: repoName },
+              headRepository: headRepositoryOf(world),
               stack: null,
               commits: { nodes: [{ commit: { statusCheckRollup: rollup } }] },
               ...(full && {
@@ -644,7 +709,7 @@ const agentLayer = (probe: Probe, world: World) =>
               const claimed = yield* work
                 .workOn({
                   work: probe.work,
-                  repo: decodeRepo(repoName),
+                  repo: decodeRepo(probe.workOnRepo),
                   branch,
                 })
                 .pipe(Effect.result);

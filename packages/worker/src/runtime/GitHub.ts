@@ -245,6 +245,15 @@ export const layer = Layer.effect(
       token: ({ repo, use }) =>
         tokenFor(repo, use).pipe(
           Effect.map((token) => Redacted.make(token)),
+          // Such as a permission the App's installation isn't granted: git then has no token
+          Effect.tapError((error) =>
+            Predicate.isTagged(error, "GitHubUnavailable") &&
+            Predicate.hasProperty(error, "message")
+              ? Effect.logWarning(
+                  `No GitHub ${use} token for ${repo}: ${String(error.message)}`,
+                )
+              : Effect.void,
+          ),
           Effect.option,
         ),
     });

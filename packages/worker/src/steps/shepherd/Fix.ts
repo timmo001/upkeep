@@ -37,6 +37,7 @@ import {
   Option,
   Path,
   Predicate,
+  Result,
   Schema,
 } from "effect";
 import { AgentRun } from "../../agents/run/AgentRun.ts";
@@ -361,42 +362,82 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
   if (pull.state !== "OPEN")
     return nothing(`${repo}#${number} isn't open any more`);
 
-  if (pull.fork) {
-    yield* runLog.warn(
-      `${repo}#${number} is from a fork, which Upkeep can't push to`,
-    );
-
-    return nothing(`${repo}#${number} is from a fork`);
-  }
-
   const branch = pull.branch;
   const live = !context.hold;
+
+  // Read with the user's own login, so whose fork it is and who may push there are theirs, not the App's
+  let pushRepo = repo;
+
+  if (pull.fork) {
+    const target = yield* PullRequests.forkPush(repo, number).pipe(
+      Effect.provideService(GitHub, yield* access.asUser()),
+      Effect.mapError(PullRequests.readFailure),
+    );
+
+    if (Result.isFailure(target)) {
+      const reason = `${repo}#${number} can't be pushed to: ${target.failure}`;
+
+      yield* runLog.warn(reason);
+
+      if (live) {
+        yield* records
+          .shepherdRecord({
+            key: `${context.run}:shepherd:${repo}#${number}:fork`,
+            repo,
+            number,
+            kind: "skipped",
+            text: reason,
+            run: context.run,
+          })
+          .pipe(Effect.ignore);
+
+        const tracked = yield* store.find(repo, number);
+
+        if (tracked !== undefined)
+          yield* store.update(tracked, {
+            state: "stopped",
+            stopped: target.failure,
+          });
+      }
+
+      return nothing(reason);
+    }
+
+    pushRepo = target.success;
+  }
+
   const run = context.run;
   const key = `${run}:shepherd:${repo}#${number}`;
   const now = yield* Clock.currentTimeMillis;
 
   return yield* Effect.scoped(
     Effect.gen(function* () {
-      // The claim and the `fixing` state are given back by the scope, whatever happens, each on its own
-      const claimed = yield* Effect.acquireRelease(
-        work
-          .claimForRun({
-            repo,
-            branch,
-            run: context.run,
-            machine: context.machine,
-          })
-          .pipe(Effect.option),
-        (each) =>
-          Option.isSome(each)
-            ? work.release({ repo, branch }).pipe(Effect.ignore)
-            : Effect.void,
-      );
+      // A fork's branch is claimed under both repositories, so work on either keeps Shepherd off it,
+      // in one order so two fixes never each hold one. The claims and the `fixing` state are given back
+      // by the scope, whatever happens, each on its own
+      for (const claimRepo of pushRepo === repo
+        ? [repo]
+        : [repo, pushRepo].toSorted()) {
+        const claimed = yield* Effect.acquireRelease(
+          work
+            .claimForRun({
+              repo: claimRepo,
+              branch,
+              run: context.run,
+              machine: context.machine,
+            })
+            .pipe(Effect.option),
+          (each) =>
+            Option.isSome(each)
+              ? work.release({ repo: claimRepo, branch }).pipe(Effect.ignore)
+              : Effect.void,
+        );
 
-      if (Option.isNone(claimed)) {
-        yield* runLog.info(`${branch} is held by other work or another fix`);
+        if (Option.isNone(claimed)) {
+          yield* runLog.info(`${branch} is held by other work or another fix`);
 
-        return nothing(`${branch} is held`);
+          return nothing(`${branch} is held`);
+        }
       }
 
       // What an earlier fix on it took up may have landed since `check` read it
@@ -602,6 +643,7 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
               heldFix,
               repo,
               number,
+              fork: pull.fork,
               machine: context.machine,
               run,
             }).pipe(Effect.mapError(failure))
@@ -648,7 +690,7 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
           : yield* checkouts
               .worktree({
                 repo,
-                ref: branch,
+                ref: pull.fork ? `refs/pull/${number}/head` : branch,
                 name: `shepherd-${number}`,
                 run,
               })
@@ -671,10 +713,17 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
         );
 
       if (approved && heldFix !== undefined) {
-        // Push the held commits, reapplied on a tip that moved since
-        yield* checkouts.mirror(repo).pipe(Effect.mapError(failure));
-
-        const onto = yield* Restack.originOf(ctx, branch);
+        // Push the held commits, reapplied on a tip that moved since; a fork's branch is read as the pull request's head
+        const onto = pull.fork
+          ? yield* checkouts
+              .fetchRef(repo, `refs/pull/${number}/head`)
+              .pipe(Effect.mapError(failure))
+          : yield* checkouts
+              .mirror(repo)
+              .pipe(
+                Effect.mapError(failure),
+                Effect.andThen(Restack.originOf(ctx, branch)),
+              );
 
         if (onto === null) return yield* failed(`${branch} is gone`);
 
@@ -715,14 +764,26 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
         }
 
         if (!context.hold)
-          yield* Stamp.unstamp(git, base, run).pipe(Effect.mapError(failure));
+          yield* Stamp.unstamp(git, base, run, [onto]).pipe(
+            Effect.mapError(failure),
+          );
 
         const pushed = yield* (
           context.hold
-            ? checkouts.push(base, { branch, run, hold: true })
+            ? checkouts.push(base, {
+                branch,
+                target: pushRepo,
+                run,
+                hold: true,
+              })
             : checkouts
                 .pushMany(run, [
-                  { worktree: base, branch, expected: decodeSha(onto) },
+                  {
+                    worktree: base,
+                    branch,
+                    target: pushRepo,
+                    expected: decodeSha(onto),
+                  },
                 ])
                 .pipe(Effect.map((each) => each[0]))
         ).pipe(
@@ -1386,7 +1447,7 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
 
       if (context.hold) {
         const would = yield* checkouts
-          .push(landing, { branch, run, hold: true })
+          .push(landing, { branch, target: pushRepo, run, hold: true })
           .pipe(Effect.mapError(failure));
 
         const made = yield* holdItem({
@@ -1447,12 +1508,13 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
                 read: readTips,
               });
             })
-          : Stamp.unstamp(git, landing, run).pipe(
+          : Stamp.unstamp(git, landing, run, [pull.head]).pipe(
               Effect.andThen(
                 checkouts.pushMany(run, [
                   {
                     worktree: landing,
                     branch,
+                    target: pushRepo,
                     expected: decodeSha(pull.head),
                   },
                 ]),

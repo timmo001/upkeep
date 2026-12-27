@@ -25,6 +25,8 @@ import {
   close,
   comment,
   decodeRepo,
+  forkName,
+  forkOrigin,
   night,
   on,
   open,
@@ -32,6 +34,7 @@ import {
   originOf,
   pass,
   repoName,
+  toFork,
   upper,
   type Env,
 } from "./testing.ts";
@@ -621,4 +624,152 @@ test("a fix sent back from another machine starts again from its rebuilt commits
     expect(patch).toContain("fix-1.txt");
     expect(patch).toContain("fix-2.txt");
   });
+});
+
+const forkTip = (env: Env) => tipOn(env.world.root, forkName, branch) ?? "";
+
+const onFork = (env: Env, args: ReadonlyArray<string>) =>
+  sh(forkOrigin(env.world), args);
+
+test("a fix on the user's fork merges the base in and goes to the fork, stamping only its own commits", async () => {
+  await withEnv("fork-fix", async (env) => {
+    toFork(env.world);
+    outsidePush(env.world.root, repoName, "main", "m.txt", "m", "Main moves");
+    env.world.mergeable = "CONFLICTING";
+    comment(env);
+    await pass(env, "watch");
+
+    const theirs = forkTip(env);
+    const fixed = await pass(env, "fix");
+
+    expect(fixed.failure).toBeUndefined();
+    expect(fixed.out?.outputs).toContainEqual(
+      expect.objectContaining({ repo: forkName, sha: forkTip(env) }),
+    );
+    expect(onFork(env, ["show", `${forkTip(env)}:m.txt`])).toBe("m");
+    expect(onFork(env, ["log", "-1", "--format=%B", forkTip(env)])).toContain(
+      "Upkeep-Run: run_2",
+    );
+    // The user's commit is still there as they made it
+    expect(
+      tryGit(forkOrigin(env.world), [
+        "merge-base",
+        "--is-ancestor",
+        theirs,
+        forkTip(env),
+      ]),
+    ).toBe(0);
+    expect(tipOn(env.world.root, repoName, branch)).toBeUndefined();
+  });
+});
+
+test("approving a held fork fix puts it on what the user pushed since, leaving their commits as they were", async () => {
+  await withEnv("fork-approve", async (env) => {
+    toFork(env.world);
+    comment(env);
+    await pass(env, "watch");
+    env.probe.row = "ask";
+
+    const held = await pass(env, "fix");
+
+    expect(held.out?.outcome).toBe("held");
+    expect(await answer(env, "approve")).toBe("approve");
+
+    // Carrying a trailer, as a commit of an earlier Upkeep fix the user kept would
+    const moved = outsidePush(
+      env.world.root,
+      forkName,
+      branch,
+      "u.txt",
+      "u",
+      "User\n\nUpkeep-Run: run_9",
+    );
+
+    const pushed = await pass(env, "fix");
+
+    expect(pushed.failure).toBeUndefined();
+    expect(pushed.out?.outcome).toBe("done");
+    expect(onFork(env, ["rev-parse", `${forkTip(env)}^`])).toBe(moved);
+    expect(onFork(env, ["show", `${forkTip(env)}:fix-1.txt`])).toBe("fix");
+  });
+});
+
+test("a held fork fix is rebuilt on a machine whose mirror never had the fork's commits", async () => {
+  await withEnv("fork-elsewhere", async (env) => {
+    toFork(env.world);
+    await holdAndLose(env);
+    rmSync(`${env.world.root}/mirrors`, { recursive: true, force: true });
+    expect(await answer(env, "approve")).toBe("approve");
+
+    const pushed = await pass(env, "fix", { machine: "worker-b" });
+
+    expect(pushed.failure).toBeUndefined();
+    expect(pushed.out?.outcome).toBe("done");
+    expect(onFork(env, ["show", `${forkTip(env)}:fix-1.txt`])).toBe("fix");
+  });
+});
+
+test("Work can't take a fork's branch mid-fix, under the base repository or the fork", async () => {
+  for (const repo of [repoName, forkName])
+    await withEnv(`fork-claimed-${repo}`, async (env) => {
+      toFork(env.world);
+      comment(env);
+      await pass(env, "watch");
+      env.probe.mid = "workOn";
+      env.probe.workOnRepo = repo;
+
+      const fixed = await pass(env, "fix");
+
+      expect(fixed.failure).toBeUndefined();
+      expect(env.probe.workOn).toBe("ShepherdFixRunning");
+    });
+});
+
+test("work holding a fork's branch keeps Shepherd off it", async () => {
+  await withEnv("fork-held", async (env) => {
+    toFork(env.world);
+    comment(env);
+    await pass(env, "watch");
+
+    const theirs = forkTip(env);
+
+    await on(
+      env,
+      Effect.flatMap(Work, (work) =>
+        work.workOn({ work: env.work, repo: decodeRepo(forkName), branch }),
+      ),
+    );
+
+    const fixed = await pass(env, "fix");
+
+    expect(fixed.failure).toBeUndefined();
+    expect(env.probe.calls).toBe(0);
+    expect(forkTip(env)).toBe(theirs);
+  });
+});
+
+test("a fork that isn't the user's, or has gone, is stopped with why and nothing is pushed", async () => {
+  for (const [fork, why] of [
+    [{ owner: "them", deleted: false }, "isn't your fork"],
+    [{ owner: "me", deleted: true }, "deleted"],
+  ] as const)
+    await withEnv(`fork-refused-${why}`, async (env) => {
+      toFork(env.world);
+      comment(env);
+      await pass(env, "watch");
+      // `maintainerCanModify` is true throughout: GitHub would let this push
+      env.world.fork = fork;
+
+      const theirs = forkTip(env);
+      const fixed = await pass(env, "fix");
+
+      expect(fixed.failure).toBeUndefined();
+      expect(env.probe.calls).toBe(0);
+      expect(forkTip(env)).toBe(theirs);
+      expect(tipOn(env.world.root, repoName, branch)).toBeUndefined();
+      expect(await record(env)).toMatchObject({
+        state: "stopped",
+        stopped: expect.stringContaining(why),
+      });
+    });
 });

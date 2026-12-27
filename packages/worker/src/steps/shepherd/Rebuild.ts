@@ -37,6 +37,8 @@ export const rebuild = Effect.fnUntraced(function* (input: {
   readonly heldFix: HeldFix;
   readonly repo: RepoSlug;
   readonly number: number;
+  /** Its branch is on a fork, so the fix's base may only be on the pull request's ref. */
+  readonly fork: boolean;
   readonly machine: MachineId;
   readonly run: RunId;
 }) {
@@ -69,6 +71,12 @@ export const rebuild = Effect.fnUntraced(function* (input: {
       : Rebuilt.Waiting({ machine: elsewhere });
 
   yield* checkouts.mirror(input.repo);
+
+  // A mirror made on this machine has no fork's commits until the pull request's ref is fetched
+  if (input.fork)
+    yield* checkouts
+      .fetchRef(input.repo, `refs/pull/${input.number}/head`)
+      .pipe(Effect.ignore);
 
   const made = yield* checkouts
     .worktree({
