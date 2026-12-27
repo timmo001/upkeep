@@ -7,7 +7,7 @@
  * neither side is a dependency of the other's layer: this is a registry with
  * no dependencies that Runs (S7), the Wiki (S10) and GitHub fill in when
  * their layers build. Until then Try it dies, `times` is empty, saving fails
- * with why and no pull request is set to any hours.
+ * with why and it isn't known whether a pull request is set to any hours.
  */
 import type { AutomationId } from "@upkeep/api/ids";
 import type {
@@ -17,7 +17,7 @@ import type {
 } from "@upkeep/api/automations/Schema";
 import { SaveFailed } from "@upkeep/api/automations/Schema";
 import type { Queued } from "@upkeep/api/runs/Schema";
-import { Context, type DateTime, Effect, Layer, Ref } from "effect";
+import { Context, type DateTime, Effect, Layer, Option, Ref } from "effect";
 
 interface Times {
   readonly lastRun?: DateTime.Utc;
@@ -47,7 +47,8 @@ export class AutomationHooks extends Context.Service<
     readonly registerRuns: (impl: RunsImpl) => Effect.Effect<void>;
     readonly registerWiki: (impl: WikiImpl) => Effect.Effect<void>;
     readonly registerGitHub: (impl: GitHubImpl) => Effect.Effect<void>;
-    readonly shepherdsAnyHours: Effect.Effect<boolean>;
+    /** None until GitHub has registered, so it isn't known yet. */
+    readonly shepherdsAnyHours: Effect.Effect<Option.Option<boolean>>;
     readonly tryIt: (input: TryIt) => Effect.Effect<Queued, AutomationNotFound>;
     readonly times: (automation: AutomationId) => Effect.Effect<Times>;
     readonly reevaluate: (automation: AutomationId) => Effect.Effect<void>;
@@ -65,7 +66,9 @@ export const layer: Layer.Layer<AutomationHooks> = Layer.effect(
     const shepherdsAnyHours = Effect.gen(function* () {
       const impl = yield* Ref.get(github);
 
-      return impl === undefined ? false : yield* impl.shepherdsAnyHours;
+      return impl === undefined
+        ? Option.none<boolean>()
+        : Option.some(yield* impl.shepherdsAnyHours);
     });
 
     const tryIt = Effect.fn("AutomationHooks.tryIt")(function* (input: TryIt) {
