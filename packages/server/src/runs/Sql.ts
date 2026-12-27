@@ -939,6 +939,9 @@ export const layerSql = Layer.effect(
           row.steps,
           // A held run changes nothing, so it can't do another's work
           row.hold,
+          // Nor can one made before its page's owner or machines changed
+          run.definition.coordinator,
+          run.definition.prefer,
         ]);
 
         const missed = !workTime.allows(when, now);
@@ -948,6 +951,10 @@ export const layerSql = Layer.effect(
               WHERE state = 'deferred' AND automation = ${row.automation}
                 AND machine IS ${row.machine} AND steps = ${row.steps}
                 AND hold = ${row.hold}
+                AND json_extract(definition, '$.coordinator') =
+                  json_extract(${row.definition}, '$.coordinator')
+                AND json_extract(definition, '$.prefer') IS
+                  json_extract(${row.definition}, '$.prefer')
                 AND (${whole ? 1 : 0} = 1 OR
                   (coalesce_key IS ${row.coalesce_key} AND bindings = ${row.bindings}))
               ORDER BY queued_at, id LIMIT 1`)[0]?.id

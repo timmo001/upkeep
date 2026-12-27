@@ -186,15 +186,19 @@ export const wasWanted = (fired: Fired) =>
 
 /**
  * Whether a schedule's firing would only do what a waiting run a schedule also
- * fired will: the same steps on the same machine, and not one a machine has
- * tried, which may have left work behind.
+ * fired will: the same steps on the same machine, preferring the same ones for
+ * the same coordinator, and not one a machine has tried, which may have left
+ * work behind.
  */
 const repeats = ({ automation, fired, tried }: GateInput, run: Run) => {
   if (
     !Predicate.isTagged(fired, "Schedule") ||
     !Predicate.isTagged(run.fired, "Schedule") ||
     tried.has(run.id) ||
-    run.machine !== automation.definition.machine
+    run.machine !== automation.definition.machine ||
+    // A run keeps these as they were when it was queued
+    !Equal.equals(run.definition.prefer, automation.definition.prefer) ||
+    run.definition.coordinator !== automation.definition.coordinator
   )
     return false;
 
