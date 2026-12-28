@@ -1178,7 +1178,6 @@ export const make = Effect.gen(function* () {
     return Option.none<Rebase.Inspection>();
   });
 
-  /** The repository's own check on the rebased checkout, run through the same runner Shepherd uses. */
   /** Which of the request's checks fails on the change, none when all pass. */
   const failingCheck = Effect.fnUntraced(function* (
     request: AgentRequest,
@@ -1214,6 +1213,7 @@ export const make = Effect.gen(function* () {
     return undefined;
   });
 
+  /** The repository's own check on the rebased checkout, run through the same runner Shepherd uses. */
   const runRebaseChecks = Effect.fnUntraced(function* (worktree: Worktree) {
     const command = yield* miseCheckOf(fs, worktree.path);
 
