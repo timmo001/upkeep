@@ -16,7 +16,7 @@ import {
   Fixture,
   layer as runsLayer,
 } from "@upkeep/server/runs/testing";
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { Effect, Layer, Order, Redacted, Schema } from "effect";
 import { HttpClient, HttpClientResponse } from "effect/http";
 import { TestClock } from "effect/testing";
@@ -34,6 +34,9 @@ import { layer as stepStateLayer } from "../../runtime/StepState.ts";
 import { CurrentRun } from "../../runtime/Steps.ts";
 import { Host } from "../deps/Host.ts";
 import { step } from "./index.ts";
+
+// Winding the clock on by days runs every timer the real Runs keeps
+setDefaultTimeout(30_000);
 
 const repoOf = Schema.decodeUnknownSync(RepoSlug);
 
@@ -190,12 +193,12 @@ const byHand = (repo: RepoSlug) =>
     });
   });
 
-/** The next night's event for one repository, and its run. */
+/** Another event for one repository, once a failed run no longer holds it back, and its run. */
 const sent = (repo: RepoSlug) =>
   Effect.gen(function* () {
     const runs = yield* Runs;
 
-    yield* TestClock.adjust("1 day");
+    yield* TestClock.adjust("10 minutes");
     yield* runs.emit({ event: "alerts.found", repo, payload: {} });
 
     return yield* attempt();
