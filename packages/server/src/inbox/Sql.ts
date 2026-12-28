@@ -536,8 +536,12 @@ export const layerSql = Layer.effect(
       });
     });
 
+    // A standing send reads the thread and then may start it, so it takes the
+    // permit `sendHeld` holds: two at once would start two
     const send = Effect.fn("Inbox.send")(function* (input: Send) {
-      return yield* dispatch(input);
+      return yield* "subject" in input && input.standing === true
+        ? sending.withPermit(dispatch(input))
+        : dispatch(input);
     });
 
     /** What Upkeep sent as this message, open, settled or withdrawn. */
