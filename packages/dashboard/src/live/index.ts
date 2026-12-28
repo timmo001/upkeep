@@ -743,11 +743,11 @@ export class LivePanel extends LitElement {
     </div>`;
   }
 
-  private chain(explained: Explained, now: number) {
+  private chain(items: ReadonlyArray<LiveItem>, now: number) {
     return html`<section data-chain>
       <h3>Why it's running</h3>
       <ul class="chain">
-        ${[explained.item, ...explained.chain].map(
+        ${items.map(
           (item, index) =>
             html`<li data-link=${keyOf(item)}>
               ${index === 0 ? nothing : html`<gw-divider></gw-divider>`}
@@ -894,7 +894,13 @@ export class LivePanel extends LitElement {
               ? html`<gw-alert tone="neutral"
                   >${detail.key} isn't running any more.</gw-alert
                 >`
-              : html`${this.chain(detail.explained, now)}${
+              : html`${this.chain(
+                  [
+                    row?.item ?? detail.explained.item,
+                    ...detail.explained.chain,
+                  ],
+                  now,
+                )}${
                   detail.run === undefined ? nothing : this.steps(detail.run)
                 }`
       }
