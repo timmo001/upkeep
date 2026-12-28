@@ -274,6 +274,32 @@ const triggerRepo = (definition: Definition) =>
     Predicate.isTagged(trigger, "GitHub") ? (trigger.repos ?? []) : [],
   )[0];
 
+/** What the server's own services ask of Runs beyond the shared service. */
+export class Started extends Context.Service<
+  Started,
+  {
+    /** Whether the run counts as the user's start, so battery and full screen don't hold it. */
+    readonly byHand: (run: RunId) => Effect.Effect<boolean>;
+  }
+>()("@upkeep/server/runs/Started") {}
+
+const layerStarted = Layer.effect(
+  Started,
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+
+    return {
+      byHand: Effect.fn("Runs.startedByHand")(function* (run: RunId) {
+        const rows = yield* sql<Row>`SELECT * FROM runs WHERE id = ${run}`.pipe(
+          Effect.orDie,
+        );
+
+        return rows.some(startedByHand);
+      }),
+    };
+  }),
+);
+
 interface Closing {
   readonly result: Finished["result"];
   readonly summary: string;
@@ -295,7 +321,7 @@ const verb = {
   interrupted: "was interrupted",
 } as const satisfies Record<Finished["result"], string>;
 
-export const layerSql = Layer.effect(
+const layerRuns = Layer.effect(
   Service,
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
@@ -2107,3 +2133,5 @@ export const layerSql = Layer.effect(
     });
   }),
 );
+
+export const layerSql = Layer.merge(layerRuns, layerStarted);

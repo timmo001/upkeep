@@ -24,6 +24,7 @@ import {
   type LiveKey,
 } from "@upkeep/api/live/Schema";
 import { Service } from "@upkeep/api/live/Service";
+import type { Machine } from "@upkeep/api/machines/Schema";
 import { foldedText } from "@upkeep/api/runs/folded";
 import type { Run } from "@upkeep/api/runs/Schema";
 import { Fired, RunChange } from "@upkeep/api/runs/Schema";
@@ -40,6 +41,8 @@ import {
   Semaphore,
   Stream,
 } from "effect";
+import { takesOwnRun } from "../machines/load.ts";
+import { Started } from "../runs/Sql.ts";
 import { ServerConfig } from "../store/Config.ts";
 
 /** An item as it was and as it is now, either missing when the item wasn't or isn't there. */
@@ -106,6 +109,23 @@ const checkItem = (
     repo: check.repo,
   });
 
+/** Why a queued run for one machine hasn't been taken: the machine itself, or else a lane. */
+const waitingFor = (machine: Machine | undefined, byHand: boolean) => {
+  const lane = "Waiting for a free lane";
+
+  if (machine === undefined) return lane;
+
+  const name = machine.name ?? machine.id;
+
+  if (!machine.connected) return `Waiting for ${name} to come on`;
+
+  if (takesOwnRun(machine, byHand)) return lane;
+
+  return machine.hold === "battery"
+    ? `Waiting for ${name} to be plugged in`
+    : `Waiting for ${name}'s full-screen app to close`;
+};
+
 export const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
@@ -114,6 +134,7 @@ export const layer = Layer.effect(
     const checks = yield* Checks.Service;
     const coordinators = yield* Coordinators.Service;
     const machines = yield* Machines.Service;
+    const started = yield* Started;
     const { zone } = yield* ServerConfig;
 
     const view = yield* Ref.make<ReadonlyMap<string, LiveItem>>(new Map());
@@ -162,23 +183,39 @@ export const layer = Layer.effect(
       }
     };
 
-    const runItem = (run: Run, work: LiveItem["work"]): LiveItem => {
+    const pinnedText = Effect.fnUntraced(function* (run: Run) {
+      const machine = (yield* machines.list()).find(
+        (each) => each.id === run.machine,
+      );
+
+      return waitingFor(machine, yield* started.byHand(run.id));
+    });
+
+    const runItem = Effect.fnUntraced(function* (
+      run: Run,
+      work: LiveItem["work"],
+    ) {
       const machine = run.lease?.machine ?? run.machine;
       const step = run.step === undefined ? undefined : run.steps[run.step];
+
+      const until =
+        run.state === "queued" && run.machine !== undefined
+          ? yield* pinnedText(run)
+          : untilText(run);
 
       return LiveItem.cases.Run.make({
         coordinator: run.coordinator,
         ...(work !== undefined && { work }),
         ...(machine !== undefined && { machine }),
         why: `${run.definition.title}: ${firedText(run.fired)}${foldedText(run)}`,
-        until: untilText(run),
+        until,
         since: run.startedAt ?? run.queuedAt,
         run: run.id,
         automation: run.automation,
         ...(step !== undefined && { step: step._tag }),
         ...(run.bindings.repo !== undefined && { repo: run.bindings.repo }),
       });
-    };
+    });
 
     /** The work a session belongs to, if it's still there and has one. */
     const workOf = (session: SessionId | undefined) =>
@@ -243,16 +280,29 @@ export const layer = Layer.effect(
         ),
       );
 
+    /** Builds and sets a run's item. Callers hold the lock, so what its machine says is current. */
+    const putRun = (run: Run, work: LiveItem["work"]) =>
+      runItem(run, work).pipe(
+        Effect.flatMap((item) => put(`run:${run.id}`, item)),
+      );
+
     const onRun = (change: RunChange) =>
       RunChange.match(change, {
         Ended: (ended) => locked(put(`run:${ended.run}`, undefined)),
         Changed: (changed) =>
           runWork(changed.run).pipe(
-            Effect.flatMap((work) =>
-              locked(put(`run:${changed.run.id}`, runItem(changed.run, work))),
-            ),
+            Effect.flatMap((work) => locked(putRun(changed.run, work))),
           ),
       });
+
+    /** A machine came, went or was held back, so what waits for it may say something else. Runs are read under the lock, so one that moved on isn't brought back. */
+    const rewait = locked(
+      Effect.gen(function* () {
+        for (const run of yield* runs.list({ states: ["queued"] }))
+          if (run.machine !== undefined)
+            yield* putRun(run, yield* runWork(run));
+      }),
+    );
 
     const route = (repo: Check["repo"]) =>
       coordinators
@@ -308,6 +358,17 @@ export const layer = Layer.effect(
     yield* listen(runs.changes(), onRun);
     yield* listen(checks.changes(), onCheck);
     yield* listen(
+      machines.changes().pipe(
+        Stream.map((all) =>
+          JSON.stringify(
+            all.map((each) => [each.id, each.name, each.connected, each.hold]),
+          ),
+        ),
+        Stream.changes,
+      ),
+      () => rewait,
+    );
+    yield* listen(
       coordinators
         .changes()
         .pipe(Stream.filter(CoordinatorChange.guards.Coordinator)),
@@ -321,7 +382,7 @@ export const layer = Layer.effect(
           yield* put(`session:${session.id}`, sessionItem(session));
 
         for (const run of yield* runs.list({}))
-          yield* put(`run:${run.id}`, runItem(run, yield* runWork(run)));
+          yield* putRun(run, yield* runWork(run));
 
         for (const check of yield* checks.list({
           states: ["running"],
@@ -446,7 +507,7 @@ export const layer = Layer.effect(
         const found = yield* runs.get({ run: run.value }).pipe(Effect.option);
 
         if (Option.isSome(found))
-          chain.push(runItem(found.value, yield* runWork(found.value)));
+          chain.push(yield* runItem(found.value, yield* runWork(found.value)));
       }
 
       return Explained.make({

@@ -154,6 +154,11 @@ export class Fixture extends Context.Service<
     readonly switchGate: Ref.Ref<Effect.Effect<void>>;
     /** Holds a machine back, so it takes nothing that doesn't name it, or lets it go. */
     readonly busy: (machine: string, busy: boolean) => Effect.Effect<void>;
+    /** Replaces what holds a machine back, and what it's called, as a reading or a rename would. */
+    readonly report: (
+      machine: string,
+      state: Partial<Pick<Machine, "hold" | "name">>,
+    ) => Effect.Effect<void>;
     /** `startSession` fails `RunnerFailed` with the message here for a profile that has one, as OpenCode refusing that model does. */
     readonly refusals: Ref.Ref<ReadonlyMap<string, string>>;
     /** Every `worker.message` call that reached a worker, dropped or not, by key. */
@@ -895,6 +900,19 @@ export const standIns = Layer.effectContext(
             machine: busy
               ? Object.assign({}, calm, { hold: "fullscreen" as const })
               : calm,
+          });
+        }).pipe(Effect.andThen(PubSub.publish(moved, undefined))),
+      report: (machine, state) =>
+        Ref.update(connections, (all) => {
+          const known = all.get(machine);
+
+          if (known === undefined) return all;
+
+          const { hold: _hold, ...rest } = known.machine;
+
+          return new Map(all).set(machine, {
+            client: known.client,
+            machine: Object.assign(rest, state),
           });
         }).pipe(Effect.andThen(PubSub.publish(moved, undefined))),
       refusals,

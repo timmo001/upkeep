@@ -16,6 +16,7 @@ import {
   CheckId,
   AutomationId,
   CoordinatorId,
+  MachineId,
   RepoSlug,
   type SessionId,
   Sha,
@@ -27,7 +28,7 @@ import * as Runs from "@upkeep/api/runs/Service";
 import * as Work from "@upkeep/api/work/Service";
 import { Service as Sessions } from "@upkeep/api/sessions/Service";
 import type { StartSpec } from "@upkeep/api/sessions/Schema";
-import { Effect, Layer, Ref, Stream } from "effect";
+import { DateTime, Effect, Layer, Ref, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { Fixture as RunsFixture, definitionOf } from "../runs/testing.ts";
 import { layer as liveLayer } from "./Live.ts";
@@ -265,6 +266,97 @@ test("each item says why it's there, and the filters keep only a coordinator's",
   );
   expect(result.generalOnly.map(keyOf)).toEqual([
     `session:${result.nobody.id}`,
+  ]);
+});
+
+test("a run queued for one machine says what it waits for that machine to do, anew as the machine changes", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* Fixture;
+      const live = yield* Live.Service;
+      const runs = yield* Runs.Service;
+
+      yield* (yield* RunsFixture).put(definitionOf());
+
+      const queue = (fired: Fired) =>
+        runs
+          .queue({
+            automation: AutomationId.make("noop"),
+            fired,
+            machine: MachineId.make("alpha"),
+          })
+          .pipe(Effect.map((queued) => queued.run?.id));
+
+      yield* fixture.connect("alpha");
+      yield* fixture.report("alpha", { name: "Laptop" });
+
+      const scheduled = yield* queue(
+        Fired.cases.Schedule.make({
+          cron: "0 * * * *",
+          due: DateTime.makeUnsafe(0),
+        }),
+      );
+
+      const mine = yield* queue(Fired.cases.ByHand.make({ by: "cli" }));
+      const seen = yield* watch({});
+
+      const texts = Effect.gen(function* () {
+        yield* settle;
+
+        const items = yield* live.snapshot({});
+
+        return [scheduled, mine].map((id) => {
+          const item = items.find((each) => keyOf(each) === `run:${id}`);
+
+          return item?._tag === "Run" ? item.until : undefined;
+        });
+      });
+
+      const calm = yield* texts;
+
+      yield* fixture.report("alpha", { name: "Laptop", hold: "battery" });
+
+      const battery = yield* texts;
+
+      yield* fixture.report("alpha", { name: "Laptop", hold: "fullscreen" });
+
+      const fullscreen = yield* texts;
+
+      yield* fixture.disconnect("alpha");
+
+      const away = yield* texts;
+
+      yield* fixture.connect("alpha");
+      yield* fixture.report("alpha", { name: "Laptop", hold: "battery" });
+      yield* settle;
+
+      const before = (yield* Ref.get(seen)).length;
+
+      yield* fixture.report("alpha", { name: "Laptop" });
+      yield* settle;
+
+      return {
+        calm,
+        battery,
+        fullscreen,
+        away,
+        pluggedIn: (yield* Ref.get(seen)).slice(before),
+      };
+    }),
+  );
+
+  const lane = "Waiting for a free lane";
+  const on = "Waiting for Laptop to come on";
+
+  expect(result.calm).toEqual([lane, lane]);
+  expect(result.battery).toEqual(["Waiting for Laptop to be plugged in", lane]);
+  expect(result.fullscreen).toEqual([
+    "Waiting for Laptop's full-screen app to close",
+    lane,
+  ]);
+  expect(result.away).toEqual([on, on]);
+  expect(result.pluggedIn).toMatchObject([
+    { _tag: "Upsert", item: { _tag: "Run", until: lane } },
   ]);
 });
 
