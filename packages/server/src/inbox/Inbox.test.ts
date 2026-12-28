@@ -730,6 +730,46 @@ test("a verdict about another coordinator's message reaches that coordinator onc
   expect(result.woken).toEqual(["ses_ha", "ses_upkeep_now", "ses_ha"]);
 });
 
+test("a typed reply under someone's message reaches them and leaves another's open card alone, and answers it when nobody's known to have written it", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const inbox = yield* Inbox;
+      const held = yield* Held.Service;
+      const sessions = yield* SessionLog;
+
+      yield* attachDoor(machineId("a"));
+      sessions.owners.set("ses_b", { coordinator: homeAssistant });
+
+      const card = yield* held.hold(decision("Name it", { choices: [] }));
+      const sent = yield* inbox.sendHeld({ held: card.id });
+
+      const reply = (message: string, asker?: string) =>
+        inbox.ingest(
+          incoming("a", sent.thread, message, {
+            inReplyTo: messageId("msg_from_b"),
+            text: "Thanks, looks good",
+            ...(asker !== undefined && { asker: SessionId.make(asker) }),
+          }),
+        );
+
+      return {
+        known: yield* reply("r1", "ses_b"),
+        left: (yield* held.get({ held: card.id })).state,
+        unknown: yield* reply("r2"),
+        card: card.id,
+        answer: (yield* held.get({ held: card.id })).answer,
+      };
+    }),
+  );
+
+  expect(result.known).toEqual(
+    Routed.cases.Session.make({ session: SessionId.make("ses_b") }),
+  );
+  expect(result.left).toBe("open");
+  expect(result.unknown).toEqual(Routed.cases.Held.make({ held: result.card }));
+  expect(result.answer).toMatchObject({ text: "Thanks, looks good" });
+});
+
 test("a reply in a thread posted outside Upkeep goes to the session that posted, else its owner chain, and is linked once", async () => {
   const result = await run(
     Effect.gen(function* () {

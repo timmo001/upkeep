@@ -213,6 +213,7 @@ replies in the Inbox to an old thread route by work, so they reach the new
 session. A reply about one message, such as a verdict on a review or an
 answer to a question, goes to the session that wrote it, or to that session's
 coordinator once it has ended, even in a thread listed under another. A reply
+typed under someone's message never answers another's open question card. A reply
 Plannotator sends straight to the old session, to a message that session
 wrote, is passed on by the plugin to the new one, and the old session doesn't
 act on it.

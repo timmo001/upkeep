@@ -41,7 +41,7 @@ export interface RouteState {
   readonly asker?: Asker | undefined;
   /** The sent message the reply answers, when its `inReplyTo` matches one. */
   readonly answered?: SentRef | undefined;
-  /** The thread's sent questions that are still open, for a reply with no `inReplyTo`. */
+  /** The thread's sent questions that are still open: a lone one is what a reply is about when neither `answered` nor `asker` says. */
   readonly open: ReadonlyArray<SentRef>;
 }
 
@@ -56,9 +56,12 @@ export const Target = Schema.TaggedUnion({
 
 export type Target = typeof Target.Type;
 
-/** The sent message a reply is about: the one it answers, else the thread's one open question. */
+/** The sent message a reply is about: the one it answers, else, when nobody is known to have written what it's about, the thread's one open question. */
 export const aboutOf = (state: RouteState): SentRef | undefined =>
-  state.answered ?? (state.open.length === 1 ? state.open[0] : undefined);
+  state.answered ??
+  (state.asker === undefined && state.open.length === 1
+    ? state.open[0]
+    : undefined);
 
 /** The targets to try, in order; the last is always General. */
 export const plan = (state: RouteState): ReadonlyArray<Target> => {

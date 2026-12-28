@@ -127,27 +127,23 @@ propTest(
 );
 
 propTest(
-  "whoever wrote the message comes before the thread's links, unless Upkeep sent it",
+  "whoever wrote the message comes before the thread's links, and no open question is theirs, unless Upkeep sent it",
   property(stateSpec, (raw) => {
     const state = asState(raw);
     const session = SessionId.make("ses_asker");
     const coordinator = CoordinatorId.make("asker");
-    const today = plan(state);
     const asked = plan({ ...state, asker: { session, coordinator } });
 
     if (state.answered !== undefined) {
-      expect(asked).toEqual(today);
+      expect(asked).toEqual(plan(state));
 
       return;
     }
 
-    const held = today.filter(Target.guards.Held);
-
     expect(asked).toEqual([
-      ...held,
       Target.cases.Session.make({ session }),
       Target.cases.Coordinator.make({ coordinator }),
-      ...today.slice(held.length),
+      ...plan({ ...state, open: [] }),
     ]);
   }),
 );
