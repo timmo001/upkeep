@@ -679,6 +679,57 @@ test("a session that has ended hands the reply to the coordinator instead, with 
   expect(result.messages).toEqual(["The second\n\nAnswers:\n- q-1: Two"]);
 });
 
+test("a verdict about another coordinator's message reaches that coordinator once its sender has ended, not the thread's", async () => {
+  const upkeep = CoordinatorId.make("upkeep");
+
+  const result = await run(
+    Effect.gen(function* () {
+      const inbox = yield* Inbox;
+      const coordinators = yield* Coordinators.Service;
+      const sessions = yield* SessionLog;
+
+      yield* coordinators.attachSession({
+        coordinator: upkeep,
+        session: SessionId.make("ses_upkeep_now"),
+      });
+
+      sessions.owners.set("ses_ha", { coordinator: homeAssistant });
+      sessions.owners.set("ses_upkeep_old", { coordinator: upkeep });
+      sessions.ended.add("ses_upkeep_old");
+
+      yield* inbox.ingest(
+        incoming("a", "thr_shared", "r1", {
+          text: "to the thread",
+          session: SessionId.make("ses_ha"),
+        }),
+      );
+
+      const verdict = (message: string, asker: string) =>
+        inbox.ingest(
+          incoming("a", "thr_shared", message, {
+            text: message,
+            asker: SessionId.make(asker),
+            answers: { "msg_review/verdict": "approved" },
+          }),
+        );
+
+      return {
+        routed: [
+          yield* verdict("r2", "ses_upkeep_old"),
+          yield* verdict("r3", "ses_unknown"),
+        ],
+        woken: sessions.wakes.map((wake) => String(wake.session)),
+      };
+    }),
+  );
+
+  expect(result.routed).toEqual([
+    Routed.cases.Coordinator.make({ coordinator: upkeep }),
+    Routed.cases.Session.make({ session: SessionId.make("ses_ha") }),
+  ]);
+  expect(result.woken).toEqual(["ses_ha", "ses_upkeep_now", "ses_ha"]);
+});
+
 test("a reply in a thread posted outside Upkeep goes to the session that posted, else its owner chain, and is linked once", async () => {
   const result = await run(
     Effect.gen(function* () {

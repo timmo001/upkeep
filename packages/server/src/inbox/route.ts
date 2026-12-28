@@ -2,9 +2,9 @@
  * Where a reply he wrote in the Inbox should go, as a pure plan: the
  * targets to try in order, each one falling through to the next when it
  * can't take the reply. A held question comes first, then the session that
- * asked, then the work's coordinator, then the thread's coordinator, and
- * General last, so a reply with no link goes nowhere but General and is
- * never dropped.
+ * asked and its coordinator, then the thread's session, the work's
+ * coordinator and the thread's coordinator, and General last, so a reply
+ * with no link goes nowhere but General and is never dropped.
  */
 import {
   CoordinatorId,
@@ -29,8 +29,16 @@ export interface ThreadLinks {
   readonly coordinator?: CoordinatorId | undefined;
 }
 
+/** The session that wrote the message a reply is about, as the door saw it. */
+export interface Asker {
+  readonly session: SessionId;
+  /** Its owner, when Upkeep knows the session. */
+  readonly coordinator?: CoordinatorId | undefined;
+}
+
 export interface RouteState {
   readonly thread: ThreadLinks;
+  readonly asker?: Asker | undefined;
   /** The sent message the reply answers, when its `inReplyTo` matches one. */
   readonly answered?: SentRef | undefined;
   /** The thread's sent questions that are still open, for a reply with no `inReplyTo`. */
@@ -62,9 +70,21 @@ export const plan = (state: RouteState): ReadonlyArray<Target> => {
       Target.cases.Held.make({ held: about.held, message: about.message }),
     );
 
+  // A message Upkeep sent keeps its own links
+  const asker = state.answered === undefined ? state.asker : undefined;
+
+  if (asker !== undefined) {
+    targets.push(Target.cases.Session.make({ session: asker.session }));
+
+    if (asker.coordinator !== undefined)
+      targets.push(
+        Target.cases.Coordinator.make({ coordinator: asker.coordinator }),
+      );
+  }
+
   const session = about?.session ?? state.thread.session;
 
-  if (session !== undefined)
+  if (session !== undefined && session !== asker?.session)
     targets.push(Target.cases.Session.make({ session }));
 
   if (state.thread.work !== undefined)

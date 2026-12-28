@@ -1450,7 +1450,12 @@ export const layerSql = Layer.effect(
               answers: Object.fromEntries(rest),
             }),
             [],
-            plan({ thread: state.thread, answered: other, open: [] }),
+            plan({
+              thread: state.thread,
+              asker: state.asker,
+              answered: other,
+              open: [],
+            }),
           );
         }
 
@@ -1480,6 +1485,7 @@ export const layerSql = Layer.effect(
               ? state
               : {
                   thread: state.thread,
+                  asker: state.asker,
                   answered: about && { ...about, held: undefined },
                   open: [],
                 },
@@ -1570,7 +1576,23 @@ export const layerSql = Layer.effect(
           if (found) open.push(toSentRef(row));
         }
 
+        const asker =
+          reply.asker === undefined
+            ? undefined
+            : {
+                session: reply.asker,
+                coordinator: yield* sessions
+                  .ownerOf({ session: reply.asker })
+                  .pipe(
+                    Effect.map((owner) => owner.coordinator),
+                    Effect.catchTag("SessionNotFound", () =>
+                      Effect.succeed(undefined),
+                    ),
+                  ),
+              };
+
         const state: RouteState = {
+          asker,
           thread: {
             work:
               thread?.work != null
