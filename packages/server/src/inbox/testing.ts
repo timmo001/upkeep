@@ -159,12 +159,15 @@ export interface DoorState {
   failWithdraws: number;
   /** Threads this door's Inbox doesn't have. */
   readonly missing: Set<string>;
+  /** Threads where the next send is asked already, so it lands in a new thread. */
+  readonly repeats: Set<string>;
   /** Sends already answered by key, kept across reconnects as a real worker's would be. */
   readonly answered: Map<string, InboxSent>;
 }
 
 export const newDoorState = (): DoorState => ({
   missing: new Set(),
+  repeats: new Set(),
   sends: [],
   withdrawals: [],
   failSends: 0,
@@ -290,7 +293,7 @@ export const doorEnd = Effect.fnUntraced(function* (
 
               const reply = InboxSent.make({
                 thread:
-                  "thread" in send
+                  "thread" in send && !state.repeats.delete(send.thread)
                     ? send.thread
                     : threadId(`${machine}-thr-${n}`),
                 message: messageId(`${machine}-msg-${n}`),

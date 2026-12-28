@@ -191,10 +191,11 @@ interface Asking {
 const typedWords = (text: string) =>
   /^Answered \d+ questions?\./.test(text) ? "" : text;
 
-/** How a thread being sent into is recorded; `card` is a permission's, as it goes. */
+/** How a thread being sent into is recorded; `card` is a permission's, as it goes, and `standing` says the thread is the one an item's subject names. */
 interface Posting {
   readonly subject: string;
   readonly card?: string;
+  readonly standing?: boolean;
 }
 
 const clip = (text: string, length: number) =>
@@ -443,12 +444,19 @@ export const layerSql = Layer.effect(
       // (a repeat asked again after its card was answered)
       const started = "subject" in input || sent.thread !== input.thread;
 
+      // A repeat's thread is never the standing one: filed under its own
+      // subject, so later sends still find the thread it left
+      const subject =
+        as.standing === true && "thread" in input && started
+          ? `${as.subject} (asked again)`
+          : as.subject;
+
       yield* sql
         .withTransaction(
           Effect.gen(function* () {
             if (started)
               yield* sql`INSERT OR IGNORE INTO inbox_threads (id, subject, coordinator, work, session, door, permission_only)
-                VALUES (${sent.thread}, ${as.subject}, ${input.coordinator ?? null},
+                VALUES (${sent.thread}, ${subject}, ${input.coordinator ?? null},
                   ${input.work ?? null}, ${input.session ?? null}, ${primary.machine},
                   ${as.card === undefined ? null : 1})`;
             // A work's thread may be new here, or known only by a reply in
@@ -482,7 +490,11 @@ export const layerSql = Layer.effect(
       return { thread: sent.thread, message: sent.message } satisfies Sent;
     });
 
-    const send = Effect.fn("Inbox.send")(function* (input: Send) {
+    /** `intoStanding` marks a send into a thread id as going to an item's standing thread. */
+    const dispatch = Effect.fnUntraced(function* (
+      input: Send,
+      intoStanding = false,
+    ) {
       if ("subject" in input) {
         const { standing, ...fresh } = input;
 
@@ -497,7 +509,7 @@ export const layerSql = Layer.effect(
           if (row !== undefined) {
             const sent = yield* post(
               { ...reply, thread: InboxThreadId.make(row.id) },
-              { subject },
+              { subject, standing },
             ).pipe(
               Effect.catchTag("InboxUnreachable", (error) =>
                 error.threadMissing === true
@@ -518,7 +530,14 @@ export const layerSql = Layer.effect(
       if (existing === undefined)
         return yield* new ThreadNotFound({ thread: input.thread });
 
-      return yield* post(input, { subject: existing.subject });
+      return yield* post(input, {
+        subject: existing.subject,
+        standing: intoStanding,
+      });
+    });
+
+    const send = Effect.fn("Inbox.send")(function* (input: Send) {
+      return yield* dispatch(input);
     });
 
     /** What Upkeep sent as this message, open, settled or withdrawn. */
@@ -755,11 +774,16 @@ export const layerSql = Layer.effect(
           const sent = yield* item.kind === "permission"
             ? sendPermission(item, payload)
             : (payload.thread === undefined
-                ? send(fresh)
-                : send({
-                    thread: InboxThreadId.make(payload.thread),
-                    ...links,
-                  }).pipe(Effect.catchTag("ThreadNotFound", () => send(fresh)))
+                ? dispatch(fresh)
+                : dispatch(
+                    {
+                      thread: InboxThreadId.make(payload.thread),
+                      ...links,
+                    },
+                    item.about.thread !== undefined,
+                  ).pipe(
+                    Effect.catchTag("ThreadNotFound", () => dispatch(fresh)),
+                  )
               ).pipe(
                 Effect.catchTag("ThreadNotFound", (error) => Effect.die(error)),
               );

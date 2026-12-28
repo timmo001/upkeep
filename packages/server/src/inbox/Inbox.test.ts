@@ -1115,12 +1115,25 @@ test("an item naming a standing thread is sent there by itself, not urgent, and 
         body: "Landed again",
       });
 
+      // Asked already in the thread, so the Inbox starts another for it
+      door.state.repeats.add(after.thread);
+
+      const repeat = yield* sentOf("Fourth");
+
+      const next = yield* inbox.send({
+        subject: about.thread,
+        standing: true,
+        body: "Landed once more",
+      });
+
       return {
         first,
         second,
         landed,
         third,
         after,
+        repeat,
+        next,
         sends: door.state.sends.map((sent) => sent.send),
       };
     }),
@@ -1136,6 +1149,8 @@ test("an item naming a standing thread is sent there by itself, not urgent, and 
   expect(thread).toBe(result.landed.thread);
   expect(result.third.sent?.thread).not.toBe(thread);
   expect(result.third.sent?.thread).toBe(result.after.thread);
+  expect(result.repeat.sent?.thread).not.toBe(result.after.thread);
+  expect(result.next.thread).toBe(result.after.thread);
 });
 
 test("Send to Inbox goes into the work's thread, and falls back to a new one when the Inbox doesn't know it", async () => {

@@ -249,7 +249,7 @@ Look for the real pin, as an alert can name the wrong file. Make one change for 
 
 Run the checks you're given, or the repository's own when none are. When an override crosses a major version, also build or run what uses the package.
 
-When no safe fix exists, return `result: "nothing"` and say why. Return `result: "needs-you"` only for a real decision: the fix breaks this repository's own behaviour, or undoes a pin whose comment says why it's there. Name the packages in the question, give a recommendation, and make one of its choices `leave` ("Leave it as it is").
+When no safe fix exists, return `result: "nothing"` and say why. Return `result: "needs-you"` only for a real decision: the fix breaks this repository's own behaviour, or undoes a pin whose comment says why it's there. Name the packages and the versions they'd move to in the question, give a recommendation, and make one of its choices `leave` ("Leave it as it is").
 
 The review's title and text are for the owner: plain words, no ids, which packages, what the risk was and what you checked.
 ```
