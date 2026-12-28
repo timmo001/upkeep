@@ -26,7 +26,9 @@ export const fixable = (alert: Alert) => {
   const { package: pkg, first_patched_version: fixed } =
     alert.security_vulnerability;
 
-  return fixed !== null || replacementFor(pkg.ecosystem, pkg.name) !== undefined;
+  return (
+    fixed !== null || replacementFor(pkg.ecosystem, pkg.name) !== undefined
+  );
 };
 
 const severities = ["low", "medium", "high", "critical"];

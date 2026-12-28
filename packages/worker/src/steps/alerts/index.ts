@@ -8,7 +8,12 @@
  * `alerts` or `deps` is waiting, and when the same alerts were tried already.
  * Naming it by hand skips the second guard only.
  */
-import { GitHub, GitHubHttpError, isRateLimited } from "@timmo001/effect-gh";
+import {
+  GitHub,
+  GitHubHttpError,
+  isRateLimited,
+  type GitHubError,
+} from "@timmo001/effect-gh";
 import type { Held as HeldItem } from "@upkeep/api/held/Schema";
 import { Service as Held } from "@upkeep/api/held/Service";
 import { AutomationId, RunId, type RepoSlug } from "@upkeep/api/ids";
@@ -80,7 +85,7 @@ interface Read {
 }
 
 /** Alerts turned off, or a login that can't see them: not a failed read. */
-const refused = (error: unknown) =>
+const refused = (error: GitHubError) =>
   error instanceof GitHubHttpError &&
   error.status === 403 &&
   !isRateLimited(error);
@@ -93,9 +98,7 @@ const alertsOf = Effect.fnUntraced(function* (repo: RepoSlug) {
     Effect.provideService(GitHub, client),
     Effect.catchIf(refused, (error) =>
       host.log
-        .warn(
-          `${repo}: couldn't read its Dependabot alerts: ${error instanceof Error ? error.message : String(error)}`,
-        )
+        .warn(`${repo}: couldn't read its Dependabot alerts: ${error.message}`)
         .pipe(Effect.as<ReadonlyArray<ReadonlyArray<Alert>>>([])),
     ),
     Effect.mapError((error) => host.failure(id, error)),
@@ -190,8 +193,7 @@ const counts = Effect.fnUntraced(function* (run: RunId) {
   return entries.some((entry) =>
     Option.exists(
       decodeEnd(entry.data),
-      ({ result }) =>
-        !["failed", "cancelled", "interrupted"].includes(result),
+      ({ result }) => !["failed", "cancelled", "interrupted"].includes(result),
     ),
   );
 });
@@ -248,8 +250,7 @@ const guarded = Effect.fnUntraced(function* (
   for (const each of wanted) {
     const about = items.filter(
       (item) =>
-        item.about.repo !== undefined &&
-        sameRepo(item.about.repo, each.repo),
+        item.about.repo !== undefined && sameRepo(item.about.repo, each.repo),
     );
 
     const waiting = about.find(
@@ -379,7 +380,9 @@ const send = Effect.fnUntraced(function* (
         payload: {},
       });
 
-      if (queued.every((each) => Predicate.isTagged(each.decision, "Refused"))) {
+      if (
+        queued.every((each) => Predicate.isTagged(each.decision, "Refused"))
+      ) {
         yield* host.log.warn(
           `Nothing took ${finding.repo}: no automation fires on alerts.found, or its gate refused`,
         );

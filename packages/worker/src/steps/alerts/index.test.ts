@@ -17,7 +17,7 @@ import {
   layer as runsLayer,
 } from "@upkeep/server/runs/testing";
 import { expect, test } from "bun:test";
-import { Effect, Layer, Redacted, Schema } from "effect";
+import { Effect, Layer, Order, Redacted, Schema } from "effect";
 import { HttpClient, HttpClientResponse } from "effect/http";
 import { TestClock } from "effect/testing";
 import { Checkouts } from "../../checkouts/Checkouts.ts";
@@ -201,11 +201,7 @@ const sent = (repo: RepoSlug) =>
     return yield* attempt();
   });
 
-const hold = (
-  kind: "review" | "decision",
-  subject: string,
-  run?: Run["id"],
-) =>
+const hold = (kind: "review" | "decision", subject: string, run?: Run["id"]) =>
   Effect.gen(function* () {
     const held = yield* Held;
 
@@ -269,14 +265,14 @@ test("the sweep sends on each repository with a fix or a replacement, past one w
   );
 
   expect(result.swept.outcome.findings).toEqual([]);
-  expect(result.queued.map((run) => run.bindings.repo).sort()).toEqual([
-    fixed,
-    swapped,
-  ]);
+  expect(
+    result.queued.flatMap((run) => run.bindings.repo ?? []).sort(Order.String),
+  ).toEqual([fixed, swapped]);
   expect(lines.join("\n")).toContain(`${stuck}: left out, no fix yet`);
   expect(
-    result.runs.flatMap((each) => each.found).find((each) => each.repo === fixed)
-      ?.data,
+    result.runs
+      .flatMap((each) => each.found)
+      .find((each) => each.repo === fixed)?.data,
   ).toMatchObject({
     packages: [{ name: "domutils", fixedVersion: "3.2.2" }],
     unfixable: 1,
@@ -325,6 +321,7 @@ test("a change that waits leaves the repository out, and one turned down stays o
       yield* runs.emit({ event: "alerts.found", repo: fixed, payload: {} });
 
       const first = yield* attempt("held");
+
       const review = yield* hold(
         "review",
         `agent:alerts:1:${fixed}@:`,
