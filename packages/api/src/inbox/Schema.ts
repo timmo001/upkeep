@@ -61,7 +61,12 @@ const sendFields = {
 
 /** A new thread with a subject, or a reply into a thread: always one of them. */
 export const Send = Schema.Union([
-  Schema.Struct({ subject: Schema.NonEmptyString, ...sendFields }),
+  Schema.Struct({
+    subject: Schema.NonEmptyString,
+    /** Reply in the newest thread with exactly this subject; one is started only without it. */
+    standing: Schema.optionalKey(Schema.Boolean),
+    ...sendFields,
+  }),
   Schema.Struct({ thread: InboxThreadId, ...sendFields }),
 ]);
 

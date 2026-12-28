@@ -14,8 +14,9 @@
  *   owner chain when it has ended.
  * - `markHandled` claims the replies the replaced Upkeep had handled, at the
  *   switch, with `imported` as where they went, so each is a `Duplicate` too.
- * - Held's changes are reacted to: an urgent item, and any permission that
- *   blocks a session, is sent by itself, and a sent item that was answered
+ * - Held's changes are reacted to: an urgent item, any permission that blocks
+ *   a session, and an item that names a standing thread is sent by itself,
+ *   and a sent item that was answered
  *   elsewhere, superseded or withdrawn has its Inbox question withdrawn once.
  *   Both are caught up on start, and a send or withdraw that found the door
  *   away or its Plannotator down is tried again when the door is back and,
@@ -482,8 +483,35 @@ export const layerSql = Layer.effect(
     });
 
     const send = Effect.fn("Inbox.send")(function* (input: Send) {
-      if ("subject" in input)
-        return yield* post(input, { subject: input.subject });
+      if ("subject" in input) {
+        const { standing, ...fresh } = input;
+
+        if (standing === true) {
+          const { subject, ...reply } = fresh;
+
+          const [row] = yield* sql<ThreadRow>`SELECT * FROM inbox_threads
+            WHERE subject = ${subject} ORDER BY id DESC LIMIT 1`.pipe(
+            Effect.orDie,
+          );
+
+          if (row !== undefined) {
+            const sent = yield* post(
+              { ...reply, thread: InboxThreadId.make(row.id) },
+              { subject },
+            ).pipe(
+              Effect.catchTag("InboxUnreachable", (error) =>
+                error.threadMissing === true
+                  ? Effect.succeed(undefined)
+                  : Effect.fail(error),
+              ),
+            );
+
+            if (sent !== undefined) return sent;
+          }
+        }
+
+        return yield* post(fresh, { subject: fresh.subject });
+      }
 
       const existing = yield* threadRow(input.thread);
 
@@ -719,20 +747,19 @@ export const layerSql = Layer.effect(
           if (item.about.session !== undefined)
             links.session = item.about.session;
 
-          const subject = payload.subject;
+          const fresh: Send =
+            item.about.thread === undefined
+              ? { subject: payload.subject, ...links }
+              : { subject: item.about.thread, standing: true, ...links };
 
           const sent = yield* item.kind === "permission"
             ? sendPermission(item, payload)
             : (payload.thread === undefined
-                ? send({ subject, ...links })
+                ? send(fresh)
                 : send({
                     thread: InboxThreadId.make(payload.thread),
                     ...links,
-                  }).pipe(
-                    Effect.catchTag("ThreadNotFound", () =>
-                      send({ subject, ...links }),
-                    ),
-                  )
+                  }).pipe(Effect.catchTag("ThreadNotFound", () => send(fresh)))
               ).pipe(
                 Effect.catchTag("ThreadNotFound", (error) => Effect.die(error)),
               );
@@ -1771,7 +1798,9 @@ export const layerSql = Layer.effect(
 
     const react = (item: Held): Effect.Effect<void> => {
       if (item.state === "open")
-        return (item.urgent || item.kind === "permission") &&
+        return (item.urgent ||
+          item.kind === "permission" ||
+          item.about.thread !== undefined) &&
           item.sent === undefined
           ? sendHeld({ held: item.id }).pipe(
               Effect.asVoid,

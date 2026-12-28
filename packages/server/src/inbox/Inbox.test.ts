@@ -1078,6 +1078,66 @@ test("a send and then a withdraw of the same item are both postponed and both go
   expect(result.withdrawals).toBe(1);
 });
 
+test("an item naming a standing thread is sent there by itself, not urgent, and to a new one when the Inbox has lost it", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const inbox = yield* Inbox;
+      const held = yield* Held.Service;
+      const door = yield* attachDoor(machineId("a"));
+      const about = { thread: "timmo001/app: security alerts" };
+
+      const sentOf = (title: string, extra: Partial<NewHeld> = {}) =>
+        Effect.gen(function* () {
+          const item = yield* held.hold(decision(title, { about, ...extra }));
+
+          return yield* until(
+            held.get({ held: item.id }).pipe(Effect.orDie),
+            (found) => found.sent !== undefined,
+          );
+        });
+
+      const first = yield* sentOf("First");
+      const second = yield* sentOf("Second", { coordinator: homeAssistant });
+
+      const landed = yield* inbox.send({
+        subject: about.thread,
+        standing: true,
+        body: "Landed",
+      });
+
+      door.state.missing.add(String(first.sent?.thread));
+
+      const third = yield* sentOf("Third");
+
+      const after = yield* inbox.send({
+        subject: about.thread,
+        standing: true,
+        body: "Landed again",
+      });
+
+      return {
+        first,
+        second,
+        landed,
+        third,
+        after,
+        sends: door.state.sends.map((sent) => sent.send),
+      };
+    }),
+  );
+
+  const thread = result.first.sent?.thread;
+
+  expect(result.first.urgent).toBe(false);
+  expect(result.sends[0]).toMatchObject({
+    subject: "timmo001/app: security alerts",
+  });
+  expect(result.second.sent?.thread).toBe(thread);
+  expect(thread).toBe(result.landed.thread);
+  expect(result.third.sent?.thread).not.toBe(thread);
+  expect(result.third.sent?.thread).toBe(result.after.thread);
+});
+
 test("Send to Inbox goes into the work's thread, and falls back to a new one when the Inbox doesn't know it", async () => {
   const result = await run(
     Effect.gen(function* () {

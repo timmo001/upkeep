@@ -105,6 +105,12 @@ export const About = Schema.Struct({
    * kind about the same subject supersedes the older one.
    */
   subject: Schema.optionalKey(Schema.NonEmptyString),
+  /**
+   * The subject of the standing Inbox thread the item goes to, such as
+   * `timmo001/upkeep: security alerts`. Such an item goes to the Inbox
+   * without being urgent.
+   */
+  thread: Schema.optionalKey(Schema.NonEmptyString),
 });
 
 export interface About extends Schema.Schema.Type<typeof About> {}
