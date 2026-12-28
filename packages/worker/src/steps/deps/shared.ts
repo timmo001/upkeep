@@ -150,9 +150,13 @@ export const targets = Effect.fnUntraced(function* (input: {
   const now = yield* Clock.currentTimeMillis;
   const found: Array<Target> = [];
 
-  for (const repo of candidates) {
-    if (!tracked.some((each) => sameRepo(each, repo))) {
-      yield* host.log.info(`${repo}: skipped, not tracked`);
+  for (const candidate of candidates) {
+    // A repository named by hand goes on as it's tracked, not as typed: what
+    // it's filed under is matched by its exact spelling
+    const repo = tracked.find((each) => sameRepo(each, candidate));
+
+    if (repo === undefined) {
+      yield* host.log.info(`${candidate}: skipped, not tracked`);
 
       continue;
     }

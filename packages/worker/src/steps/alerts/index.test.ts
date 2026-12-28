@@ -344,7 +344,8 @@ test("a change that waits leaves the repository out, and one turned down stays o
 
       const turnedDown = yield* sent(fixed);
 
-      yield* byHand(fixed);
+      // Typed in another case, it goes on as it's tracked
+      yield* byHand(repoOf("ACME/Fixed"));
 
       const asked = yield* attempt();
 
@@ -353,13 +354,16 @@ test("a change that waits leaves the repository out, and one turned down stays o
 
       const decision = yield* attempt();
 
-      return [first, waiting, turnedDown, asked, decision].map(
-        (each) => each.found.length,
-      );
+      return {
+        counts: [first, waiting, turnedDown, asked, decision].map(
+          (each) => each.found.length,
+        ),
+        typed: asked.found.map((each) => each.repo),
+      };
     }),
   );
 
-  expect(found).toEqual([1, 0, 0, 1, 0]);
+  expect(found).toEqual({ counts: [1, 0, 0, 1, 0], typed: [fixed] });
 });
 
 test("Try it sends nothing and remembers nothing", async () => {
