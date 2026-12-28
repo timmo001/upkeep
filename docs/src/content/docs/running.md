@@ -273,7 +273,10 @@ for 35 seconds at most.
 
 A run for one machine still goes to it when it's full, stressed, low on disk or
 stale, as its own update and clean-up are what clear that. On battery or with
-something full screen it waits, unless you started it by hand. A session that
+something full screen it waits, unless you started it by hand or it's landing
+your answer to a review. An answer an agent gave waits as other runs do. The
+live view says when a run is waiting for its machine to come on, be plugged in
+or close a full-screen app. A session that
 names a machine goes to it however it is, and so does a coordinator's session
 when no machine with room can run it.
 
