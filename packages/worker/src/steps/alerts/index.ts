@@ -271,21 +271,25 @@ const guarded = Effect.fnUntraced(function* (
 
     const tried = byHand
       ? Option.none()
-      : yield* state.get(triedKey(each.repo), Tried);
+      : yield* state.find(triedKey(each.repo), Tried);
 
     if (
       Option.isSome(tried) &&
       // A run taken up again reads what it recorded itself
-      tried.value.run !== context.run &&
+      tried.value.value.run !== context.run &&
       triedKeys(findingOf(each.repo, each.alerts, [])).every((key) =>
-        tried.value.alerts.includes(key),
+        tried.value.value.alerts.includes(key),
       )
     ) {
+      const { value: last, updatedAt } = tried.value;
+
+      // Both times are the server's
       const latest = about
         .filter(
           (item) =>
             item.about.subject?.startsWith(own) === true &&
-            DateTime.toEpochMillis(item.createdAt) >= tried.value.at,
+            DateTime.toEpochMillis(item.createdAt) >=
+              DateTime.toEpochMillis(updatedAt),
         )
         .sort(
           (a, b) =>
@@ -301,9 +305,9 @@ const guarded = Effect.fnUntraced(function* (
         continue;
       }
 
-      if (now - tried.value.at < triedFor && (yield* counts(tried.value.run))) {
+      if (now - last.at < triedFor && (yield* counts(last.run))) {
         yield* host.log.info(
-          `${each.repo}: left out, these alerts were tried on ${DateTime.formatIsoDate(DateTime.makeUnsafe(tried.value.at))}`,
+          `${each.repo}: left out, these alerts were tried on ${DateTime.formatIsoDate(DateTime.makeUnsafe(last.at))}`,
         );
 
         continue;
@@ -422,13 +426,21 @@ export const act = Effect.fn("alerts.act")(function* (
   const at = yield* Clock.currentTimeMillis;
 
   if (!context.hold)
-    for (const finding of findings)
-      if (finding.repo !== undefined)
-        yield* state.set(triedKey(finding.repo), Tried, {
-          alerts: triedKeys(finding),
-          at,
-          run: context.run,
-        });
+    for (const finding of findings) {
+      if (finding.repo === undefined) continue;
+
+      const before = yield* state.get(triedKey(finding.repo), Tried);
+
+      // A run taken up again keeps its first write: the server stamps each
+      // one, and what the run already held would read as older than a second
+      if (Option.isSome(before) && before.value.run === context.run) continue;
+
+      yield* state.set(triedKey(finding.repo), Tried, {
+        alerts: triedKeys(finding),
+        at,
+        run: context.run,
+      });
+    }
 
   return {
     outcome: "done",
