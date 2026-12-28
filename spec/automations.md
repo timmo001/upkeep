@@ -22,7 +22,7 @@ An agent session a run starts (`owner.run`) ends when the run finishes, with any
 
 ## Summary table
 
-### Built-in core automations (26)
+### Built-in core automations (27)
 
 | Id                           | Coordinator      | Enabled | When        | Coalesce        | Triggers                                                                                           | Steps                                                                                                               |
 | ---------------------------- | ---------------- | ------- | ----------- | --------------- | -------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
@@ -30,6 +30,7 @@ An agent session a run starts (`owner.run`) ends when the run finishes, with any
 | `unreleased`                 | `by-repo`        | `true`  | `work-time` | `repo`          | `github` (`push` to the default branch), `by-hand`                                                 | `releases` (`unreleased`)                                                                                           |
 | `bump`                       | `upkeep`         | `true`  | `overnight` | `release-burst` | `upkeep` (`release.found`), `by-hand`                                                              | `bump`, `agent` (`builder`, `change`)                                                                               |
 | `deps`                       | `upkeep`         | `true`  | `overnight` | `repo`          | `schedule` (`0 2 * * *`), `github` (`push` to the default branch), `by-hand`                       | `deps`, `agent` (`investigator`, `change`)                                                                          |
+| `alerts`                     | `by-repo`        | `true`  | `overnight` | `repo`          | `schedule` (`0 4 * * *`), `upkeep` (`alerts.found`), `by-hand`                                    | `alerts`, `agent` (`investigator`, `change`)                                                                        |
 | `stalled-updates`            | `upkeep`         | `true`  | `work-time` | `repo`          | `schedule` (`15 * * * *`), `by-hand`                                                               | `stalled-updates`, `agent` (`investigator`, `change`)                                                               |
 | `labels`                     | `groundwork`     | `true`  | `work-time` | `repo`          | `github` (`label`), `upkeep` (`repo.inducted`), `by-hand`                                          | `labels`                                                                                                            |
 | `sync`                       | `groundwork`     | `true`  | `work-time` | `repo`          | `schedule` (`15 */6 * * *`), `github` (`push` on groundwork), `by-hand`                            | `sync`, `agent` (`builder`, `change`)                                                                               |
@@ -203,6 +204,54 @@ The overnight schedule sweeps every tracked repository; a push to a repository's
 The `deps` step planned and attempted one or more dependency update groups in this repository, and the groups listed in the findings failed their checks or require a regression check.
 
 Investigate each group's changelog and the exact check failure. Apply the group cleanly, adapt callers for any intentional breaking change, and verify with the repository's checks. Keep changes scoped strictly to the dependency update, and do not push. If an upgrade requires a design decision or breaks something outside this repository, stop with `result: "needs-you"` and a clear question and recommendation.
+```
+
+### 4a. `automations/alerts.md`
+
+```markdown
+---
+id: alerts
+title: Security alerts
+description: Fix the Dependabot alerts that have a fix, once a day overnight, one change and one thread per repository
+coordinator: by-repo
+enabled: true
+when: overnight
+coalesce: repo
+triggers:
+  - schedule:
+      cron: "0 4 * * *"
+  - upkeep:
+      event: alerts.found
+  - by-hand: {}
+steps:
+  - alerts: {}
+  - agent:
+      role: investigator
+      prompt: section:alerts-fix
+      output: change
+      timeBox: 30
+---
+
+The overnight schedule, or by hand without a repository, reads the open Dependabot alerts of every tracked repository (forks, archived and parked ones left out) with your own GitHub login, after the 02:00 updates. An alert counts when a fixed version exists or the package has a known replacement. Each repository with one is sent on as an `alerts.found` event, which runs this automation on it alone: the alerts are read again and an agent makes one change for them all. Its review, any question and the line saying it landed go to one Inbox thread for that repository. No alert is ever dismissed.
+
+A repository is left out while a change or question about it from this automation or `deps` waits, and for 7 days once the same alerts were tried (a failed run doesn't count). A change you turn down stays turned down until its alerts change. Running it by hand on a repository tries again. Under Try it, the sweep sends and remembers nothing, and its log says which repositories would go and why others wouldn't.
+
+## Prompt: alerts-fix
+
+The findings list this repository's open Dependabot alerts that can be fixed, one entry per package and manifest. Fix them all in one change. For each package, take the first of these that works:
+
+1. Refresh it in the lockfile, when what needs it allows the fixed version.
+2. Update what brings it in, when a newer release allows the fixed version and isn't a breaking change for this repository.
+3. Override it, with a range that starts at the fixed version, never one exact version (in JavaScript a caret range, so it stays in that major version), in the place this repository's package manager reads, with a comment naming what holds it back and when the override can go.
+4. Use the replacement the finding gives.
+
+Look for the real pin, as an alert can name the wrong file. Make one change for the whole repository and touch nothing the alerts don't need. Don't chase alerts with no fix. Never dismiss an alert and never write to GitHub. Do not push.
+
+Run the checks you're given, or the repository's own when none are. When an override crosses a major version, also build or run what uses the package.
+
+When no safe fix exists, return `result: "nothing"` and say why. Return `result: "needs-you"` only for a real decision: the fix breaks this repository's own behaviour, or undoes a pin whose comment says why it's there. Name the packages in the question, give a recommendation, and make one of its choices `leave` ("Leave it as it is").
+
+The review's title and text are for the owner: plain words, no ids, which packages, what the risk was and what you checked.
 ```
 
 ### 5. `automations/stalled-updates.md`
