@@ -86,7 +86,10 @@ export const verdictKey = "verdict";
  * A reply he wrote, as a worker's door watcher reads it. `session` is the
  * Upkeep session on that machine that posted in the thread through the
  * Inbox's own tool rather than Upkeep's, so the thread's replies can reach
- * it, or its owner when it has ended.
+ * it, or its owner when it has ended. `asker` is the session that wrote the
+ * one message the reply is about (the review it gives a verdict on, the
+ * question it answers, or the message it replies to), as the Inbox names it,
+ * so it may be one Upkeep doesn't know.
  */
 export const IncomingReply = Schema.Struct({
   door: MachineId,
@@ -94,6 +97,7 @@ export const IncomingReply = Schema.Struct({
   message: InboxMessageId,
   inReplyTo: Schema.optionalKey(InboxMessageId),
   session: Schema.optionalKey(SessionId),
+  asker: Schema.optionalKey(SessionId),
   text: Schema.String,
   /**
    * Answers to question cards: question key to choice or text, where a

@@ -1738,6 +1738,26 @@ const cardInto = async (runtime: ReturnType<typeof open>, thread: string) => {
 const readBy = (session: string, thread: string) =>
   inbox.call("read_thread", { thread_id: thread, format: "full" }, session);
 
+test("in a thread two coordinators post in, a verdict on a review carries the session that sent it", async () => {
+  const runtime = open();
+  const thread = inbox.postAs("ses_coord", "/repo/a", "Asking");
+  const review = inbox.postIn(thread, "opencode:ses_gone", "Review this");
+
+  server.threads.add(thread);
+
+  const verdict =
+    inbox.review(thread, review.id, "approved", "Ship it")?.id ?? "";
+
+  await passes(runtime);
+  await runtime.runPromise(TestClock.adjust("15 minutes"));
+  await passes(runtime);
+
+  expect(heard()).toEqual([[verdict, null, "Coordinator"]]);
+  expect(String(server.ingested[0]?.reply.asker)).toBe("ses_gone");
+
+  await runtime.dispose();
+});
+
 test("a card put into a session's thread passes on nothing he wrote there before it, then or after a restart", async () => {
   server.sessions = [coordinator()];
 

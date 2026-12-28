@@ -784,12 +784,22 @@ export const make = Effect.gen(function* () {
         continue;
       }
 
+      // Several agents can post in one thread, so who wrote the message this
+      // is about goes with it, whoever the thread belongs to
+      const subject =
+        message.review_verdict?.of ?? mine[0]?.[1].asked ?? message.reply_to;
+
+      const asker = bare(
+        messages.find((one) => one.id === subject)?.author.session ?? "",
+      );
+
       const reply = yield* decodeReply({
         door: identity.machine,
         thread,
         message: message.id,
         ...(message.reply_to != null && { inReplyTo: message.reply_to }),
         ...(session !== undefined && { session }),
+        ...(asker !== "" && { asker }),
         text: message.body ?? "",
         answers: {
           ...Object.fromEntries(
