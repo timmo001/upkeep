@@ -331,7 +331,9 @@ it, as does one on a desktop that wasn't connected when the item was answered.
 **Send to Inbox** shows the message the server made for an item, without an
 agent, and sends it only when you press **Send**. Replies to it route back and
 answer the item. Urgent items that break others may reach the Inbox on their
-own.
+own, as do the items of an automation that keeps a standing thread for each
+repository. Those go to that thread, push nothing to your phone, and a line there
+says when the change lands.
 
 #### The personal and work split
 
