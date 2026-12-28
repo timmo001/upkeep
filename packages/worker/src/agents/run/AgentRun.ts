@@ -30,6 +30,7 @@ import {
   StepFailed,
   type StepOutcome,
 } from "@upkeep/api/steps";
+import { Service as Inbox } from "@upkeep/api/inbox/Service";
 import { Service as Wiki } from "@upkeep/api/wiki/Service";
 import {
   Cause,
@@ -59,6 +60,7 @@ import { RunLog } from "../../runtime/RunLog.ts";
 import { CurrentRun } from "../../runtime/Steps.ts";
 import { branchMoved } from "../../steps/drift/Problem.ts";
 import * as Handoffs from "./Handoff.ts";
+import { tellLanded } from "./Landed.ts";
 import * as Moved from "./Moved.ts";
 import { OpenCodeAccess, type OpenCodeProblem } from "./OpenCodeAccess.ts";
 import { CheckRunner, miseCheckOf } from "./Checks.ts";
@@ -153,6 +155,13 @@ export interface AgentRequest {
    * what came of it on the result's `review`.
    */
   readonly review?: boolean;
+  /** The subject of the standing Inbox thread this run's items and its landing go to. */
+  readonly thread?: string;
+  /**
+   * Commands the change must pass: the builder is told them, Approve runs
+   * them, and a direct push waits for them.
+   */
+  readonly checks?: ReadonlyArray<string>;
 }
 
 /** What a review of a change came to. */
@@ -335,6 +344,7 @@ interface Spec {
   readonly minutes: number;
   /** What the coordinator's page keeps about the repository, for the prompt. */
   readonly standing?: string;
+  readonly checks?: ReadonlyArray<string>;
   readonly closing?: string;
 }
 
@@ -400,6 +410,7 @@ export const make = Effect.gen(function* () {
   const wiki = yield* Wiki;
   const infra = yield* Infra;
   const coordinators = yield* Coordinators;
+  const inbox = yield* Inbox;
   const checkouts = yield* Checkouts;
   const checkRunner = yield* CheckRunner;
   const git = yield* Git.make;
@@ -706,6 +717,7 @@ export const make = Effect.gen(function* () {
           contract: spec.contract,
           hold: current.hold,
           ...(spec.standing !== undefined && { standing: spec.standing }),
+          ...(spec.checks !== undefined && { checks: spec.checks }),
         });
 
       const attempt = Effect.gen(function* () {
@@ -924,6 +936,7 @@ export const make = Effect.gen(function* () {
         session,
         ...(request.repo !== undefined && { repo: request.repo }),
         ...(request.subject !== undefined && { subject: request.subject }),
+        ...(request.thread !== undefined && { thread: request.thread }),
       },
     });
 
@@ -1166,6 +1179,41 @@ export const make = Effect.gen(function* () {
   });
 
   /** The repository's own check on the rebased checkout, run through the same runner Shepherd uses. */
+  /** Which of the request's checks fails on the change, none when all pass. */
+  const failingCheck = Effect.fnUntraced(function* (
+    request: AgentRequest,
+    worktree: Worktree,
+  ) {
+    const checks = request.checks ?? [];
+
+    if (checks.length === 0) return undefined;
+
+    const installed = yield* checkouts.install(worktree).pipe(Effect.result);
+
+    if (Result.isFailure(installed))
+      return `Nothing was pushed: setting up to run the checks failed: ${installed.failure.message}`;
+
+    const head = yield* git
+      .run(["rev-parse", "HEAD"], { cwd: worktree.path })
+      .pipe(Effect.mapError((error) => failed(error.message)));
+
+    for (const command of checks) {
+      const ran = yield* checkRunner.run({
+        worktree,
+        repo: worktree.repo,
+        commit: Schema.decodeSync(Sha)(head.trim()),
+        command,
+        kind: "suite",
+        speed: "fast",
+      });
+
+      if (!ran.passed)
+        return `Nothing was pushed: \`${command}\` failed:\n${ran.summary}`;
+    }
+
+    return undefined;
+  });
+
   const runRebaseChecks = Effect.fnUntraced(function* (worktree: Worktree) {
     const command = yield* miseCheckOf(fs, worktree.path);
 
@@ -1445,7 +1493,13 @@ export const make = Effect.gen(function* () {
     const heldOutcome = (outputs: StepOutcome["outputs"]) =>
       restated(conversation.parsed.outcome, "held", outputs);
 
-    if (policy === "push-first") {
+    // A change that fails its checks isn't pushed: it's held for review
+    const failedCheck =
+      policy === "push-first"
+        ? yield* failingCheck(request, worktree)
+        : undefined;
+
+    if (policy === "push-first" && failedCheck === undefined) {
       const branch = worktree.branch;
 
       if (branch === undefined)
@@ -1470,6 +1524,16 @@ export const make = Effect.gen(function* () {
       yield* runLog.info(
         `Pushed ${pushed.repo} ${pushed.branch} at ${pushed.sha}`,
       );
+
+      if (request.thread !== undefined)
+        yield* tellLanded({
+          inbox,
+          thread: request.thread,
+          coordinator: request.coordinator ?? current.coordinator,
+          repo: pushed.repo,
+          branch: pushed.branch,
+          sha: pushed.sha,
+        }).pipe(Effect.provideService(RunLog, runLog));
 
       const found = yield* review(
         request,
@@ -1601,10 +1665,22 @@ export const make = Effect.gen(function* () {
     }
 
     const heldBecause =
-      request.onto === undefined
-        ? undefined
-        : heldBecauseOf(found, state.failure, state.inspected, state.checked) ||
-          undefined;
+      request.onto !== undefined
+        ? heldBecauseOf(found, state.failure, state.inspected, state.checked) ||
+          undefined
+        : failedCheck === undefined
+          ? undefined
+          : [
+              failedCheck,
+              ...(found.length === 0
+                ? []
+                : [`The reviewer still raised:\n${points(found)}`]),
+            ].join("\n\n");
+
+    const validateCmd =
+      request.checks === undefined || request.checks.length < 2
+        ? request.checks?.[0]
+        : request.checks.map((each) => `(${each})`).join(" && ");
 
     /** The change itself, kept with the item so Approve can land it: nothing for a checkout that wasn't of a branch. */
     const changeDetail = Effect.fnUntraced(function* () {
@@ -1668,6 +1744,7 @@ export const make = Effect.gen(function* () {
         session: conversation.session,
         ...(Option.isSome(rebased) && { rebased: rebased.value }),
         ...(heldBecause !== undefined && { heldBecause }),
+        ...(validateCmd !== undefined && { validateCmd }),
       } satisfies ReviewDetail;
     });
 
@@ -1745,7 +1822,12 @@ export const make = Effect.gen(function* () {
               ],
               recommendation: "approve",
             }
-          : { choices: reviewChoices, recommendation: "approve", detail }),
+          : {
+              choices: reviewChoices,
+              recommendation:
+                failedCheck === undefined ? "approve" : "revise-resume",
+              detail,
+            }),
       },
     );
 
@@ -2010,6 +2092,9 @@ export const make = Effect.gen(function* () {
                     edits: request.edits,
                     minutes: minutesFor(request.role, request.minutes),
                     standing,
+                    ...(request.checks !== undefined && {
+                      checks: request.checks,
+                    }),
                     ...(request.closing !== undefined && {
                       closing: request.closing,
                     }),

@@ -31,6 +31,7 @@
  * fixes name themselves in `detail.handler` and stay with Shepherd's loop.
  */
 import { Service as Held } from "@upkeep/api/held/Service";
+import { Service as Inbox } from "@upkeep/api/inbox/Service";
 import type { Held as HeldItem, ReviewDetail } from "@upkeep/api/held/Schema";
 import { ReviewCommit, SemanticFile } from "@upkeep/api/held/Schema";
 import { filesOf } from "@upkeep/api/held/patch";
@@ -54,6 +55,7 @@ import {
   reviewChoices,
   sessionVanished,
 } from "../../agents/run/AgentRun.ts";
+import { tellLanded } from "../../agents/run/Landed.ts";
 import {
   diffOf,
   patchOf,
@@ -810,6 +812,16 @@ const approve = Effect.fnUntraced(function* (
 
   yield* releaseBuilder(detail);
 
+  if (item.about.thread !== undefined)
+    yield* tellLanded({
+      inbox: yield* Inbox,
+      thread: item.about.thread,
+      coordinator: item.coordinator,
+      repo: detail.repo,
+      branch: detail.branch,
+      sha: landed.success.sha,
+    });
+
   return outcome(
     "done",
     `Landed ${item.title} on ${detail.repo} ${detail.branch} at ${landed.success.sha}`,
@@ -964,6 +976,13 @@ const revise = Effect.fnUntraced(function* (
     why: detail.reason ?? item.title,
     repo: detail.repo,
     ...(item.about.subject !== undefined && { subject: item.about.subject }),
+    // A revised review stays in its thread, with the checks Approve runs
+    ...(item.about.thread !== undefined && {
+      thread: item.about.thread,
+      ...(detail.validateCmd !== undefined && {
+        checks: [detail.validateCmd],
+      }),
+    }),
     findings: [],
     workspace: "checkout",
     ref: detail.branch,
@@ -1053,6 +1072,7 @@ export const step = defineStep<
   | CurrentRun
   | FileSystem.FileSystem
   | Held
+  | Inbox
   | Machines
   | RunLog
 >({ id: "review-settle", check, act });

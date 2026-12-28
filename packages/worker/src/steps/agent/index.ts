@@ -42,6 +42,10 @@ const Hints = Schema.Struct({
   parent: Schema.optionalKey(Schema.NonEmptyString),
   /** The id of the report the agent writes, when the step before names it. */
   reportId: Schema.optionalKey(Schema.NonEmptyString),
+  /** The subject of the standing Inbox thread the finding's items go to. */
+  thread: Schema.optionalKey(Schema.NonEmptyString),
+  /** Commands the agent's change must pass. */
+  checks: Schema.optionalKey(Schema.Array(Schema.NonEmptyString)),
 });
 
 const decodeHints = Schema.decodeUnknownOption(Hints);
@@ -215,6 +219,16 @@ export const act = Effect.fn("agent.act")(function* (
       (finding) => hintsOf(finding).reportId ?? [],
     )[0];
 
+    const thread = group.findings.flatMap(
+      (finding) => hintsOf(finding).thread ?? [],
+    )[0];
+
+    const checks = [
+      ...new Set(
+        group.findings.flatMap((finding) => hintsOf(finding).checks ?? []),
+      ),
+    ];
+
     const request: AgentRequest = {
       key: `${context.run}:${current.index}:${group.repo ?? ""}@${group.ref ?? ""}${group.kind === undefined ? "" : `:${group.kind}`}`,
       subject,
@@ -234,6 +248,8 @@ export const act = Effect.fn("agent.act")(function* (
       force: group.findings.some(rewrites),
       ...(onto !== undefined && { onto }),
       ...(reportId !== undefined && { reportId }),
+      ...(thread !== undefined && { thread }),
+      ...(checks.length > 0 && { checks }),
     };
 
     const outcome = yield* Effect.scoped(agentRun.run(request)).pipe(

@@ -47,6 +47,8 @@ export interface PromptInput {
   readonly hold: boolean;
   /** What the coordinator's page keeps about this repository (see `Standing.ts`); nothing when empty or absent. */
   readonly standing?: string;
+  /** Commands the change must pass. */
+  readonly checks?: ReadonlyArray<string>;
 }
 
 const encoder = new TextEncoder();
@@ -121,6 +123,11 @@ export const compose = (input: PromptInput) => {
         ]),
     findingsBlock(input.findings, input.all),
     workspaceLine(input),
+    ...(input.checks === undefined || input.checks.length === 0
+      ? []
+      : [
+          `Before you finish, run these commands in the workspace and leave them all passing:\n${input.checks.map((check) => `- \`${check}\``).join("\n")}`,
+        ]),
     contract.instructions,
     `Example:\n${contract.example}`,
   ].join("\n\n");

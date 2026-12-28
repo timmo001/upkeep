@@ -47,6 +47,8 @@ import {
 } from "@anomaly/tear/mbt";
 import { Service as Held } from "@upkeep/api/held/Service";
 import { CoordinatorId, RunId, SessionId } from "@upkeep/api/ids";
+import { InboxUnreachable } from "@upkeep/api/inbox/Schema";
+import { Service as Inbox } from "@upkeep/api/inbox/Service";
 import { Service as Infra } from "@upkeep/api/infra/Service";
 import { Service as Log } from "@upkeep/api/log/Service";
 import {
@@ -849,6 +851,11 @@ const newRuntime = (app: () => App, root: string) => {
   };
 
   const standIns = Layer.mergeAll(
+    // Only a request that names a thread says anything in the Inbox
+    Layer.mock(Inbox, {
+      send: () =>
+        Effect.fail(new InboxUnreachable({ message: "The Inbox is down" })),
+    }),
     Layer.succeed(OpenCodeAccess, opencode),
     Layer.succeed(Sessions, sessions),
     Layer.succeed(Wiki, wiki),
@@ -1076,6 +1083,12 @@ const agentHost = host<App, Act, Reply, Snap>({
           findings: [],
           workspace: change ? "checkout" : "scratch",
           edits: change,
+          // Its thread's Inbox is down, which must not fail the push
+          ...(a.rebase === undefined &&
+            a.checks !== undefined && {
+              thread: `${a.repo}: security alerts`,
+              checks: ["model check"],
+            }),
           ...(a.rebase !== undefined && {
             ref: branch,
             onto: "main",
@@ -1539,6 +1552,14 @@ const runs: ReadonlyArray<RunAct> = [
       ),
     ),
   ]),
+  // A push-first change with checks of its own, and a thread to say it landed in
+  ...([widgets, gadgets] as const).flatMap((repo) =>
+    (["pass", "fail"] as const).map((checks): RunAct => ({
+      ...plain("change", "valid", false),
+      repo,
+      checks,
+    })),
+  ),
   ...([false, true] as const).flatMap((hold) => [
     { ...plain("findings", "valid", hold), handBack: true as const },
     ...([widgets, gadgets] as const).map((repo): RunAct => ({
@@ -1598,8 +1619,13 @@ export default test<Act, Seen, { agent: typeof agentHost }>({
     const a = sent.action;
     const change = a.contract === "change";
 
+    // A change that fails its checks isn't pushed, even where changes push first
+    const failingChecks = a.rebase === undefined && a.checks === "fail";
+
     const policy =
-      change && a.repo === widgets && !a.hold ? "push-first" : "review-first";
+      change && a.repo === widgets && !a.hold && !failingChecks
+        ? "push-first"
+        : "review-first";
 
     assert(
       reply.builders <=
