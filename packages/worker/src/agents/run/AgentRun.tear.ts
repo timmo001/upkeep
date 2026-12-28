@@ -168,7 +168,8 @@ interface RunAct {
    * What the repository's own check says of a resolved rebase: it passes or
    * fails; absent, the repository has no check, so nothing vouches for it.
    */
-  readonly checks?: "pass" | "fail";
+  /** `fixed` fails on the change as first built and passes once it's reworked. */
+  readonly checks?: "pass" | "fail" | "fixed";
   /** The worker hands the run back while the builder works, and the run's next attempt picks it up. */
   readonly handBack?: true;
   /** The attempt that fails is followed by another of the same run, as the step's retry is. */
@@ -200,6 +201,8 @@ const Reply = Schema.Struct({
   proposals: Schema.Number,
   heldOpened: Schema.Number,
   heldSummaries: Schema.Array(Schema.String),
+  /** What the first item opened recommends. */
+  recommended: Schema.NullOr(Schema.String),
   heldWithSubject: Schema.Number,
   feedback: Schema.Number,
   /** Builders ended while OpenCode had dropped mid-turn and they might still be running. */
@@ -360,7 +363,9 @@ interface App {
   dropped: boolean;
   endedMidOutage: number;
   rebase: "none" | "clean" | "resolved";
-  checks: "none" | "pass" | "fail";
+  checks: "none" | "pass" | "fail" | "fixed";
+  /** How often the request's check has run for this action. */
+  checkRuns: number;
   /** New builder sessions are parked while this is set. */
   parking: boolean;
 }
@@ -864,7 +869,9 @@ const newRuntime = (app: () => App, root: string) => {
       CheckRunner.of({
         run: () =>
           Effect.sync(() => ({
-            passed: app().checks === "pass",
+            passed:
+              app().checks === "pass" ||
+              (app().checks === "fixed" && app().checkRuns++ > 0),
             skipped: false,
             summary: "the model's check",
           })),
@@ -957,6 +964,7 @@ const agentHost = host<App, Act, Reply, Snap>({
       endedMidOutage: 0,
       rebase: "none",
       checks: "none",
+      checkRuns: 0,
       parking: false,
       cutAtStart: false,
       asks: false,
@@ -973,6 +981,7 @@ const agentHost = host<App, Act, Reply, Snap>({
     app.turn += 1;
     app.rebase = a.rebase ?? "none";
     app.checks = a.checks ?? "none";
+    app.checkRuns = 0;
     app.contract = a.contract;
     app.agent = a.agent;
     app.reviewer = a.reviewer;
@@ -1377,6 +1386,7 @@ const agentHost = host<App, Act, Reply, Snap>({
       heldSummaries: heldAfter
         .filter((each) => !heldBefore.some((old) => old.id === each.id))
         .map((each) => each.summary),
+      recommended: opened?.recommendation ?? null,
       heldWithSubject: heldAfter.filter(
         (each) =>
           !heldBefore.some((old) => old.id === each.id) &&
@@ -1560,6 +1570,12 @@ const runs: ReadonlyArray<RunAct> = [
       checks,
     })),
   ),
+  // Push-first, its check failing as first built and passing once reworked
+  {
+    ...plain("change", "valid", false),
+    reviewer: "points-then-pass",
+    checks: "fixed",
+  },
   ...([false, true] as const).flatMap((hold) => [
     { ...plain("findings", "valid", hold), handBack: true as const },
     ...([widgets, gadgets] as const).map((repo): RunAct => ({
@@ -1620,7 +1636,8 @@ export default test<Act, Seen, { agent: typeof agentHost }>({
     const change = a.contract === "change";
 
     // A change that fails its checks isn't pushed, even where changes push first
-    const failingChecks = a.rebase === undefined && a.checks === "fail";
+    const failingChecks =
+      a.rebase === undefined && (a.checks === "fail" || a.checks === "fixed");
 
     const policy =
       change && a.repo === widgets && !a.hold && !failingChecks
@@ -2050,6 +2067,13 @@ export default test<Act, Seen, { agent: typeof agentHost }>({
             reply.reviewers,
             "a-reworked-change-is-reviewed-again",
           ).toEqual(2);
+
+          if (a.checks === "fixed") {
+            expect(
+              reply.recommended,
+              "a-check-the-rework-fixed-isnt-held-against-it",
+            ).toEqual("approve");
+          }
 
           if (a.reviewer === "points-then-pass") {
             const [summary = ""] = reply.heldSummaries;

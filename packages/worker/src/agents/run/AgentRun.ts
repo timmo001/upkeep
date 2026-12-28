@@ -1494,7 +1494,7 @@ export const make = Effect.gen(function* () {
       restated(conversation.parsed.outcome, "held", outputs);
 
     // A change that fails its checks isn't pushed: it's held for review
-    const failedCheck =
+    let failedCheck =
       policy === "push-first"
         ? yield* failingCheck(request, worktree)
         : undefined;
@@ -1595,6 +1595,8 @@ export const make = Effect.gen(function* () {
           : Rebase.brief(state.inspected, built, ran.text);
       });
 
+    const checkFailure = failedCheck;
+
     const reviewed = gated
       ? yield* reviewAndRework(
           request,
@@ -1630,6 +1632,12 @@ export const make = Effect.gen(function* () {
           keepOpen,
           latest,
           commits,
+          checkFailure === undefined
+            ? undefined
+            : (built) =>
+                Effect.succeed(
+                  `${built}\n\nOn the change as first built: ${checkFailure}`,
+                ),
         );
 
     if (Result.isFailure(reviewed)) return reviewed.failure;
@@ -1637,6 +1645,10 @@ export const make = Effect.gen(function* () {
     const result = reviewed.success;
 
     const { found, base } = result;
+
+    // Reworked after a failed check: what's held is the change as it is now
+    if (failedCheck !== undefined && result.reworked)
+      failedCheck = yield* failingCheck(request, worktree);
 
     const verdict: ReviewResult =
       state.failure === undefined
