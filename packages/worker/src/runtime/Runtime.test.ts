@@ -82,6 +82,7 @@ test.each([
       "drift",
       "skills",
       "deps",
+      "alerts",
       "bump",
       "sync",
       "stalled-updates",

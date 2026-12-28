@@ -98,6 +98,11 @@ export const StepCall = Schema.TaggedUnion({
   /** Kestrel's sources, clocks, storage and recording gaps past their thresholds. */
   "kestrel-health": {},
   deps: { repo: Schema.optionalKey(RepoSlug) },
+  /**
+   * Open Dependabot alerts with a fix. Without `repo`, and when the firing
+   * names none, every tracked repository, sending each on as `alerts.found`.
+   */
+  alerts: { repo: Schema.optionalKey(RepoSlug) },
   bump: {
     repo: Schema.optionalKey(RepoSlug),
     package: Schema.optionalKey(Schema.NonEmptyString),

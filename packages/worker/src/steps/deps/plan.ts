@@ -12,6 +12,7 @@ import { StepFailed } from "@upkeep/api/steps";
 import { Clock, Effect, FileSystem, Option, Path, Schema } from "effect";
 import { gitlinksOf } from "../../checkouts/Git.ts";
 import { githubFailure } from "../../runtime/GitHub.ts";
+import { openDependabotAlerts, Vulnerability } from "./dependabot.ts";
 import { Host } from "./Host.ts";
 import { Datasources } from "./engine/Datasources.ts";
 import * as Managers from "./engine/Managers.ts";
@@ -51,16 +52,9 @@ const readRemote = (repo: string, path: string, ref?: string) =>
     ),
   );
 
-const DependabotAlerts = Schema.Array(
-  Schema.Struct({
-    security_vulnerability: Schema.Struct({
-      package: Schema.Struct({ ecosystem: Schema.String, name: Schema.String }),
-      first_patched_version: Schema.NullOr(
-        Schema.Struct({ identifier: Schema.String }),
-      ),
-    }),
-  }),
-);
+const DependabotAlert = Schema.Struct({
+  security_vulnerability: Vulnerability,
+});
 
 /**
  * A repository's open Dependabot alerts, which Renovate fixes on GitHub. A
@@ -70,14 +64,7 @@ const DependabotAlerts = Schema.Array(
 const openAlerts = Effect.fnUntraced(function* (repo: string) {
   const host = yield* Host;
 
-  return yield* Api.pages(
-    {
-      endpoint: `repos/${repo}/dependabot/alerts`,
-      method: "GET",
-      query: { state: "open", per_page: 100 },
-    },
-    DependabotAlerts,
-  ).pipe(
+  return yield* openDependabotAlerts(repo, DependabotAlert).pipe(
     Effect.map((pages) =>
       pages
         .flat()

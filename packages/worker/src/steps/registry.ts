@@ -31,6 +31,7 @@ import { CurrentRun, registerSteps } from "../runtime/Steps.ts";
 import { Tracked } from "../runtime/Tracked.ts";
 import * as Activity from "./activity/index.ts";
 import * as Agent from "./agent/index.ts";
+import * as Alerts from "./alerts/index.ts";
 import * as Bump from "./bump/index.ts";
 import * as CatchUp from "./catch-up/index.ts";
 import * as Ci from "./ci/index.ts";
@@ -174,6 +175,7 @@ const steps = [
   Drift.step,
   Skills.step,
   Deps.step,
+  Alerts.step,
   Bump.step,
   Sync.step,
   StalledUpdates.step,
