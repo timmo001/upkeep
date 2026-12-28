@@ -137,6 +137,7 @@ const encodeSteps = Schema.encodeSync(
 
 const encodeBindings = Schema.encodeSync(Schema.fromJsonString(Bindings));
 const encodeFired = Schema.encodeSync(Schema.fromJsonString(Fired));
+const decodeFired = Schema.decodeUnknownSync(Schema.fromJsonString(Fired));
 const encodeFailed = Schema.encodeSync(FailedRun);
 
 /** How much of a failure's text `automation.failed` carries. */
@@ -146,10 +147,10 @@ const failureSummaryLimit = 500;
 const startedNow = 1;
 const answered = 2;
 
-const startedByHand = (row: Row) => {
+const startedByHand = (row: Pick<Row, "started_by_hand" | "fired">) => {
   if (row.started_by_hand !== 0) return true;
 
-  const { fired } = toRun(row);
+  const fired = decodeFired(row.fired);
 
   return (
     Predicate.isTagged(fired, "TryIt") ||
@@ -290,7 +291,9 @@ const layerStarted = Layer.effect(
 
     return {
       byHand: Effect.fn("Runs.startedByHand")(function* (run: RunId) {
-        const rows = yield* sql<Row>`SELECT * FROM runs WHERE id = ${run}`.pipe(
+        const rows = yield* sql<
+          Pick<Row, "started_by_hand" | "fired">
+        >`SELECT started_by_hand, fired FROM runs WHERE id = ${run}`.pipe(
           Effect.orDie,
         );
 

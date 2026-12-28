@@ -109,6 +109,16 @@ const checkItem = (
     repo: check.repo,
   });
 
+/** What a waiting run's text reads off its machine, so no other change to the machine rewrites it. */
+const waitingOn = (machine: Machine) =>
+  JSON.stringify([
+    machine.name,
+    machine.connected,
+    machine.hold === "battery" || machine.hold === "fullscreen"
+      ? machine.hold
+      : null,
+  ]);
+
 /** Why a queued run for one machine hasn't been taken: the machine itself, or else a lane. */
 const waitingFor = (machine: Machine | undefined, byHand: boolean) => {
   const lane = "Waiting for a free lane";
@@ -183,10 +193,11 @@ export const layer = Layer.effect(
       }
     };
 
-    const pinnedText = Effect.fnUntraced(function* (run: Run) {
-      const machine = (yield* machines.list()).find(
-        (each) => each.id === run.machine,
-      );
+    const pinnedText = Effect.fnUntraced(function* (
+      run: Run,
+      listed: ReturnType<typeof machines.list>,
+    ) {
+      const machine = (yield* listed).find((each) => each.id === run.machine);
 
       return waitingFor(machine, yield* started.byHand(run.id));
     });
@@ -194,13 +205,14 @@ export const layer = Layer.effect(
     const runItem = Effect.fnUntraced(function* (
       run: Run,
       work: LiveItem["work"],
+      listed = machines.list(),
     ) {
       const machine = run.lease?.machine ?? run.machine;
       const step = run.step === undefined ? undefined : run.steps[run.step];
 
       const until =
         run.state === "queued" && run.machine !== undefined
-          ? yield* pinnedText(run)
+          ? yield* pinnedText(run, listed)
           : untilText(run);
 
       return LiveItem.cases.Run.make({
@@ -280,9 +292,13 @@ export const layer = Layer.effect(
         ),
       );
 
-    /** Builds and sets a run's item. Callers hold the lock, so what its machine says is current. */
-    const putRun = (run: Run, work: LiveItem["work"]) =>
-      runItem(run, work).pipe(
+    /** Builds and sets a run's item. Callers hold the lock. `listed` is the machines a change brought, which any later change follows; without it they're read now, so what its machine says is current. */
+    const putRun = (
+      run: Run,
+      work: LiveItem["work"],
+      listed?: ReturnType<typeof machines.list>,
+    ) =>
+      runItem(run, work, listed).pipe(
         Effect.flatMap((item) => put(`run:${run.id}`, item)),
       );
 
@@ -295,14 +311,21 @@ export const layer = Layer.effect(
           ),
       });
 
-    /** A machine came, went or was held back, so what waits for it may say something else. Runs are read under the lock, so one that moved on isn't brought back. */
-    const rewait = locked(
-      Effect.gen(function* () {
-        for (const run of yield* runs.list({ states: ["queued"] }))
-          if (run.machine !== undefined)
-            yield* putRun(run, yield* runWork(run));
-      }),
-    );
+    /** A machine was renamed, came, went or was held back, so what waits for it may say something else. Runs are read under the lock, so one that moved on isn't brought back. */
+    const rewait = ({
+      all,
+      changed,
+    }: {
+      readonly all: ReadonlyArray<Machine>;
+      readonly changed: ReadonlySet<Machine["id"]>;
+    }) =>
+      locked(
+        Effect.gen(function* () {
+          for (const run of yield* runs.list({ states: ["queued"] }))
+            if (run.machine !== undefined && changed.has(run.machine))
+              yield* putRun(run, yield* runWork(run), Effect.succeed(all));
+        }),
+      );
 
     const route = (repo: Check["repo"]) =>
       coordinators
@@ -359,14 +382,24 @@ export const layer = Layer.effect(
     yield* listen(checks.changes(), onCheck);
     yield* listen(
       machines.changes().pipe(
-        Stream.map((all) =>
-          JSON.stringify(
-            all.map((each) => [each.id, each.name, each.connected, each.hold]),
-          ),
+        Stream.mapAccum(
+          () => new Map<Machine["id"], string>(),
+          (before, all) => {
+            const after = new Map(
+              all.map((each) => [each.id, waitingOn(each)]),
+            );
+
+            const changed = new Set(
+              [...before.keys(), ...after.keys()].filter(
+                (id) => before.get(id) !== after.get(id),
+              ),
+            );
+
+            return [after, changed.size === 0 ? [] : [{ all, changed }]];
+          },
         ),
-        Stream.changes,
       ),
-      () => rewait,
+      rewait,
     );
     yield* listen(
       coordinators
