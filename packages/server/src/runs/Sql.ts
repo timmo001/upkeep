@@ -142,8 +142,12 @@ const encodeFailed = Schema.encodeSync(FailedRun);
 /** How much of a failure's text `automation.failed` carries. */
 const failureSummaryLimit = 500;
 
+/** `started_by_hand`: Start now took it out of its wait, or it settles the user's answer to a review. */
+const startedNow = 1;
+const answered = 2;
+
 const startedByHand = (row: Row) => {
-  if (row.started_by_hand === 1) return true;
+  if (row.started_by_hand !== 0) return true;
 
   const { fired } = toRun(row);
 
@@ -156,6 +160,12 @@ const startedByHand = (row: Row) => {
 /** Whether a queued run for one machine may go to it, however loaded it is. */
 const isOwnRun = (machine: Machine, row: Row) =>
   row.machine === machine.id && takesOwnRun(machine, startedByHand(row));
+
+/** Whether it starts beside a run on a machine someone is at. An answer does only where battery or full screen would hold it. */
+const jumpsQueue = (machine: Machine, row: Row) =>
+  isOwnRun(machine, row) &&
+  startedByHand(row) &&
+  (row.started_by_hand !== answered || !takesOwnRun(machine, false));
 
 /** How much a machine takes: none, what the user started for it, any run for it, or any run. */
 const reach = (machine: Machine) => {
@@ -487,7 +497,10 @@ export const layerSql = Layer.effect(
       yield* nudge();
     });
 
-    const queue = Effect.fn("Runs.queue")(function* (input: Queue) {
+    const queue = Effect.fn("Runs.queue")(function* (
+      input: Queue,
+      byHand: number = 0,
+    ) {
       const automation = yield* getAutomation(input.automation);
       const { definition } = automation;
       const wanted = wasWanted(input.fired);
@@ -587,8 +600,8 @@ export const layerSql = Layer.effect(
               state: "queued" | "deferred",
               until: string | null,
             ) =>
-              sql`INSERT INTO runs (id, automation, spec, definition, steps, bindings, coordinator, fired, fired_repo, fired_sha, coalesce_key, merged, state, hold, machine, queued_at, deferred_until, attempt)
-                  VALUES (${id}, ${definition.id}, ${automation.spec}, ${encodeDefinition(definition)}, ${encodeSteps(bound.success)}, ${encodeBindings(bindings)}, ${coordinator}, ${encodeFired(input.fired)}, ${bindings.repo ?? null}, ${bindings.sha ?? null}, ${coalesceKey(definition, bindings) ?? null}, 0, ${state}, ${Predicate.isTagged(input.fired, "TryIt") || hold ? 1 : 0}, ${input.machine ?? definition.machine ?? null}, ${nowIso}, ${until}, 0)`;
+              sql`INSERT INTO runs (id, automation, spec, definition, steps, bindings, coordinator, fired, fired_repo, fired_sha, coalesce_key, merged, state, hold, machine, queued_at, deferred_until, attempt, started_by_hand)
+                  VALUES (${id}, ${definition.id}, ${automation.spec}, ${encodeDefinition(definition)}, ${encodeSteps(bound.success)}, ${encodeBindings(bindings)}, ${coordinator}, ${encodeFired(input.fired)}, ${bindings.repo ?? null}, ${bindings.sha ?? null}, ${coalesceKey(definition, bindings) ?? null}, 0, ${state}, ${Predicate.isTagged(input.fired, "TryIt") || hold ? 1 : 0}, ${input.machine ?? definition.machine ?? null}, ${nowIso}, ${until}, 0, ${byHand})`;
 
             return yield* Match.value(decision).pipe(
               Match.tagsExhaustive({
@@ -909,7 +922,7 @@ export const layerSql = Layer.effect(
       now: DateTime.Utc,
     ) {
       const rows = yield* sql<Row>`SELECT * FROM runs
-        WHERE started_by_hand = 0 AND (
+        WHERE started_by_hand != ${startedNow} AND (
           (state = 'queued' AND (machine IS NULL OR machine = ${machine}))
           OR (state = 'leased' AND lease_machine = ${machine}))
         ORDER BY queued_at, id`;
@@ -1131,7 +1144,7 @@ export const layerSql = Layer.effect(
 
               if (!own && !canTakeWork(machine)) continue;
 
-              if (ids.length >= limit && !(own && startedByHand(row))) continue;
+              if (ids.length >= limit && !jumpsQueue(machine, row)) continue;
 
               const candidate = toRun(row);
 
@@ -1922,16 +1935,19 @@ export const layerSql = Layer.effect(
             detail.worktree !== undefined));
 
       const queued = yield* Effect.exit(
-        queue({
-          automation: AutomationId.make("review-settle"),
-          fired: Fired.cases.Upkeep.make({
-            event: "review.answered",
-            repo: detail.repo,
-            payload: { held: item.id, choice },
-          }),
-          ...(here &&
-            detail.machine !== undefined && { machine: detail.machine }),
-        }),
+        queue(
+          {
+            automation: AutomationId.make("review-settle"),
+            fired: Fired.cases.Upkeep.make({
+              event: "review.answered",
+              repo: detail.repo,
+              payload: { held: item.id, choice },
+            }),
+            ...(here &&
+              detail.machine !== undefined && { machine: detail.machine }),
+          },
+          item.answer?.decidedBy === undefined ? answered : 0,
+        ),
       );
 
       // Only a queued settle uses the answer up: a failed one is said in the
@@ -1969,7 +1985,7 @@ export const layerSql = Layer.effect(
 
       const back = yield* sql<{
         readonly id: string;
-      }>`UPDATE runs SET state = 'queued', deferred_until = NULL, started_by_hand = 1
+      }>`UPDATE runs SET state = 'queued', deferred_until = NULL, started_by_hand = ${startedNow}
         WHERE id = ${run} AND state = 'deferred' RETURNING id`.pipe(
         Effect.orDie,
       );

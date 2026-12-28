@@ -19,6 +19,7 @@ import {
   MachineId,
   RepoSlug,
   RunId,
+  SessionId,
   Sha,
 } from "@upkeep/api/ids";
 import * as Log from "@upkeep/api/log/Service";
@@ -2916,4 +2917,117 @@ test("a run for one machine goes to it full, low on disk or silent, on battery o
     goes: [gone, gone, gone],
     waits: [waited, waited],
   });
+});
+
+test("the run settling the user's review answer goes to its machine on battery or full screen, one an agent answered waits until neither holds it, and it waits its turn on a machine only in use", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const runs = yield* Service;
+      const held = yield* Held.Service;
+      const fixture = yield* Fixture;
+      const repo = RepoSlug.make("timmo001/upkeep");
+      const by = { session: SessionId.make("ses_builder"), name: "Kestrel" };
+
+      // Lets the listener on held changes start before anything is held
+      yield* TestClock.adjust(minutes(1));
+
+      yield* fixture.put(definitionOf({ id: "own" }));
+      yield* fixture.put(
+        definitionOf({
+          id: "review-settle",
+          triggers: [{ _tag: "Upkeep", event: "review.answered" }],
+          steps: [{ _tag: "review-settle" }],
+        }),
+      );
+      yield* fixture.connect("alpha", { lanes: 3 });
+
+      const answer = (who: Partial<Parameters<typeof held.answer>[0]>) =>
+        Effect.gen(function* () {
+          const item = yield* held.hold({
+            kind: "review",
+            coordinator: CoordinatorId.make("upkeep"),
+            title: "A change",
+            summary: "A change to land.",
+            choices: [{ id: "approve", label: "Approve & push" }],
+            about: { repo },
+            detail: {
+              repo,
+              branch: "main",
+              base: "a".repeat(40),
+              commits: [],
+              patch: "",
+              worktree: "/work/builder",
+              machine: alpha,
+            },
+          });
+
+          yield* held.answer({
+            held: item.id,
+            choice: "approve",
+            from: "cli",
+            ...who,
+          });
+          yield* TestClock.adjust(minutes(1));
+        });
+
+      const claim = Effect.gen(function* () {
+        const claimed = yield* runs.claim({ machine: alpha, lanes: 3 });
+
+        for (const each of claimed)
+          yield* runs.finish(finished(each.id, each.id, alpha));
+
+        return claimed.map((each): string => each.automation);
+      });
+
+      const waits = [];
+
+      for (const [hold, who] of [
+        ["battery", {}],
+        ["fullscreen", { from: "session", recordedBy: by }],
+      ] as const) {
+        yield* fixture.report("alpha", { load: loaded("calm"), hold });
+
+        yield* answer(who);
+
+        const theirs = yield* claim;
+
+        yield* answer({ from: "session", decidedBy: by });
+
+        const agents = yield* claim;
+
+        yield* fixture.report("alpha", { load: loaded("calm") });
+
+        waits.push({ theirs, agents, after: yield* claim });
+      }
+
+      yield* fixture.report("alpha", { load: loaded("calm", true) });
+      yield* runs.queue({
+        automation: AutomationId.make("own"),
+        fired: byHand,
+        machine: alpha,
+      });
+      yield* runs.claim({ machine: alpha, lanes: 3 });
+      yield* answer({});
+
+      const inUse = yield* claim;
+
+      yield* fixture.report("alpha", {
+        load: loaded("calm", true),
+        hold: "battery",
+      });
+
+      return { waits, inUse, onBattery: yield* claim };
+    }),
+  );
+
+  const waited = {
+    theirs: ["review-settle"],
+    agents: [],
+    after: ["review-settle"],
+  };
+
+  // The running run is the first claimed again, so only the answer's matters
+  expect(result.waits).toEqual([waited, waited]);
+  expect(result.inUse).not.toContain("review-settle");
+  expect(result.onBattery).toContain("review-settle");
 });

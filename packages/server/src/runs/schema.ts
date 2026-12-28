@@ -76,8 +76,10 @@ export const statements: ReadonlyArray<string> = [
  * claimed twice and has lapsed never. `pinned_at` is set when a hand-back
  * pinned a run that had no machine to the one that carries on with it, and
  * says when, so the pin can be let go if that machine doesn't come back.
- * `started_by_hand` is set by Start now on a deferred run, so its window is
- * not asked again when it's claimed.
+ * `started_by_hand` is 1 after Start now on a deferred run, so its window is
+ * not asked again when it's claimed, and 2 on the run that settles the user's
+ * answer to a review. Either lets its machine take it on battery or full
+ * screen.
  */
 export const columns: ReadonlyArray<Column> = [
   { table: "runs", name: "lapses", type: "INTEGER NOT NULL DEFAULT 0" },
