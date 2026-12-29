@@ -200,21 +200,20 @@ the bot as me" (msg_01MB1C54K5N7GHCB24AWC6ABTK, 29 Dec 2026).
 
 ## After a push
 
-"this, i dont want to approve, i always do, its pointless" (on a review card,
-29 Dec 2026), under the standard agreed that day: "A separate agent reviews
-every change and fixes what it finds. Only a real decision comes to you."
+Decided on 29 Dec 2026, under the standard agreed that day: a separate agent
+reviews every change and fixes what it finds, and only a real decision comes to
+the user.
 
 - A push-first change's review points go back to its builder once, which fixes
   them in new commits that are pushed on top. Nothing is held for approval.
-- Only a decision that's his is held, with its own choices: how something looks,
-  more than one sensible way to work, something he uses changing or going away,
-  who gets access, an unasked feature, a running cost, or anything that can't be
-  undone.
-- What's still open goes to the repository's coordinator, not to him.
+- Only a decision that's the user's is held, with its own choices: how something
+  looks, more than one sensible way to work, something the user uses changing or
+  going away, who gets access, an unasked feature, a running cost, or anything
+  that can't be undone.
+- What's still open goes to the repository's coordinator, not to the user.
 - A change that alters how something people use looks or works is shown in a
   thread of its own once it has landed, as a walkthrough with nothing to
-  approve, never only in the daily summary: "Listing it in both is fine, only in
-  the summary isn't" (29 Dec 2026).
+  approve, never only in the daily summary.
 
 ## After the switch
 

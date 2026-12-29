@@ -184,9 +184,9 @@ first and nothing is pushed before you say. Under Try it or a hold, nothing is
 pushed or posted.
 
 When the agent says a change alters how something you use looks or works, the
-repository's coordinator is asked to show it to you once it has landed, in a
-thread of its own with nothing to approve. With no coordinator session to wake,
-Upkeep posts the line and the commits itself.
+repository's coordinator is asked to show it to you once it has landed, as a
+walkthrough in a thread of its own. With no coordinator session to wake, Upkeep
+posts the line and the commits itself.
 
 ### It can't post as you
 
