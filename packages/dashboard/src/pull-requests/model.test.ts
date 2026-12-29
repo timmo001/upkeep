@@ -193,23 +193,27 @@ propTest(
           (scope === "work" ? item.work || item.crossover : !item.work),
       );
 
-      // Each is listed once, or is an issue folded under its pull request
+      // No item is less visible than its own section gives it: each is listed
+      // once, or is an issue under a pull request that's at least as pressing
+      // and leaves it in the coordinator's repositories if it was
       const live = (item: PullRequestItem) =>
         groupOf(item, scope) === item.section;
 
-      const closed = new Set(
-        expected
-          .filter((item) => item.kind === "pull" && live(item))
-          .flatMap((item) => item.links?.map((link) => link.url) ?? []),
+      const carries = (pull: PullRequestItem, issue: PullRequestItem) =>
+        pull.kind === "pull" &&
+        live(pull) &&
+        live(issue) &&
+        sections.indexOf(pull.section) <= sections.indexOf(issue.section) &&
+        (mine?.has(issue) !== true || mine.has(pull)) &&
+        pull.links?.some((link) => link.url === issue.url) === true;
+
+      const rows = expected.filter(
+        (item) =>
+          item.kind !== "issue" ||
+          !expected.some((pull) => carries(pull, item)),
       );
 
-      const folded = expected.filter(
-        (item) => item.kind === "issue" && live(item) && closed.has(item.url),
-      );
-
-      expect([...listed, ...folded.map((i) => i.url)].toSorted()).toEqual(
-        expected.map((i) => i.url).toSorted(),
-      );
+      expect(listed.toSorted()).toEqual(rows.map((i) => i.url).toSorted());
       expect(new Set(listed).size).toEqual(listed.length);
       expect(new Set(groups.map((group) => group.id)).size).toEqual(
         groups.length,
@@ -316,7 +320,10 @@ propTest(
 propTest(
   "a query keeps only the items that say every word of it",
   property(gen.array(itemGen, { maxLength: 12 }), (all) => {
-    const items = [...new Map(all.map((item) => [item.url, item])).values()];
+    // Without links, so no issue is shown only as its pull request's line
+    const items = [
+      ...new Map(all.map((item) => [item.url, item])).values(),
+    ].map((item): PullRequestItem => ({ ...item, links: [] }));
 
     const groups = groupsOf(items, {
       ...noFilters,

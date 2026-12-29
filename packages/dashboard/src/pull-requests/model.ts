@@ -296,24 +296,29 @@ export const narrowed = (filters: Filters) =>
 
 /**
  * The issues shown under a pull request's row instead of on rows of their
- * own: those a listed pull request closes. One hidden or set aside keeps its
- * own row, and none is left to a pull request that is.
+ * own: those a listed pull request closes, where that pull request is at least
+ * as pressing and doesn't take the issue out of a coordinator's repositories.
+ * One hidden or set aside keeps its own row, and none is left to a pull
+ * request that is.
  */
 const foldedIssues = (
   items: ReadonlyArray<PullRequestItem>,
   scope: Scope,
+  mine: Mine | undefined,
 ): ReadonlySet<string> => {
   const live = items.filter((item) => groupOf(item, scope) === item.section);
+  const pulls = live.filter((item) => item.kind === "pull");
 
-  const closed = new Set(
-    live.flatMap((item) =>
-      item.kind === "pull" ? (item.links?.map((link) => link.url) ?? []) : [],
-    ),
-  );
+  const takes = (pull: PullRequestItem, issue: PullRequestItem) =>
+    rankOf(pull) <= rankOf(issue) &&
+    (mine?.has(issue) !== true || mine.has(pull)) &&
+    pull.links?.some((link) => link.url === issue.url) === true;
 
   return new Set(
-    live.flatMap((item) =>
-      item.kind === "issue" && closed.has(item.url) ? [item.url] : [],
+    live.flatMap((issue) =>
+      issue.kind === "issue" && pulls.some((pull) => takes(pull, issue))
+        ? [issue.url]
+        : [],
     ),
   );
 };
@@ -339,7 +344,7 @@ export const groupsOf = (
       matches(item, filters.query),
   );
 
-  const under = foldedIssues(matched, filters.scope);
+  const under = foldedIssues(matched, filters.scope, mine);
   const shown = matched.filter((item) => !under.has(item.url));
 
   const placed = Map.groupBy(shown, (item) => groupOf(item, filters.scope));

@@ -335,8 +335,9 @@ only watched starts folded unless a kind is chosen, and what Shepherd is on has
 its own folded group below them, as do hidden items.
 
 A pull request's row says what it **Closes** and an issue's what it's **Fixed
-by**, and the open item has the same as a card. An issue listed with the pull
-request that closes it shows under that row instead of on its own.
+by**, and the open item has the same as a card. An issue listed with a pull
+request that closes it shows under that row instead of on its own, unless the
+issue needs more than the pull request does.
 
 Opened over a coordinator's chat, its repositories come first, whole, under
 **`<name>`'s repositories**, and the rest under **Everywhere else**. Whose an
