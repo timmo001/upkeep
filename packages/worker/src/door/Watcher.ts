@@ -118,6 +118,12 @@ export const endedEvery = Duration.minutes(2);
 /** How long with no thread read before one is read only to see whether the Inbox's address still holds. */
 export const addressEvery = Duration.minutes(10);
 
+/**
+ * How long nothing is said in a Daily summary's thread, one a day for good,
+ * before it's looked at only every `wideEvery`.
+ */
+export const summaryQuiet = Duration.days(30);
+
 /** How long the folders the Inbox has projects for are kept before it's asked again. */
 export const projectsEvery = Duration.minutes(2);
 
@@ -412,6 +418,9 @@ export const make = Effect.gen(function* () {
   /** The Tidies still to pass on, by the Inbox's note id. */
   const tidies = new Map<string, Tidy>();
 
+  /** When each thread found quiet for `summaryQuiet` was last looked at. */
+  const quiet = new Map<string, number>();
+
   /** Folders the Inbox said don't exist on this machine, and when: they are left alone for `wideEvery`. */
   const absent = new Map<string, number>();
 
@@ -565,6 +574,16 @@ export const make = Effect.gen(function* () {
     const messages = read.value.thread.messages.filter(
       (message) => message.tidy == null,
     );
+
+    const lastAt = messages.at(-1)?.created_at;
+
+    const spokenAt = Predicate.isNumber(lastAt)
+      ? lastAt
+      : Date.parse(lastAt ?? "");
+
+    if (now - spokenAt > Duration.toMillis(summaryQuiet))
+      quiet.set(thread, now);
+    else quiet.delete(thread);
 
     // A thread the server knows that somebody else started: Upkeep only put
     // a card into it
@@ -1442,9 +1461,19 @@ export const make = Effect.gen(function* () {
 
     yield* passOnTidies(now);
 
-    yield* Effect.forEach(threads, (thread) => watch(thread.id, now, true), {
-      discard: true,
-    });
+    yield* Effect.forEach(
+      threads.filter((thread) => {
+        const lookedAt = quiet.get(thread.id);
+
+        return !(
+          lookedAt !== undefined &&
+          thread.subject.startsWith("Daily summary") &&
+          now - lookedAt < Duration.toMillis(wideEvery)
+        );
+      }),
+      (thread) => watch(thread.id, now, true),
+      { discard: true },
+    );
 
     yield* lookForAddress(now);
   });

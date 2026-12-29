@@ -106,6 +106,49 @@ test("a send into a thread whose answer was lost is repeated under the same mess
   await runtime.dispose();
 });
 
+test("a Daily summary's thread a month quiet is looked at every ten minutes, and a late reply still gets through", async () => {
+  const runtime = open();
+  const sent = await runtime.runPromise(sendNew("summary"));
+  const thread = String(sent.thread);
+
+  server.threads.add(thread);
+  server.subjects.set(thread, "Daily summary: Tuesday 10 March 2026");
+
+  let reads = 0;
+  const call = inbox.call.bind(inbox);
+
+  inbox.call = (action, input, session, peek) => {
+    if (action === "read_thread" && input.thread_id === thread) reads++;
+
+    return call(action, input, session, peek);
+  };
+
+  const passAt = async (at: number) => {
+    inbox.now = at;
+
+    await runtime.runPromise(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(at);
+        yield* (yield* Watch).pass;
+      }),
+    );
+  };
+
+  const month = start + 31 * 24 * 60 * 60 * 1000;
+
+  await passAt(month);
+  await passAt(month + 30_000);
+
+  expect(reads).toBe(1);
+
+  inbox.person(thread, "Undo that");
+  await passAt(month + 11 * 60_000);
+
+  expect(server.ingested.map(({ reply }) => reply.text)).toEqual(["Undo that"]);
+
+  await runtime.dispose();
+});
+
 test("a send's page is written here and attached, asking for no verdict", async () => {
   const runtime = open();
 
