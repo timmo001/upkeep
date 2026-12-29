@@ -169,15 +169,33 @@ export class ModelPicker extends LitElement {
       --gw-popover-width: min(29rem, 92vw);
     }
 
+    /* It opens under its button, or over it once there's too little room
+       under, and the list gives way, so Reasoning stays in view. The least
+       height always fits on one side of a button */
+    gw-popover::part(surface) {
+      min-height: calc-size(max-content, min(size, 22rem, 50dvh - 3rem));
+      max-height: min(85dvh, calc(100% - 2 * var(--gw-popover-gap, 8px)));
+      position-try-order: most-block-size;
+    }
+
+    gw-popover::part(body) {
+      display: flex;
+      flex-direction: column;
+    }
+
     .body {
       display: flex;
       flex-direction: column;
       gap: var(--gw-space-3, 0.75rem);
       inline-size: 100%;
       min-inline-size: 0;
+      min-block-size: 0;
     }
 
     .list {
+      display: flex;
+      flex-direction: column;
+      min-block-size: calc-size(max-content, min(size, 9rem));
       border: var(--gw-border-width, 1px) solid
         var(--gw-color-border-quiet, GrayText);
       border-radius: var(--gw-radius-control, 0.375rem);
