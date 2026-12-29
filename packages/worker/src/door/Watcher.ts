@@ -361,7 +361,7 @@ export const make = Effect.gen(function* () {
   const ownThreads = new Set<string>();
   /** The answers already passed on, so a later reply doesn't carry them again. */
   const passed = new Set<string>();
-  /** The replies the door's look took in a thread somebody else started: its mark is held while one is left to the session. */
+  /** The replies already ingested, so a mark held back for a later look doesn't send them again. */
   const taken = new Set<string>();
   /** The replies left to the Inbox's wake, which a later look never takes as answered. */
   const waiting = new Set<string>();
@@ -791,10 +791,12 @@ export const make = Effect.gen(function* () {
         messages.find((one) => one.id === subject)?.author.session ?? "",
       );
 
-      // The Inbox may still be waking the session that wrote it
+      // The Inbox may still be waking the session that wrote it. One already
+      // waiting is held for the whole time, though a later reply of his has
+      // made the thread unread since
       if (
-        forwarded &&
-        message.read_by_agent?.session == null &&
+        !had &&
+        (forwarded || waiting.has(message.id)) &&
         asker !== "" &&
         index > passedMark &&
         !taken.has(message.id) &&
@@ -889,7 +891,7 @@ export const make = Effect.gen(function* () {
 
       yield* inbox.ingest(reply);
 
-      if (elsewhere || (joined && session === undefined)) taken.add(message.id);
+      taken.add(message.id);
 
       for (const [id] of mine) passed.add(id);
     }

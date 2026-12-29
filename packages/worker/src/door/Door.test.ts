@@ -1023,6 +1023,34 @@ test("a reply still waiting, or new since the last look, is passed on though the
   await runtime.dispose();
 });
 
+test("a reply already waiting is held for its three minutes though a later one makes the thread unread", async () => {
+  server.sessions = [coordinator(), builder()];
+
+  const runtime = open();
+  const thread = inbox.postAs("ses_coord", "/repo/a", "Asking");
+  const asked = inbox.postIn(thread, "ses_build", "Mine");
+
+  const waiting =
+    inbox.person(thread, "yes", {}, { replyTo: asked.id })?.id ?? "";
+
+  await passes(runtime);
+
+  inbox.scriptIn(thread, "Noted");
+
+  const later =
+    inbox.person(thread, "and this", {}, { replyTo: thread })?.id ?? "";
+
+  for (let n = 0; n < 4; n++) await passes(runtime);
+
+  expect(heard().map(([message]) => message)).toEqual([later]);
+
+  for (let n = 0; n < 6; n++) await passes(runtime);
+
+  expect(heard().map(([message]) => message)).toEqual([later, waiting]);
+
+  await runtime.dispose();
+});
+
 test("a coordinator's scratch folder is listed for anyone, and an agent run's isn't", async () => {
   const theirs = "/home/me/.cache/upkeep/scratch/abc";
   const runs = "/home/me/.cache/upkeep/scratch/def";
