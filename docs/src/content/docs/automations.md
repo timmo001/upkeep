@@ -150,6 +150,15 @@ The gate, the schedule and the triggers keep volume down as behaviour:
   hours.
 - A failing automation backs off instead of looping.
 
+## Who a commit names
+
+What Upkeep pushes without your approval has you as the author and the GitHub
+App's bot as co-author (`Co-authored-by`). A change you approve in Decisions or
+the Inbox names only you, while one an agent approves itself counts as
+automatic. A commit anyone else wrote never gains the bot, and a plain rebase
+keeps every commit's names as they were. If the App's name can't be read, the
+push goes without it and the run log says so.
+
 ## Try it
 
 **Try it** runs an automation as it would run, with every output held:
@@ -322,10 +331,6 @@ what happened: where it was pushed, what was resolved and replied to and what
 became of a draft, or that nothing was pushed and why.
 
 Every fix is committed in a checkout Upkeep made, with an `Upkeep-Run` trailer
-on what it pushes.
-
-A fix pushed without your approval also names the GitHub App's bot as co-author
-(`Co-authored-by`), on the commits the run or its agent wrote. A held fix you
-approve names only you. Commits anyone else wrote never gain the bot, though a
-rebase or restack writes them again. If the App's name can't be read, the fix is
-pushed without it and the run log says so.
+on what it pushes. A fix pushed without your approval names the App's bot as
+co-author and a held fix you approve names only you
+([Who a commit names](#who-a-commit-names)), restacked commits included.

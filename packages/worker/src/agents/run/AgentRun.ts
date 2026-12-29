@@ -1589,7 +1589,7 @@ export const make = Effect.gen(function* () {
 
       const pushed = yield* checkouts
         .push(worktree, {
-          whose: Whose.Rewrite(),
+          whose: Whose.Automatic({ since: [worktree.base] }),
           branch,
           run: current.run.id,
           hold: false,

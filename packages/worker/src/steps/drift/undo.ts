@@ -109,6 +109,7 @@ const putBack = Effect.fnUntraced(function* (
 
       yield* git.run(["reset", "--hard", "--quiet", request.oldTip], cwd);
 
+      // Their undo puts back what was there, so nothing is written again
       const pushed = yield* checkouts.push(worktree, {
         whose: Whose.Rewrite(),
         branch: request.branch,

@@ -48,6 +48,7 @@ import {
   Checkouts,
   leftUncommitted,
   Whose,
+  whoseAnswered,
 } from "../../checkouts/Checkouts.ts";
 import * as Git from "../../checkouts/Git.ts";
 import { GitHubAccess } from "../../runtime/GitHub.ts";
@@ -830,8 +831,8 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
             checkouts.authorEnv,
           ).pipe(Effect.mapError(failure));
 
-        // Approved, the held commits land as the user's alone, those made before the approval too
-        const approvedBy = Whose.Approved({ since: [onto, heldFix.from] });
+        // Approved by the user, the held commits land as theirs alone, those made before the approval too
+        const approvedBy = whoseAnswered(decision, [onto, heldFix.from]);
 
         const pushed = yield* (
           context.hold

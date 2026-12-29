@@ -512,7 +512,7 @@ const land = Effect.fn("skills.land")(function* (
 
   const pushed = yield* checkouts
     .push(built.worktree, {
-      whose: Whose.Rewrite(),
+      whose: Whose.Automatic({ since: [built.worktree.base] }),
       branch: built.worktree.branch ?? built.worktree.ref,
       run: context.run,
       hold: false,

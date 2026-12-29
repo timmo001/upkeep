@@ -546,7 +546,7 @@ const actPins = Effect.fn("drift.actPins")(function* (
 
       const pushed = yield* checkouts
         .push(worktree, {
-          whose: Whose.Rewrite(),
+          whose: Whose.Automatic({ since: [worktree.base] }),
           branch,
           run: context.run,
           hold: context.hold,

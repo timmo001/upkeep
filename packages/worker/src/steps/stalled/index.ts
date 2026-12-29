@@ -404,7 +404,7 @@ const takeOverIn = Effect.fnUntraced(function* (
         return { taken, branch: worktree.branch ?? "main" };
 
       const result = yield* checkouts.push(worktree, {
-        whose: Whose.Rewrite(),
+        whose: Whose.Automatic({ since: [worktree.base] }),
         branch: worktree.branch ?? "main",
         run: context.run,
         hold: context.hold,

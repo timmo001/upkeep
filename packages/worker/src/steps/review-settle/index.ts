@@ -71,7 +71,7 @@ import * as Git from "../../checkouts/Git.ts";
 import { RunLog } from "../../runtime/RunLog.ts";
 import { CurrentRun } from "../../runtime/Steps.ts";
 import { hasTask, validation, withoutRunTrailers } from "./validation.ts";
-import { Whose } from "../../checkouts/Checkouts.ts";
+import { type Whose, whoseAnswered } from "../../checkouts/Checkouts.ts";
 
 const failure = (message: string, transient = false) =>
   new StepFailed({ step: "review-settle", message, transient });
@@ -527,6 +527,7 @@ const publishedAlready = Effect.fnUntraced(function* (
 const pushShown = Effect.fnUntraced(function* (
   detail: ReviewDetail,
   context: StepContext,
+  whose: Whose,
 ) {
   const checkouts = yield* Checkouts;
   const log = yield* RunLog;
@@ -554,7 +555,7 @@ const pushShown = Effect.fnUntraced(function* (
 
   return yield* checkouts
     .push(worktree, {
-      whose: Whose.Rewrite(),
+      whose,
       branch: detail.branch,
       run: context.run,
       hold: context.hold,
@@ -615,6 +616,7 @@ const attempt = Effect.fnUntraced(function* (
   detail: ReviewDetail,
   patch: string,
   context: StepContext,
+  whose: Whose,
 ) {
   const checkouts = yield* Checkouts;
   const git = yield* Git.make;
@@ -703,7 +705,7 @@ const attempt = Effect.fnUntraced(function* (
 
       return yield* checkouts
         .push(tree, {
-          whose: Whose.Rewrite(),
+          whose,
           branch: detail.branch,
           run: context.run,
           hold: context.hold,
@@ -730,12 +732,13 @@ const attempt = Effect.fnUntraced(function* (
 const byPatch = Effect.fnUntraced(function* (
   detail: ReviewDetail,
   context: StepContext,
+  whose: Whose,
 ) {
   const log = yield* RunLog;
 
   return yield* patchFor(detail).pipe(
     Effect.flatMap((patch) =>
-      attempt(detail, patch, context).pipe(
+      attempt(detail, patch, context, whose).pipe(
         Effect.tapError((error) =>
           error instanceof Moved
             ? log.warn(
@@ -777,12 +780,14 @@ const approve = Effect.fnUntraced(function* (
     detail.rebased === true ||
     (Result.isSuccess(needsPush) && needsPush.success);
 
+  const whose = whoseAnswered(item.answer, [detail.base]);
+
   const landed = yield* (
     asItIs
-      ? pushShown(detail, context)
+      ? pushShown(detail, context, whose)
       : Result.isFailure(needsPush)
         ? Effect.fail(needsPush.failure)
-        : byPatch(detail, context)
+        : byPatch(detail, context, whose)
   ).pipe(Effect.result);
 
   if (Result.isFailure(landed)) {

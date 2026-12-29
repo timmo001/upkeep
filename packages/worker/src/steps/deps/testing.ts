@@ -510,6 +510,7 @@ export const stepLayer = (
   http: HttpClient.HttpClient,
   recording: Recording,
   pushes: Pushes,
+  auth = layerAmbient,
 ) => {
   const checks = checksLayerSql.pipe(
     Layer.provide(logRecording([])),
@@ -523,7 +524,7 @@ export const stepLayer = (
     worktrees: `${root}/worktrees`,
     remote: `file://${root}/origins/{repo}.git`,
     author: { name: "Upkeep", email: "upkeep@example.test" },
-  }).pipe(Layer.provide(layerAmbient), Layer.provide(BunServices.layer));
+  }).pipe(Layer.provide(auth), Layer.provide(BunServices.layer));
 
   const runner = noting(recording).pipe(
     Layer.provideMerge(
@@ -558,6 +559,7 @@ export const openWorld = (
   slugs: ReadonlyArray<RepoSlug> = [repo],
   /** Extra GitHub answers, by path, for a test that reads through the API. */
   github: Readonly<Record<string, Schema.Json>> = {},
+  auth = layerAmbient,
 ) => {
   const root = tempRoot();
   const registry = newRegistry();
@@ -568,7 +570,13 @@ export const openWorld = (
   for (const slug of slugs) seed(root, slug);
 
   const runtime = ManagedRuntime.make(
-    stepLayer(root, newHttp(registry, counters, github), recording, pushes),
+    stepLayer(
+      root,
+      newHttp(registry, counters, github),
+      recording,
+      pushes,
+      auth,
+    ),
   );
 
   let sequence = 0;

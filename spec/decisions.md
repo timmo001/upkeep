@@ -191,7 +191,7 @@ the bot as me" (msg_01MB1C54K5N7GHCB24AWC6ABTK, 29 Dec 2026).
 - Automatic, pushed without his approval: he is the author, with the GitHub
   App's bot in `Co-authored-by`.
 - Approved by him, a held fix or anything else held: him alone, a commit made
-  before the approval included.
+  before the approval included. An agent's own answer isn't his approval.
 - A commit he or anyone else wrote never gains the bot, and pushed commits are
   never rewritten for it.
 

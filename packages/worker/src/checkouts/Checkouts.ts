@@ -139,6 +139,15 @@ export type Whose = Data.TaggedEnum<{
 
 export const Whose = Data.taggedEnum<Whose>();
 
+/** Whose a push landing an answered item is: an agent's own answer isn't the user's approval. */
+export const whoseAnswered = (
+  answer: { readonly decidedBy?: object | undefined } | undefined,
+  since: ReadonlyArray<string>,
+) =>
+  answer?.decidedBy === undefined
+    ? Whose.Approved({ since })
+    : Whose.Automatic({ since });
+
 export interface PushInput {
   readonly branch: string;
   readonly whose: Whose;
