@@ -68,7 +68,7 @@ import { commandsFor } from "../../steps/deps/shared.ts";
 import { sizeIn } from "../../steps/shepherd/rows.ts";
 import { branchMoved } from "../../steps/drift/Problem.ts";
 import * as Handoffs from "./Handoff.ts";
-import { tellLanded } from "./Landed.ts";
+import { tellLanded, tellNoticeable } from "./Landed.ts";
 import * as Moved from "./Moved.ts";
 import { OpenCodeAccess, type OpenCodeProblem } from "./OpenCodeAccess.ts";
 import { CheckRunner, miseCheckOf } from "./Checks.ts";
@@ -1672,6 +1672,80 @@ export const make = Effect.gen(function* () {
     );
   });
 
+  /** Wakes the coordinator's session, and says whether there was one to wake. */
+  const wakeCoordinator = Effect.fnUntraced(function* (
+    coordinator: CoordinatorId,
+    reason: "review-findings" | "handover",
+    message: string,
+  ) {
+    const found = yield* coordinators.get({ coordinator }).pipe(Effect.option);
+    const session = Option.isSome(found) ? found.value.session : undefined;
+
+    if (session === undefined) return false;
+
+    return yield* sessions.wake({ session, reason, message }).pipe(
+      Effect.as(true),
+      Effect.catchCause((cause) =>
+        Cause.hasInterrupts(cause)
+          ? Effect.interrupt
+          : runLog
+              .warn(`Couldn't wake the coordinator: ${Cause.pretty(cause)}`)
+              .pipe(Effect.as(false)),
+      ),
+    );
+  });
+
+  /**
+   * Has the repository's coordinator show a change people will notice, in a
+   * thread of its own or the one it has, or says it in the Inbox itself when
+   * there's no session to wake.
+   */
+  const show = Effect.fnUntraced(function* (
+    request: AgentRequest,
+    worktree: Worktree,
+    pushed: PushedChange,
+    last: string,
+    line: string,
+  ) {
+    const commits = yield* git
+      .run(["rev-list", "--reverse", `${worktree.base}..${pushed.sha}`], {
+        cwd: worktree.path,
+      })
+      .pipe(Effect.orElseSucceed(() => ""));
+
+    const first = commits.split("\n")[0] || pushed.sha;
+
+    const { coordinator } = yield* coordinators.route({ repo: pushed.repo });
+
+    const where =
+      request.thread === undefined
+        ? "in a thread of its own"
+        : `in the thread "${request.thread}"`;
+
+    const woken = yield* wakeCoordinator(
+      coordinator,
+      "handover",
+      [
+        "A change people will notice has landed. Show it to the user.",
+        line,
+        `Repository: ${pushed.repo}. Branch: ${pushed.branch}. First commit: ${first}. Last commit: ${last}.`,
+        `Send it as a walkthrough ${where}: \`plannotator_inbox\` \`submit_guide\` with the patch of those commits and no \`review\`, so there's nothing to approve.`,
+      ].join("\n\n"),
+    );
+
+    if (!woken)
+      yield* tellNoticeable({
+        inbox,
+        thread: request.thread ?? line.slice(0, 120),
+        coordinator,
+        repo: pushed.repo,
+        branch: pushed.branch,
+        line,
+        first,
+        last,
+      }).pipe(Effect.provideService(RunLog, runLog));
+  });
+
   /**
    * Hands what's still open after a push to the coordinator's session; held
    * as a failure only when there's none to wake, so it's never lost.
@@ -1698,25 +1772,8 @@ export const make = Effect.gen(function* () {
       automation: current.automation,
     });
 
-    const found = yield* coordinators.get({ coordinator }).pipe(Effect.option);
-    const woken = Option.isSome(found) ? found.value.session : undefined;
-
-    if (woken !== undefined) {
-      const sent = yield* sessions
-        .wake({ session: woken, reason: "review-findings", message })
-        .pipe(
-          Effect.as(true),
-          Effect.catchCause((cause) =>
-            Cause.hasInterrupts(cause)
-              ? Effect.interrupt
-              : runLog
-                  .warn(`Couldn't wake the coordinator: ${Cause.pretty(cause)}`)
-                  .pipe(Effect.as(false)),
-          ),
-        );
-
-      if (sent) return Option.none<StepOutcome["outputs"][number]>();
-    }
+    if (yield* wakeCoordinator(coordinator, "review-findings", message))
+      return Option.none<StepOutcome["outputs"][number]>();
 
     return Option.some<StepOutcome["outputs"][number]>(
       yield* hold(request, keepOpen, "review-open", session, {
@@ -1834,6 +1891,9 @@ export const make = Effect.gen(function* () {
             sha: landed.success.sha,
             summary: parsed.outcome.summary,
             ...(left !== "" && { left }),
+            ...(parsed.noticeable !== undefined && {
+              noticeable: parsed.noticeable,
+            }),
           };
           yield* note({ fixed });
         }
@@ -1935,6 +1995,19 @@ export const make = Effect.gen(function* () {
         branch: pushed.branch,
         sha: fixed?.sha ?? pushed.sha,
       }).pipe(Effect.provideService(RunLog, runLog));
+
+    const noticeable = pushed.noticeable ?? fixed?.noticeable;
+
+    if (noticeable !== undefined && before.shown !== true) {
+      yield* show(
+        request,
+        worktree,
+        pushed,
+        fixed?.sha ?? pushed.sha,
+        noticeable,
+      );
+      yield* note({ shown: true });
+    }
 
     return restated(
       conversation.parsed.outcome,
@@ -2075,7 +2148,7 @@ export const make = Effect.gen(function* () {
       const fixed = yield* sendBack(
         request,
         conversation.session,
-        `${failedCheck}\n\nFix it in your change, commit, and end with your outcome block, its summary covering the whole change. Never skip or loosen a check to get it passing; if it fails for a reason your change didn't cause, say so.`,
+        `${failedCheck}\n\nFix it in your change, commit, and end with your outcome block, its summary (and "noticeable", where it applies) covering the whole change. Never skip or loosen a check to get it passing; if it fails for a reason your change didn't cause, say so.`,
         ledger?.note({ checkSentBack: true }),
       ).pipe(
         // A builder that can't go on leaves the change to be held, not lost
@@ -2146,6 +2219,9 @@ export const make = Effect.gen(function* () {
         branch: pushed.branch,
         sha: pushed.sha,
         summary: conversation.parsed.outcome.summary,
+        ...(conversation.parsed.noticeable !== undefined && {
+          noticeable: conversation.parsed.noticeable,
+        }),
       };
 
       // An attempt that picks the run up carries on from here

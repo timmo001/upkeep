@@ -188,6 +188,8 @@ interface RunAct {
   readonly restart?: "review" | "fix" | "check";
   /** Someone else pushes to the branch while the builder fixes the points. */
   readonly moves?: "clean" | "conflict";
+  /** The builder says people will notice its change. */
+  readonly noticeable?: true;
   /** The coordinator has no session to wake. */
   readonly asleep?: true;
   /** Where the check comes from when the request names none: the repository's mise task, or Upkeep's settings for it. */
@@ -236,6 +238,7 @@ const Reply = Schema.Struct({
   reportId: Schema.NullOr(Schema.String),
   /** What the coordinator's session was woken with. */
   woken: Schema.Array(Schema.String),
+  said: Schema.Array(Schema.String),
   /** The subjects of the commits the run added to the default branch, newest first. */
   added: Schema.Array(Schema.String),
   /** The pushes the outcome names, and its summary. */
@@ -410,6 +413,9 @@ interface App {
   moves: "clean" | "conflict" | undefined;
   asleep: boolean;
   woken: Array<string>;
+  noticeable: boolean;
+  /** What Upkeep tried to say in the Inbox, which is down. */
+  said: Array<string>;
   /** How often the request's check has run for this action. */
   checkRuns: number;
   checkFeedback: number;
@@ -866,6 +872,14 @@ const newRuntime = (app: () => App, root: string) => {
             );
 
           created.text = agentText(state.contract, state.agent);
+
+          if (state.noticeable)
+            created.text = created.text.replace(/\{.*\}/s, (json) =>
+              JSON.stringify({
+                ...JSON.parse(json),
+                noticeable: "The list now sorts by name",
+              }),
+            );
         }
 
         state.sessions.push(created);
@@ -1003,8 +1017,16 @@ const newRuntime = (app: () => App, root: string) => {
   const standIns = Layer.mergeAll(
     // Only a request that names a thread says anything in the Inbox
     Layer.mock(Inbox, {
-      send: () =>
-        Effect.fail(new InboxUnreachable({ message: "The Inbox is down" })),
+      send: (input) =>
+        Effect.suspend(() => {
+          app().said.push(
+            `${"subject" in input ? input.subject : ""}\n${input.body}`,
+          );
+
+          return Effect.fail(
+            new InboxUnreachable({ message: "The Inbox is down" }),
+          );
+        }),
     }),
     Layer.succeed(OpenCodeAccess, opencode),
     Layer.succeed(Sessions, sessions),
@@ -1191,6 +1213,8 @@ export const agentHost = host<App, Act, Reply, Snap>({
       moves: undefined,
       asleep: false,
       woken: [],
+      noticeable: false,
+      said: [],
       checkRuns: 0,
       checkFeedback: 0,
       ran: [],
@@ -1216,6 +1240,8 @@ export const agentHost = host<App, Act, Reply, Snap>({
     app.moves = a.moves;
     app.asleep = a.asleep === true;
     app.woken = [];
+    app.noticeable = a.noticeable === true;
+    app.said = [];
     app.checkFeedback = 0;
     app.ran = [];
     app.from = a.from;
@@ -1636,6 +1662,7 @@ export const agentHost = host<App, Act, Reply, Snap>({
       workspaceExists: directory === undefined ? null : existsSync(directory),
       tipMoved: tipOn(app.root, a.repo, "main") !== tipBefore,
       woken: app.woken,
+      said: app.said,
       added: sh(originOf(app.root, a.repo), [
         "log",
         "--format=%s",

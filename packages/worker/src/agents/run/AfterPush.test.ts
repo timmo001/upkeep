@@ -144,6 +144,42 @@ test("a fix turn that asks, cut off by a restart, is still passed on with the pu
   expect(reply.woken[0]).toContain("asked instead of fixing");
 }, 60_000);
 
+const line = "The list now sorts by name";
+
+test("a change people will notice is passed on once to be shown", async () => {
+  const reply = await run({ noticeable: true, restart: "fix" });
+  const [first, last] = reply.pushes;
+
+  expect(reply.outcome).toEqual("done");
+  expect(reply.woken).toHaveLength(1);
+
+  for (const part of [line, "acme/widgets", first, last, "submit_guide"])
+    expect(reply.woken[0]).toContain(part ?? "no commit");
+
+  expect(reply.woken[0]).toContain("in a thread of its own");
+  expect(reply.said).toEqual([]);
+}, 60_000);
+
+test("one with a thread already is shown there", async () => {
+  const reply = await run({ noticeable: true, checks: "pass" });
+
+  expect(reply.woken[0]).toContain(
+    'in the thread "acme/widgets: security alerts"',
+  );
+}, 60_000);
+
+test("with no session to wake, Upkeep says it itself", async () => {
+  const reply = await run({
+    noticeable: true,
+    asleep: true,
+    reviewer: "pass",
+  });
+
+  expect(reply.said).toHaveLength(1);
+  expect(reply.said[0]).toContain(line);
+  expect(reply.said[0]).toContain(reply.pushes[0] ?? "no commit");
+}, 60_000);
+
 test("a restart while a failed check is being fixed doesn't send it back again", async () => {
   const reply = await run({ checks: "fail", restart: "check" });
 

@@ -43,6 +43,8 @@ const Progress = Schema.Struct({
       sha: Sha,
       /** What the builder said it did. */
       summary: Schema.String,
+      /** What's different for the people who use it, when they'll notice. */
+      noticeable: Schema.optionalKey(Schema.String),
     }),
   ),
   /** What the review of the push raised. */
@@ -61,8 +63,11 @@ const Progress = Schema.Struct({
       summary: Schema.String,
       /** What the builder said it left, and why. */
       left: Schema.optionalKey(Schema.String),
+      noticeable: Schema.optionalKey(Schema.String),
     }),
   ),
+  /** A change people will notice has been passed on to be shown. */
+  shown: Schema.optionalKey(Schema.Boolean),
 });
 
 export interface Progress extends Schema.Schema.Type<typeof Progress> {}

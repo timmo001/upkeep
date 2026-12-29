@@ -52,6 +52,7 @@ const blocks = {
     summary: Schema.NonEmptyString,
     result: Schema.Literals(["changed", "nothing", "needs-you"]),
     question: Schema.optionalKey(Question),
+    noticeable: Schema.optionalKey(Schema.String),
   }),
   review: Schema.Struct({
     summary: Schema.NonEmptyString,
@@ -73,6 +74,8 @@ const blocks = {
 export interface Parsed {
   readonly outcome: StepOutcome;
   readonly question?: Question;
+  /** A change people will notice: what's different for them, in one line. */
+  readonly noticeable?: string;
   readonly proposals?: ReadonlyArray<ProposalBlock>;
 }
 
@@ -176,6 +179,10 @@ const parsedOf = (
                 ...(block.question !== undefined && {
                   question: block.question,
                 }),
+                ...(block.noticeable !== undefined &&
+                  block.noticeable.trim() !== "" && {
+                    noticeable: block.noticeable.trim(),
+                  }),
               }),
       );
 
@@ -300,7 +307,7 @@ export const guide: Readonly<
       '```outcome\n{ "summary": "Found one stale branch", "findings": [{ "key": "stale:feat", "summary": "feat is 30 commits behind" }] }\n```',
   },
   change: {
-    instructions: `Commit what you change in the checkout, but never push: Upkeep pushes. End your last message with exactly one fenced block whose info string is outcome, holding JSON: { "summary": "...", "result": "changed" | "nothing" | "needs-you" }. Use "needs-you" only with a question. ${questionText}`,
+    instructions: `Commit what you change in the checkout, but never push: Upkeep pushes. End your last message with exactly one fenced block whose info string is outcome, holding JSON: { "summary": "...", "result": "changed" | "nothing" | "needs-you" }. Use "needs-you" only with a question. Add "noticeable" only when the change alters how something people use looks or works: one plain line saying what's different for them. A refactor, a dependency update, a test or a CI fix isn't one. ${questionText}`,
     example:
       '```outcome\n{ "summary": "Fixed the failing lint rule", "result": "changed" }\n```',
   },

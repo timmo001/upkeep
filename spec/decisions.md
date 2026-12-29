@@ -211,6 +211,10 @@ every change and fixes what it finds. Only a real decision comes to you."
   who gets access, an unasked feature, a running cost, or anything that can't be
   undone.
 - What's still open goes to the repository's coordinator, not to him.
+- A change that alters how something people use looks or works is shown in a
+  thread of its own once it has landed, as a walkthrough with nothing to
+  approve, never only in the daily summary: "Listing it in both is fine, only in
+  the summary isn't" (29 Dec 2026).
 
 ## After the switch
 
