@@ -223,6 +223,13 @@ test("a check that hangs is stopped at its limit and counts as failed", async ()
   expect(reply.heldSummaries[0]).toContain("didn't finish within 30 minutes");
 }, 60_000);
 
+test("Approve on a change held for a failed check runs the check that failed", async () => {
+  const reply = await run({ checks: "fail", from: "settings" });
+
+  expect(reply.outcome).toEqual("held");
+  expect(reply.validateCmd).toEqual("settings check");
+}, 60_000);
+
 test("a builder that asks while fixing a failed check holds its question", async () => {
   const reply = await run({ checks: "fail", rework: "ask" });
 

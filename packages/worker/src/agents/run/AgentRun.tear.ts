@@ -229,6 +229,8 @@ const Reply = Schema.Struct({
   heldSummaries: Schema.Array(Schema.String),
   /** What the first item opened recommends. */
   recommended: Schema.NullOr(Schema.String),
+  /** What Approve on the held change runs first. */
+  validateCmd: Schema.NullOr(Schema.String),
   heldWithSubject: Schema.Number,
   feedback: Schema.Number,
   /** Failed checks sent back to the builder. */
@@ -1714,6 +1716,7 @@ export const agentHost = host<App, Act, Reply, Snap>({
         .filter((each) => !heldBefore.some((old) => old.id === each.id))
         .map((each) => each.summary),
       recommended: opened?.recommendation ?? null,
+      validateCmd: heldChange?.validateCmd ?? null,
       heldWithSubject: heldAfter.filter(
         (each) =>
           !heldBefore.some((old) => old.id === each.id) &&

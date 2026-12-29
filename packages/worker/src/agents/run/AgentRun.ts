@@ -66,7 +66,7 @@ import * as Recorded from "../../checkouts/Recorded.ts";
 import { RunLog } from "../../runtime/RunLog.ts";
 import { CurrentRun } from "../../runtime/Steps.ts";
 import { DepsConfig, sectionKey } from "../../steps/deps/config.ts";
-import { commandsFor } from "../../steps/deps/shared.ts";
+import { commandsFor, sameRepo } from "../../steps/deps/shared.ts";
 import { sizeIn } from "../../steps/shepherd/rows.ts";
 import { branchMoved } from "../../steps/drift/Problem.ts";
 import * as Handoffs from "./Handoff.ts";
@@ -1322,7 +1322,12 @@ export const make = Effect.gen(function* () {
       .section(sectionKey, DepsConfig)
       .pipe(Effect.mapError((error) => failed(error.message)));
 
-    return yield* commandsFor(deps.checks[worktree.repo], worktree.path).pipe(
+    // Slugs match whatever their case, as the `deps` step matches them
+    const configured = Object.entries(deps.checks).find(([repo]) =>
+      sameRepo(repo, worktree.repo),
+    )?.[1];
+
+    return yield* commandsFor(configured, worktree.path).pipe(
       Effect.provideService(FileSystem.FileSystem, fs),
       Effect.provideService(Path.Path, path),
     );
@@ -2382,10 +2387,16 @@ export const make = Effect.gen(function* () {
                 : [`The reviewer still raised:\n${points(found)}`]),
             ].join("\n\n");
 
+    // What failed a push-first change runs again before Approve lands it
+    const checks =
+      policy === "push-first" && failedCheck !== undefined
+        ? yield* checksFor(request, worktree)
+        : request.checks;
+
     const validateCmd =
-      request.checks === undefined || request.checks.length < 2
-        ? request.checks?.[0]
-        : request.checks.map((each) => `(${each})`).join(" && ");
+      checks === undefined || checks.length < 2
+        ? checks?.[0]
+        : checks.map((each) => `(${each})`).join(" && ");
 
     /** The change itself, kept with the item so Approve can land it: nothing for a checkout that wasn't of a branch. */
     const changeDetail = Effect.fnUntraced(function* () {
