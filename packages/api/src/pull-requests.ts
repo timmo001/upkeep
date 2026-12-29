@@ -43,6 +43,9 @@ export const settingsPath = `${pullRequestsPath}/settings`;
 export const changesPath = `${pullRequestsPath}/changes`;
 export const openPath = `${pullRequestsPath}/open`;
 
+/** What the sheet is called wherever it's named to a person; its address stays `?sheet=pull-requests`. */
+export const sheetName = "Issues and PRs";
+
 /** How long after a collection one asked for by hand is allowed, unless forced. */
 export const refreshEveryMs = 60_000;
 

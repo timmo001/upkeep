@@ -13,6 +13,8 @@
  * menu both open pages in it. A launcher is a sheet the command menu offers
  * first; the menu itself is the header's, not an area.
  */
+import { sheetName } from "@upkeep/api/pull-requests";
+
 export type Place = "left" | "main" | "right" | "sheet" | "activity";
 
 export interface Area {
@@ -100,7 +102,7 @@ export const areas = [
   },
   {
     id: "pull-requests",
-    title: "Pull requests",
+    title: sheetName,
     place: "sheet",
     tag: "upkeep-pull-requests",
     launcher: true,

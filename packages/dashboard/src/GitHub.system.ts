@@ -1,5 +1,5 @@
 /**
- * The Pull requests sheet's browser suite (named `GitHub` for the area it
+ * The Issues and PRs sheet's browser suite (named `GitHub` for the area it
  * covers). The server starts with a store of kept items, as a collection
  * leaves it: work and personal ones, a crossover one, an issue, a
  * notification and one hidden for good, with the work-time split off, so the
@@ -544,7 +544,7 @@ export default rightTest({
         expect(
           said?.data["heading"],
           "a-repository-with-nothing-says-so-plainly",
-        ).toEqual(`No open pull requests in ${repo}`);
+        ).toEqual(`No open issues or PRs in ${repo}`);
 
       for (const item of expected) {
         const row = shown.find((each) => each.row === item.url);

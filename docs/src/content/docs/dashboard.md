@@ -43,18 +43,18 @@ table of commits with their repository (when there's more than one to show),
 short sha, message, author, time and whether they are live, filtered by
 coordinator and repository, with older ones loading as you scroll.
 
-Both the **Pull requests** and **Commits** sheets can open on one repository:
+Both the **Issues and PRs** and **Commits** sheets can open on one repository:
 `?sheet=pull-requests&repo=<owner/name>` and `?sheet=commits&repo=<owner/name>`.
 The repository filter is set to it, and the address follows the filter as you
 change or clear it, with Back and Forward bringing the filter back to the
-address's repository. Pull requests shows that repository whatever the Personal
+address's repository. Issues and PRs shows that repository whatever the Personal
 and Work scope, on its Shepherd tab as well (where the repository filter stays),
-and says "No open pull requests in `<owner/name>`" when it has none; Commits
+and says "No open issues or PRs in `<owner/name>`" when it has none; Commits
 reads that repository across every coordinator unless `?coordinator=<id>` picks
 one.
 
 GitHub pull request and issue links in Decisions, Work and on a pull request's
-page (what it closes) open on the **Pull requests** sheet, as does a link pasted
+page (what it closes) open on the **Issues and PRs** sheet, as does a link pasted
 into Search. **Ctrl or Cmd+click** on one of those links opens GitHub instead.
 A pull request or issue the sheet doesn't keep, such as a merged one, can be
 read but not acted on, and has **Open in GitHub**.
@@ -117,7 +117,7 @@ isn't there, **Send** starts a new session with your message as its first. The
 card says so beforehand, in a note above the box.
 
 The foot of the left column lists the sheets: **Decisions**, with the count of
-what's waiting, **Pull requests** and **Automations**, then **Show more**, which
+what's waiting, **Issues and PRs** and **Automations**, then **Show more**, which
 holds **Activity**, **Commits**, **Work** and **Settings**. **Show more** starts
 closed and stays as you left it on that device. Opening one of its sheets some
 other way leaves it closed.
@@ -126,7 +126,7 @@ Activity also opens from the Activity card at the foot of the Needs you column
 (inside the Needs you sheet on a phone). The header has
 [Just ask](#just-ask)'s button and the command menu's jump button, which carries
 a count of what's waiting and reaches every sheet (**Activity**, **Decisions**,
-**Pull requests**, **Commits**, **Work**, **Automations**, **Settings**), the
+**Issues and PRs**, **Commits**, **Work**, **Automations**, **Settings**), the
 agents, the wiki and a few themes. A sheet slides over the
 page with a scrim, and its cards and buttons wrap to its width.
 The Escape key closes a sheet or drawer.
@@ -155,7 +155,7 @@ arguments. An MCP server's prompt takes no chips.
 
 Issues and pull requests have a heading for each repository and kind, such as
 `acme/thing · Issues`, with the most pressing first: by their section on the
-Pull requests sheet, then as that section sorts. Those of the coordinator whose
+Issues and PRs sheet, then as that section sorts. Those of the coordinator whose
 chat you're in come first, above **Work**, and so do its work, decisions, runs
 and commits in their own groups. A worker's chat counts as its coordinator's.
 
@@ -362,11 +362,11 @@ says when the change lands.
 
 Each item in Decisions is either personal or work. Work is Home Assistant's by
 default and personal is everything else, and an item can be set either way.
-Decisions and the **Pull requests** sheet both have **Personal**, **Work** and
+Decisions and the **Issues and PRs** sheet both have **Personal**, **Work** and
 **All**, and share one default. With **Quiet follows work time** on, they open on
 **Work** in work time, and on **Personal** outside it or while you're away. With
 it off, they open on **All**. A scope you pick yourself wins over the default.
-Pull requests takes its default when the list loads or refreshes.
+Issues and PRs takes its default when the list loads or refreshes.
 
 ### Work
 

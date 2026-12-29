@@ -34,6 +34,7 @@ import {
   phUser,
 } from "../icons.ts";
 import { capitalised } from "../sessions/title.ts";
+import { sheetName } from "@upkeep/api/pull-requests";
 import { keyOf, shortRef } from "../commits/view.ts";
 import { githubTargetOf, repoLinkOf } from "../shell/github-link.ts";
 
@@ -598,7 +599,7 @@ export const linkOptions = (
           pinned(
             { kind: "item", id: page },
             {
-              label: "Open in Pull requests",
+              label: `Open in ${sheetName}`,
               icon: phGitPullRequest,
               description: `${owner}/${name}#${number}`,
             },

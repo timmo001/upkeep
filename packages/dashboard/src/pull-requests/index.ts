@@ -61,6 +61,7 @@ import {
   type PullRequestItem,
   type PullRequestList,
   type Scope,
+  sheetName,
   signalLabel,
 } from "@upkeep/api/pull-requests";
 import * as SessionsService from "@upkeep/api/sessions/Service";
@@ -2013,14 +2014,18 @@ export class UpkeepPullRequests extends LitElement {
     const tooSoon =
       this.meta.refreshAt !== null && this.meta.refreshAt > Date.now();
 
-    return html`<div class="bar" role="group" aria-label="Pull request filters">
+    return html`<div
+      class="bar"
+      role="group"
+      aria-label=${`${sheetName} filters`}
+    >
       <gw-segmented
         size="small"
         label="Show"
         data-view
         .value=${this.view}
         .options=${[
-          { value: "list", label: "Pull requests" },
+          { value: "list", label: sheetName },
           {
             value: "shepherd",
             label: `Shepherd${this.prs.length === 0 ? "" : ` ${this.prs.filter((each) => each.state !== "stopped").length}`}`,
@@ -2226,7 +2231,7 @@ export class UpkeepPullRequests extends LitElement {
     const empty =
       alone && this.repo !== undefined
         ? {
-            heading: `No open pull requests in ${this.repo}`,
+            heading: `No open issues or PRs in ${this.repo}`,
             body: "Pick another repository, or clear the filter to see everything.",
           }
         : this.items.length === 0
