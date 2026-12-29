@@ -49,7 +49,7 @@ import {
   type StepInput,
   type StepOutcome,
 } from "@upkeep/api/steps";
-import { Effect, FileSystem, Option, Result, Schedule, Schema } from "effect";
+import { Effect, FileSystem, Option, Result, Schema } from "effect";
 import type { ChildProcessSpawner } from "effect/process";
 import {
   AgentRun,
@@ -72,6 +72,7 @@ import { RunLog } from "../../runtime/RunLog.ts";
 import { CurrentRun } from "../../runtime/Steps.ts";
 import { hasTask, validation, withoutRunTrailers } from "./validation.ts";
 import { type Whose, whoseAnswered } from "../../checkouts/Checkouts.ts";
+import { applyPatch, whileMoved } from "../../checkouts/landing.ts";
 
 const failure = (message: string, transient = false) =>
   new StepFailed({ step: "review-settle", message, transient });
@@ -117,9 +118,6 @@ class Unapplied extends Schema.TaggedError<Unapplied>()("Unapplied", {
 const Fired = Schema.Struct({ held: HeldId });
 
 const decodeFired = Schema.decodeUnknownOption(Fired);
-
-const retries = 4;
-const backoff = "2 seconds";
 
 interface Answered {
   readonly item: HeldItem;
@@ -581,34 +579,6 @@ const pushShown = Effect.fnUntraced(function* (
 });
 
 /**
- * Applies `git format-patch` output onto a checkout with `git am --3way`,
- * leaving it clean when it doesn't apply. Says how it went; it only fails
- * when git can't run.
- */
-const applyPatch = Effect.fnUntraced(function* (
-  tree: Worktree,
-  patch: string,
-  author: Readonly<Record<string, string>>,
-) {
-  const fs = yield* FileSystem.FileSystem;
-  const git = yield* Git.make;
-
-  const file = yield* fs.makeTempFileScoped({ suffix: ".patch" });
-
-  yield* fs.writeFileString(file, patch);
-
-  const applied = yield* git.attempt(["am", "--3way", "--quiet", file], {
-    cwd: tree.path,
-    env: author,
-  });
-
-  if (applied.exitCode !== 0)
-    yield* git.attempt(["am", "--abort"], { cwd: tree.path });
-
-  return applied;
-});
-
-/**
  * One go at landing: a fresh checkout of the branch's current tip, the patch
  * applied onto it, validated, and pushed.
  */
@@ -647,7 +617,7 @@ const attempt = Effect.fnUntraced(function* (
           message: `The change was rebased or merged onto history ${detail.branch} already has, so its patch can't land, and its kept worktree isn't here to push (${detail.worktree ?? "none was kept"}${detail.machine === undefined ? "" : ` on ${detail.machine}`})`,
         });
 
-      const applied = yield* applyPatch(tree, patch, author);
+      const applied = yield* applyPatch(git, tree, patch, author);
 
       if (applied.exitCode !== 0) {
         // The kept worktree is here: its commits can be rebased over the new tip instead
@@ -738,19 +708,17 @@ const byPatch = Effect.fnUntraced(function* (
 
   return yield* patchFor(detail).pipe(
     Effect.flatMap((patch) =>
-      attempt(detail, patch, context, whose).pipe(
-        Effect.tapError((error) =>
-          error instanceof Moved
-            ? log.warn(
-                `${detail.branch} moved while landing, applying again on its new tip`,
-              )
-            : Effect.void,
+      whileMoved(
+        attempt(detail, patch, context, whose).pipe(
+          Effect.tapError((error) =>
+            error instanceof Moved
+              ? log.warn(
+                  `${detail.branch} moved while landing, applying again on its new tip`,
+                )
+              : Effect.void,
+          ),
         ),
-        Effect.retry({
-          schedule: Schedule.exponential(backoff),
-          times: retries,
-          while: (error) => error instanceof Moved,
-        }),
+        (error) => error instanceof Moved,
       ),
     ),
     Effect.mapError((error) =>
@@ -958,6 +926,7 @@ const startFresh = Effect.fnUntraced(function* (
       const applied =
         Option.isSome(patch) &&
         (yield* applyPatch(
+          git,
           tree,
           patch.value,
           yield* Git.identityEnv(git, tree.path),
