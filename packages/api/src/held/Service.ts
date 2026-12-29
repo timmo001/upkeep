@@ -8,6 +8,7 @@ import { Context, type Effect, type Stream } from "effect";
 import type {
   AlreadyAnswered,
   AnswerHeld,
+  AskedOutcome,
   Held,
   HeldClosed,
   HeldFilter,
@@ -17,9 +18,13 @@ import type {
   InvalidAnswer,
   MarkSent,
   NewHeld,
+  PermissionRecord,
+  PermissionRecordFilter,
+  RecordedPermission,
   ReviewDetail,
   SettlePull,
   PullFills,
+  SettledPermission,
   WithdrawHeld,
 } from "./Schema.ts";
 
@@ -61,6 +66,17 @@ export interface Interface {
     input: HeldRef,
   ) => Effect.Effect<InboxPayload, HeldNotFound>;
   readonly markSent: (input: MarkSent) => Effect.Effect<Held, HeldNotFound>;
+  /** Writes down a permission request, in any session, for the audit; no card. */
+  readonly asked: (input: RecordedPermission) => Effect.Effect<AskedOutcome>;
+  /**
+   * How a request ended. Its open card, if it has one, is answered with
+   * OpenCode's reply, or withdrawn without one.
+   */
+  readonly settled: (input: SettledPermission) => Effect.Effect<void>;
+  /** The records, one line per event, oldest request first. */
+  readonly records: (
+    input: PermissionRecordFilter,
+  ) => Effect.Effect<ReadonlyArray<PermissionRecord>>;
   /** Every change, for the dashboard's Decisions and the Inbox's withdraws. */
   readonly changes: () => Stream.Stream<Held>;
 }

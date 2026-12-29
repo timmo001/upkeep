@@ -31,6 +31,7 @@ import {
 } from "@upkeep/opencode-client/testing";
 import { Duration, Effect, ManagedRuntime, Schema } from "effect";
 import { TestClock } from "effect/testing";
+import { endingWait } from "./Permissions.ts";
 import {
   layer,
   machine,
@@ -73,21 +74,21 @@ afterEach(() => {
   rmSync(root, { recursive: true, force: true });
 });
 
-/** The relay over a Held whose first `withdrawFailures` withdraws fail. */
-const open = (withdrawFailures: number) => {
+/** The relay over a Held that can't be told of the first `endingFailures` endings. */
+const open = (endingFailures: number) => {
   const recording = newRecording();
   const base = ManagedRuntime.make(layer(fake, root, recording));
-  let failures = withdrawFailures;
+  let failures = endingFailures;
 
   const relay = Effect.gen(function* () {
     const real = yield* HeldService;
 
     const flaky = HeldService.of({
       ...real,
-      withdraw: (input) =>
+      settled: (input) =>
         failures-- > 0
           ? Effect.die("Held is unreachable")
-          : real.withdraw(input),
+          : real.settled(input),
     });
 
     return yield* make.pipe(Effect.provideService(HeldService, flaky));
@@ -111,7 +112,7 @@ const held = Effect.flatMap(HeldService, (service) =>
   }),
 );
 
-test("a permission whose withdraw failed stays held and is withdrawn on a later pass", async () => {
+test("a permission whose ending couldn't be told stays open and is told on a later pass", async () => {
   const { base, relay, session } = open(1);
   const { pass } = await base.runPromise(relay);
 
@@ -129,6 +130,8 @@ test("a permission whose withdraw failed stays held and is withdrawn on a later 
 
   fake.dismiss(session.id);
 
+  await base.runPromise(pass);
+  await base.runPromise(TestClock.adjust(endingWait));
   await base.runPromise(pass);
 
   expect((await base.runPromise(held)).map((item) => item.state)).toEqual([
@@ -187,6 +190,14 @@ test("an event on OpenCode's stream brings a pass of its own, events that come t
   await delay(50);
   await base.runPromise(TestClock.adjust(gather));
   await until(() => fake.count(listRoute) > before + 1);
+  await delay(50);
+
+  // A moment for OpenCode to say how it ended, then another look
+  await base.runPromise(TestClock.adjust(endingWait));
+  fake.emit(session.id, "session.idle");
+  await delay(50);
+  await base.runPromise(TestClock.adjust(gather));
+  await until(() => fake.count(listRoute) > before + 2);
   await delay(50);
 
   expect((await base.runPromise(held)).map((item) => item.state)).toEqual([

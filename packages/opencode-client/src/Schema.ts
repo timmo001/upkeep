@@ -336,6 +336,10 @@ export const Inbox = Schema.Struct({
 export const Event = Schema.Struct({
   type: Schema.String,
   data: Schema.optionalKey(Schema.Json),
+  /** The folder it happened in, on an event of a location. */
+  location: Schema.optionalKey(
+    Schema.NullOr(Schema.Struct({ directory: Schema.String })),
+  ),
 });
 
 export interface Event extends Schema.Schema.Type<typeof Event> {}

@@ -928,12 +928,9 @@ const connected: Wire.Event = { type: "connected" };
 
 const toSession = (session: string) => decodeSession(session);
 
-const Body = Schema.Struct({
-  type: Schema.String,
-  data: Schema.optionalKey(Schema.Json),
-});
-
-const decodeBody = Schema.decodeUnknownOption(Schema.fromJsonString(Body));
+const decodeBody = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Wire.Event),
+);
 
 const Inner = Schema.Struct({ sessionID: Schema.String });
 

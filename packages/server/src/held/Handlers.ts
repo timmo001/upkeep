@@ -398,7 +398,86 @@ const pullFills = ServerRpcs.toLayerHandler(
   }),
 );
 
+const asked = ServerRpcs.toLayerHandler(
+  "held.asked",
+  Effect.gen(function* () {
+    const held = yield* Service;
+    const sessions = yield* Sessions;
+
+    return Effect.fn("Held.handlers.asked")(function* (input) {
+      const caller = yield* requireScope("worker");
+
+      // Unknown for a session Upkeep doesn't own, which is recorded all the same
+      const session = yield* sessions
+        .get({ session: input.session })
+        .pipe(
+          Effect.catchTag("SessionNotFound", () => Effect.succeed(undefined)),
+        );
+
+      if (session !== undefined && session.machine !== caller.machine)
+        return yield* new Unauthorized({
+          message: `Session ${session.id} isn't on this worker's machine`,
+        });
+
+      if (caller.machine === undefined)
+        return yield* new Unauthorized({
+          message: "A worker token names its machine",
+        });
+
+      return yield* held.asked({
+        ...input,
+        machine: caller.machine,
+        ...(session !== undefined && {
+          role: session.role,
+          ...(session.owner.work !== undefined && { work: session.owner.work }),
+          ...(session.owner.run !== undefined && { run: session.owner.run }),
+        }),
+      });
+    });
+  }),
+);
+
+const settled = ServerRpcs.toLayerHandler(
+  "held.settled",
+  Effect.gen(function* () {
+    const held = yield* Service;
+    const sessions = yield* Sessions;
+
+    return Effect.fn("Held.handlers.settled")(function* (input) {
+      const caller = yield* requireScope("worker");
+
+      const session = yield* sessions
+        .get({ session: input.session })
+        .pipe(
+          Effect.catchTag("SessionNotFound", () => Effect.succeed(undefined)),
+        );
+
+      if (session !== undefined && session.machine !== caller.machine)
+        return yield* new Unauthorized({
+          message: `Session ${session.id} isn't on this worker's machine`,
+        });
+
+      yield* held.settled(input);
+    });
+  }),
+);
+
+const records = ServerRpcs.toLayerHandler(
+  "held.records",
+  Effect.gen(function* () {
+    const held = yield* Service;
+
+    return (input) =>
+      requireScope("dashboard", ...writers).pipe(
+        Effect.andThen(held.records(input)),
+      );
+  }),
+);
+
 export const layer = Layer.mergeAll(
+  asked,
+  settled,
+  records,
   hold,
   settlePull,
   pullFills,

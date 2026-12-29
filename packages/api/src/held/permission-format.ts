@@ -32,6 +32,8 @@ export interface Prompt {
   readonly action: string;
   readonly resources: ReadonlyArray<string>;
   readonly message?: string | null | undefined;
+  /** The patterns an "always" answer saves. */
+  readonly save?: ReadonlyArray<string> | null | undefined;
   readonly metadata?: Readonly<Record<string, Json>> | null | undefined;
   readonly source?:
     | {
@@ -722,6 +724,11 @@ export const hideSecrets = (
   const made: typeof PermissionContext.Type = {
     ...context,
     sentence: hide(context.sentence),
+    ...(context.action !== undefined && { action: hide(context.action) }),
+    ...(context.resources !== undefined && {
+      resources: context.resources.map(hide),
+    }),
+    ...(context.save !== undefined && { save: context.save.map(hide) }),
     code: hide(context.code),
     sessionTitle: hide(context.sessionTitle),
     ...(context.detail !== undefined && { detail: hide(context.detail) }),
@@ -814,6 +821,10 @@ export const permissionContext = (read: Read): PermissionContext => {
     ...(said !== undefined && { said }),
     ...(recent.length > 0 && { recent }),
     ...(Object.keys(refs).length > 0 && { refs }),
+    action: read.request.action,
+    resources: read.request.resources,
+    ...(read.request.save != null && { save: read.request.save }),
+    ...(read.request.metadata?.required === true && { required: true }),
   });
 
   // Cut after the secrets are hidden, so a cut never splits one. The scripts

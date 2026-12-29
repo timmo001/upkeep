@@ -7,8 +7,9 @@
  * marking), holds a permission for him as soon as it sees one pending
  * (`held.hold`, keyed by the
  * session and the permission, with its last summary line `Permission <id>`
- * so a restarted worker finds what it already held), and withdraws one whose
- * prompt is gone. A pass runs every 15 seconds, and soon after each event on
+ * so a restarted worker finds what it already held). Every request, in any
+ * session, is also followed to how it ended (`Permissions.ts`), which closes
+ * its card. A pass runs every 15 seconds, and soon after each event on
  * OpenCode's one event stream (across sessions) that a pass would see
  * something new in: events that come together share one pass, and passes
  * never overlap. `active` is read once a pass, so idle is only said after a
@@ -33,8 +34,9 @@
  * OpenCode is tried again on the next pass.
  */
 import type { HeldId } from "@upkeep/api/ids";
-import { SessionId } from "@upkeep/api/ids";
-import type { Held } from "@upkeep/api/held/Schema";
+import { CoordinatorId, SessionId } from "@upkeep/api/ids";
+import { Service as CoordinatorsService } from "@upkeep/api/coordinators/Service";
+import { type Held, replyFor } from "@upkeep/api/held/Schema";
 import {
   permissionContext,
   permissionSummary,
@@ -59,11 +61,15 @@ import {
   Schema,
   Semaphore,
   Stream,
+  Struct,
 } from "effect";
 import { Unauthorized } from "@upkeep/api/infra/Schema";
 import { Guard } from "../../cutoff/Guard.ts";
 import { archiveHere, whoseOf } from "../../cutoff/whose.ts";
+import * as Git from "../../checkouts/Git.ts";
+import { repoOfRemote } from "../../moves/remote.ts";
 import { Identity } from "../../runtime/Hello.ts";
+import { make as makePermissions } from "./Permissions.ts";
 import { markingOfSession } from "./meta.ts";
 import { failureOf } from "./failure.ts";
 import { look, type Scripts } from "./script.ts";
@@ -95,6 +101,8 @@ export const changes = [
   "session.execution.interrupted",
   "session.idle",
   "session.archived",
+  "session.deleted",
+  "location.shutdown",
 ] as const;
 
 /**
@@ -140,18 +148,6 @@ const lastLine = /(?:^|\n)Permission (\S+)\s*$/;
 const keyOf = (session: string, permission: string) =>
   `permission:${session}:${permission}`;
 
-type Reply = "once" | "always" | "reject";
-
-const replyFor = (choice: string | undefined): Reply | undefined => {
-  if (choice === "allow-once") return "once";
-
-  if (choice === "allow-always" || choice === "allow-for") return "always";
-
-  if (choice === "deny") return "reject";
-
-  return undefined;
-};
-
 interface Hold {
   readonly session: string;
   readonly permission: string;
@@ -173,6 +169,22 @@ export const make = Effect.gen(function* () {
   // step while it works, else its time, so it's read again only once that moves
   const contextAt = new Map<string, number | string>();
   const holds = new Map<HeldId, Hold>();
+  const git = yield* Git.make;
+
+  const permissions = makePermissions({
+    oc,
+    held,
+    machine: identity.machine,
+    repositoryOf: (directory) =>
+      git.attempt(["remote", "get-url", "origin"], { cwd: directory }).pipe(
+        Effect.map((origin) =>
+          origin.exitCode === 0 ? repoOfRemote(origin.stdout) : undefined,
+        ),
+        // Not a folder any more, or no Git to ask
+        Effect.orElseSucceed(() => undefined),
+      ),
+  });
+
   // Which OpenCode service the last pass saw, and whether a call since lost it
   let service: string | undefined;
   let lost = false;
@@ -284,15 +296,15 @@ export const make = Effect.gen(function* () {
       );
   });
 
-  const heldIdOf = (session: string, permission: string) => {
-    for (const [id, hold] of holds)
-      if (hold.session === session && hold.permission === permission) return id;
+  // What was open before this worker started: the records, for every session,
+  // and the cards
+  const rebuild = Effect.all({
+    records: held.records({ open: true, machine: identity.machine }),
+    items: held.list({ kinds: ["permission"], states: ["open"] }),
+  }).pipe(
+    Effect.map(({ records, items }) => {
+      for (const record of records) permissions.resume(record);
 
-    return undefined;
-  };
-
-  const rebuild = held.list({ kinds: ["permission"], states: ["open"] }).pipe(
-    Effect.map((items) => {
       for (const item of items) {
         const session = item.about.session;
 
@@ -353,9 +365,14 @@ export const make = Effect.gen(function* () {
         ),
       );
 
-    const permissions = archived
+    const permissionsPending = archived
       ? []
       : yield* gone(oc.permissions(session)).pipe(
+          Effect.tap((all) =>
+            Effect.forEach(all, (request) => permissions.see(request), {
+              discard: true,
+            }),
+          ),
           Effect.map((all) =>
             all.map((request): Pending => ({
               id: request.id,
@@ -383,7 +400,10 @@ export const make = Effect.gen(function* () {
       );
 
     const working =
-      active && !archived && permissions.length === 0 && forms.length === 0;
+      active &&
+      !archived &&
+      permissionsPending.length === 0 &&
+      forms.length === 0;
 
     // The tool it's in, read only while it's running one, and the share of
     // its window used: read as each step finishes, when first seen, once when a
@@ -432,7 +452,7 @@ export const make = Effect.gen(function* () {
       wanted: Option.getOrUndefined(markingOfSession(found))?.title,
       archived,
       active,
-      permissions,
+      permissions: permissionsPending,
       forms,
       ...(activity !== undefined && { activity }),
       ...(contextPct !== undefined && { contextPct }),
@@ -673,13 +693,16 @@ export const make = Effect.gen(function* () {
         .pipe(Effect.ignore);
 
     for (const permission of decision.hold) {
+      // A subagent's request is on record and gets no card
+      if (permissions.ofSubagent(permission.id)) continue;
+
       const owner = yield* sessions
         .ownerOf({ session: decodeSession(session) })
         .pipe(Effect.option);
 
       const title = seen.wanted ?? (seen.title || "A session");
 
-      const context =
+      const asked =
         Option.isNone(owner) || permission.request === undefined
           ? undefined
           : yield* read(
@@ -688,6 +711,14 @@ export const make = Effect.gen(function* () {
               title,
               seen.directory ?? "",
             );
+
+      // The card names the project too, which only this machine can read
+      const repository = permissions.repositoryFor(permission.id);
+
+      const context =
+        asked === undefined || repository === undefined
+          ? asked
+          : Struct.assign(asked, { repository });
 
       const made = Option.isNone(owner)
         ? Option.none<Held>()
@@ -722,24 +753,6 @@ export const make = Effect.gen(function* () {
       }
     }
 
-    for (const permission of decision.withdraw) {
-      const id = heldIdOf(session, permission);
-
-      if (id === undefined) continue;
-
-      // Forgotten only once the server has it withdrawn, so a failure is
-      // tried again on the next pass instead of leaving an open item for a
-      // prompt that is gone.
-      const done = yield* held.withdraw({ held: id }).pipe(
-        Effect.as(true),
-        Effect.catchTag("HeldNotFound", () => Effect.succeed(true)),
-        Effect.catchCause(() => Effect.succeed(false)),
-      );
-
-      if (done) holds.delete(id);
-      else next = { ...next, held: new Set([...next.held, permission]) };
-    }
-
     if (
       next.observed?.state === "ended" &&
       decision.observe !== undefined &&
@@ -755,13 +768,23 @@ export const make = Effect.gen(function* () {
   const reply = Effect.fnUntraced(function* (item: Held) {
     const hold = holds.get(item.id);
 
-    if (hold === undefined || item.state !== "answered") return;
+    if (hold === undefined || item.state === "open") return;
+
+    // Closed without an answer for the prompt, or answered in OpenCode itself
+    if (item.state !== "answered" || item.answer?.from === "opencode") {
+      holds.delete(item.id);
+
+      return;
+    }
 
     const decision = replyFor(item.answer?.choice);
 
     if (decision === undefined) return;
 
     yield* oc.replyPermission(hold.session, hold.permission, decision).pipe(
+      Effect.tap(() =>
+        Effect.sync(() => permissions.sent(hold.permission, decision)),
+      ),
       Effect.catchTags({
         SessionGone: () => Effect.void,
         OpenCodeRejected: () => Effect.void,
@@ -846,6 +869,10 @@ export const make = Effect.gen(function* () {
         lost ||
         (current !== undefined && service !== undefined && current !== service);
 
+      // Only a new service ended what was open, not a call that lost it
+      const renewed =
+        current !== undefined && service !== undefined && current !== service;
+
       lost = false;
       service = current ?? service;
 
@@ -876,6 +903,8 @@ export const make = Effect.gen(function* () {
         );
 
       yield* Effect.forEach(ids, look, { discard: true });
+
+      yield* permissions.settle(renewed);
 
       yield* Effect.forEach(
         [...holds.keys()],
@@ -949,13 +978,16 @@ export const make = Effect.gen(function* () {
     ),
     Stream.repeat(Schedule.spaced("1 second")),
     Stream.tap(report),
+    Stream.tap((event) =>
+      permissions.note(event).pipe(Effect.catchCause(() => Effect.void)),
+    ),
     Stream.groupedWithin(64, gather),
     Stream.buffer({ capacity: 1, strategy: "sliding" }),
     Stream.runForEach(() => pass.pipe(Effect.catchCause(() => Effect.void))),
     Effect.catchCause(() => Effect.void),
   );
 
-  return { pass, listen, watch };
+  return { pass, listen, watch, note: permissions.note };
 });
 
 /** The relay running for as long as the layer lives. */

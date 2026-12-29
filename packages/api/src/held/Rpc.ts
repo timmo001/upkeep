@@ -9,6 +9,8 @@ import { call, stream } from "../remote.ts";
 import {
   AlreadyAnswered,
   AnswerHeld,
+  AskedOutcome,
+  AskedPermission,
   Held,
   HeldClosed,
   HeldFilter,
@@ -19,9 +21,12 @@ import {
   MarkSent,
   NewHeld,
   PullRefused,
+  PermissionRecord,
+  PermissionRecordFilter,
   ReviewDetail,
   SettlePull,
   PullFills,
+  SettledPermission,
   WithdrawHeld,
 } from "./Schema.ts";
 import { Service } from "./Service.ts";
@@ -78,6 +83,12 @@ export class Rpcs extends RpcGroup.make(
     success: Held,
     error: HeldNotFound,
   }),
+  Rpc.make("held.asked", { payload: AskedPermission, success: AskedOutcome }),
+  Rpc.make("held.settled", { payload: SettledPermission }),
+  Rpc.make("held.records", {
+    payload: PermissionRecordFilter,
+    success: Schema.Array(PermissionRecord),
+  }),
   Rpc.make("held.changes", { success: Held, stream: true }),
 ) {}
 
@@ -101,6 +112,10 @@ export const layerRemote = Layer.effect(
       pullFills: (input) => call(client["held.pullFills"](input)),
       inboxPayload: (input) => call(client["held.inboxPayload"](input)),
       markSent: (input) => call(client["held.markSent"](input)),
+      // The server adds the machine and whose session it is
+      asked: (input) => call(client["held.asked"](input)),
+      settled: (input) => call(client["held.settled"](input)),
+      records: (input) => call(client["held.records"](input)),
       changes: () => stream(client["held.changes"]()),
     });
   }),

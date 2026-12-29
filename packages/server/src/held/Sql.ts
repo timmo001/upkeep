@@ -26,6 +26,7 @@ import {
   PermissionContext,
   ReviewDetail,
   PullOutcome,
+  type SettledPermission,
 } from "@upkeep/api/held/Schema";
 import type {
   AnswerHeld,
@@ -57,6 +58,7 @@ import {
 } from "@upkeep/api/held/permission-format";
 import { redactSecrets } from "@upkeep/api/held/redact";
 import { inboxChoices } from "./permission.ts";
+import { cardKey, endingOf, make as makeRecords } from "./records.ts";
 import { takesWords } from "./stopped.ts";
 import {
   DateTime,
@@ -102,6 +104,13 @@ const encodeAnswer = Schema.encodeSync(Answer);
 const encodeDetail = Schema.encodeSync(ReviewDetail);
 const decodeDetail = Schema.decodeUnknownSync(ReviewDetail);
 const encodeContext = Schema.encodeSync(PermissionContext);
+
+/** A card's choice for a reply given in OpenCode itself. */
+const choiceFor = {
+  once: "allow-once",
+  always: "allow-always",
+  reject: "deny",
+} as const;
 
 /** How long a settled item's change is kept. */
 const detailsKeptDays = 30;
@@ -1070,7 +1079,52 @@ export const layerSql = Layer.effect(
       Effect.forkScoped,
     );
 
+    const records = makeRecords(sql);
+
+    const settledRequest = Effect.fn("Held.settled")(function* (
+      input: SettledPermission,
+    ) {
+      const rows = yield* sql<Row>`SELECT * FROM held
+        WHERE key = ${cardKey(input.session, input.request)}`.pipe(
+        Effect.orDie,
+      );
+
+      const card = rows[0] === undefined ? undefined : toHeld(rows[0]);
+
+      const ending = endingOf(input.reply, input.endedBy, card?.answer);
+
+      yield* records.end(input.session, input.request, ending);
+
+      if (card === undefined || card.state !== "open") return;
+
+      const gone = withdraw({ held: card.id }).pipe(Effect.asVoid);
+
+      yield* (
+        input.reply === undefined
+          ? gone
+          : answer({
+              held: card.id,
+              choice: choiceFor[input.reply],
+              from: "opencode",
+            }).pipe(
+              Effect.asVoid,
+              // A card that doesn't offer what OpenCode was told
+              Effect.catchTag("InvalidAnswer", () => gone),
+            )
+      ).pipe(
+        // Someone got there first, and theirs stands
+        Effect.catchTags({
+          AlreadyAnswered: () => Effect.void,
+          HeldClosed: () => Effect.void,
+          HeldNotFound: () => Effect.void,
+        }),
+      );
+    });
+
     return Service.of({
+      asked: records.asked,
+      settled: settledRequest,
+      records: records.list,
       hold,
       get,
       list,

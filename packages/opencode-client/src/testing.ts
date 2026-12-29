@@ -571,12 +571,19 @@ export class FakeOpenCode {
   }
 
   /** The person answers a permission somewhere else, in OpenCode's own screen. */
-  dismiss(session: string) {
+  dismiss(session: string, reply?: "once" | "always" | "reject") {
     const found = this.sessions.get(session);
 
     if (found === undefined || found.permissions.length === 0) return false;
 
-    found.permissions.shift();
+    const gone = found.permissions.shift();
+
+    if (reply !== undefined && gone !== undefined) {
+      this.emit(session, "permission.replied", { requestID: gone.id, reply });
+
+      return true;
+    }
+
     this.emit(session, "permission.replied");
 
     return true;
@@ -1192,7 +1199,10 @@ export class FakeOpenCode {
         permission: found.id,
         decision: input.value.decision,
       });
-      this.emit(session.id, "permission.replied");
+      this.emit(session.id, "permission.replied", {
+        requestID: found.id,
+        reply: input.value.decision,
+      });
 
       return this.json(request, 204);
     }

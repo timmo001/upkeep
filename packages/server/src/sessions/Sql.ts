@@ -530,8 +530,10 @@ const settledItself = (item: HeldItem) => {
 /** Whether an answer is passed on to a coordinator: a wider permission, or an item that names no session to take it. */
 const owedToCoordinator = (item: HeldItem) =>
   item.kind === "permission"
-    ? item.answer?.choice === "allow-always" ||
-      item.answer?.choice === "allow-for"
+    ? // One given in OpenCode itself asked nothing of Upkeep
+      item.answer?.from !== "opencode" &&
+      (item.answer?.choice === "allow-always" ||
+        item.answer?.choice === "allow-for")
     : item.about.session === undefined &&
       item.kind !== "unowned-session" &&
       !settledItself(item);

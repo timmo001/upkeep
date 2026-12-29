@@ -414,7 +414,13 @@ so repeats don't pile up.
 A permission request offers its three allows, **Allow for** with its scopes
 (these repositories, all repositories, or globally), and **Deny**, set apart. A
 request that blocks a running session is urgent, so it pushes to your phone and
-desktops.
+desktops. A request answered in OpenCode's own terminal or app shows as
+answered there, with that answer.
+
+Every permission request is also kept for 90 days, including a subagent's and
+one of a session Upkeep doesn't own, which get no card: what was asked, who
+asked, how it ended and who answered, with secrets hidden. `upkeep held records`
+reads them.
 
 An item's menu, on its row in the list or on its card (over the chat and in the
 right column too), has its answers, **Review**, its links, **Send to Inbox**

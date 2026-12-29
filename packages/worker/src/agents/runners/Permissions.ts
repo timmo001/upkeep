@@ -1,0 +1,339 @@
+/**
+ * Every permission request OpenCode asks on this machine, in any session,
+ * followed from asked to how it ended, and told to the server (`held.asked`,
+ * `held.settled`) for the audit and to close its card. A request ends with
+ * OpenCode's reply when there is one; without one, with why it went. A reload
+ * answers what's open with a reject and then says the location shut down, so
+ * a reject isn't told until that has had time to arrive.
+ */
+import * as Wire from "@upkeep/opencode-client/Schema";
+import type { OpenCode } from "@upkeep/opencode-client/Client";
+import type {
+  AskedPermission,
+  PermissionEnding,
+  PermissionRecord,
+  PermissionReply,
+} from "@upkeep/api/held/Schema";
+import type * as Held from "@upkeep/api/held/Service";
+import { type MachineId, RepoSlug, SessionId } from "@upkeep/api/ids";
+import { Clock, Duration, Effect, Option, Schema, Struct } from "effect";
+
+/** How long a request's ending is left to arrive before it's told. */
+export const endingWait = Duration.seconds(2);
+
+interface Followed {
+  readonly session: string;
+  readonly request: string;
+  directory?: string | undefined;
+  /** Set on a subagent's request. */
+  parent?: string | undefined;
+  /** Set once the server has the request. */
+  told: boolean;
+  facts?: AskedPermission | undefined;
+  reply?: PermissionReply | undefined;
+  endedBy?: PermissionEnding | undefined;
+  /** When it was first known to be over. */
+  over?: number | undefined;
+}
+
+const decodeSession = Schema.decodeUnknownOption(SessionId);
+const decodeRepo = Schema.decodeUnknownOption(RepoSlug);
+const decodeRequest = Schema.decodeUnknownOption(Wire.PermissionRequest);
+
+const Replied = Schema.Struct({
+  sessionID: Schema.String,
+  requestID: Schema.String,
+  reply: Schema.Literals(["once", "always", "reject"]),
+});
+
+const decodeReplied = Schema.decodeUnknownOption(Replied);
+
+const decodeOfSession = Schema.decodeUnknownOption(
+  Schema.Struct({ sessionID: Schema.String }),
+);
+
+export const make = (options: {
+  readonly oc: OpenCode["Service"];
+  readonly held: Held.Service["Service"];
+  /** This machine's id; the server takes it from the worker's token anyway. */
+  readonly machine: MachineId;
+  /** The GitHub repository a folder's `origin` names. */
+  readonly repositoryOf: (
+    directory: string,
+  ) => Effect.Effect<string | undefined>;
+}) => {
+  const { oc, held, repositoryOf } = options;
+  const followed = new Map<string, Followed>();
+
+  const factsOf = Effect.fnUntraced(function* (
+    request: Wire.PermissionRequest,
+    asked: string | undefined,
+  ) {
+    const found = yield* oc
+      .get(request.sessionID)
+      .pipe(Effect.orElseSucceed(() => undefined));
+
+    // The event's own folder, for a session already gone
+    const directory = found?.location.directory ?? asked;
+
+    const repository = decodeRepo(
+      directory === undefined ? undefined : yield* repositoryOf(directory),
+    );
+
+    const session = decodeSession(request.sessionID);
+    const parent = decodeSession(found?.parentID);
+
+    if (Option.isNone(session)) return undefined;
+
+    return {
+      request: request.id,
+      session: session.value,
+      ...(Option.isSome(parent) && { parent: parent.value }),
+      ...(found?.agent != null && { agent: found.agent }),
+      ...(directory !== undefined && { directory }),
+      ...(Option.isSome(repository) && { repository: repository.value }),
+      ...(request.source?.id !== undefined && { call: request.source.id }),
+      action: request.action,
+      resources: request.resources,
+      ...(request.save != null && { save: request.save }),
+      ...(request.metadata?.required === true && { required: true }),
+    } satisfies AskedPermission;
+  });
+
+  const tell = (entry: Followed) =>
+    entry.told || entry.facts === undefined
+      ? Effect.void
+      : held
+          .asked(Struct.assign(entry.facts, { machine: options.machine }))
+          .pipe(
+            Effect.tap(() => Effect.sync(() => (entry.told = true))),
+            Effect.catchCause((cause) =>
+              Effect.logWarning(
+                `Couldn't record ${entry.session}'s permission request`,
+                cause,
+              ),
+            ),
+          );
+
+  /** A request seen asked or pending: followed once, and told. */
+  const see = Effect.fnUntraced(function* (
+    request: Wire.PermissionRequest,
+    directory?: string,
+  ) {
+    let entry = followed.get(request.id);
+
+    if (entry === undefined) {
+      const facts = yield* factsOf(request, directory);
+
+      // An event may have followed it while the session was read
+      entry = followed.get(request.id) ?? {
+        session: request.sessionID,
+        request: request.id,
+        told: false,
+      };
+      entry.facts ??= facts;
+      entry.directory ??= facts?.directory;
+      entry.parent ??= facts?.parent;
+      followed.set(request.id, entry);
+    }
+
+    yield* tell(entry);
+  });
+
+  /** A request the server already has, open, from before this worker started. */
+  const resume = (
+    record: Pick<
+      PermissionRecord,
+      "session" | "request" | "directory" | "parent"
+    >,
+  ) => {
+    if (!followed.has(record.request))
+      followed.set(record.request, {
+        session: record.session,
+        request: record.request,
+        directory: record.directory,
+        parent: record.parent,
+        told: true,
+      });
+  };
+
+  /** Upkeep's own reply, as OpenCode took it, in case its event is missed. */
+  const sent = (request: string, reply: PermissionReply) => {
+    const entry = followed.get(request);
+
+    if (entry !== undefined) entry.reply ??= reply;
+  };
+
+  /** A subagent's request is recorded and gets no card. */
+  const ofSubagent = (request: string) =>
+    followed.get(request)?.parent !== undefined;
+
+  /** The GitHub repository a followed request's folder is of. */
+  const repositoryFor = (request: string) =>
+    followed.get(request)?.facts?.repository;
+
+  const note = Effect.fnUntraced(function* (event: Wire.Event) {
+    const now = yield* Clock.currentTimeMillis;
+
+    switch (event.type) {
+      case "permission.asked": {
+        const request = decodeRequest(event.data);
+
+        if (Option.isSome(request))
+          yield* see(request.value, event.location?.directory);
+
+        return;
+      }
+
+      case "permission.replied": {
+        const replied = decodeReplied(event.data);
+
+        if (Option.isNone(replied)) return;
+
+        const entry = followed.get(replied.value.requestID);
+
+        // A deletion rejects what's open: that's nobody's answer
+        if (entry === undefined || entry.endedBy === "session-ended") return;
+
+        entry.reply = replied.value.reply;
+        entry.over ??= now;
+
+        return;
+      }
+
+      case "location.shutdown": {
+        for (const entry of followed.values()) {
+          if (
+            entry.directory !== event.location?.directory ||
+            (entry.reply !== undefined && entry.reply !== "reject") ||
+            // Over before the shutdown, and only not told yet
+            (entry.over !== undefined &&
+              now - entry.over > Duration.toMillis(endingWait))
+          )
+            continue;
+
+          entry.reply = undefined;
+          entry.endedBy = "reloaded";
+          entry.over ??= now;
+        }
+
+        return;
+      }
+
+      case "session.execution.interrupted":
+      case "session.deleted": {
+        const of = decodeOfSession(event.data);
+
+        if (Option.isNone(of)) return;
+
+        const deleted = event.type === "session.deleted";
+
+        for (const entry of followed.values()) {
+          if (entry.session !== of.value.sessionID) continue;
+
+          if (entry.reply === undefined) entry.endedBy ??= "stopped";
+
+          // Deleting rejects what's open, before or after saying so
+          if (
+            deleted &&
+            (entry.reply === undefined || entry.reply === "reject")
+          ) {
+            entry.reply = undefined;
+            entry.endedBy = "session-ended";
+            entry.over ??= now;
+          }
+        }
+      }
+    }
+  });
+
+  /**
+   * Looks at what's still followed, and tells the server of each that's over.
+   * `restarted` says OpenCode's service is new since the last look.
+   */
+  const settle = Effect.fnUntraced(function* (restarted: boolean) {
+    const now = yield* Clock.currentTimeMillis;
+
+    const sessions = Map.groupBy(followed.values(), (entry) => entry.session);
+
+    for (const [session, entries] of sessions) {
+      // Whether the session is over, and what it still waits on. One OpenCode
+      // won't answer about is looked at again, and holds up no other
+      const read = yield* Effect.gen(function* () {
+        const over = yield* oc.get(session).pipe(
+          Effect.map((info) => info.time.archived !== undefined),
+          Effect.catchTag("SessionGone", () => Effect.succeed(true)),
+        );
+
+        const pending = over
+          ? new Set<string>()
+          : yield* oc.permissions(session).pipe(
+              Effect.map((all) => new Set(all.map((request) => request.id))),
+              Effect.catchTag("SessionGone", () =>
+                Effect.succeed(new Set<string>()),
+              ),
+            );
+
+        return { over, pending };
+      }).pipe(
+        Effect.catchTag("OpenCodeRejected", () => Effect.succeed(undefined)),
+      );
+
+      if (read === undefined) continue;
+
+      for (const entry of entries) {
+        yield* tell(entry);
+
+        if (read.pending.has(entry.request)) continue;
+
+        // What OpenCode said of it wins over these guesses, except that a
+        // restart rejects what's open on its way down
+        if (
+          restarted &&
+          (entry.reply === undefined || entry.reply === "reject")
+        ) {
+          entry.reply = undefined;
+          entry.endedBy = "restarted";
+        } else if (entry.reply === undefined && read.over)
+          entry.endedBy ??= "session-ended";
+
+        entry.over ??= now;
+
+        const settledAt = entry.over + Duration.toMillis(endingWait);
+
+        if (
+          now < settledAt &&
+          (entry.reply === undefined || entry.reply === "reject")
+        )
+          continue;
+
+        const id = decodeSession(entry.session);
+
+        if (Option.isNone(id)) {
+          followed.delete(entry.request);
+          continue;
+        }
+
+        yield* held
+          .settled({
+            session: id.value,
+            request: entry.request,
+            ...(entry.reply !== undefined && { reply: entry.reply }),
+            ...(entry.reply === undefined &&
+              entry.endedBy !== undefined && { endedBy: entry.endedBy }),
+          })
+          .pipe(
+            Effect.tap(() => Effect.sync(() => followed.delete(entry.request))),
+            Effect.catchCause((cause) =>
+              Effect.logWarning(
+                `Couldn't record how ${entry.session}'s permission request ended`,
+                cause,
+              ),
+            ),
+          );
+      }
+    }
+  });
+
+  return { see, resume, sent, ofSubagent, repositoryFor, note, settle };
+};
