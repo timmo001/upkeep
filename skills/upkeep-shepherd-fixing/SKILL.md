@@ -29,7 +29,7 @@ Then either fix it, turn it down or set it aside, as below.
 ## Saying no
 
 - **Requests for tests** follow the repository's own test policy: add one only where that policy asks for it.
-- **Copilot** raises new findings each round; that's normal. Fix only a real bug in this pull request's own code, one you can show from the code or a run. Turn the rest down: style, naming, hypotheticals, code the pull request didn't touch, and anything the repository's own rules already settle. Give each one an `Item <n>: reply` line saying why in a sentence and an `Item <n>: resolve` line, so its thread closes. When it contradicts something it said before, change nothing and stop, so the author decides.
+- **Copilot** raises new findings each round; that's normal. Fix only a real bug in this pull request's own code, one you can show from the code or a run. Turn the rest down: style, naming, hypotheticals, code the pull request didn't touch, and anything the repository's own rules already settle. Give each thread you turn down an `Item <n>: reply` line saying why in a sentence, so it isn't raised again, and an `Item <n>: resolve` line, so it closes. When it contradicts something it said before, change nothing and stop, so the author decides.
 - **A race claimed from reading the code** is reproduced with realistic input before it's fixed. One the repository's own tests catch is fixed.
 - **A comment you turn down:** change nothing for it, and say why in a sentence. Turning down a person's comment waits for the author, except on a pull request set to `hands-off`; turning down Copilot's depends on the pull request's setting.
 - **Something that should be separate** is the author's call: change nothing for it, and recommend one of an issue on their own tracker, an issue on this repository, a stacked pull request, a follow-up pull request based on this branch, fixing it here, or nothing.
@@ -85,13 +85,16 @@ Row: <the row, word for word from the table; for several fixes, the strictest>
 Evidence: <one line: what you checked, such as the tests you ran>
 Stop: <why> (only when Shepherd should stop and ask the author)
 Item <n>: resolve
+Item <n>: tell <a sentence or two>
 Item <n>: reply <a sentence or two>
 ```
 
 then the `guide` block, then the outcome block, last.
 
-One `Item` line for each review, thread or comment you took up:
+Upkeep marks each item in its list as a person's, a bot's thread or no reply. Shepherd never replies to a person, so what you write depends on the mark:
 
-- **resolve** when the fix does what it asked: nothing is said, and its thread is resolved. A Copilot finding you turn down gets one too, after its reply.
-- **reply** only to turn it down, to explain a fix that differs from what was suggested, or to answer a question. It goes up as the author, so write it as they would: short and plain.
-  A fix that does what was asked needs no reply. Never reply with test results or what you ran, even when a comment asks for them: CI shows them, and your `Evidence` line keeps them for the author.
+- **A person's:** always a `tell`, saying what changed and where, or why not, or what was asked. The author reads it and it's never posted: any answer to that person is theirs to write. Add `resolve` only when the fix does what was asked; without it the item stays the author's to answer.
+- **A bot's thread:** `resolve` when the fix does what it asked, or when you turn it down. Add `reply` only when the bot needs to know something or it would raise the same point again: it goes up as the author, so write it as they would, short and plain.
+- **No reply** (a bot's comment or review, which takes none): `resolve` when the fix does what it asked, or `tell` to say why nothing changed.
+
+Never write test results or what you ran in these lines, even when a comment asks for them: CI shows them, and your `Evidence` line keeps them for the author.

@@ -309,8 +309,9 @@ Decisions. Upkeep checks every file and line against the real diff: a note that
 doesn't fit moves to its file's text, and when the agent sends nothing usable
 the review threads' own lines are marked. The review's message lists where each
 comment landed, what was checked, why the fix waits and what Approve does,
-including the exact text of every reply it posts. Sent back, the new fix
-explains the whole change again and marks what changed after your feedback.
+including the exact text of every reply it posts to a bot and what people
+raised, which is yours to answer. Sent back, the new fix explains the whole
+change again and marks what changed after your feedback.
 
 The three modes:
 
@@ -341,17 +342,34 @@ for review again, as you, without waiting for checks, when all of these hold:
 
 - a bot made it a draft straight after that review (a draft a person made is
   never touched)
-- every reply and thread resolve went through
-- nothing from trusted people is still unanswered or waiting on you
+- every thread resolve and reply it tried went through
+- nothing from trusted people is still unanswered or waiting on you: a person's
+  request the fix didn't do is still yours to answer
 - it doesn't conflict with its base
 
 Otherwise it stays a draft and the run log says why. It does this once for each
 request for changes. A held fix's message and its Approve button say when
 approving will also mark it ready.
 
-When you approve a held fix you sent to the Inbox, one line in that thread says
-what happened: where it was pushed, what was resolved and replied to and what
-became of a draft, or that nothing was pushed and why.
+#### It never replies to people
+
+Shepherd fixes, pushes and resolves threads, but it never answers a person. That
+has no setting, and approving a held fix doesn't change it. The one reply it
+posts goes in a review thread that a bot started and where, read again just
+before posting, only bots and you have said anything. It posts nothing when the
+thread can't be read or has more comments than it read, and never answers a
+plain comment or a review, a bot's included.
+
+When a fix lands on something a person raised, you get one Inbox message for it:
+who asked, a short quote and a link, what was done or why not, and whether the
+thread was resolved. Any answer is yours to write. It goes in a thread for the
+pull request, named `Shepherd on <owner>/<repo>#<number>`, or for a held fix
+you sent to the Inbox, in that thread. If the Inbox can't be reached, the links
+go in the Log instead.
+
+When you approve a held fix you sent to the Inbox, that thread hears what
+happened: where it was pushed, what was resolved and replied to and what became
+of a draft, or that nothing was pushed and why.
 
 Every fix is committed in a checkout Upkeep made, with an `Upkeep-Run` trailer
 on what it pushes. A fix pushed without your approval names the App's bot as
