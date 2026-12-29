@@ -40,7 +40,6 @@ import type { CoordinatorId, HeldId } from "@upkeep/api/ids";
 import * as Coordinators from "@upkeep/api/coordinators/Service";
 import { Service as Held } from "@upkeep/api/held/Service";
 import * as Sessions from "@upkeep/api/sessions/Service";
-import { render } from "@upkeep/report-page";
 import { Effect, FileSystem, Layer, Path, Predicate, Schema } from "effect";
 import { folder as stateFolder } from "../cutoff/Guard.ts";
 import { WorkerConfig } from "../runtime/Config.ts";
@@ -180,6 +179,12 @@ export const layer = Layer.effect(
       Effect.gen(function* () {
         const directory = path.join(yield* stateFolder, "reports");
         const file = path.join(directory, page.name);
+
+        // Loaded only for a page: run from source, its assets are read by a
+        // macro as it loads, which never finishes in a Tear host
+        const { render } = yield* Effect.promise(
+          () => import("@upkeep/report-page"),
+        );
 
         yield* fs.makeDirectory(directory, { recursive: true });
         yield* fs.writeFileString(
