@@ -5,7 +5,10 @@
  * functions of what was read, so a list under the box can offer the same ones.
  */
 import "@timmo001/groundwork-ui/define/gw-command-menu.ts";
-import type { GwCommandMenu } from "@timmo001/groundwork-ui/gw-command-menu.ts";
+import type {
+  CommandChip,
+  GwCommandMenu,
+} from "@timmo001/groundwork-ui/gw-command-menu.ts";
 import type { OptionItem } from "@timmo001/groundwork-ui/gw-option-list.ts";
 import { UpkeepAction, type Catalog } from "@upkeep/api/sessions/Schema";
 import { Schema } from "effect";
@@ -21,7 +24,6 @@ import {
   phDownloadSimple,
   phFileText,
   phGitCommit,
-  phGitPullRequest,
   phPencilSimple,
   phPlay,
   phPuzzlePiece,
@@ -30,12 +32,19 @@ import {
   phTray,
 } from "../icons.ts";
 import {
+  menuIcon,
+  octIssueOpened,
+  octPullRequest,
+  octPullRequestDraft,
+} from "../pull-requests/octicons.ts";
+import {
   noData,
   parseCommand,
   searchOptions,
   sheetIconOf,
   type CommandKind,
 } from "../search/options.ts";
+import { byRepository, holdersOf, type Heading } from "./by-repository.ts";
 import {
   commitPlace,
   pullPlace,
@@ -56,14 +65,18 @@ export type Picked =
 
 export const itemIcons: Readonly<Record<PendingItem["kind"], string>> = {
   work: phBriefcase,
-  pull: phGitPullRequest,
-  issue: phGitPullRequest,
+  pull: menuIcon(octPullRequest),
+  issue: menuIcon(octIssueOpened),
   decision: phTray,
   wiki: phBooks,
   run: phPlay,
   commit: phGitCommit,
   view: phSquaresFour,
 };
+
+const draftIcon = menuIcon(octPullRequestDraft);
+
+const kindLabel = { pull: "Pull requests", issue: "Issues" } as const;
 
 export interface Row extends OptionItem {
   readonly picks: Picked;
@@ -161,7 +174,7 @@ const itemRow = (
   picks: { kind: "item", item },
 });
 
-/** The thing last viewed first, then a group per kind; one not read has none. */
+/** The thing last viewed first, then the current coordinator's repositories and the groups. */
 export const upkeepRows = (data: UpkeepData): ReadonlyArray<Row> => {
   const search = searchOptions({
     ...noData,
@@ -185,7 +198,77 @@ export const upkeepRows = (data: UpkeepData): ReadonlyArray<Row> => {
         : [itemRow({ kind, id: asked.id, title: option.label, where }, option)];
     });
 
-  const { viewed } = data;
+  const { viewed, coordinator } = data;
+
+  const holders = holdersOf(data.coordinators ?? []);
+
+  /** The current coordinator's own first, otherwise as they were. */
+  const ownFirst = <A>(
+    each: ReadonlyArray<A>,
+    own: (one: A) => boolean,
+  ): ReadonlyArray<A> =>
+    coordinator === undefined
+      ? each
+      : each.toSorted((a, b) => Number(own(b)) - Number(own(a)));
+
+  const ownRows = (
+    rows: ReadonlyArray<Row>,
+    owned: ReadonlyArray<{
+      readonly id: string;
+      readonly coordinator: string;
+    }>,
+  ) => {
+    const ids = new Set(
+      owned.flatMap((each) =>
+        each.coordinator === coordinator ? [each.id] : [],
+      ),
+    );
+
+    return ownFirst(
+      rows,
+      ({ picks }) => picks.kind === "item" && ids.has(picks.item.id),
+    );
+  };
+
+  const repositories = byRepository({
+    pulls: data.pulls ?? [],
+    open: data.open ?? [],
+    coordinators: data.coordinators ?? [],
+    coordinator,
+  });
+
+  const headingRows = (headings: ReadonlyArray<Heading>) =>
+    headings.flatMap((heading) =>
+      heading.items.map((each) => {
+        const state =
+          each.section !== undefined
+            ? sectionLabel[each.section]
+            : each.author !== null
+              ? `Opened by ${each.author}`
+              : undefined;
+
+        return itemRow(
+          {
+            kind: each.kind,
+            id: each.url,
+            title: each.title,
+            where: pullPlace(each),
+          },
+          {
+            label: each.title,
+            description: [
+              each.number === null ? undefined : `#${each.number}`,
+              state,
+            ]
+              .filter((part) => part !== undefined)
+              .join(" · "),
+            icon: each.draft ? draftIcon : itemIcons[each.kind],
+            group: `${heading.repo} · ${kindLabel[heading.kind]}`,
+            keywords: [each.url, `#${each.number}`, heading.repo],
+          },
+        );
+      }),
+    );
 
   return [
     ...(viewed === undefined
@@ -205,32 +288,15 @@ export const upkeepRows = (data: UpkeepData): ReadonlyArray<Row> => {
             value: "viewed",
           },
         ]),
-    ...found("work", "work", "work"),
-    ...(data.pulls ?? [])
-      .filter(
-        (each) => each.kind === "pull" && !each.hidden && !each.hiddenForever,
-      )
-      .toSorted((a, b) => b.activityAt - a.activityAt)
-      .map((each) =>
-        itemRow(
-          {
-            kind: "pull",
-            id: each.url,
-            title: each.title,
-            where: pullPlace(each),
-          },
-          {
-            label: each.title,
-            description: `${pullPlace(each)} · ${sectionLabel[each.section]}`,
-            icon: phGitPullRequest,
-            group: "Pull requests",
-            keywords: [each.url, `#${each.number}`],
-          },
-        ),
-      ),
-    ...found("held", "decision", "decision"),
+    ...headingRows(repositories.mine),
+    ...ownRows(found("work", "work", "work"), data.work ?? []),
+    ...headingRows(repositories.others),
+    ...ownRows(found("held", "decision", "decision"), data.held ?? []),
     ...found("wiki", "wiki", "wiki"),
-    ...(data.runs ?? []).toReversed().map((run) =>
+    ...ownFirst(
+      (data.runs ?? []).toReversed(),
+      (run) => run.coordinator === coordinator,
+    ).map((run) =>
       itemRow(
         {
           kind: "run",
@@ -247,7 +313,9 @@ export const upkeepRows = (data: UpkeepData): ReadonlyArray<Row> => {
         },
       ),
     ),
-    ...(data.commits ?? []).map((commit) => {
+    ...ownFirst(data.commits ?? [], (commit) =>
+      holders(commit.repo).some((each) => each === coordinator),
+    ).map((commit) => {
       const id = `${commit.repo}@${commit.sha}`;
 
       return itemRow(
@@ -262,6 +330,45 @@ export const upkeepRows = (data: UpkeepData): ReadonlyArray<Row> => {
       );
     }),
   ];
+};
+
+/**
+ * From Upkeep's chips: one for each group, with the repositories' headings
+ * gathered under Pull requests and Issues.
+ */
+export const upkeepChips = (
+  rows: ReadonlyArray<Row>,
+): ReadonlyArray<CommandChip> => {
+  const groupsOf = (each: ReadonlyArray<Row>) => [
+    ...new Set(each.flatMap((row) => row.group ?? [])),
+  ];
+
+  const headingsOf = (kind: "pull" | "issue") =>
+    rows.filter(
+      (row) =>
+        row.value !== "viewed" &&
+        row.picks.kind === "item" &&
+        row.picks.item.kind === kind,
+    );
+
+  const pulls = headingsOf("pull");
+  const issues = headingsOf("issue");
+  const headed = new Set([...pulls, ...issues]);
+
+  const plain: ReadonlyArray<CommandChip> = groupsOf(
+    rows.filter((row) => !headed.has(row)),
+  ).map((group) => ({ value: group, label: group }));
+
+  const at = plain.filter(
+    (chip) => chip.value === "Last viewed" || chip.value === "Work",
+  ).length;
+
+  return plain.toSpliced(
+    at,
+    0,
+    { value: "pull", label: kindLabel.pull, groups: groupsOf(pulls) },
+    { value: "issue", label: kindLabel.issue, groups: groupsOf(issues) },
+  );
 };
 
 export const words: Record<
@@ -288,7 +395,7 @@ export const words: Record<
   },
   upkeep: {
     label: "From Upkeep",
-    search: "Search work, pull requests, wiki…",
+    search: "Search work, issues, pull requests, wiki…",
     reading: "Reading from Upkeep…",
     none: "Nothing matches",
   },
@@ -382,6 +489,7 @@ export class AddPicker extends LitElement {
     return html`<gw-command-menu
       shortcut="none"
       group-chips
+      .chips=${this.mode === "upkeep" ? upkeepChips(this.rows) : []}
       label=${said.label}
       placeholder=${said.search}
       .noMatchLabel=${unread ? said.reading : said.none}

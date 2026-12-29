@@ -1914,7 +1914,12 @@ export class Chat extends LitElement {
     const { remote } = this;
 
     if (remote !== undefined)
-      this.fromUpkeep.read(remote, serverOf(this.serverConsumer.value));
+      this.fromUpkeep.read(
+        remote,
+        serverOf(this.serverConsumer.value),
+        // A worker's chat counts as its coordinator's
+        this.view.session?.owner.coordinator ?? this.coordinator?.id,
+      );
   };
 
   /** One of Upkeep's own actions, typed or picked in the composer. */

@@ -145,13 +145,26 @@ a phone it's a sheet from the bottom.
 - A skill is a chip that goes with your next message.
 - A template fills the box and sends nothing, adding any skills it names.
 
-**From Upkeep…** searches what's in Upkeep: work, pull requests, decisions, wiki
-pages, open runs and commits, with a filter for each. **Last viewed** holds the
-sheet, or the item in it, that you had open before, until the page is reloaded.
-Each pick is a chip, and the message ends with a line for each, such as
-`- Work: Porch light shows on when it's off (work_…)`, so the agent can open it.
-A chip alone can be sent, and a command carries the lines after its arguments. An
-MCP server's prompt takes no chips.
+**From Upkeep…** searches what's in Upkeep: work, issues, pull requests,
+decisions, wiki pages, open runs and commits, with a filter for each. **Last
+viewed** holds the sheet, or the item in it, that you had open before, until the
+page is reloaded. Each pick is a chip, and the message ends with a line for each,
+such as `- Work: Porch light shows on when it's off (work_…)`, so the agent can
+open it. A chip alone can be sent, and a command carries the lines after its
+arguments. An MCP server's prompt takes no chips.
+
+Issues and pull requests have a heading for each repository and kind, such as
+`acme/thing · Issues`, with the most pressing first: by their section on the
+Pull requests sheet, then as that section sorts. Those of the coordinator whose
+chat you're in come first, above **Work**, and so do its work, decisions, runs
+and commits in their own groups. A worker's chat counts as its coordinator's.
+
+A coordinator's repositories are those routing gives it. One with a path in
+someone else's repository also has the items labelled for that component, such
+as `integration: system_bridge`. In its repositories in your own account,
+everything open is listed, not only what involves you; an item the sheet doesn't
+hold says who opened it. That's read as the menu opens and kept for a minute.
+Items you've hidden, and notifications, are left out.
 
 You can also type a command: a message starting with `/name` runs it.
 

@@ -9,7 +9,8 @@ import type { Coordinator } from "@upkeep/api/coordinators/Schema";
 import type { Held } from "@upkeep/api/held/Schema";
 import * as HeldService from "@upkeep/api/held/Service";
 import { AutomationId, HeldId, WikiPath, WorkId } from "@upkeep/api/ids";
-import type { PullRequestItem } from "@upkeep/api/pull-requests";
+import type { CoordinatorId } from "@upkeep/api/ids";
+import type { OpenItem, PullRequestItem } from "@upkeep/api/pull-requests";
 import type { Run } from "@upkeep/api/runs/Schema";
 import * as RunsService from "@upkeep/api/runs/Service";
 import type { Commit } from "@upkeep/api/sidebar";
@@ -20,7 +21,7 @@ import * as WorkService from "@upkeep/api/work/Service";
 import { Effect, Schema } from "effect";
 import { keyOf, refOf, shortRef } from "../commits/view.ts";
 import { fetchCommit, fetchCommits } from "../needs/client.ts";
-import { fetchDetail, fetchList } from "../pull-requests/client.ts";
+import { fetchDetail, fetchList, fetchOpen } from "../pull-requests/client.ts";
 import { serverUrl } from "../shell/contexts.ts";
 import type { Server } from "../shell/plain-http.ts";
 import { sheet as sheetOf } from "../shell/registry.ts";
@@ -41,9 +42,13 @@ export interface UpkeepData {
   readonly held?: ReadonlyArray<Held> | undefined;
   readonly wiki?: ReadonlyArray<IndexEntry> | undefined;
   readonly pulls?: ReadonlyArray<PullRequestItem> | undefined;
+  /** Everything open in the user's own account, involving them or not. */
+  readonly open?: ReadonlyArray<OpenItem> | undefined;
   readonly runs?: ReadonlyArray<Run> | undefined;
   readonly commits?: ReadonlyArray<Commit> | undefined;
   readonly viewed?: LastViewed | undefined;
+  /** The coordinator whose chat the picker opened in. */
+  readonly coordinator?: CoordinatorId | undefined;
 }
 
 export interface UpkeepListing {
@@ -228,7 +233,11 @@ export class FromUpkeep {
   }
 
   /** The picker is opening: what was read before stays while it's read again. */
-  read(remote: Remote, server: Server | undefined) {
+  read(
+    remote: Remote,
+    server: Server | undefined,
+    coordinator: CoordinatorId | undefined,
+  ) {
     this.reads += 1;
 
     const read = this.reads;
@@ -238,7 +247,7 @@ export class FromUpkeep {
     this.remote = remote;
     this.listing = {
       // Another thing may have been viewed since
-      data: { ...data, viewed: undefined },
+      data: { ...data, viewed: undefined, coordinator },
       reading: true,
     };
     this.changed();
@@ -294,6 +303,10 @@ export class FromUpkeep {
           kind(
             "pulls",
             http(server, fetchList).pipe(Effect.map((list) => list.items)),
+          ),
+          kind(
+            "open",
+            http(server, fetchOpen).pipe(Effect.map((list) => list.items)),
           ),
           kind(
             "commits",
