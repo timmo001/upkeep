@@ -71,6 +71,7 @@ import * as Git from "../../checkouts/Git.ts";
 import { RunLog } from "../../runtime/RunLog.ts";
 import { CurrentRun } from "../../runtime/Steps.ts";
 import { hasTask, validation, withoutRunTrailers } from "./validation.ts";
+import { Whose } from "../../checkouts/Checkouts.ts";
 
 const failure = (message: string, transient = false) =>
   new StepFailed({ step: "review-settle", message, transient });
@@ -553,6 +554,7 @@ const pushShown = Effect.fnUntraced(function* (
 
   return yield* checkouts
     .push(worktree, {
+      whose: Whose.Rewrite(),
       branch: detail.branch,
       run: context.run,
       hold: context.hold,
@@ -701,6 +703,7 @@ const attempt = Effect.fnUntraced(function* (
 
       return yield* checkouts
         .push(tree, {
+          whose: Whose.Rewrite(),
           branch: detail.branch,
           run: context.run,
           hold: context.hold,

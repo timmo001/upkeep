@@ -50,6 +50,7 @@ import {
 } from "../deps/shared.ts";
 import { SyncConfig, sectionKey } from "./config.ts";
 import { Change, subject } from "./subject.ts";
+import { Whose } from "../../checkouts/Checkouts.ts";
 
 const id = "sync";
 
@@ -400,6 +401,7 @@ const land = Effect.fnUntraced(function* (
   if (!checked.passed) return yield* leave(`checks failed: ${checked.why}`);
 
   const result = yield* checkouts.push(worktree, {
+    whose: Whose.Rewrite(),
     branch: worktree.branch ?? "main",
     run: context.run,
     hold: context.hold,

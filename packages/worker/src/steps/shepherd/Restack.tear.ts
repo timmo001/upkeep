@@ -41,10 +41,11 @@ import {
   Schema,
 } from "effect";
 import type { ChildProcessSpawner } from "effect/process";
-import { Checkouts } from "../../checkouts/Checkouts.ts";
+import { Checkouts, Whose } from "../../checkouts/Checkouts.ts";
 import * as Git from "../../checkouts/Git.ts";
 import {
   layer,
+  layerApp,
   originOf,
   outsidePush,
   removeRoot,
@@ -91,6 +92,7 @@ interface Snap {
   readonly branches: ReadonlyArray<string>;
   readonly lost: number;
   readonly ownIntact: boolean;
+  readonly credited: number;
 }
 
 interface Written {
@@ -110,7 +112,10 @@ interface App {
 
 const makeRuntime = (root: string) =>
   ManagedRuntime.make(
-    Layer.mergeAll(layer(root, { now: start }), BunServices.layer),
+    Layer.mergeAll(
+      layer(root, { now: start, auth: layerApp }),
+      BunServices.layer,
+    ),
   );
 
 const on = <A, E>(
@@ -275,6 +280,9 @@ const perform = async (app: App, a: Act): Promise<Reply> => {
               run,
               branches: layers,
               read: old,
+              // The hardest case: said to be automatic, every commit here is
+              // somebody else's, written again by the rebase
+              whose: Whose.Automatic({ since: [...old.values()] }),
             }).pipe(Effect.exit);
 
             yield* Restack.dropLocal(ctx, layers);
@@ -439,6 +447,9 @@ const restackHost = host<App, Act, Reply, Snap>({
         .sort(),
       lost: lost.length,
       ownIntact: ownIntact(app),
+      credited: sh(bare(app), ["log", "--all", "--format=%B"])
+        .split("\n")
+        .filter((line) => line.startsWith("Co-authored-by:")).length,
     };
   },
   close: async (app) => {
@@ -533,6 +544,10 @@ export default test<
     const snap = w.snapshots.restack;
 
     expect(snap.lost, "nothing-anyone-else-committed-is-lost").toEqual(0);
+    expect(
+      snap.credited,
+      "a-commit-the-user-wrote-never-gains-the-bot",
+    ).toEqual(0);
     expect(snap.ownIntact, "every-layer-keeps-its-own-file").toEqual(true);
     expect(snap.branches, "no-branch-appears-or-goes-from-the-origin").toEqual([
       "l1",

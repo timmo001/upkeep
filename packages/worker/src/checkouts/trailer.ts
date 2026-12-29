@@ -1,8 +1,10 @@
 /**
- * The run trailer on Upkeep's commits, a pure module. A push carries
+ * The trailers on Upkeep's commits, a pure module. A push carries
  * `Upkeep-Run: <run id>` in its head commit, which is how the server tells
  * its own pushes from anyone else's so they don't queue `watch`, `sync` or
  * branch drift again. The name is `madeByTrailer` in the api, never a copy.
+ * A commit pushed without the user's approval also credits the App's bot
+ * with `Co-authored-by`.
  */
 import { madeByTrailer } from "@upkeep/api/github/Schema";
 
@@ -79,6 +81,37 @@ export const without = (message: string) => {
   return kept.length === lines.length - block
     ? message
     : [...lines.slice(0, block), ...kept].join("\n").trimEnd();
+};
+
+const coAuthorLine = /^co-authored-by:[^<]*<([^>]*)>\s*$/i;
+
+const emailOf = (who: string) => /<([^>]*)>/.exec(who)?.[1]?.toLowerCase();
+
+/** Whether a line credits `who`, told by the address alone. */
+const credits = (line: string, who: string) =>
+  coAuthorLine.exec(line)?.[1]?.toLowerCase() === emailOf(who);
+
+/**
+ * The message with `who`, as `name <address>`, as a co-author in its trailer
+ * block, or in one made after it. One that already has them is unchanged.
+ */
+export const credit = (message: string, who: string) => {
+  const { lines, block } = split(message);
+  const added = `Co-authored-by: ${who}`;
+
+  if (block === undefined) return `${message.trimEnd()}\n\n${added}`;
+
+  return lines.slice(block).some((each) => credits(each, who))
+    ? message
+    : [...lines, added].join("\n");
+};
+
+/** The message without any line crediting `who` as a co-author. */
+export const uncredit = (message: string, who: string) => {
+  const lines = message.trimEnd().split(/\r?\n/);
+  const kept = lines.filter((each) => !credits(each, who));
+
+  return kept.length === lines.length ? message : kept.join("\n").trimEnd();
 };
 
 /** The run a commit message's trailer names, when it has one. */

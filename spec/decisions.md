@@ -182,6 +182,19 @@ These choices were answered differently from the report's recommendation, or a D
 - The old store, backups and caches stay 14 days after the switch; the pinned NAS snapshot and the deleted-data export stay until he unpins them. (report)
 - The off-site backup fix is its own task, in parallel, plus a good copy on the NAS or desktop now. (interview)
 
+## Who a commit names
+
+"This should be using the upkeep bot as coauthor, if possible. When its my
+approval, its not a bot as the coauthor but me, if its automatic, it should be
+the bot as me" (msg_01MB1C54K5N7GHCB24AWC6ABTK, 29 Dec 2026).
+
+- Automatic, pushed without his approval: he is the author, with the GitHub
+  App's bot in `Co-authored-by`.
+- Approved by him, a held fix or anything else held: him alone, a commit made
+  before the approval included.
+- A commit he or anyone else wrote never gains the bot, and pushed commits are
+  never rewritten for it.
+
 ## After the switch
 
 - Groundwork's "agents sign off their own CI checks" spec, timmo001/groundwork#154, could replace the `ci` automation; it's a step after the rebuild. (interview)

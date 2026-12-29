@@ -17,6 +17,7 @@ import { StepState } from "../../runtime/StepState.ts";
 import { CurrentRun } from "../../runtime/Steps.ts";
 import * as Branches from "./branches.ts";
 import { mirrorOf } from "./repos.ts";
+import { Whose } from "../../checkouts/Checkouts.ts";
 
 /** What the Log's Undo and Unpark buttons send as the firing's payload. */
 export const Request = Schema.Union([
@@ -109,6 +110,7 @@ const putBack = Effect.fnUntraced(function* (
       yield* git.run(["reset", "--hard", "--quiet", request.oldTip], cwd);
 
       const pushed = yield* checkouts.push(worktree, {
+        whose: Whose.Rewrite(),
         branch: request.branch,
         run: context.run,
         hold: context.hold,

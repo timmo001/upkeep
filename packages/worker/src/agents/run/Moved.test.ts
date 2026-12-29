@@ -44,6 +44,7 @@ import {
 } from "../../checkouts/testing.ts";
 import { branchMoved } from "../../steps/drift/Problem.ts";
 import { type Input, settle } from "./Moved.ts";
+import { Whose } from "../../checkouts/Checkouts.ts";
 
 const one = Schema.decodeUnknownSync(RunId)("run-one");
 
@@ -99,6 +100,7 @@ const pushRebase = (made: Worktree) =>
 
     return yield* Effect.exit(
       checkouts.push(made, {
+        whose: Whose.Rewrite(),
         branch: "follower",
         run: one,
         hold: false,

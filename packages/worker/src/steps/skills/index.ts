@@ -73,6 +73,7 @@ import {
   tail,
   type Built,
 } from "./maintenance.ts";
+import { Whose } from "../../checkouts/Checkouts.ts";
 
 const decodeRepo = Schema.decodeUnknownOption(RepoSlug);
 
@@ -511,6 +512,7 @@ const land = Effect.fn("skills.land")(function* (
 
   const pushed = yield* checkouts
     .push(built.worktree, {
+      whose: Whose.Rewrite(),
       branch: built.worktree.branch ?? built.worktree.ref,
       run: context.run,
       hold: false,

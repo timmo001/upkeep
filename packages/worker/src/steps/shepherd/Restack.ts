@@ -12,7 +12,11 @@
  */
 import { type RepoSlug, type RunId, Sha } from "@upkeep/api/ids";
 import { Data, Effect, Schema } from "effect";
-import { Checkouts, type PushMove } from "../../checkouts/Checkouts.ts";
+import {
+  Checkouts,
+  type PushMove,
+  type Whose,
+} from "../../checkouts/Checkouts.ts";
 import type * as Git from "../../checkouts/Git.ts";
 import * as SemanticDiff from "./SemanticDiff.ts";
 import * as Stamp from "./Stamp.ts";
@@ -520,6 +524,7 @@ export const pushLayers = Effect.fnUntraced(function* (
     readonly run: RunId;
     readonly branches: ReadonlyArray<string>;
     readonly read: ReadonlyMap<string, string>;
+    readonly whose: Whose;
   },
 ) {
   const checkouts = yield* Checkouts;
@@ -553,5 +558,5 @@ export const pushLayers = Effect.fnUntraced(function* (
     checkouts.authorEnv,
   );
 
-  return yield* checkouts.pushMany(input.run, moves);
+  return yield* checkouts.pushMany(input.run, moves, input.whose);
 });

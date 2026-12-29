@@ -160,6 +160,18 @@ export interface Options {
   readonly auth?: Layer.Layer<GitAuth>;
 }
 
+/** The App's bot as these tests name it. */
+export const bot = "acme-app[bot] <7+acme-app[bot]@users.noreply.github.com>";
+
+/** A {@link GitAuth} with no token, on a server that names the App's bot. */
+export const layerApp = Layer.succeed(
+  GitAuth,
+  GitAuth.of({
+    token: () => Effect.succeed(Option.none()),
+    coAuthor: () => Effect.succeed(Option.some(bot)),
+  }),
+);
+
 /** A {@link GitAuth} with no token but the user's own, for pushes to a fork. */
 export const layerUser = Layer.succeed(
   GitAuth,
@@ -168,6 +180,7 @@ export const layerUser = Layer.succeed(
       Effect.succeed(
         asUser === true ? Option.some(Redacted.make("user")) : Option.none(),
       ),
+    coAuthor: () => Effect.succeed(Option.none()),
   }),
 );
 

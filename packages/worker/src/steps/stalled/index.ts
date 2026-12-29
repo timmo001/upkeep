@@ -53,6 +53,7 @@ import {
   updaterOf,
   updaters,
 } from "./pr.ts";
+import { Whose } from "../../checkouts/Checkouts.ts";
 
 const id = "stalled-updates";
 
@@ -403,6 +404,7 @@ const takeOverIn = Effect.fnUntraced(function* (
         return { taken, branch: worktree.branch ?? "main" };
 
       const result = yield* checkouts.push(worktree, {
+        whose: Whose.Rewrite(),
         branch: worktree.branch ?? "main",
         run: context.run,
         hold: context.hold,

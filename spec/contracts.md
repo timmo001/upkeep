@@ -355,7 +355,9 @@ step holds its outputs instead of making them.
 Upkeep's pushes carry the commit trailer `Upkeep-Run: <run id>`
 (`madeByTrailer` in `github/Schema.ts`). The events Worker (C5) reads it
 from a push's head commit into `Event.madeBy`; the server only reads
-`madeBy`, and the gate refuses a push echo of a run that pushed.
+`madeBy`, and the gate refuses a push echo of a run that pushed. A commit
+pushed without the user's approval also carries `Co-authored-by` with the
+GitHub App's bot, which the worker reads from the server (`github.coAuthor`).
 
 A `GitHub` trigger can filter by actor (`actors`, `ignoreActors`), so a
 push by GitHub Actions to a followed branch fires nothing, and can say

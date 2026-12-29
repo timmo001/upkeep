@@ -83,6 +83,7 @@ import { standingNotes } from "./Standing.ts";
 import { expiry, graceMinutes, minutesFor, Phase } from "./timebox.ts";
 import * as Workspaces from "./Workspace.ts";
 import type { Workspace } from "./Workspace.ts";
+import { Whose } from "../../checkouts/Checkouts.ts";
 
 export interface AgentRequest {
   /** Keys what this run holds and proposes, so a repeat after a dropped link makes one item. */
@@ -1349,6 +1350,7 @@ export const make = Effect.gen(function* () {
 
     const first = yield* checkouts
       .push(worktree, {
+        whose: Whose.Rewrite(),
         branch,
         run: current.run.id,
         hold: false,
@@ -1587,6 +1589,7 @@ export const make = Effect.gen(function* () {
 
       const pushed = yield* checkouts
         .push(worktree, {
+          whose: Whose.Rewrite(),
           branch,
           run: current.run.id,
           hold: false,

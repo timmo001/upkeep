@@ -58,6 +58,7 @@ import {
   withReason,
   type Failed,
 } from "./shared.ts";
+import { Whose } from "../../checkouts/Checkouts.ts";
 
 const id = "deps";
 
@@ -294,6 +295,7 @@ const applyIn = Effect.fnUntraced(function* (
       if (committed === 0) return { kept, unchecked };
 
       const result = yield* checkouts.push(worktree, {
+        whose: Whose.Rewrite(),
         branch: worktree.branch ?? "main",
         run: context.run,
         hold: context.hold,

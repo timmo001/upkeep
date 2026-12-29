@@ -16,6 +16,7 @@ import { OpenCode } from "@upkeep/opencode-client/Client";
 import {
   Clock,
   Context,
+  Data,
   DateTime,
   Effect,
   FileSystem,
@@ -28,6 +29,7 @@ import {
   Semaphore,
 } from "effect";
 import * as LoadedFolders from "../agents/LoadedFolders.ts";
+import { RunLog } from "../runtime/RunLog.ts";
 import type { CheckoutsConfig } from "./Config.ts";
 import { resolve } from "./Config.ts";
 import { GitAuth } from "./GitAuth.ts";
@@ -118,8 +120,28 @@ export interface CommitInput {
   readonly paths?: ReadonlyArray<string>;
 }
 
+/**
+ * Whose a push is, which settles the co-author, the App's bot, on the commits
+ * this run or its agent wrote. Anyone else's keep what they had, though a
+ * rebase writes them again. `since` names what was there before the run wrote
+ * anything, such as the pull request's head or a layer's old tip; what's on
+ * origin always counts.
+ *
+ * - `Automatic`, pushed without the user's approval: the bot is credited.
+ * - `Approved` by the user: the bot comes off.
+ * - `Rewrite`, a rebase or restack alone: every commit keeps what it had.
+ */
+export type Whose = Data.TaggedEnum<{
+  Automatic: { readonly since: ReadonlyArray<string> };
+  Approved: { readonly since: ReadonlyArray<string> };
+  Rewrite: {};
+}>;
+
+export const Whose = Data.taggedEnum<Whose>();
+
 export interface PushInput {
   readonly branch: string;
+  readonly whose: Whose;
   /** The repository to push to, when it isn't the worktree's own: the user's fork a pull request's branch is on. */
   readonly target?: RepoSlug;
   readonly run: RunId;
@@ -137,7 +159,7 @@ export interface PushInput {
    * unpublished ones (the default), only the head, which is the one the
    * server reads to tell its own push from anyone else's, or none, for a
    * change already shown for approval, whose tip was checked, so what lands
-   * is the very commit he saw.
+   * is the very commit he saw. `whose` can still change one.
    */
   readonly stamp?: "all" | "head" | "none";
 }
@@ -227,6 +249,7 @@ export interface Interface {
   readonly pushMany: (
     run: RunId,
     moves: ReadonlyArray<PushMove>,
+    whose: Whose,
   ) => Effect.Effect<ReadonlyArray<Pushed>, PushFailure>;
   readonly sweep: () => Effect.Effect<Swept>;
 }
@@ -1204,54 +1227,110 @@ export const make = (config: CheckoutsConfig) =>
         ...exclude,
       ]);
 
-    /**
-     * Puts the run's trailer on the head commit alone, in place of any other
-     * run's, when the head is the worktree's own, and gives back the head: one
-     * the remote already has (a branch fast-forwarded onto its parent, with no
-     * commit of its own) is somebody else's commit and is left as it is.
-     */
-    const stampHead = Effect.fnUntraced(function* (
-      target: Worktree,
-      run: RunId,
+    /** Each commit's author as rebase, cherry-pick, amend and `am` keep it: name, address and date. */
+    const authorsOf = Effect.fnUntraced(function* (
+      cwd: string,
+      range: ReadonlyArray<string>,
     ) {
-      if ((yield* unpublished(target)).length === 0)
-        return yield* headOf(target);
-
-      const message = yield* git.run(
-        ["log", "-1", "--format=%B"],
-        options(target.path),
+      const out = yield* git.run(
+        [
+          "log",
+          "--no-show-signature",
+          "--date=raw",
+          "--format=%H%x1f%an%x1f%ae%x1f%ad",
+          ...range,
+        ],
+        options(cwd),
       );
 
-      if (Trailer.runOf(message) !== run)
-        yield* git.run(
-          [
-            "commit",
-            "--quiet",
-            "--amend",
-            "--no-verify",
-            "-m",
-            Trailer.with(message, run),
-          ],
-          options(target.path, undefined, authorEnv),
-        );
+      return out.split("\n").flatMap((line) => {
+        const [sha = "", name = "", email = "", date = ""] = line.split("\x1f");
 
-      return yield* headOf(target);
+        return sha === ""
+          ? []
+          : [
+              {
+                sha,
+                author: `${name}\x1f${email}\x1f${date}`,
+                at: Number(date.split(" ")[0]),
+              },
+            ];
+      });
     });
 
     /**
-     * Stamps every worktree's own unpublished commits, lowest first, and gives
-     * back each one's stamped head, in the order of `moves`. Stamping writes
-     * them again, so a worktree stacked on one that changed has its commits
-     * written onto the new ones, and a stack stays a stack. Every worktree is
-     * read for another run's commits and then written before any HEAD moves,
-     * so a failure leaves them all as they were.
+     * Those of `shas` this run or its agent wrote: none that `since` or origin
+     * has, and none written again (rebased, picked, amended) from one of
+     * theirs, which keeps its author.
      */
-    const stampStack = Effect.fnUntraced(function* (
+    const writtenHere = Effect.fnUntraced(function* (
+      target: Worktree,
+      shas: ReadonlyArray<string>,
+      since: ReadonlyArray<string>,
+    ) {
+      if (shas.length === 0) return new Set<string>();
+
+      const mine = yield* authorsOf(target.path, [
+        "--no-walk=unsorted",
+        ...shas,
+      ]);
+
+      // A commit is never committed before it's authored, give or take a clock
+      const oldest = Math.min(...mine.map((each) => each.at)) - 86_400;
+
+      const before = new Set(
+        (yield* authorsOf(target.path, [
+          "--ignore-missing",
+          `--max-age=${oldest}`,
+          ...since,
+          "--remotes=origin",
+        ])).map((each) => each.author),
+      );
+
+      return new Set(
+        mine.filter((each) => !before.has(each.author)).map((each) => each.sha),
+      );
+    });
+
+    /** The App's bot, saying in the run's log when a push goes without its name. */
+    const coAuthorFor = Effect.fnUntraced(function* (run: RunId) {
+      const found = yield* auth.coAuthor();
+
+      if (Option.isSome(found)) return found;
+
+      const text =
+        "Couldn't read the GitHub App's name, so this push leaves its co-author as it is";
+
+      const runLog = yield* Effect.serviceOption(RunLog);
+
+      yield* Option.match(runLog, {
+        onNone: () => Effect.logWarning(text),
+        onSome: (log) => log.write(run, "warn", text),
+      });
+
+      return found;
+    });
+
+    /**
+     * Writes each worktree's own unpublished commits as the push takes them,
+     * lowest first, and gives back each one's new head, in the order of
+     * `moves`. `stamp` says which get the run's trailer: all of them, only the
+     * head (never one the remote already has, such as a branch fast-forwarded
+     * onto its parent, which is somebody else's) or none. `whose` says whether
+     * those this run wrote get or lose the co-author. A worktree stacked on
+     * one that changed has its commits written onto the new ones, and a stack
+     * stays a stack. Every worktree is read, for another run's commits too,
+     * and then written before any HEAD moves, so a failure leaves them all as
+     * they were.
+     */
+    const prepare = Effect.fnUntraced(function* (
       moves: ReadonlyArray<{
         readonly worktree: Worktree;
         readonly expected?: Sha | undefined;
       }>,
       run: RunId,
+      stamp: NonNullable<PushInput["stamp"]>,
+      whose: Whose,
     ) {
       const listed = yield* Effect.forEach(moves, (move) =>
         Effect.gen(function* () {
@@ -1264,13 +1343,27 @@ export const make = (config: CheckoutsConfig) =>
             head,
           );
 
-          for (const each of own)
-            if (each.run !== undefined && each.run !== run)
-              return yield* new ForeignCommit({
-                repo: target.repo,
-                sha: each.sha,
-                run: each.run,
-              });
+          if (stamp === "all")
+            for (const each of own)
+              if (each.run !== undefined && each.run !== run)
+                return yield* new ForeignCommit({
+                  repo: target.repo,
+                  sha: each.sha,
+                  run: each.run,
+                });
+
+          const shas: ReadonlyArray<string> = own.map((each) => each.sha);
+
+          // The co-author goes by `since`, not by where this worktree started:
+          // an agent's starts on commits Shepherd made and hasn't pushed
+          const ahead = Whose.$is("Rewrite")(whose)
+            ? shas
+            : (yield* listIn(target.path, [
+                head,
+                "--not",
+                "--remotes=origin",
+                ...(move.expected === undefined ? [] : [move.expected]),
+              ])).map((each) => each.sha);
 
           const count = yield* git.run(
             ["rev-list", "--count", head],
@@ -1280,16 +1373,34 @@ export const make = (config: CheckoutsConfig) =>
           return {
             target,
             head,
-            shas: own.map((each) => each.sha),
+            shas: ahead,
+            stamped: new Set(
+              stamp === "all"
+                ? shas
+                : stamp === "head" && shas.length > 0
+                  ? [head]
+                  : [],
+            ),
+            authored: Whose.$is("Rewrite")(whose)
+              ? new Set<string>()
+              : yield* writtenHere(target, ahead, whose.since),
             count: Number(count.trim()),
           };
         }),
       );
 
+      const coAuthor = listed.some(({ authored }) => authored.size > 0)
+        ? yield* coAuthorFor(run)
+        : Option.none<string>();
+
+      const credit = Whose.$is("Approved")(whose)
+        ? Trailer.uncredit
+        : Trailer.credit;
+
       const moved: Rewrite.Moved = new Map();
       const written = new Map<string, { from: Sha; to: Sha }>();
 
-      for (const { target, head, shas } of listed.toSorted(
+      for (const { target, head, shas, stamped, authored } of listed.toSorted(
         (a, b) => a.count - b.count,
       )) {
         const to = yield* Rewrite.rewrite(
@@ -1297,10 +1408,16 @@ export const make = (config: CheckoutsConfig) =>
           target.path,
           head,
           shas,
-          (message) =>
-            Trailer.runOf(message) === run
-              ? message
-              : Trailer.with(message, run),
+          (message, sha) => {
+            const marked =
+              stamped.has(sha) && Trailer.runOf(message) !== run
+                ? Trailer.with(message, run)
+                : message;
+
+            return authored.has(sha) && Option.isSome(coAuthor)
+              ? credit(marked, coAuthor.value)
+              : marked;
+          },
           moved,
           authorEnv,
         );
@@ -1314,21 +1431,6 @@ export const make = (config: CheckoutsConfig) =>
       return listed.map(
         ({ target, head }) => written.get(target.path)?.to ?? head,
       );
-    });
-
-    /** Stamps what a push takes, as its input says, and gives the commit to push. */
-    const stampFor = Effect.fnUntraced(function* (
-      target: Worktree,
-      input: PushInput,
-    ) {
-      if (input.stamp === "head") return yield* stampHead(target, input.run);
-
-      const stamped =
-        input.stamp === "none"
-          ? []
-          : yield* stampStack([{ worktree: target }], input.run);
-
-      return stamped[0] ?? (yield* headOf(target));
     });
 
     const rejected = (
@@ -1432,7 +1534,12 @@ export const make = (config: CheckoutsConfig) =>
         Effect.gen(function* () {
           yield* ensure(target.repo);
 
-          const sha = yield* stampFor(target, input);
+          const [sha = yield* headOf(target)] = yield* prepare(
+            [{ worktree: target }],
+            input.run,
+            input.stamp ?? "all",
+            input.whose,
+          );
 
           const expected = expectedOf(target, input.branch);
 
@@ -1488,6 +1595,7 @@ export const make = (config: CheckoutsConfig) =>
     const pushMany = Effect.fn("Checkouts.pushMany")(function* (
       run: RunId,
       moves: ReadonlyArray<PushMove>,
+      whose: Whose,
     ) {
       const first = moves[0];
 
@@ -1523,7 +1631,7 @@ export const make = (config: CheckoutsConfig) =>
         Effect.gen(function* () {
           const directory = yield* ensure(repo);
 
-          const heads = yield* stampStack(moves, run);
+          const heads = yield* prepare(moves, run, "all", whose);
 
           // Nothing rewrites a fork's branch: what's on it is the user's, so a push there only adds to it
           if (destination !== repo)

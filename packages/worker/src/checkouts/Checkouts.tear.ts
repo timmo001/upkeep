@@ -58,6 +58,7 @@ import {
   tempRoot,
   tryGit,
 } from "./testing.ts";
+import { Whose } from "./Checkouts.ts";
 
 const repos = ["acme/one", "acme/two"] as const;
 const branches = ["main", "feat", "feat2"] as const;
@@ -350,6 +351,7 @@ const perform = async (app: App, a: Act): Promise<Reply> => {
         app,
         Effect.flatMap(Checkouts, (checkouts) =>
           checkouts.push(worktree, {
+            whose: Whose.Rewrite(),
             branch: a.branch,
             run: runOf(handle.repo),
             hold: false,
@@ -403,7 +405,7 @@ const perform = async (app: App, a: Act): Promise<Reply> => {
       const exit = await on(
         app,
         Effect.flatMap(Checkouts, (checkouts) =>
-          checkouts.pushMany(runOf(one.repo), moves),
+          checkouts.pushMany(runOf(one.repo), moves, Whose.Rewrite()),
         ),
       );
 

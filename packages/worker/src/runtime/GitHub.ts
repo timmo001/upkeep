@@ -267,9 +267,37 @@ export const layer = Layer.effect(
 /** W4's `GitAuth` from the tokens above, so git pushes and fetches with the App's token. */
 export const layerGitAuth = Layer.effect(
   GitAuth,
-  Effect.map(GitHubAccess, (access) =>
-    GitAuth.of({ token: (input) => access.token(input) }),
-  ),
+  Effect.gen(function* () {
+    const access = yield* GitHubAccess;
+    const github = yield* GitHubService;
+
+    // The App's name doesn't change, so it's asked for until it's answered once
+    const bot = yield* Ref.make(Option.none<string>());
+
+    const coAuthor = () =>
+      Effect.gen(function* () {
+        const known = yield* Ref.get(bot);
+
+        if (Option.isSome(known)) return known;
+
+        const read = yield* github.coAuthor().pipe(
+          Effect.map(Option.some),
+          // An older server has no answer for it at all, so defects count too
+          Effect.catchCause((cause) =>
+            Effect.logWarning(
+              "Couldn't read the GitHub App's name",
+              cause,
+            ).pipe(Effect.as(Option.none<string>())),
+          ),
+        );
+
+        yield* Ref.set(bot, read);
+
+        return read;
+      });
+
+    return GitAuth.of({ token: (input) => access.token(input), coAuthor });
+  }),
 );
 
 /** `gh`, for the machine's login: the one place the runtime builds it, over the spawner. */

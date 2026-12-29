@@ -21,10 +21,15 @@ export class GitAuth extends Context.Service<
     readonly token: (
       input: TokenRequest,
     ) => Effect.Effect<Option.Option<Redacted.Redacted>>;
+    /** The App's bot as a `Co-authored-by` value, none when it can't be read. */
+    readonly coAuthor: () => Effect.Effect<Option.Option<string>>;
   }
 >()("@upkeep/worker/checkouts/GitAuth") {}
 
 export const layerAmbient = Layer.succeed(
   GitAuth,
-  GitAuth.of({ token: () => Effect.succeed(Option.none()) }),
+  GitAuth.of({
+    token: () => Effect.succeed(Option.none()),
+    coAuthor: () => Effect.succeed(Option.none()),
+  }),
 );

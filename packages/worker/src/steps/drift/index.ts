@@ -58,6 +58,7 @@ import {
   toolingFile,
 } from "./tooling.ts";
 import { isNewer } from "./versions.ts";
+import { Whose } from "../../checkouts/Checkouts.ts";
 
 const sourcesKey = (repo: RepoSlug) => `source/${repo}`;
 
@@ -544,7 +545,12 @@ const actPins = Effect.fn("drift.actPins")(function* (
       }
 
       const pushed = yield* checkouts
-        .push(worktree, { branch, run: context.run, hold: context.hold })
+        .push(worktree, {
+          whose: Whose.Rewrite(),
+          branch,
+          run: context.run,
+          hold: context.hold,
+        })
         .pipe(Effect.mapError(ofCheckouts));
 
       if (!Predicate.isTagged(pushed, "WouldPush"))

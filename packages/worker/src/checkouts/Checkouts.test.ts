@@ -43,7 +43,9 @@ import { GitAuth } from "./GitAuth.ts";
 import { isRepositoryGone } from "./Git.ts";
 import {
   layer,
+  layerApp,
   layerUser,
+  bot,
   listedWorktrees,
   originOf,
   repoSlug,
@@ -57,6 +59,7 @@ import {
   tipOn,
   tryGit,
 } from "./testing.ts";
+import { Whose } from "./Checkouts.ts";
 
 const run = Schema.decodeUnknownSync(RunId);
 const sha = Schema.decodeUnknownSync(Sha);
@@ -351,6 +354,7 @@ test("a push lands with its trailer, after an agent's plain commits are given it
       yield* checkouts.commit(made, { message: "Service change", run: one });
 
       return yield* checkouts.push(made, {
+        whose: Whose.Rewrite(),
         branch: "upkeep/bump",
         run: one,
         hold: false,
@@ -428,7 +432,12 @@ for (const conflict of [true, false])
 
         const merged = sh(made.path, ["rev-parse", "HEAD^{tree}"]);
 
-        yield* checkouts.push(made, { branch: "fix", run: one, hold: false });
+        yield* checkouts.push(made, {
+          whose: Whose.Rewrite(),
+          branch: "fix",
+          run: one,
+          hold: false,
+        });
 
         return merged;
       }),
@@ -474,7 +483,12 @@ test("a push writes an agent's commits around its merge again, signed as git is 
       sh(made.path, ["config", "commit.gpgsign", "true"]);
       write(made, "left.txt", "uncommitted");
 
-      yield* checkouts.push(made, { branch: "fix", run: one, hold: false });
+      yield* checkouts.push(made, {
+        whose: Whose.Rewrite(),
+        branch: "fix",
+        run: one,
+        hold: false,
+      });
 
       return {
         head: sh(made.path, ["rev-parse", "HEAD"]),
@@ -536,10 +550,14 @@ test("pushMany keeps a stack a stack when its lower layer holds an agent's merge
 
       const restacked = sh(b.path, ["rev-parse", "HEAD^{tree}"]);
 
-      yield* checkouts.pushMany(one, [
-        { worktree: b, branch: "s2", expected: sha(top) },
-        { worktree: a, branch: "fix", expected: sha(bottom) },
-      ]);
+      yield* checkouts.pushMany(
+        one,
+        [
+          { worktree: b, branch: "s2", expected: sha(top) },
+          { worktree: a, branch: "fix", expected: sha(bottom) },
+        ],
+        Whose.Rewrite(),
+      );
 
       return restacked;
     }),
@@ -583,7 +601,12 @@ printf -- '-----BEGIN PGP SIGNATURE-----\\n\\n-----END PGP SIGNATURE-----\\n'
       sh(made.path, ["config", "commit.gpgsign", "true"]);
 
       const exit = yield* Effect.exit(
-        checkouts.push(made, { branch: "x", run: one, hold: false }),
+        checkouts.push(made, {
+          whose: Whose.Rewrite(),
+          branch: "x",
+          run: one,
+          hold: false,
+        }),
       );
 
       return {
@@ -625,7 +648,9 @@ test("a stack pushed again after a later layer was refused is still a stack", as
         { worktree: b, branch: "upper" },
       ];
 
-      const refused = yield* Effect.exit(checkouts.pushMany(one, moves));
+      const refused = yield* Effect.exit(
+        checkouts.pushMany(one, moves, Whose.Rewrite()),
+      );
 
       expect(failureOf(refused)).toBeInstanceOf(ForeignCommit);
       sh(b.path, ["commit", "--quiet", "--amend", "-m", "Upper"]);
@@ -635,7 +660,7 @@ test("a stack pushed again after a later layer was refused is still a stack", as
 
       process.env.GIT_COMMITTER_DATE = new Date(Date.now()).toISOString();
 
-      yield* checkouts.pushMany(one, moves).pipe(
+      yield* checkouts.pushMany(one, moves, Whose.Rewrite()).pipe(
         Effect.ensuring(
           Effect.sync(() => {
             if (pinned === undefined) delete process.env.GIT_COMMITTER_DATE;
@@ -663,7 +688,12 @@ test("a commit with another run's trailer is refused, never rewritten", async ()
       yield* checkouts.commit(made, { message: "First", run: one });
 
       return yield* Effect.exit(
-        checkouts.push(made, { branch: "x", run: two, hold: false }),
+        checkouts.push(made, {
+          whose: Whose.Rewrite(),
+          branch: "x",
+          run: two,
+          hold: false,
+        }),
       );
     }),
   );
@@ -689,6 +719,7 @@ test("an as-is push lands another run's commit untouched, over the tip it read",
       return {
         head,
         pushed: yield* checkouts.push(made, {
+          whose: Whose.Rewrite(),
           branch: "x",
           run: two,
           hold: false,
@@ -717,6 +748,7 @@ test("a head-stamped push puts the run's trailer on the tip alone, in place of a
       yield* checkouts.commit(made, { message: "Second", run: one });
 
       return yield* checkouts.push(made, {
+        whose: Whose.Rewrite(),
         branch: "x",
         run: two,
         hold: false,
@@ -754,6 +786,7 @@ test("a head-stamped push of a branch that only caught up with its parent leaves
       sh(made.path, ["reset", "--quiet", "--hard", "origin/main"]);
 
       return yield* checkouts.push(made, {
+        whose: Whose.Rewrite(),
         branch: "follow",
         run: two,
         hold: false,
@@ -783,6 +816,7 @@ test("a held push says what would go and pushes nothing", async () => {
       yield* checkouts.commit(made, { message: "Second", run: one });
 
       return yield* checkouts.push(made, {
+        whose: Whose.Rewrite(),
         branch: "x",
         run: one,
         hold: true,
@@ -823,10 +857,16 @@ test("a push never overwrites a commit it didn't read, forced or not", async () 
       return {
         moved,
         plain: yield* Effect.exit(
-          checkouts.push(made, { branch: "feature", run: one, hold: false }),
+          checkouts.push(made, {
+            whose: Whose.Rewrite(),
+            branch: "feature",
+            run: one,
+            hold: false,
+          }),
         ),
         forced: yield* Effect.exit(
           checkouts.push(made, {
+            whose: Whose.Rewrite(),
             branch: "feature",
             run: one,
             hold: false,
@@ -854,10 +894,20 @@ test("a second push from one worktree builds on the first, and a forced one stay
 
       write(made, "a.txt", "a");
       yield* checkouts.commit(made, { message: "One", run: one });
-      yield* checkouts.push(made, { branch: "b", run: one, hold: false });
+      yield* checkouts.push(made, {
+        whose: Whose.Rewrite(),
+        branch: "b",
+        run: one,
+        hold: false,
+      });
       write(made, "b.txt", "b");
       yield* checkouts.commit(made, { message: "Two", run: one });
-      yield* checkouts.push(made, { branch: "b", run: one, hold: false });
+      yield* checkouts.push(made, {
+        whose: Whose.Rewrite(),
+        branch: "b",
+        run: one,
+        hold: false,
+      });
 
       sh(made.path, ["reset", "--quiet", "--hard", "HEAD~1"]);
       write(made, "c.txt", "c");
@@ -865,9 +915,15 @@ test("a second push from one worktree builds on the first, and a forced one stay
 
       return {
         plain: yield* Effect.exit(
-          checkouts.push(made, { branch: "b", run: one, hold: false }),
+          checkouts.push(made, {
+            whose: Whose.Rewrite(),
+            branch: "b",
+            run: one,
+            hold: false,
+          }),
         ),
         forced: yield* checkouts.push(made, {
+          whose: Whose.Rewrite(),
           branch: "b",
           run: one,
           hold: false,
@@ -918,18 +974,26 @@ test("pushMany lands every branch or none, each leased on its own tip", async ()
       const b1 = outsidePush(root, repo, "b", "other.txt", "x");
 
       const refused = yield* Effect.exit(
-        checkouts.pushMany(one, [
-          { worktree: a, branch: "a", expected: sha(a0) },
-          { worktree: b, branch: "b", expected: sha(b0) },
-        ]),
+        checkouts.pushMany(
+          one,
+          [
+            { worktree: a, branch: "a", expected: sha(a0) },
+            { worktree: b, branch: "b", expected: sha(b0) },
+          ],
+          Whose.Rewrite(),
+        ),
       );
 
       const afterRefusal = tipOn(root, repo, "a");
 
-      const landed = yield* checkouts.pushMany(one, [
-        { worktree: a, branch: "a", expected: sha(a0) },
-        { worktree: b, branch: "b", expected: sha(b1) },
-      ]);
+      const landed = yield* checkouts.pushMany(
+        one,
+        [
+          { worktree: a, branch: "a", expected: sha(a0) },
+          { worktree: b, branch: "b", expected: sha(b1) },
+        ],
+        Whose.Rewrite(),
+      );
 
       return {
         refused,
@@ -987,10 +1051,14 @@ test("pushMany keeps a restacked stack a stack, with its own commits stamped and
 
       sh(b.path, ["rebase", "--quiet", "--onto", rebased, bottom0]);
 
-      yield* checkouts.pushMany(one, [
-        { worktree: b, branch: "s2", expected: sha(top0) },
-        { worktree: a, branch: "s1", expected: sha(bottom0) },
-      ]);
+      yield* checkouts.pushMany(
+        one,
+        [
+          { worktree: b, branch: "s2", expected: sha(top0) },
+          { worktree: a, branch: "s1", expected: sha(bottom0) },
+        ],
+        Whose.Rewrite(),
+      );
 
       return rebased;
     }),
@@ -1084,11 +1152,15 @@ test("pushMany keeps a three-branch stack a stack when every layer's commits are
           middle0,
         ]);
 
-        yield* checkouts.pushMany(one, [
-          { worktree: c, branch: "s3", expected: sha(top0) },
-          { worktree: a, branch: "s1", expected: sha(bottom0) },
-          { worktree: b, branch: "s2", expected: sha(middle0) },
-        ]);
+        yield* checkouts.pushMany(
+          one,
+          [
+            { worktree: c, branch: "s3", expected: sha(top0) },
+            { worktree: a, branch: "s1", expected: sha(bottom0) },
+            { worktree: b, branch: "s2", expected: sha(middle0) },
+          ],
+          Whose.Rewrite(),
+        );
       }),
     );
   } finally {
@@ -1462,6 +1534,7 @@ test("a fork's pull request is pushed to the fork as the user, stamping only the
           asUser === true ? Option.some(Redacted.make("user")) : Option.none(),
         );
       },
+      coAuthor: () => Effect.succeed(Option.none()),
     }),
   );
 
@@ -1492,15 +1565,18 @@ test("a fork's pull request is pushed to the fork as the user, stamping only the
         const move = { worktree: made, branch: "feature", target: fork };
 
         const would = yield* checkouts.push(made, {
+          whose: Whose.Rewrite(),
           branch: "feature",
           target: fork,
           run: one,
           hold: true,
         });
 
-        const landed = yield* checkouts.pushMany(one, [
-          { ...move, expected: sha(moved) },
-        ]);
+        const landed = yield* checkouts.pushMany(
+          one,
+          [{ ...move, expected: sha(moved) }],
+          Whose.Rewrite(),
+        );
 
         const head = sh(made.path, ["rev-parse", "HEAD"]);
 
@@ -1510,7 +1586,11 @@ test("a fork's pull request is pushed to the fork as the user, stamping only the
         yield* checkouts.commit(made, { message: "More", run: one });
 
         const stale = yield* Effect.exit(
-          checkouts.pushMany(one, [{ ...move, expected: sha(head) }]),
+          checkouts.pushMany(
+            one,
+            [{ ...move, expected: sha(head) }],
+            Whose.Rewrite(),
+          ),
         );
 
         return { would, stale, landed, head };
@@ -1557,14 +1637,18 @@ test("a push to a fork fails when the user's login can't be read", async () => {
       yield* checkouts.commit(made, { message: "Fix", run: one });
 
       return yield* Effect.exit(
-        checkouts.pushMany(one, [
-          {
-            worktree: made,
-            branch: "feature",
-            target: fork,
-            expected: sha(theirs),
-          },
-        ]),
+        checkouts.pushMany(
+          one,
+          [
+            {
+              worktree: made,
+              branch: "feature",
+              target: fork,
+              expected: sha(theirs),
+            },
+          ],
+          Whose.Rewrite(),
+        ),
       );
     }),
   );
@@ -1601,7 +1685,9 @@ test("a push to a fork never drops or rewrites what's on its branch", async () =
 
         sh(made.path, ["commit", "--quiet", "--amend", "-m", "Rewritten"]);
 
-        return yield* Effect.exit(checkouts.pushMany(one, [move]));
+        return yield* Effect.exit(
+          checkouts.pushMany(one, [move], Whose.Rewrite()),
+        );
       }),
     ).pipe(Effect.provide(layer(root, { auth: layerUser }))),
   );
@@ -1612,4 +1698,57 @@ test("a push to a fork never drops or rewrites what's on its branch", async () =
     message: "non-fast-forward",
   });
   expect(tipOn(root, fork, "feature")).toBe(theirs);
+});
+
+test("an automatic push credits the bot once on what the run wrote, never on a commit written again", async () => {
+  const repo = seedOrigin(root, "acme/site");
+
+  outsidePush(root, repo, "feature", "a.txt", "a", "Theirs first");
+  const theirs = outsidePush(root, repo, "feature", "b.txt", "b", "Theirs");
+
+  outsidePush(root, repo, "main", "m.txt", "m", "Main moves");
+
+  await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const checkouts = yield* Checkouts;
+
+        const made = yield* checkouts.worktree({
+          repo,
+          ref: "feature",
+          name: "agent",
+          run: one,
+        });
+
+        // The agent rebases their two commits, rewords the second, and adds its own
+        sh(made.path, ["rebase", "--quiet", "origin/main"]);
+        sh(made.path, ["commit", "--quiet", "--amend", "-m", "Reworded"]);
+        write(made, "fix.txt", "fix");
+        yield* checkouts.commit(made, {
+          message: "Fix\n\nCo-authored-by: Ann <ann@example.test>",
+          run: one,
+        });
+
+        const push = () =>
+          checkouts.push(made, {
+            whose: Whose.Automatic({ since: [theirs] }),
+            branch: "feature",
+            run: one,
+            hold: false,
+            force: true,
+          });
+
+        yield* push();
+        yield* push();
+      }),
+    ).pipe(Effect.provide(layer(root, { auth: layerApp }))),
+  );
+
+  const [fix, reworded, first] = messagesOn(root, repo, "feature");
+
+  expect(fix).toBe(
+    `Fix\n\nCo-authored-by: Ann <ann@example.test>\nUpkeep-Run: run-one\nCo-authored-by: ${bot}`,
+  );
+  expect(reworded).toBe("Reworded\n\nUpkeep-Run: run-one");
+  expect(first).toBe("Theirs first\n\nUpkeep-Run: run-one");
 });

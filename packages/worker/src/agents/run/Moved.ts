@@ -19,6 +19,7 @@ import {
 import * as Git from "../../checkouts/Git.ts";
 import { branchMoved } from "../../steps/drift/Problem.ts";
 import * as Rebase from "./Rebase.ts";
+import { Whose } from "../../checkouts/Checkouts.ts";
 
 export type Settled =
   /** The branch already has what the run wanted. */
@@ -124,6 +125,7 @@ export const settle = Effect.fn("Moved.settle")(function* (
 
   const pushed = yield* checkouts
     .push(moved, {
+      whose: Whose.Rewrite(),
       branch,
       run: input.run,
       hold: false,

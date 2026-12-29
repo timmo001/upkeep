@@ -116,3 +116,29 @@ propTest(
     expect(Trailer.isSafe(`${id}'`)).toBe(false);
   }),
 );
+
+const who = "a-app[bot] <1+a-app[bot]@users.noreply.github.com>";
+
+propTest(
+  "crediting twice changes nothing, others stay, and taking it off leaves none",
+  property(
+    lines,
+    gen.array(known, { maxLength: 3 }),
+    run,
+    (body, trailers, id) => {
+      const text = Trailer.with(
+        ["Subject", "", ...body, "", ...trailers].join("\n"),
+        id,
+      );
+
+      const once = Trailer.credit(text, who);
+
+      expect(Trailer.credit(once, who)).toBe(once);
+      expect(Trailer.runOf(once)).toBe(id);
+
+      for (const each of trailers) expect(once).toContain(each);
+
+      expect(Trailer.uncredit(once, who)).toBe(text);
+    },
+  ),
+);

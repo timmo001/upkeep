@@ -65,8 +65,9 @@ import {
   Checkouts,
   layer as checkoutsLayer,
 } from "../../checkouts/Checkouts.ts";
+import { GitAuth } from "../../checkouts/GitAuth.ts";
 import {
-  layerUser,
+  bot,
   outsidePush,
   removeRoot,
   seedOrigin,
@@ -154,6 +155,8 @@ export interface World {
   failHead: string | null;
   /** A pull request stacked on `feature`, on the branch `upper`. */
   stacked: boolean;
+  /** The App's bot as the server names it, none when it can't. */
+  coAuthor: Option.Option<string>;
   /** Set when GitHub won't say who can write: what reading CODEOWNERS answers. */
   codeowners?: { readonly status: number; readonly text: string };
   /** The number of each pull request GitHub was asked about. */
@@ -192,6 +195,9 @@ export interface Probe {
   work: WorkId | null;
   /** The files it writes and commits, or one small file by default. */
   files: ReadonlyArray<{ readonly name: string; readonly content: string }>;
+  /** Git the agent runs itself, in its worktree: before it writes its files, and after it commits them. */
+  before: ((worktree: string) => void) | null;
+  after: ((worktree: string) => void) | null;
   /** What it adds after its row line, such as `Item 1: reply ...`. */
   talk: string;
   /** The row it names, in place of the one `row` stands for. */
@@ -222,6 +228,8 @@ export const newProbe = (): Probe => ({
   workOnRepo: repoName,
   work: null,
   files: [],
+  before: null,
+  after: null,
   talk: "",
   rowLine: null,
   review: null,
@@ -236,6 +244,7 @@ export const newWorld = (root: string): World => ({
   mergeable: "MERGEABLE",
   failHead: null,
   stacked: false,
+  coAuthor: Option.some(bot),
   comments: [],
   asked: [],
   reviews: [],
@@ -735,6 +744,8 @@ const agentLayer = (probe: Probe, world: World) =>
                 ? [{ name: `fix-${probe.calls}.txt`, content: "fix\n" }]
                 : probe.files;
 
+            probe.before?.(worktree.path);
+
             for (const file of files)
               yield* fs
                 .writeFileString(`${worktree.path}/${file.name}`, file.content)
@@ -747,6 +758,8 @@ const agentLayer = (probe: Probe, world: World) =>
                   run: current.run.id,
                 })
                 .pipe(Effect.mapError((error) => failed(error.message)));
+
+            probe.after?.(worktree.path);
 
             // Its own side and a commit from before it add the same file
             if (probe.mid === "unmerged") {
@@ -911,7 +924,23 @@ export const makeRuntime = (
     worktrees: `${root}/worktrees`,
     remote: `file://${root}/origins/{repo}.git`,
     author: { name: "Upkeep", email: "upkeep@example.test" },
-  }).pipe(Layer.provide(layerUser), Layer.provide(BunServices.layer));
+  }).pipe(
+    Layer.provide(
+      Layer.succeed(
+        GitAuth,
+        GitAuth.of({
+          token: ({ asUser }) =>
+            Effect.succeed(
+              asUser === true
+                ? Option.some(Redacted.make("user"))
+                : Option.none(),
+            ),
+          coAuthor: () => Effect.sync(() => world.coAuthor),
+        }),
+      ),
+    ),
+    Layer.provide(BunServices.layer),
+  );
 
   return ManagedRuntime.make(
     Layer.mergeAll(

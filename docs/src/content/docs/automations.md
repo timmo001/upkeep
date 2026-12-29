@@ -323,3 +323,9 @@ became of a draft, or that nothing was pushed and why.
 
 Every fix is committed in a checkout Upkeep made, with an `Upkeep-Run` trailer
 on what it pushes.
+
+A fix pushed without your approval also names the GitHub App's bot as co-author
+(`Co-authored-by`), on the commits the run or its agent wrote. A held fix you
+approve names only you. Commits anyone else wrote never gain the bot, though a
+rebase or restack writes them again. If the App's name can't be read, the fix is
+pushed without it and the run log says so.

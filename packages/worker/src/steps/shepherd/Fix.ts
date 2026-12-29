@@ -44,7 +44,11 @@ import { AgentRun } from "../../agents/run/AgentRun.ts";
 import { diffOf, patchOf, storedPatch } from "../../agents/run/Patch.ts";
 import { semanticOf } from "../../agents/run/Semantic.ts";
 import { CheckRunner, miseCheckOf } from "../../agents/run/Checks.ts";
-import { Checkouts, leftUncommitted } from "../../checkouts/Checkouts.ts";
+import {
+  Checkouts,
+  leftUncommitted,
+  Whose,
+} from "../../checkouts/Checkouts.ts";
 import * as Git from "../../checkouts/Git.ts";
 import { GitHubAccess } from "../../runtime/GitHub.ts";
 import { RunLog } from "../../runtime/RunLog.ts";
@@ -826,24 +830,32 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
             checkouts.authorEnv,
           ).pipe(Effect.mapError(failure));
 
+        // Approved, the held commits land as the user's alone, those made before the approval too
+        const approvedBy = Whose.Approved({ since: [onto, heldFix.from] });
+
         const pushed = yield* (
           context.hold
             ? checkouts.push(base, {
                 branch,
+                whose: approvedBy,
                 target: pushRepo,
                 run,
                 hold: true,
                 expected: decodeSha(onto),
               })
             : checkouts
-                .pushMany(run, [
-                  {
-                    worktree: base,
-                    branch,
-                    target: pushRepo,
-                    expected: decodeSha(onto),
-                  },
-                ])
+                .pushMany(
+                  run,
+                  [
+                    {
+                      worktree: base,
+                      branch,
+                      target: pushRepo,
+                      expected: decodeSha(onto),
+                    },
+                  ],
+                  approvedBy,
+                )
                 .pipe(Effect.map((each) => each[0]))
         ).pipe(
           Effect.tapError(() =>
@@ -1554,7 +1566,13 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
 
       if (context.hold) {
         const would = yield* checkouts
-          .push(landing, { branch, target: pushRepo, run, hold: true })
+          .push(landing, {
+            branch,
+            whose: Whose.Automatic({ since: [pull.head] }),
+            target: pushRepo,
+            run,
+            hold: true,
+          })
           .pipe(Effect.mapError(failure));
 
         const made = yield* holdItem({
@@ -1591,7 +1609,9 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
               })).trim();
 
               // What the fix added goes on this layer, and the layers above follow it
-              if (tip !== (yield* Restack.tipOf(ctx, branch))) {
+              const added = tip !== (yield* Restack.tipOf(ctx, branch));
+
+              if (added) {
                 yield* Restack.advance(ctx, branch, tip);
 
                 const again = yield* Restack.restack(
@@ -1613,6 +1633,10 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
                 run,
                 branches: layers,
                 read: readTips,
+                // The fix's commits are what these tips didn't have; the layers' own keep what they had
+                whose: added
+                  ? Whose.Automatic({ since: [...readTips.values()] })
+                  : Whose.Rewrite(),
               });
             })
           : Stamp.unstamp(
@@ -1623,14 +1647,18 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
               checkouts.authorEnv,
             ).pipe(
               Effect.andThen(
-                checkouts.pushMany(run, [
-                  {
-                    worktree: landing,
-                    branch,
-                    target: pushRepo,
-                    expected: decodeSha(pull.head),
-                  },
-                ]),
+                checkouts.pushMany(
+                  run,
+                  [
+                    {
+                      worktree: landing,
+                      branch,
+                      target: pushRepo,
+                      expected: decodeSha(pull.head),
+                    },
+                  ],
+                  Whose.Automatic({ since: [pull.head] }),
+                ),
               ),
             )
       ).pipe(
