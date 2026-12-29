@@ -159,6 +159,29 @@ automatic. A commit anyone else wrote never gains the bot, and a plain rebase
 keeps every commit's names as they were. If the App's name can't be read, the
 push goes without it and the run log says so.
 
+## The Daily summary
+
+The small fixes and upkeep that landed without you since the last summary, as
+one Inbox message at 07:00, by repository, with each change's code on an
+attached page and a link to it on GitHub. Fixes are listed; dependency updates,
+other upkeep and each bump across many repositories are folded. Merging or
+rebasing a branch onto its base is never a fix: it says only that the branch was
+brought up to date. Nothing pushed sends nothing, a day missed is covered by the
+next, up to 7 days back, and a send the Inbox doesn't take is tried again. The
+automation's own switch is the only one.
+
+A run's pushes are recorded as they land. A session adds a small fix it pushed
+itself with `upkeep summary add`, or the `upkeep_summary_add` tool; commits
+nobody recorded stay out, yours above all, as do those you approved.
+
+A change to how something looks or works is never only in the summary: it's
+shown first in a thread of its own, as a walkthrough, then recorded with
+`visible` so its line is marked.
+
+Reply on a summary's thread to change or undo something. An undo is a revert
+commit, checked and pushed like any fix, by the coordinator that owns the
+repository.
+
 ## Try it
 
 **Try it** runs an automation as it would run, with every output held:
@@ -195,7 +218,7 @@ for what its check found.
 | `ci`                  | `repo` (_bound_), `sha` (_bound_), `workflow`              | Decides what a finished workflow run on the default branch means: red, green after red, or nothing. See [CI on the default branch](#ci-on-the-default-branch)                                           |
 | `notifications`       | none                                                       | Settles your GitHub notifications as you, never as the App: merged dependency updates are dismissed and merged pull requests marked read                                                                |
 | `activity`            | `coordinator`                                              | Logs what happened in each coordinator's repositories and refreshes the GitHub panel                                                                                                                    |
-| `daily-summary`       | none                                                       | Gathers what the previous day was, with what happened unasked first, and the week's repeated failures. The agent after it writes one report over the whole day                                          |
+| `daily-summary`       | none                                                       | Sends what landed without you since the last summary to the Inbox, with the code behind each line, and no agent. Sends nothing when nothing landed. See [The Daily summary](#the-daily-summary)         |
 | `catch-up`            | `coordinator`, `areas`                                     | Gathers what changed in the areas you follow since the last edition, and finds nothing on a quiet window                                                                                                |
 | `drift`               | `repo`, `parts`: any of `pins`, `sources`, `branches`      | Keeps a repository in step with what it follows: a tool pin past the tag last reviewed, a change in an outside source, a branch that fell behind another                                                |
 | `skills`              | `repo`, `mode`: `changes` or `consumers`                   | Keeps shared skills and the repositories that use them in step. `changes` lands clean imports, and `consumers` syncs the consumers                                                                      |

@@ -1,8 +1,8 @@
 /**
  * The Inbox line for a report, over the Inbox's real layer and an in-process
- * door: a run that ends with a Daily summary report sends one message whose
- * body links to the report's sheet, and a run that ends with any other report
- * sends none.
+ * door: a run that ends with a landing report sends one message whose body
+ * links to the report's sheet, and a run that ends with any other report,
+ * the Daily summary's among them, sends none.
  */
 import { expect, test } from "bun:test";
 import { RunId } from "@upkeep/api/ids";
@@ -32,7 +32,7 @@ const runEnd = (id: string, title: string, times = 1) => ({
   },
 });
 
-test("a Daily summary report sends one Inbox line per report id with its sheet's link, and another report sends none", async () => {
+test("a landing report sends one Inbox line per report id with its sheet's link, and the Daily summary's and any other report send none", async () => {
   const sends = await Effect.runPromise(
     Effect.scoped(
       Effect.gen(function* () {
@@ -48,8 +48,10 @@ test("a Daily summary report sends one Inbox line per report id with its sheet's
           yield* log.append(runEnd("review:a/b:main:abc", "Review of a/b"));
 
           yield* log.append(
-            runEnd("daily-summary:2026-12-20", "Daily summary", 3),
+            runEnd("daily-summary:2026-12-20", "Daily summary", 1),
           );
+
+          yield* log.append(runEnd("landing:wiki", "Wiki landed", 3));
 
           yield* flush;
 
@@ -60,9 +62,9 @@ test("a Daily summary report sends one Inbox line per report id with its sheet's
   );
 
   expect(sends).toHaveLength(1);
-  expect(sends[0]).toMatchObject({ subject: "Daily summary" });
+  expect(sends[0]).toMatchObject({ subject: "Wiki landed" });
 
   expect(sends[0]?.body).toBe(
-    "Daily summary\n\n/?sheet=report&id=daily-summary%3A2026-12-20",
+    "Wiki landed\n\n/?sheet=report&id=landing%3Awiki",
   );
 });

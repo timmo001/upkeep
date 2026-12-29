@@ -1865,7 +1865,13 @@ test("an Inbox reply on a worker's door is routed through the real Sessions, and
       coordinator: CoordinatorId.make("general"),
     }),
     again: "Duplicate",
-    stored: [{ reason: "reply", message: "From the host test" }],
+    stored: [
+      {
+        reason: "reply",
+        message:
+          "Plannotator Inbox reply (thread_id: thr_host, reply_to: msg_host_box)\n\nFrom the host test",
+      },
+    ],
   });
 });
 

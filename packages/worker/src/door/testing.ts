@@ -95,6 +95,8 @@ const CallInput = Schema.Struct({
   guide: Schema.optionalKey(Schema.Json),
   patch: Schema.optionalKey(Schema.String),
   review: Schema.optionalKey(Schema.Boolean),
+  attachments: Schema.optionalKey(Schema.Array(Schema.String)),
+  approval: Schema.optionalKey(Schema.String),
 });
 
 type CallInput = typeof CallInput.Type;
@@ -1335,6 +1337,8 @@ export const reviewOf = (
 export class Server {
   /** The threads Upkeep sent into through this door. */
   readonly threads = new Set<string>();
+  /** The subjects of those that need one. */
+  readonly subjects = new Map<string, string>();
   /** The threads a reply made a row for, as the real server does, titled by their own id. */
   readonly adopted = new Set<string>();
   /** The Inbox address the watcher gave on each pass. */
@@ -1398,7 +1402,7 @@ export class Server {
             return [
               ...[...this.threads].map((id) => ({
                 id: decodeThread(id),
-                subject: "s",
+                subject: this.subjects.get(id) ?? "s",
                 door: machine,
               })),
               ...[...this.adopted].map((id) => ({

@@ -40,7 +40,9 @@ import type { CoordinatorId, HeldId } from "@upkeep/api/ids";
 import * as Coordinators from "@upkeep/api/coordinators/Service";
 import { Service as Held } from "@upkeep/api/held/Service";
 import * as Sessions from "@upkeep/api/sessions/Service";
-import { Effect, Layer, Schema } from "effect";
+import { render } from "@upkeep/report-page";
+import { Effect, FileSystem, Layer, Path, Predicate, Schema } from "effect";
+import { folder as stateFolder } from "../cutoff/Guard.ts";
 import { WorkerConfig } from "../runtime/Config.ts";
 import { Identity } from "../runtime/Hello.ts";
 import { Door } from "../runtime/Ports.ts";
@@ -165,11 +167,41 @@ export const layer = Layer.effect(
     const coordinators = yield* Coordinators.Service;
     const sessions = yield* Sessions.Service;
     const held = yield* Held;
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
     const { project } = yield* config.section("door", DoorConfig);
     const { call } = yield* makePlannotator(project);
 
     const unreachable = (error: PlannotatorFailed) =>
       new InboxUnreachable({ door: identity.machine, message: error.message });
+
+    /** A send's page as a file on this machine, for the Inbox to attach. */
+    const attached = (page: NonNullable<KeyedInboxSend["send"]["page"]>) =>
+      Effect.gen(function* () {
+        const directory = path.join(yield* stateFolder, "reports");
+        const file = path.join(directory, page.name);
+
+        yield* fs.makeDirectory(directory, { recursive: true });
+        yield* fs.writeFileString(
+          file,
+          render({
+            id: page.name,
+            title: page.title,
+            markdown: page.markdown,
+          }),
+        );
+
+        return file;
+      }).pipe(
+        Effect.provideService(Path.Path, path),
+        Effect.mapError(
+          (error) =>
+            new InboxUnreachable({
+              door: identity.machine,
+              message: `The page ${page.name} couldn't be written: ${error.message}`,
+            }),
+        ),
+      );
 
     const stateOf = (thread: string) =>
       call("read_thread", { thread_id: thread, limit: 1 }, Thread).pipe(
@@ -267,6 +299,11 @@ export const layer = Layer.effect(
         const guide =
           target.held === undefined ? undefined : yield* guided(target.held);
 
+        const files =
+          target.page === undefined
+            ? {}
+            : { attachments: [yield* attached(target.page)] };
+
         // The Inbox holds back a question already asked in its thread. A
         // card still open there is shared: this send's message is that one,
         // and one answer settles both items. One already answered is asked
@@ -274,7 +311,7 @@ export const layer = Layer.effect(
         const plain = Effect.gen(function* () {
           const answer = yield* call(
             "send_message",
-            { ...base(input), ...where },
+            { ...base(input), ...where, ...files },
             Posted,
           );
 
@@ -366,15 +403,17 @@ export const layer = Layer.effect(
           ...("url" in sent && sent.url !== undefined && { url: sent.url }),
         }).pipe(Effect.orDie);
       }).pipe(
-        Effect.mapError((error) =>
-          "thread" in input.send && gone(error)
+        Effect.mapError((error) => {
+          if (Predicate.isTagged(error, "InboxUnreachable")) return error;
+
+          return "thread" in input.send && gone(error)
             ? new InboxUnreachable({
                 door: identity.machine,
                 message: error.message,
                 threadMissing: true,
               })
-            : unreachable(error),
-        ),
+            : unreachable(error);
+        }),
       );
 
     const withdraw = (

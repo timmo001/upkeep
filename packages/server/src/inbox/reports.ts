@@ -1,10 +1,10 @@
 /**
- * The Inbox line for a report: when a run ends with a Daily summary or a
- * landing report, one short message per report id goes through the Inbox's
- * door with the report's link, which opens its sheet on the dashboard; of
- * outputs sharing an id, the last is the one kept. It follows the Log's
- * run entries rather than the run, so Runs needn't know the Inbox, and a
- * report whose line can't be sent (the door is down) is just left in the Log.
+ * The Inbox line for a report: when a run ends with a landing report, one
+ * short message per report id goes through the Inbox's door with the report's
+ * link, which opens its sheet on the dashboard; of outputs sharing an id, the
+ * last is the one kept. It follows the Log's run entries rather than the run,
+ * so Runs needn't know the Inbox, and a report whose line can't be sent (the
+ * door is down) is just left in the Log.
  */
 import { Service as InboxService } from "@upkeep/api/inbox/Service";
 import { reachesInbox, reportLink, reportsIn } from "@upkeep/api/log/report";

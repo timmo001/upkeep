@@ -201,8 +201,25 @@ interface Posting {
 const clip = (text: string, length: number) =>
   text.length > length ? text.slice(0, length) : text;
 
-/** The reply's text, with any question answers listed under it. */
-const wakeMessage = (reply: IncomingReply, notes: ReadonlyArray<string>) => {
+/** A Daily summary's thread, by its subject. */
+const isSummary = (subject: string) => subject.startsWith("Daily summary");
+
+/** Which thread and message a reply is, so whoever it wakes can read the thread and answer there. */
+const whereWritten = (reply: IncomingReply, subject: string | undefined) => [
+  `Plannotator Inbox reply${subject === undefined || subject === reply.thread ? "" : ` in "${subject}"`} (thread_id: ${reply.thread}, reply_to: ${reply.message})`,
+  ...(subject !== undefined && isSummary(subject)
+    ? [
+        "To undo something it lists, revert the commit, check it and push it like any fix: the coordinator that owns the repository does that.",
+      ]
+    : []),
+];
+
+/** The reply's text, with where it was written above it and any question answers listed under it. */
+const wakeMessage = (
+  reply: IncomingReply,
+  notes: ReadonlyArray<string>,
+  subject: string | undefined,
+) => {
   const answers = Object.entries(reply.answers).map(
     ([key, value]) => `- ${key}: ${value}`,
   );
@@ -215,7 +232,11 @@ const wakeMessage = (reply: IncomingReply, notes: ReadonlyArray<string>) => {
     .join("\n")
     .trim();
 
-  return body === "" ? "(an empty reply)" : body;
+  return [
+    ...whereWritten(reply, subject),
+    "",
+    body === "" ? "(an empty reply)" : body,
+  ].join("\n");
 };
 
 const logEntry = (
@@ -427,7 +448,7 @@ export const layerSql = Layer.effect(
           message: `The ${primary.machine} Inbox door isn't connected`,
         });
 
-      const key = yield* newId("ibx");
+      const key = input.key ?? (yield* newId("ibx"));
 
       const payload: KeyedInboxSend = { key, send: input };
 
@@ -1214,6 +1235,8 @@ export const layerSql = Layer.effect(
       Effect.gen(function* () {
         const notes: Array<string> = [];
 
+        const subject = (yield* threadRow(reply.thread))?.subject;
+
         // A reply can answer several questions at once, each entry keyed by
         // the message that asked it, whether or not that one is still open
         const asked = new Set(Object.keys(reply.answers).map(askedBy));
@@ -1248,7 +1271,7 @@ export const layerSql = Layer.effect(
                 !woke.has(coordinator) &&
                 (yield* toCoordinator(
                   coordinator,
-                  wakeMessage(reply, notes),
+                  wakeMessage(reply, notes, subject),
                 )) !== undefined
               )
                 woke.add(coordinator);
@@ -1373,7 +1396,7 @@ export const layerSql = Layer.effect(
                     .wake({
                       session,
                       reason: "reply",
-                      message: wakeMessage(heard, heardNotes),
+                      message: wakeMessage(heard, heardNotes, subject),
                     })
                     .pipe(
                       Effect.as(Routed.cases.Session.make({ session })),
@@ -1387,7 +1410,7 @@ export const layerSql = Layer.effect(
                     Effect.flatMap((owner) =>
                       toCoordinator(
                         owner.coordinator,
-                        wakeMessage(heard, heardNotes),
+                        wakeMessage(heard, heardNotes, subject),
                       ),
                     ),
                     Effect.catchTag("WorkNotFound", () =>
@@ -1398,10 +1421,13 @@ export const layerSql = Layer.effect(
                 Coordinator: ({ coordinator }) =>
                   toCoordinator(
                     coordinator,
-                    wakeMessage(heard, heardNotes),
+                    wakeMessage(heard, heardNotes, subject),
                   ).pipe(Effect.map(toRouted)),
                 General: () =>
-                  toCoordinator(general, wakeMessage(heard, heardNotes)).pipe(
+                  toCoordinator(
+                    general,
+                    wakeMessage(heard, heardNotes, subject),
+                  ).pipe(
                     Effect.flatMap((coordinator) =>
                       coordinator === undefined
                         ? Effect.die(

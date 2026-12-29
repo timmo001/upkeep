@@ -47,8 +47,8 @@ test("a report's link is its sheet, with the id escaped", () => {
   );
 });
 
-test("only the Daily summary and landing reports reach the Inbox", () => {
-  expect(reachesInbox("daily-summary:2026-12-20")).toBe(true);
+test("only landing reports reach the Inbox: the Daily summary sends its own message", () => {
+  expect(reachesInbox("daily-summary:2026-12-20")).toBe(false);
   expect(reachesInbox("landing:wiki")).toBe(true);
   expect(reachesInbox("review:a/b:main:abc")).toBe(false);
   expect(reachesInbox("release-due:a/b:1")).toBe(false);

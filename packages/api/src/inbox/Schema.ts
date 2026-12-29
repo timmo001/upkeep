@@ -57,6 +57,18 @@ const sendFields = {
   held: Schema.optionalKey(HeldId),
   /** Who the message is from, as the Inbox shows it. */
   agentName: Schema.optionalKey(Schema.NonEmptyString),
+  /** A send repeated with the same key posts once. */
+  key: Schema.optionalKey(Schema.NonEmptyString),
+  /** A Groundwork page attached to the message, made from this Markdown on the door's machine. */
+  page: Schema.optionalKey(
+    Schema.Struct({
+      name: Schema.String.check(
+        Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9._-]*\.html$/),
+      ),
+      title: Schema.NonEmptyString,
+      markdown: Schema.String,
+    }),
+  ),
 };
 
 /** A new thread with a subject, or a reply into a thread: always one of them. */

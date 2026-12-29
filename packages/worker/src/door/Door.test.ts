@@ -7,7 +7,16 @@
  */
 import { beforeEach, expect, test } from "bun:test";
 import { KeyedInboxSend, InboxWithdraw } from "@upkeep/api/channel";
-import { Context, Effect, Layer, Logger, ManagedRuntime, Schema } from "effect";
+import {
+  ConfigProvider,
+  Context,
+  Effect,
+  FileSystem,
+  Layer,
+  Logger,
+  ManagedRuntime,
+  Schema,
+} from "effect";
 import { TestClock } from "effect/testing";
 import { BunServices } from "@effect/platform-bun";
 import { layerOf } from "../runtime/Config.ts";
@@ -93,6 +102,64 @@ test("a send into a thread whose answer was lost is repeated under the same mess
     1,
   );
   expect(String(again.thread)).toBe(thread);
+
+  await runtime.dispose();
+});
+
+test("a send's page is written here and attached, asking for no verdict", async () => {
+  const runtime = open();
+
+  const state = await runtime.runPromise(
+    Effect.flatMap(FileSystem.FileSystem, (fs) =>
+      fs.makeTempDirectory({ prefix: "door-page-" }),
+    ),
+  );
+
+  const posted: Array<object> = [];
+  const call = inbox.call.bind(inbox);
+
+  inbox.call = (action, input, session, peek) => {
+    if (action === "send_message") posted.push(input);
+
+    return call(action, input, session, peek);
+  };
+
+  await runtime.runPromise(
+    Effect.flatMap(Door, (door) =>
+      door.send(
+        decodeSend({
+          key: "ibx_page",
+          send: {
+            subject: "Daily summary",
+            body: "[The code](day.html)",
+            page: { name: "day.html", title: "Day", markdown: "The changes" },
+          },
+        }),
+      ),
+    ).pipe(
+      Effect.provideService(
+        ConfigProvider.ConfigProvider,
+        ConfigProvider.fromUnknown({ XDG_STATE_HOME: state }),
+      ),
+    ),
+  );
+
+  const file = `${state}/upkeep/reports/day.html`;
+
+  expect(posted[0]).toMatchObject({ attachments: [file] });
+  expect(posted[0]).not.toHaveProperty("approval");
+
+  expect(
+    await runtime.runPromise(
+      Effect.flatMap(FileSystem.FileSystem, (fs) => fs.readFileString(file)),
+    ),
+  ).toContain("The changes");
+
+  await runtime.runPromise(
+    Effect.flatMap(FileSystem.FileSystem, (fs) =>
+      fs.remove(state, { recursive: true }),
+    ),
+  );
 
   await runtime.dispose();
 });

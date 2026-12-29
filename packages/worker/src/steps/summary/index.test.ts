@@ -1,29 +1,20 @@
 /**
- * The `daily-summary` step over the real Log and Held: `check` gathers the
- * previous local day whole, as one summary's findings, and a scheduled run
- * leaves a day already summarised alone, though not one its own earlier
- * attempt gathered. `act` remembers the day only for a real run: a Try it run
- * (`hold`) leaves it alone, so the next real summary still points back to the
- * last one that was written.
+ * The `daily-summary` step over a scripted GitHub: a push that only brought
+ * its base in says just that, and a summary the Inbox didn't take is covered
+ * again.
  */
-import { Service as Held } from "@upkeep/api/held/Service";
-import { CoordinatorId, type Json, RunId } from "@upkeep/api/ids";
-import { Service as Log } from "@upkeep/api/log/Service";
-import { Fired } from "@upkeep/api/runs/Schema";
-import {
-  type Finding,
-  StepCall,
-  type StepContext,
-  isBound,
-  type StepInput,
-} from "@upkeep/api/steps";
+import { Service as GitHubRecords } from "@upkeep/api/github/Service";
+import { InboxMessageId, InboxThreadId, RunId } from "@upkeep/api/ids";
+import { InboxUnreachable, type Send } from "@upkeep/api/inbox/Schema";
+import { Service as Inbox } from "@upkeep/api/inbox/Service";
+import { isBound, StepCall, type StepInput } from "@upkeep/api/steps";
+import { Push } from "@upkeep/api/summary/Schema";
+import { Service as Summary } from "@upkeep/api/summary/Service";
 import { expect, test } from "bun:test";
-import { Effect, Option, Predicate, Schema } from "effect";
-import { TestClock } from "effect/testing";
-import { StepState } from "../../runtime/StepState.ts";
-import { CurrentRun } from "../../runtime/Steps.ts";
-import { currentOf, execute } from "../releases/scripted.ts";
-import { context, decodeRepo, newFake } from "../releases/testing.ts";
+import { DateTime, Effect, Layer, Predicate, Schema } from "effect";
+import * as Trailer from "../../checkouts/trailer.ts";
+import { execute, notFound, scripted } from "../releases/scripted.ts";
+import { context } from "../releases/testing.ts";
 import { act, check } from "./index.ts";
 
 const input = (): StepInput<"daily-summary"> => {
@@ -35,195 +26,170 @@ const input = (): StepInput<"daily-summary"> => {
   return call;
 };
 
-const Last = Schema.Struct({ day: Schema.String, run: RunId });
+const sha = (digit: string) => digit.repeat(40);
 
-const findings: ReadonlyArray<Finding> = [
-  {
-    key: "summary:a",
-    kind: "behaviour",
-    summary: "Something changed",
-    data: { section: "unasked", day: "2026-12-19" },
-  },
+const push = (digit: string, automation: string, over = {}) =>
+  Schema.decodeUnknownSync(Push)({
+    repo: "acme/widgets",
+    branch: `branch-${digit}`,
+    commit: sha(digit),
+    run: `run_${digit}`,
+    automation,
+    whose: "automatic",
+    at: "2026-12-30T01:00:00Z",
+    ...over,
+  });
+
+const commit = (
+  digit: string,
+  message: string,
+  parents: ReadonlyArray<string>,
+  added: string,
+) => ({
+  sha: sha(digit),
+  commit: { message },
+  parents: parents.map((parent) => ({ sha: sha(parent) })),
+  files: [
+    {
+      filename: "src/a.ts",
+      additions: 1,
+      deletions: 0,
+      patch: `@@ -0,0 +1 @@\n+${added}`,
+    },
+  ],
+});
+
+const commits = [
+  commit(
+    "1",
+    `Merge remote-tracking branch 'origin/main' into HEAD\n\n${Trailer.line("run_1")}`,
+    ["a", "b"],
+    "merged in",
+  ),
+  commit("2", "Someone's own work, rebased", ["a"], "rebased over"),
+  commit("3", `Fix the build\n\n${Trailer.line("run_3")}`, ["a"], "the fix"),
+  commit("a", "Someone's own work", [], "theirs"),
 ];
 
-/** A time on the clock of whoever runs the test, as the step reads its days. */
-const at = (day: number, hour: number, minute = 0) =>
-  new Date(2026, 11, day, hour, minute).getTime();
+const github = () =>
+  scripted(({ path }) => {
+    const [, digit, pulls] =
+      /\/commits\/(\w)\w{39}(\/pulls)?$/.exec(path) ?? [];
 
-const scheduled = Fired.cases.Schedule.make({
-  cron: "0 7 * * *",
-  due: Schema.decodeSync(Fired.cases.Schedule.fields.due)(
-    "2026-12-22T07:00:00.000Z",
-  ),
-});
-
-const byHand = Fired.cases.ByHand.make({ by: "cli" });
-
-const checked = (fired: Fired, over: Partial<StepContext> = {}) =>
-  check(input(), Object.assign(context(false), over)).pipe(
-    Effect.provideService(
-      CurrentRun,
-      currentOf("daily-summary", { fired: fired }),
-    ),
-  );
-
-const row = (text: string) =>
-  Effect.flatMap(Log, (log) =>
-    log.append({ kind: "work", text, notable: true, level: "info" }),
-  );
-
-test("a Try it run doesn't remember the day, and a real one does", async () => {
-  const kept = await execute(
-    newFake(),
-    "daily-summary",
-    Effect.gen(function* () {
-      const state = yield* StepState;
-
-      yield* act(findings, input(), context(true));
-
-      const held = yield* state.get("last", Last);
-
-      yield* act(findings, input(), context(false));
-
-      return { held, kept: yield* state.get("last", Last) };
-    }),
-  );
-
-  expect(Option.isNone(kept.held)).toBeTrue();
-  expect(Option.getOrUndefined(kept.kept)?.day).toBe("2026-12-19");
-});
-
-test("a summary links back to the last one written, by its dashboard address", async () => {
-  const found = await execute(
-    newFake(),
-    "daily-summary",
-    Effect.gen(function* () {
-      yield* act(findings, input(), context(false));
-      yield* row("Something changed");
-      yield* TestClock.setTime(at(22, 7));
-
-      return yield* checked(scheduled, { run: RunId.make("run_2") });
-    }),
-    {},
-    { now: at(21, 12) },
-  );
-
-  expect(found.length).toBeGreaterThan(0);
-
-  for (const finding of found)
-    expect(finding.data).toMatchObject({
-      previous: "/?sheet=report&id=daily-summary%3A2026-12-19",
-    });
-});
-
-test("a wiki row's data says which landed decision it was, and its earlier steps aren't listed again", async () => {
-  const found = await execute(
-    newFake(),
-    "daily-summary",
-    Effect.gen(function* () {
-      const log = yield* Log;
-
-      const wiki = (text: string, data: Json) =>
-        log.append({
-          kind: "wiki",
-          text,
-          notable: true,
-          level: "info",
-          data,
-        });
-
-      yield* wiki("Proposed", { proposal: "prop_a" });
-      yield* wiki("Landed", {
-        decision: {
-          proposal: "prop_a",
-          path: "repos/acme/widgets",
-          heading: "Call",
-          his: true,
-          said: { quote: "Do that", where: "chat" },
-          overturned: [],
-        },
-      });
-      yield* TestClock.setTime(at(22, 7));
-
-      return yield* checked(scheduled);
-    }),
-    {},
-    { now: at(21, 12) },
-  );
-
-  // Setting the fake up writes a row of its own, beside the wiki's
-  expect(found.map((finding) => finding.summary)).not.toContain("Proposed");
-  expect(
-    found.map((finding) => [finding.kind, finding.summary]),
-  ).toContainEqual([
-    "wiki-decision",
-    "repos/acme/widgets: Call, a decision of yours",
-  ]);
-  expect(
-    found.find((finding) => finding.kind === "wiki-decision")?.data,
-  ).toMatchObject({ section: "asked", quote: "Do that", where: "chat" });
-});
-
-test("a morning run gathers the whole day before, as one summary, and a scheduled one only once", async () => {
-  const found = await execute(
-    newFake(),
-    "daily-summary",
-    Effect.gen(function* () {
-      const held = yield* Held;
-
-      yield* row("Just after midnight");
-      yield* TestClock.setTime(at(21, 23, 59));
-      yield* row("Just before midnight");
-
-      const item = yield* held.hold({
-        kind: "decision",
-        coordinator: CoordinatorId.make("upkeep"),
-        title: "Which colour?",
-        summary: "Asked about a colour.",
-        choices: [{ id: "blue", label: "Blue" }],
-        about: { repo: decodeRepo("acme/widgets") },
-      });
-
-      yield* held.answer({ held: item.id, choice: "blue", from: "dashboard" });
-      yield* TestClock.setTime(at(22, 0, 1));
-      yield* row("The next day");
-      yield* TestClock.setTime(at(22, 7));
-
-      const morning = yield* checked(scheduled);
-
-      yield* act(morning, input(), context(false));
-
+    if (pulls !== undefined)
       return {
-        morning,
-        again: yield* checked(scheduled, { run: RunId.make("run_2") }),
-        retried: yield* checked(scheduled),
-        byHand: yield* checked(byHand, { run: RunId.make("run_3") }),
+        body: [
+          {
+            number: Number(digit) + 4,
+            base: { ref: "main", repo: { full_name: "acme/widgets" } },
+          },
+        ],
       };
+
+    const found = commits.find((each) => each.sha === sha(digit ?? ""));
+
+    return found === undefined ? notFound : { body: found };
+  });
+
+const until = DateTime.makeUnsafe("2026-12-30T07:00:00Z");
+
+/** The step's own services: the pushes the server would list, and an Inbox that takes a send or doesn't. */
+const services = (pushes: ReadonlyArray<Push>) => {
+  const sends: Array<Send> = [];
+  const asked: Array<string> = [];
+  const inbox = { down: false };
+
+  const layer = Layer.mergeAll(
+    Layer.mock(Summary)({
+      since: ({ since }) =>
+        Effect.sync(() => {
+          asked.push(DateTime.formatIso(since));
+
+          return { until, day: "2026-12-30", publicUrl: "", pushes };
+        }),
     }),
-    {},
-    { now: at(21, 0, 1) },
+    Layer.mock(Inbox)({
+      send: (send) =>
+        inbox.down
+          ? Effect.fail(new InboxUnreachable({ message: "Down" }))
+          : Effect.sync(() => {
+              sends.push(send);
+
+              return {
+                thread: InboxThreadId.make("t_1"),
+                message: InboxMessageId.make("m_1"),
+              };
+            }),
+    }),
+    Layer.mock(GitHubRecords)({}),
   );
 
-  const summaries = found.morning.map((finding) => finding.summary);
+  return { layer, sends, asked, inbox };
+};
 
-  expect(summaries).toContain("Just after midnight");
-  expect(summaries).toContain("Just before midnight");
-  expect(summaries).toContain("Which colour?: blue");
-  expect(summaries).not.toContain("The next day");
-  expect(found.morning.filter((finding) => finding.repo !== undefined)).toEqual(
-    [],
+test("merging or rebasing onto the base is never a fix: it says what was brought up to date, with no counts and no code", async () => {
+  const { layer, sends } = services([
+    push("1", "shepherd-sweep"),
+    push("2", "shepherd-sweep", { whose: "rewrite", updated: true }),
+    push("3", "ci"),
+  ]);
+
+  await execute(
+    github().fake,
+    "daily-summary",
+    Effect.gen(function* () {
+      const found = yield* check(input(), context(false));
+
+      yield* act(found, input(), context(false));
+    }).pipe(Effect.provide(layer)),
   );
 
-  for (const finding of found.morning)
-    expect(finding.data).toMatchObject({
-      day: "2026-12-21",
-      reportId: "daily-summary:2026-12-21",
-    });
+  const [sent] = sends;
+  const body = sent?.body ?? "";
+  const page = sent?.page?.markdown ?? "";
 
-  expect(
-    found.morning.find((finding) => finding.kind === "decision")?.data,
-  ).toMatchObject({ repo: "acme/widgets" });
-  expect(found.again).toEqual([]);
-  expect(found.retried).toEqual(found.morning);
-  expect(found.byHand).toEqual(found.morning);
+  expect(body).toStartWith("1 small fix and 2 routine updates landed");
+  expect(body).toContain("- Fix the build (1 file, +1 −0)");
+  expect(body).toContain("<summary>Other upkeep: 1 repository</summary>");
+
+  for (const number of [5, 6])
+    expect(body).toContain(
+      `Brought acme/widgets#${number} up to date with main (`,
+    );
+
+  expect(page).toContain("+the fix");
+
+  for (const theirs of ["Merge remote", "merged in", "rebased over"])
+    expect(`${body}${page}`).not.toContain(theirs);
+});
+
+test("a summary the Inbox doesn't take is tried again, and only a sent one moves on", async () => {
+  const { layer, asked, inbox, sends } = services([push("3", "ci")]);
+  const later = { ...context(false), run: RunId.make("run_later") };
+
+  const failure = await execute(
+    github().fake,
+    "daily-summary",
+    Effect.gen(function* () {
+      const found = yield* check(input(), context(false));
+
+      inbox.down = true;
+
+      const failed = yield* Effect.flip(act(found, input(), context(false)));
+
+      yield* check(input(), later);
+
+      inbox.down = false;
+
+      yield* act(found, input(), context(false));
+      yield* check(input(), later);
+
+      return failed;
+    }).pipe(Effect.provide(layer)),
+  );
+
+  expect(failure.transient).toBeTrue();
+  expect(sends).toHaveLength(1);
+  expect(asked[1]).toBe(asked[0]);
+  expect(asked[2]).toBe(DateTime.formatIso(until));
 });

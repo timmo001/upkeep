@@ -57,6 +57,5 @@ export const referenceReports = (
       }),
   });
 
-/** The reports that reach the Inbox: the Daily summary and landing reports, by their ids. */
-export const reachesInbox = (id: string) =>
-  id.startsWith("daily-summary:") || id.startsWith("landing:");
+/** The reports that reach the Inbox: landing reports, by their ids. The Daily summary's step sends its own message. */
+export const reachesInbox = (id: string) => id.startsWith("landing:");

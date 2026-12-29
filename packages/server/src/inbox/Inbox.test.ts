@@ -629,11 +629,19 @@ test("replies go to the session that asked, else the work's coordinator, the thr
     Routed.cases.Coordinator.make({ coordinator: general }),
   ]);
   expect(result.wakes).toEqual([
-    ["ses_a", "to the session"],
-    ["ses_ha", "to the work"],
+    // The reply's thread and message come with its words
+    [
+      "ses_a",
+      'Plannotator Inbox reply in "Session" (thread_id: a-thr-1, reply_to: r1)\n\nto the session',
+    ],
+    ["ses_ha", expect.stringContaining("to the work")],
   ]);
-  expect(result.kestrel).toEqual(["to the coordinator"]);
-  expect(result.general).toEqual(["to nobody in particular"]);
+  expect(result.kestrel).toEqual([
+    expect.stringContaining("to the coordinator"),
+  ]);
+  expect(result.general).toEqual([
+    expect.stringContaining("to nobody in particular"),
+  ]);
   expect(result.threads).toContain(threadId("thr_unknown"));
 });
 
@@ -676,7 +684,9 @@ test("a session that has ended hands the reply to the coordinator instead, with 
     Routed.cases.Coordinator.make({ coordinator: homeAssistant }),
   );
   expect(result.wakes).toBe(0);
-  expect(result.messages).toEqual(["The second\n\nAnswers:\n- q-1: Two"]);
+  expect(result.messages).toEqual([
+    expect.stringContaining("The second\n\nAnswers:\n- q-1: Two"),
+  ]);
 });
 
 test("a verdict about another coordinator's message reaches that coordinator once its sender has ended, not the thread's", async () => {
@@ -813,9 +823,9 @@ test("a reply in a thread posted outside Upkeep goes to the session that posted,
     Routed.cases.Session.make({ session: SessionId.make("ses_live") }),
   ]);
   expect(result.wakes).toEqual([
-    ["ses_live", "r1"],
-    ["ses_ha", "r2"],
-    ["ses_live", "r3"],
+    ["ses_live", expect.stringContaining("r1")],
+    ["ses_ha", expect.stringContaining("r2")],
+    ["ses_live", expect.stringContaining("r3")],
   ]);
   expect(
     result.threads.map(({ id, session, coordinator }) => [
@@ -868,7 +878,9 @@ test("a refused answer still reaches the agent, with the refusal at the top", as
   );
   expect(result.answer).toMatchObject({ from: "dashboard", choice: "no" });
   expect(result.wakes).toEqual([
-    "Note: Decisions already had an answer from dashboard\n\nyes please",
+    expect.stringContaining(
+      "Note: Decisions already had an answer from dashboard\n\nyes please",
+    ),
   ]);
 });
 
@@ -1442,8 +1454,10 @@ test("a reply to a retired coordinator's thread goes to its successor, and to Ge
   expect(result.toGhost).toEqual(
     Routed.cases.Coordinator.make({ coordinator: general }),
   );
-  expect(result.wakes).toEqual([["ses_ha", "to the successor"]]);
-  expect(result.general).toEqual(["to General"]);
+  expect(result.wakes).toEqual([
+    ["ses_ha", expect.stringContaining("to the successor")],
+  ]);
+  expect(result.general).toEqual([expect.stringContaining("to General")]);
 });
 
 const permission = (
