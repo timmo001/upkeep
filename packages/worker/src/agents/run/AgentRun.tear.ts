@@ -140,7 +140,7 @@ const carriedThrough: ReadonlyArray<Outage> = [
   "reworking",
 ];
 
-type Rework = "fix" | "revert" | "ask";
+type Rework = "fix" | "half" | "revert" | "ask";
 
 type End = "works" | "refused" | "drops";
 
@@ -151,7 +151,7 @@ interface RunAct {
   readonly contract: Contract;
   readonly agent: Agent;
   readonly reviewer: Reviewer;
-  /** What the builder does with the reviewer's points: commit a fix, undo its commits, or ask a question. */
+  /** What the builder does with the reviewer's points: commit a fix (`half` leaves an edit out of it), undo its commits, or ask a question. */
   readonly rework: Rework;
   /** Sessions can't be ended through the server (refused, or the link drops as a defect), so the worker stops and archives them itself. */
   readonly end: End;
@@ -170,9 +170,10 @@ interface RunAct {
    */
   /**
    * `fixed` fails on the change as first built and passes once it's reworked;
-   * `uncommitted` passes, over an edit the agent left out of its commit.
+   * `uncommitted` passes, over an edit the agent left out of its commit;
+   * `rewrites` is `fixed`, changing a tracked file each time it runs.
    */
-  readonly checks?: "pass" | "fail" | "fixed" | "uncommitted";
+  readonly checks?: "pass" | "fail" | "fixed" | "rewrites" | "uncommitted";
   /** The worker hands the run back while the builder works, and the run's next attempt picks it up. */
   readonly handBack?: true;
   /** The attempt that fails is followed by another of the same run, as the step's retry is. */
@@ -366,7 +367,7 @@ interface App {
   dropped: boolean;
   endedMidOutage: number;
   rebase: "none" | "clean" | "resolved";
-  checks: "none" | "pass" | "fail" | "fixed" | "uncommitted";
+  checks: "none" | "pass" | "fail" | "fixed" | "rewrites" | "uncommitted";
   /** How often the request's check has run for this action. */
   checkRuns: number;
   /** New builder sessions are parked while this is set. */
@@ -463,7 +464,7 @@ const commitIn = (app: App, directory: string) => {
     `${directory}/agent-${app.commits++}.txt`,
     `change ${app.commits}\n`,
   );
-  sh(directory, ["add", "-A"]);
+  sh(directory, ["add", `agent-${app.commits - 1}.txt`]);
   sh(directory, ["commit", "--quiet", "-m", "Agent change"]);
   app.builderCommits += 1;
 };
@@ -531,7 +532,14 @@ const newRuntime = (app: () => App, root: string) => {
         } else if (text.startsWith("A reviewer raised")) {
           state.feedback += 1;
 
-          if (state.rework === "fix") commitIn(state, found.directory);
+          if (state.rework === "fix" || state.rework === "half")
+            commitIn(state, found.directory);
+
+          if (state.rework === "half")
+            writeFileSync(
+              `${found.directory}/agent-${state.commits - 1}.txt`,
+              "left uncommitted\n",
+            );
 
           if (state.rework === "revert") {
             sh(found.directory, [
@@ -876,15 +884,24 @@ const newRuntime = (app: () => App, root: string) => {
     Layer.succeed(
       CheckRunner,
       CheckRunner.of({
-        run: () =>
-          Effect.sync(() => ({
-            passed:
-              app().checks === "pass" ||
-              app().checks === "uncommitted" ||
-              (app().checks === "fixed" && app().checkRuns++ > 0),
-            skipped: false,
-            summary: "the model's check",
-          })),
+        run: ({ worktree }) =>
+          Effect.sync(() => {
+            if (app().checks === "rewrites")
+              writeFileSync(
+                `${worktree.path}/README.md`,
+                "rewritten by the check\n",
+              );
+
+            return {
+              passed:
+                app().checks === "pass" ||
+                app().checks === "uncommitted" ||
+                ((app().checks === "fixed" || app().checks === "rewrites") &&
+                  app().checkRuns++ > 0),
+              skipped: false,
+              summary: "the model's check",
+            };
+          }),
       }),
     ),
   );
@@ -1580,12 +1597,34 @@ const runs: ReadonlyArray<RunAct> = [
       checks,
     })),
   ),
-  // Push-first, its check failing as first built and passing once reworked
-  {
+  // Push-first, its check failing as first built and passing once reworked,
+  // and one that also leaves a tracked file changed each time
+  ...(["fixed", "rewrites"] as const).map((checks): RunAct => ({
     ...plain("change", "valid", false),
     reviewer: "points-then-pass",
-    checks: "fixed",
+    checks,
+  })),
+  // A rework that leaves an edit uncommitted, on a change and on a resolved
+  // rebase whose check passes
+  {
+    ...plain("change", "valid", false),
+    repo: gadgets,
+    reviewer: "points-then-pass",
+    rework: "half",
   },
+  ...(
+    [
+      ["pass", "half"],
+      ["rewrites", "fix"],
+    ] as const
+  ).map(([checks, rework]): RunAct => ({
+    ...plain("change", "valid", false),
+    repo: gadgets,
+    rebase: "resolved",
+    reviewer: "points-then-pass",
+    checks,
+    rework,
+  })),
   ...([false, true] as const).flatMap((hold) => [
     { ...plain("findings", "valid", hold), handBack: true as const },
     ...([widgets, gadgets] as const).map((repo): RunAct => ({
@@ -1651,6 +1690,7 @@ export default test<Act, Seen, { agent: typeof agentHost }>({
       a.rebase === undefined &&
       (a.checks === "fail" ||
         a.checks === "fixed" ||
+        a.checks === "rewrites" ||
         a.checks === "uncommitted");
 
     const policy =
@@ -1848,6 +1888,24 @@ export default test<Act, Seen, { agent: typeof agentHost }>({
         ).toEqual("Own one");
         w.state.pushed += 1;
         w.state.cleanRebases += 1;
+      } else if (a.reviewer === "points-then-pass") {
+        // The second look is at what the rework left
+        if (a.rework === "half") {
+          expect(reply.outputs, "a-half-reworked-rebase-is-held").toEqual([
+            "Held",
+          ]);
+          assert(
+            followed.held?.heldBecause?.includes("left uncommitted") === true,
+            "a-half-reworked-rebase-says-why",
+            followed.held?.heldBecause ?? "",
+          );
+          w.state.held += 1;
+        } else {
+          expect(reply.outputs, "a-checks-own-edits-hold-nothing").toEqual([
+            "Push",
+          ]);
+          w.state.pushed += 1;
+        }
       } else if (a.checks === "pass" && a.reviewer === "pass") {
         expect(reply.outcome, "a-vouched-rebase-is-done").toEqual("done");
         expect(reply.outputs, "a-vouched-rebase-is-pushed").toEqual(["Push"]);
@@ -2076,13 +2134,25 @@ export default test<Act, Seen, { agent: typeof agentHost }>({
           ).toEqual(["Two options"]);
         }
 
+        if (a.rework === "half") {
+          expect(
+            reply.recommended,
+            "an-edit-the-rework-left-isnt-recommended",
+          ).toEqual("revise-resume");
+          assert(
+            reply.heldSummaries[0]?.includes("left uncommitted") === true,
+            "a-half-reworked-change-says-why",
+            reply.heldSummaries[0] ?? "",
+          );
+        }
+
         if (a.rework === "fix") {
           expect(
             reply.reviewers,
             "a-reworked-change-is-reviewed-again",
           ).toEqual(2);
 
-          if (a.checks === "fixed") {
+          if (a.checks === "fixed" || a.checks === "rewrites") {
             expect(
               reply.recommended,
               "a-check-the-rework-fixed-isnt-held-against-it",

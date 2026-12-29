@@ -1014,7 +1014,9 @@ export const make = Effect.gen(function* () {
     worktree: Worktree,
     built: string,
     label: string,
-    promptFor?: (built: string) => Effect.Effect<string, never, CurrentRun>,
+    promptFor?: (
+      built: string,
+    ) => Effect.Effect<string, StepFailed, CurrentRun>,
   ) =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -1067,7 +1069,9 @@ export const make = Effect.gen(function* () {
     keepOpen: Effect.Effect<void>,
     latest: Latest,
     commits: ReadonlyArray<{ readonly sha: string; readonly subject: string }>,
-    promptFor?: (built: string) => Effect.Effect<string, never, CurrentRun>,
+    promptFor?: (
+      built: string,
+    ) => Effect.Effect<string, StepFailed, CurrentRun>,
   ) {
     let summary = conversation.parsed.outcome.summary;
 
@@ -1192,6 +1196,45 @@ export const make = Effect.gen(function* () {
   });
 
   /**
+   * Runs an install or a check, then puts back the tracked files it changed that
+   * were as committed before it, so they aren't taken for the agent's own edits.
+   */
+  const puttingBack = <A, E, R>(
+    worktree: Worktree,
+    run: Effect.Effect<A, E, R>,
+  ) =>
+    Effect.gen(function* () {
+      const uncommitted = checkouts
+        .uncommitted(worktree)
+        .pipe(Effect.mapError(checkoutFailed));
+
+      const before = yield* uncommitted;
+      const result = yield* run;
+
+      const changed = (yield* uncommitted).filter(
+        (file) => !before.includes(file),
+      );
+
+      if (changed.length > 0)
+        yield* git
+          .run(
+            [
+              "--literal-pathspecs",
+              "restore",
+              "--source=HEAD",
+              "--staged",
+              "--worktree",
+              "--",
+              ...changed,
+            ],
+            { cwd: worktree.path },
+          )
+          .pipe(Effect.mapError((error) => failed(error.message)));
+
+      return result;
+    });
+
+  /**
    * Which of the request's checks fails on the change, none when all pass.
    * Edits left uncommitted fail it first: the checks would pass on files the
    * push leaves behind.
@@ -1208,30 +1251,37 @@ export const make = Effect.gen(function* () {
 
     if (checks.length === 0) return undefined;
 
-    const installed = yield* checkouts.install(worktree).pipe(Effect.result);
+    return yield* puttingBack(
+      worktree,
+      Effect.gen(function* () {
+        const installed = yield* checkouts
+          .install(worktree)
+          .pipe(Effect.result);
 
-    if (Result.isFailure(installed))
-      return `Nothing was pushed: setting up to run the checks failed: ${installed.failure.message}`;
+        if (Result.isFailure(installed))
+          return `Nothing was pushed: setting up to run the checks failed: ${installed.failure.message}`;
 
-    const head = yield* git
-      .run(["rev-parse", "HEAD"], { cwd: worktree.path })
-      .pipe(Effect.mapError((error) => failed(error.message)));
+        const head = yield* git
+          .run(["rev-parse", "HEAD"], { cwd: worktree.path })
+          .pipe(Effect.mapError((error) => failed(error.message)));
 
-    for (const command of checks) {
-      const ran = yield* checkRunner.run({
-        worktree,
-        repo: worktree.repo,
-        commit: Schema.decodeSync(Sha)(head.trim()),
-        command,
-        kind: "suite",
-        speed: "fast",
-      });
+        for (const command of checks) {
+          const ran = yield* checkRunner.run({
+            worktree,
+            repo: worktree.repo,
+            commit: Schema.decodeSync(Sha)(head.trim()),
+            command,
+            kind: "suite",
+            speed: "fast",
+          });
 
-      if (!ran.passed)
-        return `Nothing was pushed: \`${command}\` failed:\n${ran.summary}`;
-    }
+          if (!ran.passed)
+            return `Nothing was pushed: \`${command}\` failed:\n${ran.summary}`;
+        }
 
-    return undefined;
+        return undefined;
+      }),
+    );
   });
 
   /** The repository's own check on the rebased checkout, run through the same runner Shepherd uses. */
@@ -1254,14 +1304,17 @@ export const make = Effect.gen(function* () {
         text: `${command.value} didn't run: git couldn't read HEAD.`,
       } satisfies RebaseChecks;
 
-    const ran = yield* checkRunner.run({
+    const ran = yield* puttingBack(
       worktree,
-      repo: worktree.repo,
-      commit: Schema.decodeSync(Sha)(head.success.trim()),
-      command: command.value,
-      kind: "suite",
-      speed: "fast",
-    });
+      checkRunner.run({
+        worktree,
+        repo: worktree.repo,
+        commit: Schema.decodeSync(Sha)(head.success.trim()),
+        command: command.value,
+        kind: "suite",
+        speed: "fast",
+      }),
+    );
 
     return {
       command: command.value,
@@ -1671,8 +1724,9 @@ export const make = Effect.gen(function* () {
 
     const { found, base } = result;
 
-    // Reworked after a failed check: what's held is the change as it is now
-    if (failedCheck !== undefined && result.reworked)
+    // What's held is the change as it is now, so it's looked at again after a
+    // rework, which a review that failed may have come after
+    if (result.reworked || state.failure !== undefined)
       failedCheck = yield* gate();
 
     const verdict: ReviewResult =
