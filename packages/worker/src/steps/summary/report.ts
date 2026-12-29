@@ -42,7 +42,7 @@ export interface Summary {
 
 export type Kind = "fix" | "dependency" | "bump" | "upkeep";
 
-// Any other automation, and a session's own line, is a fix: never folded, as it may show
+// Any other automation, a session's own line and a change marked as one people see is a fix: never folded, as it may show
 const routine = new Map<string, Kind>([
   ["deps", "dependency"],
   ["stalled-updates", "dependency"],
@@ -53,8 +53,10 @@ const routine = new Map<string, Kind>([
   ["skill-consumers", "upkeep"],
 ]);
 
-export const kindOf = (push: Pick<Push, "line" | "automation">): Kind =>
-  push.line !== undefined
+export const kindOf = (
+  push: Pick<Push, "line" | "automation" | "visible">,
+): Kind =>
+  push.line !== undefined || push.visible === true
     ? "fix"
     : (routine.get(push.automation ?? "") ?? "fix");
 

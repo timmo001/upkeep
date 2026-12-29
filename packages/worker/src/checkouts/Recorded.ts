@@ -4,9 +4,24 @@
  * is only logged: the push has landed, and its webhook still says so.
  */
 import type { RunId } from "@upkeep/api/ids";
+import type { Landed } from "@upkeep/api/summary/Schema";
 import { Service as Summary } from "@upkeep/api/summary/Service";
 import { Cause, Effect, Layer, Predicate } from "effect";
 import { Checkouts, type Pushed, Whose } from "./Checkouts.ts";
+
+/** Records a push that landed, so it never fails on the record. */
+export const keep = (summary: Summary["Service"], landed: Landed) =>
+  summary.record(landed).pipe(
+    Effect.timeout("10 seconds"),
+    Effect.catchCause((cause) =>
+      Cause.hasInterrupts(cause)
+        ? Effect.interrupt
+        : Effect.logWarning(
+            `The push to ${landed.repo} ${landed.branch} wasn't recorded for the Daily summary`,
+            cause,
+          ),
+    ),
+  );
 
 export const layer = Layer.effect(
   Checkouts,
@@ -15,31 +30,19 @@ export const layer = Layer.effect(
     const summary = yield* Summary;
 
     const record = (run: RunId, whose: Whose, pushed: Pushed) =>
-      summary
-        .record({
-          run,
-          whose: Whose.$match(whose, {
-            Automatic: () => "automatic" as const,
-            Approved: () => "approved" as const,
-            Rewrite: () => "rewrite" as const,
-          }),
-          repo: pushed.repo,
-          branch: pushed.branch,
-          commit: pushed.sha,
-          ...(pushed.first !== undefined && { first: pushed.first }),
-          ...(pushed.updated !== undefined && { updated: pushed.updated }),
-        })
-        .pipe(
-          Effect.timeout("10 seconds"),
-          Effect.catchCause((cause) =>
-            Cause.hasInterrupts(cause)
-              ? Effect.interrupt
-              : Effect.logWarning(
-                  `The push to ${pushed.repo} ${pushed.branch} wasn't recorded for the Daily summary`,
-                  cause,
-                ),
-          ),
-        );
+      keep(summary, {
+        run,
+        whose: Whose.$match(whose, {
+          Automatic: () => "automatic" as const,
+          Approved: () => "approved" as const,
+          Rewrite: () => "rewrite" as const,
+        }),
+        repo: pushed.repo,
+        branch: pushed.branch,
+        commit: pushed.sha,
+        ...(pushed.first !== undefined && { first: pushed.first }),
+        ...(pushed.updated !== undefined && { updated: pushed.updated }),
+      });
 
     return Checkouts.of({
       ...inner,

@@ -5,6 +5,9 @@
  */
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { tmpdir } from "node:os";
+import { Push } from "@upkeep/api/summary/Schema";
+import { Schema } from "effect";
+import { render } from "../../steps/summary/report.ts";
 import { agentHost } from "./AgentRun.tear.ts";
 
 type App = Awaited<ReturnType<typeof agentHost.open>>;
@@ -158,6 +161,31 @@ test("a change people will notice is passed on once to be shown", async () => {
 
   expect(reply.woken[0]).toContain("in a thread of its own");
   expect(reply.said).toEqual([]);
+}, 60_000);
+
+test("a change people will notice is marked in the Daily summary", async () => {
+  const reply = await run({ noticeable: true, moves: "clean" });
+
+  // The mark lands on the commits each push recorded, the moved one included
+  expect(reply.recorded.map((row) => row.commit)).toEqual([...reply.pushes]);
+
+  const { message } = render({
+    day: "2026-12-30",
+    publicUrl: "",
+    changes: reply.recorded.map((row) => ({
+      push: Schema.decodeUnknownSync(Push)({
+        ...row,
+        automation: "deps",
+        at: "2026-12-30T01:00:00Z",
+      }),
+      commits: [],
+    })),
+  });
+
+  for (const sha of reply.pushes)
+    expect(message).toMatch(
+      new RegExp(`changes how something looks or works.*${sha.slice(0, 7)}`),
+    );
 }, 60_000);
 
 test("one with a thread already is shown there", async () => {

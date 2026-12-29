@@ -61,6 +61,7 @@ import {
 } from "@upkeep/api/sessions/Schema";
 import type { Interface as SessionsInterface } from "@upkeep/api/sessions/Service";
 import { Service as Sessions } from "@upkeep/api/sessions/Service";
+import { Service as Summary } from "@upkeep/api/summary/Service";
 import { Output, type OutputContract } from "@upkeep/api/steps";
 import type { Proposal } from "@upkeep/api/wiki/Schema";
 import type { Interface as WikiInterface } from "@upkeep/api/wiki/Service";
@@ -94,6 +95,7 @@ import {
   tipOn,
   tryGit,
 } from "../../checkouts/testing.ts";
+import * as Recorded from "../../checkouts/Recorded.ts";
 import * as Fixtures from "../../runtime/fixtures.ts";
 import { WorkerConfig } from "../../runtime/Config.ts";
 import { HandBack } from "../../runtime/HandBack.ts";
@@ -239,6 +241,14 @@ const Reply = Schema.Struct({
   /** What the coordinator's session was woken with. */
   woken: Schema.Array(Schema.String),
   said: Schema.Array(Schema.String),
+  recorded: Schema.Array(
+    Schema.Struct({
+      repo: Schema.String,
+      branch: Schema.String,
+      commit: Schema.String,
+      visible: Schema.Boolean,
+    }),
+  ),
   /** The subjects of the commits the run added to the default branch, newest first. */
   added: Schema.Array(Schema.String),
   /** The pushes the outcome names, and its summary. */
@@ -416,6 +426,11 @@ interface App {
   noticeable: boolean;
   /** What Upkeep tried to say in the Inbox, which is down. */
   said: Array<string>;
+  /** The Daily summary's record: a row a commit, a later record filling gaps. */
+  recorded: Map<
+    string,
+    { repo: string; branch: string; commit: string; visible: boolean }
+  >;
   /** How often the request's check has run for this action. */
   checkRuns: number;
   checkFeedback: number;
@@ -1028,6 +1043,19 @@ const newRuntime = (app: () => App, root: string) => {
           );
         }),
     }),
+    Layer.mock(Summary)({
+      record: ({ repo, branch, commit, visible }) =>
+        Effect.sync(() => {
+          const marked = app().recorded.get(commit)?.visible === true;
+
+          app().recorded.set(commit, {
+            repo,
+            branch,
+            commit,
+            visible: marked || visible === true,
+          });
+        }),
+    }),
     Layer.succeed(OpenCodeAccess, opencode),
     Layer.succeed(Sessions, sessions),
     Layer.succeed(Wiki, wiki),
@@ -1126,6 +1154,7 @@ const newRuntime = (app: () => App, root: string) => {
     agentRunLayer.pipe(
       Layer.provide(coordinators),
       Layer.provideMerge(outagesLayer(probes)),
+      Layer.provideMerge(Recorded.layer),
       Layer.provideMerge(dependencies),
       Layer.provideMerge(checkoutsLayer(root)),
     ),
@@ -1215,6 +1244,7 @@ export const agentHost = host<App, Act, Reply, Snap>({
       woken: [],
       noticeable: false,
       said: [],
+      recorded: new Map(),
       checkRuns: 0,
       checkFeedback: 0,
       ran: [],
@@ -1242,6 +1272,7 @@ export const agentHost = host<App, Act, Reply, Snap>({
     app.woken = [];
     app.noticeable = a.noticeable === true;
     app.said = [];
+    app.recorded = new Map();
     app.checkFeedback = 0;
     app.ran = [];
     app.from = a.from;
@@ -1663,6 +1694,7 @@ export const agentHost = host<App, Act, Reply, Snap>({
       tipMoved: tipOn(app.root, a.repo, "main") !== tipBefore,
       woken: app.woken,
       said: app.said,
+      recorded: [...app.recorded.values()],
       added: sh(originOf(app.root, a.repo), [
         "log",
         "--format=%s",

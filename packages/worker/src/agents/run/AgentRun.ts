@@ -22,6 +22,7 @@ import { Service as Infra } from "@upkeep/api/infra/Service";
 import { Service as Log } from "@upkeep/api/log/Service";
 import { isHeal } from "@upkeep/api/runs/heal";
 import { Service as Sessions } from "@upkeep/api/sessions/Service";
+import { Service as Summary } from "@upkeep/api/summary/Service";
 import type { Role } from "@upkeep/api/sessions/Schema";
 import {
   type Finding,
@@ -61,6 +62,7 @@ import { applyPatch, whileMoved } from "../../checkouts/landing.ts";
 import * as Git from "../../checkouts/Git.ts";
 import { WorkerConfig } from "../../runtime/Config.ts";
 import { HandBack } from "../../runtime/HandBack.ts";
+import * as Recorded from "../../checkouts/Recorded.ts";
 import { RunLog } from "../../runtime/RunLog.ts";
 import { CurrentRun } from "../../runtime/Steps.ts";
 import { DepsConfig, sectionKey } from "../../steps/deps/config.ts";
@@ -439,6 +441,7 @@ export const make = Effect.gen(function* () {
   const infra = yield* Infra;
   const coordinators = yield* Coordinators;
   const inbox = yield* Inbox;
+  const summaries = yield* Summary;
   const checkouts = yield* Checkouts;
   const checkRunner = yield* CheckRunner;
   const git = yield* Git.make;
@@ -2006,6 +2009,18 @@ export const make = Effect.gen(function* () {
         fixed?.sha ?? pushed.sha,
         noticeable,
       );
+
+      // Each push is already recorded: again, it only gains the mark
+      for (const { sha } of [pushed, ...(fixed === undefined ? [] : [fixed])])
+        yield* Recorded.keep(summaries, {
+          run: current.run.id,
+          whose: "automatic",
+          repo: pushed.repo,
+          branch: pushed.branch,
+          commit: sha,
+          visible: true,
+        });
+
       yield* note({ shown: true });
     }
 

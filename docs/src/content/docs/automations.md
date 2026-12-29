@@ -176,7 +176,8 @@ recorded stay out, yours above all, as do those you approved.
 
 A change to how something looks or works is never only in the summary: it's
 shown first in a thread of its own, as a walkthrough, then recorded with
-`visible` so its line is marked.
+`visible` so its line is marked. A marked push is listed with the fixes, never
+folded.
 
 Reply on a summary's thread to change or undo something. An undo is a revert
 commit, made and checked like any fix, by the coordinator that owns the
