@@ -205,15 +205,15 @@ reviews every change and fixes what it finds, and only a real decision comes to
 the user.
 
 - A push-first change's review points go back to its builder once, which fixes
-  them in new commits that are pushed on top. Nothing is held for approval.
+  them in new commits that are pushed on top.
 - Only a decision that's the user's is held, with its own choices: how something
   looks, more than one sensible way to work, something the user uses changing or
   going away, who gets access, an unasked feature, a running cost, or anything
   that can't be undone.
 - What's still open goes to the repository's coordinator, not to the user.
 - A change that alters how something people use looks or works is shown in a
-  thread of its own once it has landed, as a walkthrough with nothing to
-  approve, never only in the daily summary.
+  thread of its own once it has landed, as a walkthrough, never only in the
+  daily summary.
 
 ## After the switch
 
