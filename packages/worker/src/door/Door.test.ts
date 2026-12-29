@@ -851,6 +851,136 @@ test("an answer in a thread under another folder than its ended session's is pas
   await runtime.dispose();
 });
 
+test("his verdicts on reviews a script sent into a coordinator's thread all reach that coordinator, once", async () => {
+  server.sessions = [coordinator()];
+
+  const runtime = open();
+  const thread = inbox.postAs("ses_coord", "/repo/a", "Asking");
+
+  const reviews = ["one", "two", "three"].map((name) =>
+    inbox.scriptIn(thread, name),
+  );
+
+  await passes(runtime);
+
+  const verdicts: Array<string> = [];
+
+  for (const review of reviews) {
+    verdicts.push(
+      inbox.review(thread, review.id, "approved", "Approved")?.id ?? "",
+    );
+
+    if (review !== reviews[1]) await passes(runtime);
+  }
+
+  for (let n = 0; n < 10; n++) await passes(runtime);
+
+  expect(heard()).toEqual(
+    verdicts.map((id) => [id, "ses_coord", "Coordinator"]),
+  );
+
+  await runtime.dispose();
+});
+
+test("a reply under another session's message in a shared thread is left to the Inbox's wake for three minutes, then passed on", async () => {
+  server.sessions = [coordinator(), builder()];
+  inbox.live.add("ses_build");
+
+  const runtime = open();
+
+  const replies = [true, false].map((delivered) => {
+    const thread = inbox.postAs("ses_coord", "/repo/a", "Asking");
+    const asked = inbox.postIn(thread, "ses_build", "Mine");
+
+    const reply = inbox.person(thread, "yes", {}, { replyTo: asked.id });
+
+    if (delivered && reply !== undefined)
+      reply.delivery = { state: "delivered", session: "ses_build" };
+
+    return reply?.id ?? "";
+  });
+
+  for (let n = 0; n < 6; n++) await passes(runtime);
+
+  expect(heard()).toEqual([]);
+
+  for (let n = 0; n < 4; n++) await passes(runtime);
+
+  expect(heard()).toEqual([[replies[1] ?? "", "ses_coord", "Coordinator"]]);
+  expect(String(server.ingested[0]?.reply.asker)).toBe("ses_build");
+
+  await runtime.dispose();
+});
+
+test("an answer to a script reaches the session whose thread it wrote in, however long ago that ended, and with no session in the thread it goes on with none", async () => {
+  server.sessions = [endedDaysAgo("ses_old", 3)];
+
+  const runtime = open();
+  const owned = inbox.postAs("ses_old", "/repo/a", "Asking");
+
+  inbox.scriptIn(owned, "From a script");
+
+  const first = inbox.person(owned, "yes")?.id ?? "";
+  const nobodys = inbox.postAs("", "/repo/a", "A script's own");
+  const second = inbox.person(nobodys, "no")?.id ?? "";
+
+  // Somebody else's agent, which Upkeep leaves alone
+  inbox.person(inbox.postAs("ses_stranger", "/repo/a", "Theirs"), "no");
+
+  // In a script's thread, one the Inbox put into a session is that session's
+  const taken = inbox.person(inbox.postAs("", "/repo/a", "Taken"), "go");
+
+  if (taken !== undefined)
+    taken.delivery = { state: "delivered", session: "ses_stranger" };
+
+  // His own thread, which no agent has written in yet
+  const started = inbox.postAs("", "/repo/a", "Do this");
+
+  inbox.threads.set(
+    started,
+    (inbox.threads.get(started) ?? []).map((each) => ({
+      ...each,
+      author: "person",
+    })),
+  );
+
+  await lateRounds(runtime);
+
+  expect(heard()).toHaveLength(2);
+  expect(heard()).toContainEqual([first, "ses_old", "Coordinator"]);
+  expect(heard()).toContainEqual([second, null, "Coordinator"]);
+
+  await runtime.dispose();
+});
+
+test("a reply left to the Inbox's wake isn't taken as answered once an agent writes and he replies again", async () => {
+  server.sessions = [coordinator(), builder()];
+  inbox.live.add("ses_build");
+
+  const runtime = open();
+  const thread = inbox.postAs("ses_coord", "/repo/a", "Asking");
+  const asked = inbox.postIn(thread, "ses_build", "Mine");
+  const first = inbox.person(thread, "yes", {}, { replyTo: asked.id });
+
+  await passes(runtime);
+
+  inbox.scriptIn(thread, "Noted");
+
+  const second = inbox.person(thread, "and this", {}, { replyTo: thread });
+
+  for (let n = 0; n < 10; n++) await passes(runtime);
+
+  expect(heard()).toHaveLength(2);
+  expect(heard()).toContainEqual([first?.id ?? "", "ses_coord", "Coordinator"]);
+  expect(heard()).toContainEqual([
+    second?.id ?? "",
+    "ses_coord",
+    "Coordinator",
+  ]);
+
+  await runtime.dispose();
+});
+
 test("a late reply addressed to its ended session is passed on, though a listing for anyone calls it read", async () => {
   server.sessions = [endedDaysAgo("ses_old", 3)];
 
@@ -1179,7 +1309,7 @@ test("a session the Inbox wakes itself is left to that wake, which settles the r
   const runtime = open();
   const thread = inbox.postAs("ses_coord", "/repo/a", "Asking");
 
-  inbox.person(thread, "yes");
+  const reply = inbox.person(thread, "yes");
 
   await passes(runtime);
   await passes(runtime);
@@ -1188,6 +1318,9 @@ test("a session the Inbox wakes itself is left to that wake, which settles the r
 
   // The Inbox's own wake delivers it
   inbox.readBySession.add(thread);
+
+  if (reply !== undefined)
+    reply.delivery = { state: "delivered", session: "ses_coord" };
 
   for (const _ of [1, 2, 3, 4, 5, 6, 7]) await passes(runtime);
 

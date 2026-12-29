@@ -219,6 +219,8 @@ const Message = Schema.Struct({
     ),
   ),
   idempotency_key: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  /** Set on a message of his he took back before an agent had it. */
+  taken_back_at: Schema.optionalKey(Schema.NullOr(Schema.String)),
   /** On a reply of his the Inbox put into a session. */
   delivery: Schema.optionalKey(
     Schema.NullOr(Schema.Struct({ state: Schema.String })),
@@ -320,7 +322,16 @@ const writerOf = (messages: ReadonlyArray<Message>, person: string) => {
     before.find((message) => message.id === messages[at]?.reply_to) ??
     before.at(-1);
 
-  return asked?.author.session == null ? undefined : bare(asked.author.session);
+  // A script's message names no session, so its answer is the last one's that
+  // wrote in the thread before it
+  const writer =
+    asked !== undefined && asked.author.session == null && !fromDoor(asked)
+      ? before.findLast((message) => message.author.session != null)
+      : asked;
+
+  return writer?.author.session == null
+    ? undefined
+    : bare(writer.author.session);
 };
 
 const timeOf = (message: Message) =>
@@ -352,6 +363,8 @@ export const make = Effect.gen(function* () {
   const passed = new Set<string>();
   /** The replies the door's look took in a thread somebody else started: its mark is held while one is left to the session. */
   const taken = new Set<string>();
+  /** The replies left to the Inbox's wake, which a later look never takes as answered. */
+  const waiting = new Set<string>();
   /** For a thread found under a session, the message of his last read and ingested. */
   const seen = new Map<string, string>();
 
@@ -614,7 +627,14 @@ export const make = Effect.gen(function* () {
     const passedOn = Effect.fnUntraced(function* (message: Message) {
       const by = message.read_by_agent?.session;
 
-      if (by == null || session === undefined || bare(by) === session)
+      if (session === undefined || message.delivery != null) return false;
+
+      if (by != null && bare(by) === session) return false;
+
+      // Addressed to another session, or taken back
+      if (message.taken_back_at != null) return false;
+
+      if (message.to?.session != null && bare(message.to.session) !== session)
         return false;
 
       if (
@@ -623,6 +643,10 @@ export const make = Effect.gen(function* () {
         )
       )
         return false;
+
+      // Read by no session is the door's own read (the Inbox records one even
+      // for a peek), so no agent has had it
+      if (by == null) return true;
 
       const reader = yield* Effect.option(
         sessions.get({ session: SessionId.make(bare(by)) }),
@@ -741,8 +765,48 @@ export const make = Effect.gen(function* () {
         }
       }
 
+      // One no session has read is passed on wherever it is in the thread: he
+      // may have answered several since the last look
       const forwarded =
-        elsewhere && message.id === person ? yield* passedOn(message) : false;
+        elsewhere &&
+        (message.id === person || message.read_by_agent?.session == null)
+          ? yield* passedOn(message)
+          : false;
+
+      // Several agents can post in one thread, so who wrote the message this
+      // is about goes with it, whoever the thread belongs to
+      const subject =
+        message.review_verdict?.of ?? mine[0]?.[1].asked ?? message.reply_to;
+
+      const asker = bare(
+        messages.find((one) => one.id === subject)?.author.session ?? "",
+      );
+
+      // The Inbox may still be waking the session that wrote it
+      if (
+        forwarded &&
+        message.read_by_agent?.session == null &&
+        asker !== "" &&
+        index > passedMark &&
+        !taken.has(message.id) &&
+        now - DateTime.toEpochMillis(at) < Duration.toMillis(wakeGrace)
+      ) {
+        left = true;
+        waiting.add(message.id);
+
+        continue;
+      }
+
+      // In a thread only scripts wrote in, what somebody has had stays theirs
+      const theirs =
+        !known &&
+        session === undefined &&
+        (had ||
+          message.taken_back_at != null ||
+          message.to?.session != null ||
+          messages.some(
+            (one) => one.author.kind === "agent" && one.reply_to === message.id,
+          ));
 
       // There, one an agent already had is never passed on because the card
       // is new, and one no agent had is never taken as answered
@@ -770,11 +834,13 @@ export const make = Effect.gen(function* () {
         // or the agent that read it, or one that replied to it, was its
         // coordinator's own)
         woken ||
+        theirs ||
         taken.has(message.id) ||
         index <= replied ||
         index <= passedMark ||
         (elsewhere && !forwarded) ||
         (message.id !== person &&
+          !(waiting.has(message.id) && !had) &&
           ((passedMark < 0 &&
             now - DateTime.toEpochMillis(at) > Duration.toMillis(lookBack)) ||
             settledBefore))
@@ -783,15 +849,6 @@ export const make = Effect.gen(function* () {
 
         continue;
       }
-
-      // Several agents can post in one thread, so who wrote the message this
-      // is about goes with it, whoever the thread belongs to
-      const subject =
-        message.review_verdict?.of ?? mine[0]?.[1].asked ?? message.reply_to;
-
-      const asker = bare(
-        messages.find((one) => one.id === subject)?.author.session ?? "",
-      );
 
       const reply = yield* decodeReply({
         door: identity.machine,
@@ -818,7 +875,7 @@ export const make = Effect.gen(function* () {
 
       yield* inbox.ingest(reply);
 
-      if (joined && session === undefined) taken.add(message.id);
+      if (elsewhere || (joined && session === undefined)) taken.add(message.id);
 
       for (const [id] of mine) passed.add(id);
     }
@@ -827,7 +884,8 @@ export const make = Effect.gen(function* () {
 
     if (newest !== undefined && !left) marked.set(thread, newest.id);
 
-    return true;
+    // One left under a session is looked at again on the next listing
+    return session === undefined || !left;
   });
 
   const liveStates = new Set<Session["state"]>([
@@ -896,37 +954,58 @@ export const make = Effect.gen(function* () {
     return (yield* Effect.forEach(
       answered,
       ([id, { thread, person }]) =>
-        readFull(id).pipe(
-          Effect.map((read) => {
-            if (Option.isNone(read)) return [];
+        Effect.gen(function* () {
+          const read = yield* readFull(id);
 
-            const { messages } = read.value.thread;
-            const writer = writerOf(messages, person);
-            const session = here.find((one) => one.id === writer)?.id;
+          if (Option.isNone(read)) return [];
 
-            if (session === undefined) {
-              unowned.set(id, person);
+          const { messages } = read.value.thread;
+          const writer = writerOf(messages, person);
+          const session = here.find((one) => one.id === writer)?.id;
 
-              return [];
-            }
+          if (session === undefined) {
+            // Only scripts wrote in it, so no agent will ever have his
+            // answer: it goes on with no session, which the server gives
+            // to General. One with an agent of somebody else's is theirs,
+            // as is one no agent has written in yet
+            const agents = messages.filter(
+              (message) => message.author.kind === "agent",
+            );
 
-            // One addressed to it is unread to it alone, which a listing for
-            // anyone doesn't say. The door's own read has no session
-            const message = messages.find((one) => one.id === person);
+            const nobodys =
+              agents.length > 0 &&
+              !agents.some(
+                (message) =>
+                  message.author.session != null || fromDoor(message),
+              );
 
-            const addressed =
-              bare(message?.to?.session ?? "") === session &&
-              message?.delivery == null &&
-              message?.read_by_agent?.session == null;
+            const done =
+              !nobodys ||
+              (yield* watch(id, now, false).pipe(
+                Effect.catchCause(() => Effect.succeed(false)),
+              ));
 
-            return [
-              {
-                session,
-                thread: addressed ? { ...thread, unread: true } : thread,
-              },
-            ];
-          }),
-        ),
+            if (done) unowned.set(id, person);
+
+            return [];
+          }
+
+          // One addressed to it is unread to it alone, which a listing for
+          // anyone doesn't say. The door's own read has no session
+          const message = messages.find((one) => one.id === person);
+
+          const addressed =
+            bare(message?.to?.session ?? "") === session &&
+            message?.delivery == null &&
+            message?.read_by_agent?.session == null;
+
+          return [
+            {
+              session,
+              thread: addressed ? { ...thread, unread: true } : thread,
+            },
+          ];
+        }),
       { concurrency: 4 },
     )).flat();
   });

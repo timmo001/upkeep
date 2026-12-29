@@ -288,7 +288,7 @@ export class FakeInbox {
     return `${prefix}_${String(this.counter).padStart(6, "0")}`;
   }
 
-  /** A session posts a new thread with the Inbox's own tool, outside the door. */
+  /** A session posts a new thread with the Inbox's own tool, outside the door; an empty one is a script, which names none. */
   postAs(session: string, root: string, subject: string) {
     const message: FakeMessage = {
       id: this.id("msg"),
@@ -299,7 +299,7 @@ export class FakeInbox {
       stamp: this.next(),
       questions: [],
       key: undefined,
-      session,
+      ...(session !== "" && { session }),
     };
 
     this.threads.set(message.id, [message]);
@@ -336,6 +336,48 @@ export class FakeInbox {
     }
 
     return message;
+  }
+
+  /** A script writes in a thread with `plannotator inbox call`, which names no session. */
+  scriptIn(thread: string, body: string) {
+    const message: FakeMessage = {
+      id: this.id("msg"),
+      author: "agent",
+      body,
+      replyTo: this.threads.get(thread)?.[0]?.id,
+      at: this.now,
+      stamp: this.next(),
+      questions: [],
+      key: undefined,
+    };
+
+    this.threads.get(thread)?.push(message);
+
+    return message;
+  }
+
+  /** The live Inbox's rule (0.29.54, `owedToAnother`) for whose a reply of his is. */
+  private owedToAnother(
+    list: ReadonlyArray<FakeMessage>,
+    reply: FakeMessage,
+    caller: string | undefined,
+  ) {
+    const asked = list.find((each) => each.id === reply.replyTo);
+
+    if (asked?.author !== "agent") return false;
+
+    const bare = (session: string | undefined) =>
+      session?.slice(session.lastIndexOf(":") + 1);
+
+    if (bare(asked.session) === bare(caller)) return false;
+
+    return (
+      asked.session !== undefined ||
+      list.some(
+        (each) =>
+          each.author === "agent" && bare(each.session) === bare(caller),
+      )
+    );
   }
 
   private find(message: string) {
@@ -791,10 +833,16 @@ export class FakeInbox {
             thread_id: id,
             subject: list[0]?.body ?? "",
             // As the live Inbox: unread until a session reads the thread, whoever
-            // wrote after him
+            // wrote after him, and only to a caller the reply isn't owed by
+            // another: one under another session's message, or under a
+            // script's in a thread the caller wrote in, isn't unread to it
             unread:
-              list.some((each) => each.author === "person") &&
-              !this.readBySession.has(id),
+              !this.readBySession.has(id) &&
+              list.some(
+                (each) =>
+                  each.author === "person" &&
+                  !this.owedToAnother(list, each, session),
+              ),
             last_person_message_id:
               list.findLast((each) => each.author === "person")?.id ?? null,
             last_person_at: (() => {
