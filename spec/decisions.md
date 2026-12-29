@@ -198,6 +198,20 @@ the bot as me" (msg_01MB1C54K5N7GHCB24AWC6ABTK, 29 Dec 2026).
 - A commit he or anyone else wrote never gains the bot, and pushed commits are
   never rewritten for it.
 
+## After a push
+
+"this, i dont want to approve, i always do, its pointless" (on a review card,
+29 Dec 2026), under the standard agreed that day: "A separate agent reviews
+every change and fixes what it finds. Only a real decision comes to you."
+
+- A push-first change's review points go back to its builder once, which fixes
+  them in new commits that are pushed on top. Nothing is held for approval.
+- Only a decision that's his is held, with its own choices: how something looks,
+  more than one sensible way to work, something he uses changing or going away,
+  who gets access, an unasked feature, a running cost, or anything that can't be
+  undone.
+- What's still open goes to the repository's coordinator, not to him.
+
 ## After the switch
 
 - Groundwork's "agents sign off their own CI checks" spec, timmo001/groundwork#154, could replace the `ci` automation; it's a step after the rebuild. (interview)

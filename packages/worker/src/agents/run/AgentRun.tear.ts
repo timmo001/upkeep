@@ -47,6 +47,7 @@ import {
 } from "@anomaly/tear/mbt";
 import { Service as Held } from "@upkeep/api/held/Service";
 import { CoordinatorId, RunId, SessionId } from "@upkeep/api/ids";
+import { Service as Coordinators } from "@upkeep/api/coordinators/Service";
 import { InboxUnreachable } from "@upkeep/api/inbox/Schema";
 import { Service as Inbox } from "@upkeep/api/inbox/Service";
 import { Service as Infra } from "@upkeep/api/infra/Service";
@@ -113,7 +114,13 @@ const gadgets = "acme/gadgets";
 
 type Agent = "valid" | "broken" | "repaired" | "question" | "stuck" | "nothing";
 
-type Reviewer = "pass" | "points" | "points-then-pass" | "broken" | "asks";
+type Reviewer =
+  | "pass"
+  | "points"
+  | "points-then-pass"
+  | "points-and-asks"
+  | "broken"
+  | "asks";
 
 /**
  * `short` and `never` are down from the start. The rest drop while a turn is in
@@ -141,7 +148,7 @@ const carriedThrough: ReadonlyArray<Outage> = [
   "reworking",
 ];
 
-type Rework = "fix" | "half" | "revert" | "ask";
+type Rework = "fix" | "half" | "revert" | "ask" | "large" | "amend" | "refuse";
 
 type End = "works" | "refused" | "drops";
 
@@ -174,7 +181,15 @@ interface RunAct {
    * `uncommitted` passes, over an edit the agent left out of its commit;
    * `rewrites` is `fixed`, changing a tracked file each time it runs.
    */
-  readonly checks?: "pass" | "fail" | "fixed" | "rewrites" | "uncommitted";
+  /** `breaks` passes on the change and fails on the fix of its review's points; `hang` never ends. */
+  readonly checks?:
+    "pass" | "breaks" | "fail" | "fixed" | "rewrites" | "uncommitted" | "hang";
+  /** The worker restarts while the reviewer reads the push, the builder fixes its points, or the builder fixes a failed check. */
+  readonly restart?: "review" | "fix" | "check";
+  /** Someone else pushes to the branch while the builder fixes the points. */
+  readonly moves?: "clean" | "conflict";
+  /** The coordinator has no session to wake. */
+  readonly asleep?: true;
   /** Where the check comes from when the request names none: the repository's mise task, or Upkeep's settings for it. */
   readonly from?: "mise" | "settings";
   /** The worker hands the run back while the builder works, and the run's next attempt picks it up. */
@@ -219,6 +234,13 @@ const Reply = Schema.Struct({
   /** Builders ended while OpenCode had dropped mid-turn and they might still be running. */
   endedMidOutage: Schema.Number,
   reportId: Schema.NullOr(Schema.String),
+  /** What the coordinator's session was woken with. */
+  woken: Schema.Array(Schema.String),
+  /** The subjects of the commits the run added to the default branch, newest first. */
+  added: Schema.Array(Schema.String),
+  /** The pushes the outcome names, and its summary. */
+  pushes: Schema.Array(Schema.String),
+  summary: Schema.String,
   reworkedText: Schema.Boolean,
   /** Whether a held change says it's a rebase, "undefined" when it doesn't; null when the run held no change. */
   heldRebased: Schema.NullOr(Schema.String),
@@ -374,7 +396,20 @@ interface App {
   dropped: boolean;
   endedMidOutage: number;
   rebase: "none" | "clean" | "resolved";
-  checks: "none" | "pass" | "fail" | "fixed" | "rewrites" | "uncommitted";
+  checks:
+    | "none"
+    | "pass"
+    | "breaks"
+    | "fail"
+    | "fixed"
+    | "rewrites"
+    | "uncommitted"
+    | "hang";
+  /** The turn the worker is about to restart during. */
+  stall: "review" | "fix" | "check" | undefined;
+  moves: "clean" | "conflict" | undefined;
+  asleep: boolean;
+  woken: Array<string>;
   /** How often the request's check has run for this action. */
   checkRuns: number;
   checkFeedback: number;
@@ -456,6 +491,11 @@ const reviewerSays = (reviewer: Reviewer, count: number) => {
 
   if (reviewer === "asks")
     return block({ summary: "Fine", verdict: "pass", findings: [], question });
+
+  if (reviewer === "points-and-asks")
+    return reviewText(false).replace(/\{.*\}/s, (json) =>
+      JSON.stringify({ ...JSON.parse(json), question }),
+    );
 
   return reviewText(
     reviewer === "pass" || (reviewer === "points-then-pass" && count > 1),
@@ -548,8 +588,14 @@ const newRuntime = (app: () => App, root: string) => {
           }
         } else if (text.startsWith("Nothing was pushed")) {
           state.checkFeedback += 1;
-          commitIn(state, found.directory);
-          found.text = reworkedText("fix");
+
+          // `ask` asks instead of fixing, `refuse` ends without a block
+          if (state.rework === "ask") found.text = reworkedText("ask");
+          else if (state.rework === "refuse") found.text = "I can't fix that.";
+          else {
+            commitIn(state, found.directory);
+            found.text = reworkedText("fix");
+          }
         } else if (text.startsWith("A reviewer raised")) {
           state.feedback += 1;
 
@@ -571,13 +617,74 @@ const newRuntime = (app: () => App, root: string) => {
             state.builderCommits = 0;
           }
 
-          found.text = reworkedText(state.rework);
+          if (state.moves !== undefined) {
+            const other = `${state.root}/other-${state.turn}`;
+
+            const file =
+              state.moves === "conflict"
+                ? `agent-${state.commits - 1}.txt`
+                : `other-${state.turn}.txt`;
+
+            sh(state.root, [
+              "clone",
+              "--quiet",
+              originOf(state.root, widgets),
+              other,
+            ]);
+            writeFileSync(`${other}/${file}`, "someone else's\n");
+            sh(other, ["add", file]);
+            sh(other, ["commit", "--quiet", "-m", "Someone else"]);
+            sh(other, ["push", "--quiet", "origin", "HEAD:main"]);
+          }
+
+          if (state.rework === "large") {
+            for (const name of ["one", "two", "three"]) {
+              writeFileSync(`${found.directory}/${name}.txt`, "fix\n");
+              sh(found.directory, ["add", `${name}.txt`]);
+            }
+
+            sh(found.directory, ["commit", "--quiet", "-m", "Large fix"]);
+          }
+
+          if (state.rework === "amend") {
+            sh(found.directory, [
+              "commit",
+              "--quiet",
+              "--amend",
+              "-m",
+              "Amended",
+            ]);
+            commitIn(state, found.directory);
+          }
+
+          found.text =
+            state.rework === "refuse"
+              ? `Not fixed: the point is wrong, the list is never empty.\n${reworkedText("fix")}`
+              : reworkedText(
+                  state.rework === "large" || state.rework === "amend"
+                    ? "fix"
+                    : state.rework,
+                );
         }
       }),
     wait: (id) =>
       Effect.suspend(() => {
         const state = app();
         const found = state.sessions.find((each) => each.id === id);
+
+        // The turn the worker restarts during never ends for that attempt
+        if (
+          state.stall !== undefined &&
+          (state.stall === "review"
+            ? found?.role === "reviewer"
+            : found?.role !== "reviewer" &&
+              (state.stall === "fix" ? state.feedback : state.checkFeedback) >
+                0)
+        ) {
+          state.stall = undefined;
+
+          return Effect.never;
+        }
 
         if (found?.parked === true) {
           found.waited = true;
@@ -807,7 +914,7 @@ const newRuntime = (app: () => App, root: string) => {
 
         return Effect.void;
       }),
-    wake: () => Effect.void,
+    wake: ({ message }) => Effect.sync(() => void app().woken.push(message)),
     interrupt: nope,
     rename: nope,
     focus: nope,
@@ -906,27 +1013,59 @@ const newRuntime = (app: () => App, root: string) => {
       CheckRunner,
       CheckRunner.of({
         run: ({ worktree, command }) =>
-          Effect.sync(() => {
+          Effect.suspend(() => {
+            if (app().checks !== "hang") return ran(worktree, command);
+
             app().ran.push(command);
+            app().stalled = true;
 
-            if (app().checks === "rewrites")
-              writeFileSync(
-                `${worktree.path}/README.md`,
-                "rewritten by the check\n",
-              );
-
-            return {
-              passed:
-                app().checks === "pass" ||
-                app().checks === "uncommitted" ||
-                ((app().checks === "fixed" || app().checks === "rewrites") &&
-                  app().checkRuns++ > 0),
-              skipped: false,
-              summary: "the model's check",
-            };
+            return Effect.never.pipe(
+              Effect.onInterrupt(() =>
+                Effect.sync(() => {
+                  app().stalled = false;
+                }),
+              ),
+            );
           }),
       }),
     ),
+  );
+
+  const ran = (worktree: { readonly path: string }, command: string) =>
+    Effect.sync(() => {
+      app().ran.push(command);
+
+      if (app().checks === "rewrites")
+        writeFileSync(`${worktree.path}/README.md`, "rewritten by the check\n");
+
+      return {
+        passed:
+          app().checks === "pass" ||
+          app().checks === "uncommitted" ||
+          (app().checks === "breaks" && app().checkRuns++ === 0) ||
+          ((app().checks === "fixed" || app().checks === "rewrites") &&
+            app().checkRuns++ > 0),
+        skipped: false,
+        summary: "the model's check",
+      };
+    });
+
+  // The general coordinator, with a session to wake unless the act takes it
+  const coordinators = Layer.effect(
+    Coordinators,
+    Effect.map(Coordinators, (real) => ({
+      ...real,
+      get: (input: Parameters<typeof real.get>[0]) =>
+        real.get(input).pipe(
+          Effect.map((each) =>
+            app().asleep
+              ? each
+              : Object.assign({}, each, {
+                  session: SessionId.make("ses_coordinator"),
+                }),
+          ),
+        ),
+    })),
   );
 
   // Upkeep's settings on this machine: the `deps` step's checks for widgets,
@@ -963,6 +1102,7 @@ const newRuntime = (app: () => App, root: string) => {
 
   return ManagedRuntime.make(
     agentRunLayer.pipe(
+      Layer.provide(coordinators),
       Layer.provideMerge(outagesLayer(probes)),
       Layer.provideMerge(dependencies),
       Layer.provideMerge(checkoutsLayer(root)),
@@ -997,7 +1137,7 @@ const drive = async <A, E>(
 
 const searchPath = process.env["PATH"] ?? "";
 
-const agentHost = host<App, Act, Reply, Snap>({
+export const agentHost = host<App, Act, Reply, Snap>({
   open: (ctx) => {
     const root = tempRoot();
 
@@ -1047,6 +1187,10 @@ const agentHost = host<App, Act, Reply, Snap>({
       endedMidOutage: 0,
       rebase: "none",
       checks: "none",
+      stall: undefined,
+      moves: undefined,
+      asleep: false,
+      woken: [],
       checkRuns: 0,
       checkFeedback: 0,
       ran: [],
@@ -1068,6 +1212,10 @@ const agentHost = host<App, Act, Reply, Snap>({
     app.rebase = a.rebase ?? "none";
     app.checks = a.checks ?? "none";
     app.checkRuns = 0;
+    app.stall = a.restart;
+    app.moves = a.moves;
+    app.asleep = a.asleep === true;
+    app.woken = [];
     app.checkFeedback = 0;
     app.ran = [];
     app.from = a.from;
@@ -1198,6 +1346,23 @@ const agentHost = host<App, Act, Reply, Snap>({
       Effect.provideService(CurrentRun, current),
       Random.withSeed(`${app.seed}:${app.calls.n++}`),
     );
+
+    // The first attempt is handed back mid-turn, and the run below picks it up
+    if (a.restart !== undefined) {
+      const first = app.runtime.runFork(
+        execution.pipe(
+          Effect.provideService(HandBack, {
+            requested: Effect.succeed(true),
+            leaseLost: Effect.succeed(false),
+            leftWork: Effect.void,
+          }),
+        ),
+      );
+
+      while (app.stall !== undefined) await Bun.sleep(1);
+
+      await app.runtime.runPromise(Fiber.interrupt(first));
+    }
 
     let handedBack: Reply["handedBack"] = null;
     /** How often an attempt that was cut off said it left work here. */
@@ -1470,6 +1635,20 @@ const agentHost = host<App, Act, Reply, Snap>({
       reviewerEnded: reviewers.filter((each) => each.ended).length,
       workspaceExists: directory === undefined ? null : existsSync(directory),
       tipMoved: tipOn(app.root, a.repo, "main") !== tipBefore,
+      woken: app.woken,
+      added: sh(originOf(app.root, a.repo), [
+        "log",
+        "--format=%s",
+        `${tipBefore}..main`,
+      ])
+        .split("\n")
+        .filter((line) => line !== ""),
+      pushes: Exit.isSuccess(exit)
+        ? exit.value.outcome.outputs
+            .filter(Output.guards.Push)
+            .map((p) => p.sha)
+        : [],
+      summary: Exit.isSuccess(exit) ? exit.value.outcome.summary : "",
       proposals: app.proposals.length - proposals,
       heldOpened: heldAfter.length - heldBefore.length,
       heldSummaries: heldAfter
@@ -2194,12 +2373,27 @@ export default test<Act, Seen, { agent: typeof agentHost }>({
         expect(reply.outputs, "a-passed-push-first-change-is-pushed").toEqual([
           "Push",
         ]);
-      } else {
-        expect(reply.outcome, "push-first-points-are-held").toEqual("held");
+      } else if (a.reviewer === "asks") {
+        expect(reply.outcome, "push-first-holds-only-the-question").toEqual(
+          "held",
+        );
         expect(reply.outputs, "push-first-keeps-the-push").toEqual([
           "Push",
           "Held",
         ]);
+        expect(reply.woken.length, "a-question-wakes-nobody").toEqual(0);
+      } else {
+        // Fixed on top, or passed to the coordinator: nothing is held
+        const fixes = a.reviewer !== "broken" && a.rework === "fix";
+
+        expect(reply.outcome, "push-first-points-hold-nothing").toEqual("done");
+        expect(reply.outputs, "push-first-pushes-the-fix").toEqual(
+          fixes ? ["Push", "Push"] : ["Push"],
+        );
+        expect(
+          reply.woken.length,
+          "only-an-unfixed-point-wakes-the-coordinator",
+        ).toEqual(fixes ? 0 : 1);
       }
 
       if (sentBack) {

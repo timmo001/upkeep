@@ -175,9 +175,13 @@ the step's findings name, else the commands Upkeep's `deps` settings give the
 repository, else its mise `check` task. A change that fails it goes back to the
 agent once, and one that still fails is held for you instead. The check has 30
 minutes, and a repository with none is pushed without one, which the run log
-says. The change is then pushed and reviewed, and the reviewer's points are held
-for you. In any other repository, a reviewer reads it first and nothing is
-pushed before you say. Under Try it or a hold, nothing is pushed or posted.
+says. The change is then pushed, and a second agent reviews it. The builder
+fixes what it raises in new commits, which are checked and pushed on top, with
+a second review only for a large fix. A decision that's yours is held for you.
+Anything still unfixed goes to the repository's coordinator, and is held only
+when there's no session to wake. In any other repository, a reviewer reads it
+first and nothing is pushed before you say. Under Try it or a hold, nothing is
+pushed or posted.
 
 ### It can't post as you
 

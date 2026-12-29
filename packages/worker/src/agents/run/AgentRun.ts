@@ -53,9 +53,11 @@ import {
 import {
   Checkouts,
   leftUncommitted,
+  PushRejected,
   type Pushed,
   type Worktree,
 } from "../../checkouts/Checkouts.ts";
+import { applyPatch, whileMoved } from "../../checkouts/landing.ts";
 import * as Git from "../../checkouts/Git.ts";
 import { WorkerConfig } from "../../runtime/Config.ts";
 import { HandBack } from "../../runtime/HandBack.ts";
@@ -63,6 +65,7 @@ import { RunLog } from "../../runtime/RunLog.ts";
 import { CurrentRun } from "../../runtime/Steps.ts";
 import { DepsConfig, sectionKey } from "../../steps/deps/config.ts";
 import { commandsFor } from "../../steps/deps/shared.ts";
+import { sizeIn } from "../../steps/shepherd/rows.ts";
 import { branchMoved } from "../../steps/drift/Problem.ts";
 import * as Handoffs from "./Handoff.ts";
 import { tellLanded } from "./Landed.ts";
@@ -384,6 +387,21 @@ const reviewFindings = (parsed: Parsed): ReadonlyArray<Finding> => {
         },
       ];
 };
+
+/** A change that's pushed, as its review needs it. */
+type PushedChange = NonNullable<Handoffs.Progress["pushed"]>;
+
+/** The reviewer's brief for commits that are already pushed. */
+const pushedBrief = (pushed: PushedChange, range: string, built: string) =>
+  [
+    `Review the commits ${range} in this checkout (see git log and git diff). They are already pushed to ${pushed.branch} of ${pushed.repo}. The builder says: ${built}`,
+    "Look for defects, unmet requirements and breaks in the repository's own conventions. Raise only points that matter, and no style preference the repository doesn't write down.",
+    "Put whatever an agent can fix in `findings`: an agent fixes it and pushes on top. Add a `question` only for a decision that is the user's: how something looks, more than one sensible way for it to work, something they already use changing or going away, who or what gets access, a feature nobody asked for, a running cost, or deleting data, spending money and anything else that can't be undone.",
+  ].join("\n\n");
+
+/** What sends the builder back to fix the review's points on top of the push. */
+const fixBrief = (pushed: PushedChange, findings: ReadonlyArray<Finding>) =>
+  `A reviewer raised these points on your change, which is already pushed to ${pushed.branch} as ${pushed.sha}:\n${points(findings)}\n\nFix what's right in new commits on top, and don't push: Upkeep pushes them. Never amend, rebase or reset what's already there. For each point you don't fix, say why on a line of its own starting \`Not fixed:\`. End with your outcome block, its summary saying what the fix changed.`;
 
 /** What a review item with a change offers: land it, send it back either way, or drop it. */
 export const reviewChoices = [
@@ -1014,11 +1032,11 @@ export const make = Effect.gen(function* () {
   });
 
   /**
-   * The reviewer's points on the worktree's commits, in a session of its own
+   * The reviewer's reply on the worktree's commits, from a session of its own
    * that always ends. `promptFor` replaces the usual brief with one the
    * caller builds from what the builder said (a rebase's range-diff and checks).
    */
-  const review = (
+  const reviewRead = (
     request: AgentRequest,
     workspace: Workspace,
     worktree: Worktree,
@@ -1058,20 +1076,29 @@ export const make = Effect.gen(function* () {
         );
 
         if (reviewed.parsed.question !== undefined)
-          yield* runLog.warn(
-            "The reviewer asked a question; it counts as an open point",
-          );
+          yield* runLog.warn("The reviewer asked a question");
 
-        return reviewFindings(reviewed.parsed);
+        return reviewed.parsed;
       }),
     );
 
-  /** One more turn from the builder on its own session, about its change. */
+  /** The reviewer's open points, for a change nothing has pushed. */
+  const review = (...input: Parameters<typeof reviewRead>) =>
+    reviewRead(...input).pipe(Effect.map(reviewFindings));
+
+  /**
+   * One more turn from the builder on its own session, about its change.
+   * `sent` records that it has the message, so another attempt of the run
+   * doesn't send it again.
+   */
   const sendBack = Effect.fnUntraced(function* (
     request: AgentRequest,
     session: SessionId,
     message: string,
+    sent: Effect.Effect<void> = Effect.void,
   ) {
+    const ledger = yield* Tracking;
+
     yield* opencode
       .prompt(
         session,
@@ -1082,6 +1109,10 @@ export const make = Effect.gen(function* () {
           failed(error.message, error.kind === "unavailable"),
         ),
       );
+
+    // The turn's time-box starts here, for an attempt that picks it up too
+    yield* ledger?.remember(request.key, session) ?? Effect.void;
+    yield* sent;
 
     return yield* readTurn(
       request.title,
@@ -1549,6 +1580,370 @@ export const make = Effect.gen(function* () {
       ? restated(base, "nothing", [], result.settled)
       : restated(base, "done", [result.landed]);
 
+  /**
+   * Pushes what the builder committed on top of the push, from a fresh
+   * checkout of the branch's tip so a branch that moved is never overwritten.
+   * Says why when it doesn't.
+   */
+  const landFix = Effect.fnUntraced(function* (
+    request: AgentRequest,
+    worktree: Worktree,
+    pushed: PushedChange,
+  ) {
+    const current = yield* CurrentRun;
+
+    const holdsPush = (path: string) =>
+      git
+        .attempt(["merge-base", "--is-ancestor", pushed.sha, "HEAD"], {
+          cwd: path,
+        })
+        .pipe(Effect.map((out) => out.exitCode === 0));
+
+    const fix = Effect.gen(function* () {
+      if (!(yield* holdsPush(worktree.path)))
+        return Result.fail("The builder rewrote what was already pushed.");
+
+      const patch = yield* patchOf(git, worktree, pushed.sha);
+
+      if (patch.trim() === "")
+        return Result.fail("The builder changed nothing.");
+
+      const left = yield* uncommittedIn(worktree);
+
+      if (left !== undefined) return Result.fail(`The fix: ${left}`);
+
+      const landing = Effect.scoped(
+        Effect.gen(function* () {
+          const tree = yield* checkouts.worktree({
+            repo: pushed.repo,
+            ref: pushed.branch,
+            name: "review-fix",
+            run: current.run.id,
+          });
+
+          if (!(yield* holdsPush(tree.path)))
+            return Result.fail(
+              `${pushed.branch} no longer has what was pushed.`,
+            );
+
+          const applied = yield* applyPatch(
+            git,
+            tree,
+            patch,
+            yield* Git.identityEnv(git, tree.path),
+          ).pipe(Effect.provideService(FileSystem.FileSystem, fs));
+
+          if (applied.exitCode !== 0)
+            return Result.fail(
+              `The fix conflicts with what's on ${pushed.branch} now.`,
+            );
+
+          const check = yield* failingCheck(request, tree);
+
+          if (check !== undefined) return Result.fail(`The fix: ${check}`);
+
+          const landed = yield* checkouts.push(tree, {
+            whose: Whose.Automatic({ since: [worktree.base] }),
+            branch: pushed.branch,
+            run: current.run.id,
+            hold: false,
+          });
+
+          return "sha" in landed
+            ? Result.succeed(landed)
+            : Result.fail("The fix's push was held.");
+        }),
+      );
+
+      return yield* whileMoved(
+        landing,
+        (error) => error instanceof PushRejected && error.reason === "moved",
+      );
+    });
+
+    return yield* fix.pipe(
+      Effect.catch((error) =>
+        error instanceof StepFailed && error.transient
+          ? Effect.fail(error)
+          : Effect.succeed(
+              Result.fail(`The fix couldn't be pushed: ${error.message}`),
+            ),
+      ),
+    );
+  });
+
+  /**
+   * Hands what's still open after a push to the coordinator's session; held
+   * as a failure only when there's none to wake, so it's never lost.
+   */
+  const passOn = Effect.fnUntraced(function* (
+    request: AgentRequest,
+    pushed: PushedChange,
+    session: SessionId,
+    keepOpen: Effect.Effect<void>,
+    why: string,
+    message: string,
+  ) {
+    const current = yield* CurrentRun;
+    const coordinator = request.coordinator ?? current.coordinator;
+
+    yield* log.append({
+      key: `${current.run.id}:${request.key}:review-open`,
+      kind: "run",
+      text: `${pushed.repo} ${pushed.branch} has review points still open after the push at ${pushed.sha.slice(0, 8)}. ${why.replaceAll("\n", " ")}`,
+      notable: true,
+      level: "warn",
+      coordinator,
+      run: current.run.id,
+      automation: current.automation,
+    });
+
+    const found = yield* coordinators.get({ coordinator }).pipe(Effect.option);
+    const woken = Option.isSome(found) ? found.value.session : undefined;
+
+    if (woken !== undefined) {
+      const sent = yield* sessions
+        .wake({ session: woken, reason: "review-findings", message })
+        .pipe(
+          Effect.as(true),
+          Effect.catchCause((cause) =>
+            Cause.hasInterrupts(cause)
+              ? Effect.interrupt
+              : runLog
+                  .warn(`Couldn't wake the coordinator: ${Cause.pretty(cause)}`)
+                  .pipe(Effect.as(false)),
+          ),
+        );
+
+      if (sent) return Option.none<StepOutcome["outputs"][number]>();
+    }
+
+    return Option.some<StepOutcome["outputs"][number]>(
+      yield* hold(request, keepOpen, "review-open", session, {
+        kind: "failure",
+        title: `Unfixed review points: ${request.title}`,
+        summary: message,
+        choices: [],
+      }),
+    );
+  });
+
+  /**
+   * The rest of a change that's already pushed: its review, one round of
+   * fixes pushed on top, a second look at a large one, and what's still open
+   * passed to the coordinator. Only a decision that's the user's is held.
+   */
+  const afterPush = Effect.fnUntraced(function* (
+    request: AgentRequest,
+    workspace: Workspace,
+    worktree: Worktree,
+    conversation: Conversation,
+    keepOpen: Effect.Effect<void>,
+    latest: Latest,
+    pushed: PushedChange,
+  ) {
+    const current = yield* CurrentRun;
+    const ledger = yield* Tracking;
+    const before = ledger?.progress() ?? {};
+
+    const note = (done: Handoffs.Progress) => ledger?.note(done) ?? Effect.void;
+
+    const reviewOf = (label: string, range: string) =>
+      reviewRead(request, workspace, worktree, pushed.summary, label, (built) =>
+        Effect.succeed(pushedBrief(pushed, range, built)),
+      ).pipe(
+        Effect.map(({ outcome, question }) => ({
+          findings: outcome.findings,
+          ...(question !== undefined && { question }),
+        })),
+        Effect.map(Result.succeed),
+        // A review that can't run leaves the push unread, which is passed on
+        Effect.catchTag("StepFailed", (error) =>
+          error.transient
+            ? Effect.fail(error)
+            : Effect.succeed(
+                Result.fail(
+                  `The review of what was pushed couldn't run: ${error.message}`,
+                ),
+              ),
+        ),
+      );
+
+    const questions: Array<{ what: string; question: Question }> = [];
+    let open: ReadonlyArray<Finding> = [];
+    let why: string | undefined;
+    let fixed = before.fixed;
+    let raised = before.review;
+
+    if (raised === undefined) {
+      const read = yield* reviewOf("review", `${worktree.base}..${pushed.sha}`);
+
+      if (Result.isFailure(read)) why = read.failure;
+      else {
+        raised = read.success;
+        yield* note({ review: raised });
+      }
+    }
+
+    if (raised?.question !== undefined)
+      questions.push({ what: "review-question", question: raised.question });
+
+    const findings = raised?.findings ?? [];
+
+    if (findings.length > 0 && fixed === undefined) {
+      yield* runLog.info(
+        `The reviewer raised ${findings.length} points, sending them back once`,
+      );
+
+      // Sent already, the builder's last turn is its answer to them
+      const turn = before.pointsSentBack
+        ? Result.succeed(conversation)
+        : yield* sendBack(
+            request,
+            conversation.session,
+            fixBrief(pushed, findings),
+            note({ pointsSentBack: true }),
+          ).pipe(Effect.result);
+
+      if (Result.isFailure(turn)) {
+        const error = turn.failure;
+
+        if (error instanceof StepFailed && error.transient) return yield* error;
+
+        why = `The builder didn't finish the fix: ${error.message}`;
+      } else {
+        const { parsed, text } = turn.success;
+
+        latest.text = text;
+
+        const left = [...text.matchAll(/^Not fixed:[ \t]*(.+)$/gim)]
+          .map((found) => found[1])
+          .join("\n");
+
+        const landed =
+          parsed.question === undefined
+            ? yield* landFix(request, worktree, pushed)
+            : Result.fail(
+                `The builder asked instead of fixing: ${parsed.question.title}. ${parsed.question.summary}`,
+              );
+
+        if (Result.isFailure(landed))
+          why = `${landed.failure} The builder says: ${left || parsed.outcome.summary}`;
+        else {
+          fixed = {
+            sha: landed.success.sha,
+            summary: parsed.outcome.summary,
+            ...(left !== "" && { left }),
+          };
+          yield* note({ fixed });
+        }
+      }
+
+      if (why !== undefined) open = findings;
+    }
+
+    if (fixed?.left !== undefined) {
+      why = `The builder didn't fix all of them. It says: ${fixed.left}`;
+      open = findings;
+    } else if (fixed !== undefined) {
+      const numstat = yield* git
+        .run(["log", "--numstat", "--format=", `${pushed.sha}..HEAD`], {
+          cwd: worktree.path,
+        })
+        .pipe(Effect.mapError((error) => failed(error.message)));
+
+      const size = sizeIn(numstat);
+
+      // A large fix gets a second look, and never a second round of fixing
+      if (size.lines >= 60 || size.files.length >= 3) {
+        const second = yield* reviewOf("re-review", `${pushed.sha}..HEAD`);
+
+        if (Result.isFailure(second)) why = second.failure;
+        else {
+          if (second.success.question !== undefined)
+            questions.push({
+              what: "re-review-question",
+              question: second.success.question,
+            });
+
+          open = second.success.findings;
+
+          if (open.length > 0)
+            why =
+              "A second review of the fix raised these, and there's no second round of fixing.";
+        }
+      }
+    }
+
+    const outputs: Array<StepOutcome["outputs"][number]> = [
+      Output.cases.Push.make(pushed),
+    ];
+
+    let summary = pushed.summary;
+
+    if (fixed !== undefined) {
+      outputs.push(Output.cases.Push.make({ ...pushed, sha: fixed.sha }));
+      summary += `\n\nAfter review: ${fixed.summary}`;
+    }
+
+    let held = false;
+
+    for (const { what, question } of questions) {
+      outputs.push(
+        yield* hold(
+          request,
+          keepOpen,
+          what,
+          conversation.session,
+          yield* asQuestion(question),
+        ),
+      );
+      held = true;
+    }
+
+    if (why !== undefined) {
+      const output = yield* passOn(
+        request,
+        pushed,
+        conversation.session,
+        keepOpen,
+        why,
+        [
+          `${request.title}: review points still open`,
+          `Pushed to ${pushed.repo} ${pushed.branch} at ${pushed.sha}${fixed === undefined ? ", with no fix on top" : `, then the fix at ${fixed.sha}`}.`,
+          why,
+          points(open),
+        ]
+          .filter((part) => part !== "")
+          .join("\n\n"),
+      );
+
+      if (Option.isSome(output)) {
+        outputs.push(output.value);
+        held = true;
+      }
+
+      summary += `\n\nStill open: ${why}`;
+    }
+
+    if (request.thread !== undefined)
+      yield* tellLanded({
+        inbox,
+        thread: request.thread,
+        coordinator: request.coordinator ?? current.coordinator,
+        repo: pushed.repo,
+        branch: pushed.branch,
+        sha: fixed?.sha ?? pushed.sha,
+      }).pipe(Effect.provideService(RunLog, runLog));
+
+    return restated(
+      conversation.parsed.outcome,
+      held ? "held" : "done",
+      outputs,
+      summary,
+    );
+  });
+
   const change = Effect.fnUntraced(function* (
     request: AgentRequest,
     workspace: Workspace,
@@ -1557,6 +1952,7 @@ export const make = Effect.gen(function* () {
     latest: Latest,
   ) {
     const current = yield* CurrentRun;
+    const ledger = yield* Tracking;
     const { worktree } = workspace;
 
     if (worktree === undefined)
@@ -1564,6 +1960,20 @@ export const make = Effect.gen(function* () {
 
     // What the builder last said: a failed check sends it back for another turn
     let conversation = built;
+
+    const earlier = ledger?.progress().pushed;
+
+    // An earlier attempt pushed it: what's left is its review
+    if (earlier !== undefined)
+      return yield* afterPush(
+        request,
+        workspace,
+        worktree,
+        conversation,
+        keepOpen,
+        latest,
+        earlier,
+      );
 
     let commits = yield* checkouts
       .commits(worktree)
@@ -1640,9 +2050,6 @@ export const make = Effect.gen(function* () {
             hold: current.hold,
           });
 
-    const heldOutcome = (outputs: StepOutcome["outputs"]) =>
-      restated(conversation.parsed.outcome, "held", outputs);
-
     // A change that fails its checks, or leaves edits uncommitted, isn't pushed:
     // it's held for review. Under review-first no check runs, only the edits are
     // looked for
@@ -1658,6 +2065,7 @@ export const make = Effect.gen(function* () {
     if (
       policy === "push-first" &&
       failedCheck !== undefined &&
+      ledger?.progress().checkSentBack !== true &&
       (yield* uncommittedIn(worktree)) === undefined
     ) {
       yield* runLog.info(
@@ -1668,6 +2076,7 @@ export const make = Effect.gen(function* () {
         request,
         conversation.session,
         `${failedCheck}\n\nFix it in your change, commit, and end with your outcome block, its summary covering the whole change. Never skip or loosen a check to get it passing; if it fails for a reason your change didn't cause, say so.`,
+        ledger?.note({ checkSentBack: true }),
       ).pipe(
         // A builder that can't go on leaves the change to be held, not lost
         Effect.catchTag("StepFailed", (error) =>
@@ -1728,50 +2137,29 @@ export const make = Effect.gen(function* () {
       if (!("sha" in pushed))
         return yield* failed("The push was held when it should have gone");
 
-      const pushOutput = Output.cases.Push.make(pushed);
-
       yield* runLog.info(
         `Pushed ${pushed.repo} ${pushed.branch} at ${pushed.sha}`,
       );
 
-      if (request.thread !== undefined)
-        yield* tellLanded({
-          inbox,
-          thread: request.thread,
-          coordinator: request.coordinator ?? current.coordinator,
-          repo: pushed.repo,
-          branch: pushed.branch,
-          sha: pushed.sha,
-        }).pipe(Effect.provideService(RunLog, runLog));
+      const landed = {
+        repo: pushed.repo,
+        branch: pushed.branch,
+        sha: pushed.sha,
+        summary: conversation.parsed.outcome.summary,
+      };
 
-      const found = yield* review(
+      // An attempt that picks the run up carries on from here
+      yield* ledger?.note({ pushed: landed }) ?? Effect.void;
+
+      return yield* afterPush(
         request,
         workspace,
         worktree,
-        conversation.parsed.outcome.summary,
-        "review",
-      );
-
-      if (found.length === 0) return done([pushOutput]);
-
-      const heldOutput = yield* hold(
-        request,
+        conversation,
         keepOpen,
-        "review",
-        conversation.session,
-        {
-          kind: "review",
-          title: `Review points: ${request.title}`,
-          summary: `Pushed to ${pushed.branch}, and the reviewer raised:\n${points(found)}`,
-          choices: [
-            { id: "rework", label: "Send back to the builder" },
-            { id: "accept", label: "Accept as it is" },
-          ],
-          recommendation: "rework",
-        },
+        latest,
+        landed,
       );
-
-      return heldOutcome([pushOutput, heldOutput]);
     }
 
     // Review-first, or under hold: nothing is pushed before the user says. A
@@ -2076,8 +2464,14 @@ export const make = Effect.gen(function* () {
   ) {
     const current = yield* CurrentRun;
     const { parsed } = conversation;
+    const ledger = yield* Tracking;
 
-    if (parsed.question !== undefined) {
+    // After a push, a question from the fix turn an attempt was cut off in is
+    // the review's to pass on, with what was pushed
+    if (
+      parsed.question !== undefined &&
+      ledger?.progress().pushed === undefined
+    ) {
       const output = yield* hold(
         request,
         keepOpen,

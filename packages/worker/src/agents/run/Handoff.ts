@@ -8,7 +8,8 @@
  * as those of a run's last attempt, go after a week, a scratch folder with
  * them (a checkout has its own week).
  */
-import { type RunId, SessionId } from "@upkeep/api/ids";
+import { RepoSlug, type RunId, SessionId, Sha } from "@upkeep/api/ids";
+import { Finding } from "@upkeep/api/steps";
 import {
   Clock,
   Config,
@@ -20,6 +21,7 @@ import {
   Schema,
 } from "effect";
 import { sha16 } from "../runners/Headless.ts";
+import { Question } from "./Output.ts";
 
 const Remembered = Schema.Struct({
   session: SessionId,
@@ -29,6 +31,42 @@ const Remembered = Schema.Struct({
 
 export interface Remembered extends Schema.Schema.Type<typeof Remembered> {}
 
+/** What a change has done that a later attempt of its run must not do again. */
+const Progress = Schema.Struct({
+  /** A failed check has gone back to the builder. */
+  checkSentBack: Schema.optionalKey(Schema.Boolean),
+  /** The change is pushed, and what's left is its review. */
+  pushed: Schema.optionalKey(
+    Schema.Struct({
+      repo: RepoSlug,
+      branch: Schema.NonEmptyString,
+      sha: Sha,
+      /** What the builder said it did. */
+      summary: Schema.String,
+    }),
+  ),
+  /** What the review of the push raised. */
+  review: Schema.optionalKey(
+    Schema.Struct({
+      findings: Schema.Array(Finding),
+      question: Schema.optionalKey(Question),
+    }),
+  ),
+  /** The review's points have gone back to the builder. */
+  pointsSentBack: Schema.optionalKey(Schema.Boolean),
+  /** The fix, once it's pushed. */
+  fixed: Schema.optionalKey(
+    Schema.Struct({
+      sha: Sha,
+      summary: Schema.String,
+      /** What the builder said it left, and why. */
+      left: Schema.optionalKey(Schema.String),
+    }),
+  ),
+});
+
+export interface Progress extends Schema.Schema.Type<typeof Progress> {}
+
 const Stored = Schema.Struct({
   workspace: Schema.Struct({
     kind: Schema.Literals(["checkout", "scratch"]),
@@ -36,6 +74,7 @@ const Stored = Schema.Struct({
   }),
   /** Each conversation's session, by the conversation's key. */
   sessions: Schema.Record(Schema.String, Remembered),
+  progress: Schema.optionalKey(Progress),
 });
 
 export interface Stored extends Schema.Schema.Type<typeof Stored> {}
@@ -63,6 +102,9 @@ export interface Ledger {
     session: SessionId,
     time: Duration.Duration,
   ) => Effect.Effect<void>;
+  /** What this attempt and the ones before it have done to the change. */
+  readonly progress: () => Progress;
+  readonly note: (done: Progress) => Effect.Effect<void>;
 }
 
 export const make = Effect.gen(function* () {
@@ -158,10 +200,16 @@ export const make = Effect.gen(function* () {
       }),
     );
 
+    let progress: Progress = Option.match(earlier, {
+      onNone: () => ({}),
+      onSome: (each) => each.progress ?? {},
+    });
+
     const save = Effect.suspend(() =>
       write(file, {
         workspace,
         sessions: Object.fromEntries(sessions),
+        progress,
       }),
     ).pipe(
       Effect.catchCause((cause) =>
@@ -198,6 +246,13 @@ export const make = Effect.gen(function* () {
                 session,
                 at: remembered.at + Duration.toMillis(time),
               });
+
+          return save;
+        }),
+      progress: () => progress,
+      note: (done) =>
+        Effect.suspend(() => {
+          progress = { ...progress, ...done };
 
           return save;
         }),
