@@ -1069,7 +1069,14 @@ export class App extends LitElement {
 
     if (id === undefined) replaceEntry(url);
     else if (from === undefined) history.replaceState(history.state, "", url);
-    else pushSheet(from, url, jump);
+    else
+      pushSheet(
+        from,
+        url,
+        jump,
+        // Opened over the chat itself, not from a link to something in it
+        from === "page" && jump !== true ? this.coordinator : undefined,
+      );
 
     this.showSheet(id);
   }
