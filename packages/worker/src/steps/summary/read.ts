@@ -182,7 +182,7 @@ const listed = Effect.fnUntraced(function* (change: Change) {
   } satisfies Change;
 });
 
-/** Only a webhook told of it, so nothing kept whose it was: the bot's credit on its commits is what says Upkeep pushed it unasked. */
+/** Only a webhook told of it, so nothing kept whose it was: the bot's credit on its commits is what says Upkeep made the push itself. */
 const unrecorded = (push: Push) =>
   push.whose === undefined && push.line === undefined;
 

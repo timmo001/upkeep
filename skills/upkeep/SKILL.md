@@ -100,19 +100,19 @@ and a summary. A failure is never skipped.
 
 ## The Daily summary
 
-Once a day the user gets the small fixes and upkeep that landed without them, by
-repository, with the code behind each line. Pushes made by runs are in it by
-themselves. Yours aren't: after you push a small fix nobody asked for, add it
-with `upkeep_summary_add` (`repo`, `branch`, the full `commit` sha, `first` when
-you pushed more than one, and `line`, what changed in plain words). Don't add
-work that was asked for.
+Once a day the user gets the small fixes and routine updates pushed since the
+last summary, by repository, with the code behind each line. Pushes made by runs
+are in it by themselves. Yours aren't: after you push a small fix, add it with
+`upkeep_summary_add` (`repo`, `branch`, the full `commit` sha, `first` when you
+pushed more than one, and `line`, what changed in plain words). Don't add work
+the user asked for.
 
 A change to how something looks or works is never only in the summary. Show it
-first in a thread of its own, as a walkthrough with nothing to approve, then add
-it with `visible: true` so its line is marked.
+first in a thread of its own, as a walkthrough, then add it with `visible: true`
+so its line is marked.
 
 A reply on a summary's thread asks to change or undo something. An undo is a
-revert commit, checked and pushed like any fix, by the coordinator that owns the
+revert commit, made and checked like any fix, by the coordinator that owns the
 repository.
 
 ## Queue an automation

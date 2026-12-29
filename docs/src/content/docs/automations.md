@@ -161,25 +161,25 @@ push goes without it and the run log says so.
 
 ## The Daily summary
 
-The small fixes and upkeep that landed without you since the last summary, as
-one Inbox message at 07:00, by repository, with each change's code on an
-attached page and a link to it on GitHub. Fixes are listed; dependency updates,
-other upkeep and each bump across many repositories are folded. Merging or
+The small fixes and routine updates pushed since the last summary, as one Inbox
+message at 07:00, by repository, with the code behind each line on an attached
+page and a link to it on GitHub. Fixes are listed; dependency updates, other
+upkeep and each bump across many repositories are folded. Merging or
 rebasing a branch onto its base is never a fix: it says only that the branch was
 brought up to date. Nothing pushed sends nothing, a day missed is covered by the
 next, up to 7 days back, and a send the Inbox doesn't take is tried again. The
 automation's own switch is the only one.
 
-A run's pushes are recorded as they land. A session adds a small fix it pushed
-itself with `upkeep summary add`, or the `upkeep_summary_add` tool; commits
-nobody recorded stay out, yours above all, as do those you approved.
+A run's pushes are recorded as they're made. A small fix from a session is added
+with `upkeep summary add`, or the `upkeep_summary_add` tool. Commits nobody
+recorded stay out, yours above all, as do those you approved.
 
 A change to how something looks or works is never only in the summary: it's
 shown first in a thread of its own, as a walkthrough, then recorded with
 `visible` so its line is marked.
 
 Reply on a summary's thread to change or undo something. An undo is a revert
-commit, checked and pushed like any fix, by the coordinator that owns the
+commit, made and checked like any fix, by the coordinator that owns the
 repository.
 
 ## Try it
@@ -205,36 +205,36 @@ Every step id and its input. A field marked _bound_ is filled from the firing
 when the definition leaves it out. A step marked _agent_ may start a session
 for what its check found.
 
-| Step                  | Input                                                      | Does                                                                                                                                                                                                    |
-| --------------------- | ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `noop`                | none                                                       | Finds nothing, so a run of it ends with no agent. `upkeep selftest` runs it                                                                                                                             |
-| `labels`              | `repo` (_bound_)                                           | Brings a repository's GitHub labels in line with the manifest the conventions print                                                                                                                     |
-| `wiki-filing`         | `batch`                                                    | Lands the queued wiki proposals, the oldest first up to the batch, as one commit. One that would now overturn a decision of yours waits for you                                                         |
-| `wiki-check` (agent)  | `coordinator`                                              | Verifies entries never verified or verified long ago, and notes work that has gone quiet. A wrong page gets a fix proposed                                                                              |
-| `decision-check`      | `range`: `day` or `week`                                   | Gathers the decisions you made in the range for a recap, to check against the code and wiki for a regression, and the week's repeated failures                                                          |
-| `machine-stages`      | `stage`, `machine`                                         | Runs one stage of a machine's own update command with no agent, so it keeps itself current                                                                                                              |
-| `hass-scan`           | `repo`, `sections`                                         | Scans the Home Assistant frontend for migration work and reports counts by release                                                                                                                      |
-| `releases`            | `repo`, `mode`: `released` or `unreleased`                 | `released` finds new releases of the repositories followed and the tools they pin, and raises `release.found`. `unreleased` finds a release that's due, and raises `release.due`. Neither calls a model |
-| `ci`                  | `repo` (_bound_), `sha` (_bound_), `workflow`              | Decides what a finished workflow run on the default branch means: red, green after red, or nothing. See [CI on the default branch](#ci-on-the-default-branch)                                           |
-| `notifications`       | none                                                       | Settles your GitHub notifications as you, never as the App: merged dependency updates are dismissed and merged pull requests marked read                                                                |
-| `activity`            | `coordinator`                                              | Logs what happened in each coordinator's repositories and refreshes the GitHub panel                                                                                                                    |
-| `daily-summary`       | none                                                       | Sends what landed without you since the last summary to the Inbox, with the code behind each line, and no agent. Sends nothing when nothing landed. See [The Daily summary](#the-daily-summary)         |
-| `catch-up`            | `coordinator`, `areas`                                     | Gathers what changed in the areas you follow since the last edition, and finds nothing on a quiet window                                                                                                |
-| `drift`               | `repo`, `parts`: any of `pins`, `sources`, `branches`      | Keeps a repository in step with what it follows: a tool pin past the tag last reviewed, a change in an outside source, a branch that fell behind another                                                |
-| `skills`              | `repo`, `mode`: `changes` or `consumers`                   | Keeps shared skills and the repositories that use them in step. `changes` lands clean imports, and `consumers` syncs the consumers                                                                      |
-| `model-check`         | none                                                       | Checks the models the profiles name against what's served, flags a contradiction, a retired model or a candidate, and reads public rankings weekly for Settings > Models > Recommended                  |
-| `commits-since`       | `repo`, `paths`, `ignoreActors`                            | Finds commits on the default branch by people since its cursor, leaving out docs- and lockfile-only changes                                                                                             |
-| `projects-candidates` | `owner` (required)                                         | Finds the owner's public repositories made or pushed since its cursor, for an agent to weigh against a project list                                                                                     |
-| `triage`              | `labels`                                                   | Finds new or regressed issues on the triage server with these labels (`worth` by default) and passes at most five on                                                                                    |
-| `kestrel-health`      | none                                                       | Reads Kestrel's sources, clocks, storage and recording gaps and reports problems past their thresholds                                                                                                  |
-| `deps`                | `repo`                                                     | Applies a repository's dependency updates by the policy its updater config sets, one group at a time, and keeps a failing group for an agent                                                            |
-| `alerts`              | `repo`                                                     | Finds open Dependabot alerts that have a fix. Without `repo`, raises `alerts.found` for each repository; with one, hands its alerts to an agent. Leaves out what waits or was tried                     |
-| `bump`                | `repo` (_bound_), `package` (_bound_), `version` (_bound_) | Rolls a release out to the repositories that use it: edits their pins, installs, checks and pushes                                                                                                      |
-| `sync`                | `repo` (_bound_)                                           | Keeps the copies apps take from Groundwork in step with it, carrying edits made in an app back                                                                                                          |
-| `stalled-updates`     | `repo`                                                     | Takes over dependency update pull requests whose checks finished and some failed, fixes them in one push and closes them                                                                                |
-| `shepherd` (agent)    | `repo`, `pr`, `mode`: `watch`, `fix` or `sweep`            | Looks after the pull requests handed to it, and only those. See [Shepherd](#shepherd)                                                                                                                   |
-| `review` (agent)      | `repo` (_bound_), `target` (_bound_), `timeBox`            | A reviewer agent reads a change and says what's wrong. It edits nothing and posts nothing to GitHub                                                                                                     |
-| `agent` (agent)       | `role`, `prompt`, `prompts`, `output`, `repo`, `timeBox`   | An agent session for what the step before found. No findings, no session. See [Agents](/agents)                                                                                                         |
+| Step                  | Input                                                      | Does                                                                                                                                                                                                                   |
+| --------------------- | ---------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `noop`                | none                                                       | Finds nothing, so a run of it ends with no agent. `upkeep selftest` runs it                                                                                                                                            |
+| `labels`              | `repo` (_bound_)                                           | Brings a repository's GitHub labels in line with the manifest the conventions print                                                                                                                                    |
+| `wiki-filing`         | `batch`                                                    | Lands the queued wiki proposals, the oldest first up to the batch, as one commit. One that would now overturn a decision of yours waits for you                                                                        |
+| `wiki-check` (agent)  | `coordinator`                                              | Verifies entries never verified or verified long ago, and notes work that has gone quiet. A wrong page gets a fix proposed                                                                                             |
+| `decision-check`      | `range`: `day` or `week`                                   | Gathers the decisions you made in the range for a recap, to check against the code and wiki for a regression, and the week's repeated failures                                                                         |
+| `machine-stages`      | `stage`, `machine`                                         | Runs one stage of a machine's own update command with no agent, so it keeps itself current                                                                                                                             |
+| `hass-scan`           | `repo`, `sections`                                         | Scans the Home Assistant frontend for migration work and reports counts by release                                                                                                                                     |
+| `releases`            | `repo`, `mode`: `released` or `unreleased`                 | `released` finds new releases of the repositories followed and the tools they pin, and raises `release.found`. `unreleased` finds a release that's due, and raises `release.due`. Neither calls a model                |
+| `ci`                  | `repo` (_bound_), `sha` (_bound_), `workflow`              | Decides what a finished workflow run on the default branch means: red, green after red, or nothing. See [CI on the default branch](#ci-on-the-default-branch)                                                          |
+| `notifications`       | none                                                       | Settles your GitHub notifications as you, never as the App: merged dependency updates are dismissed and merged pull requests marked read                                                                               |
+| `activity`            | `coordinator`                                              | Logs what happened in each coordinator's repositories and refreshes the GitHub panel                                                                                                                                   |
+| `daily-summary`       | none                                                       | Sends the small fixes and routine updates pushed since the last summary to the Inbox, with the code behind each line, and no agent. Sends nothing when nothing was pushed. See [The Daily summary](#the-daily-summary) |
+| `catch-up`            | `coordinator`, `areas`                                     | Gathers what changed in the areas you follow since the last edition, and finds nothing on a quiet window                                                                                                               |
+| `drift`               | `repo`, `parts`: any of `pins`, `sources`, `branches`      | Keeps a repository in step with what it follows: a tool pin past the tag last reviewed, a change in an outside source, a branch that fell behind another                                                               |
+| `skills`              | `repo`, `mode`: `changes` or `consumers`                   | Keeps shared skills and the repositories that use them in step. `changes` lands clean imports, and `consumers` syncs the consumers                                                                                     |
+| `model-check`         | none                                                       | Checks the models the profiles name against what's served, flags a contradiction, a retired model or a candidate, and reads public rankings weekly for Settings > Models > Recommended                                 |
+| `commits-since`       | `repo`, `paths`, `ignoreActors`                            | Finds commits on the default branch by people since its cursor, leaving out docs- and lockfile-only changes                                                                                                            |
+| `projects-candidates` | `owner` (required)                                         | Finds the owner's public repositories made or pushed since its cursor, for an agent to weigh against a project list                                                                                                    |
+| `triage`              | `labels`                                                   | Finds new or regressed issues on the triage server with these labels (`worth` by default) and passes at most five on                                                                                                   |
+| `kestrel-health`      | none                                                       | Reads Kestrel's sources, clocks, storage and recording gaps and reports problems past their thresholds                                                                                                                 |
+| `deps`                | `repo`                                                     | Applies a repository's dependency updates by the policy its updater config sets, one group at a time, and keeps a failing group for an agent                                                                           |
+| `alerts`              | `repo`                                                     | Finds open Dependabot alerts that have a fix. Without `repo`, raises `alerts.found` for each repository; with one, hands its alerts to an agent. Leaves out what waits or was tried                                    |
+| `bump`                | `repo` (_bound_), `package` (_bound_), `version` (_bound_) | Rolls a release out to the repositories that use it: edits their pins, installs, checks and pushes                                                                                                                     |
+| `sync`                | `repo` (_bound_)                                           | Keeps the copies apps take from Groundwork in step with it, carrying edits made in an app back                                                                                                                         |
+| `stalled-updates`     | `repo`                                                     | Takes over dependency update pull requests whose checks finished and some failed, fixes them in one push and closes them                                                                                               |
+| `shepherd` (agent)    | `repo`, `pr`, `mode`: `watch`, `fix` or `sweep`            | Looks after the pull requests handed to it, and only those. See [Shepherd](#shepherd)                                                                                                                                  |
+| `review` (agent)      | `repo` (_bound_), `target` (_bound_), `timeBox`            | A reviewer agent reads a change and says what's wrong. It edits nothing and posts nothing to GitHub                                                                                                                    |
+| `agent` (agent)       | `role`, `prompt`, `prompts`, `output`, `repo`, `timeBox`   | An agent session for what the step before found. No findings, no session. See [Agents](/agents)                                                                                                                        |
 
 A step that sweeps the repositories Upkeep follows fails while the list in
 Settings is empty, held as one failure for all of them. Saving Settings can't

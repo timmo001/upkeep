@@ -25,12 +25,12 @@ export const Add = Schema.Struct({
   visible,
 }).annotate({
   description:
-    "Add a small fix or piece of upkeep you pushed to the Daily summary: owner/name, the branch, the full sha of the last commit (and `first`, the first one, when you pushed more than one) and one line saying what changed in plain words. Not for work that was asked for. A change to how something looks or works is never only in the summary: show it first in a thread of its own, as a walkthrough with nothing to approve, then add it with `visible` so its line is marked. Adding the same commit again changes nothing but its line and that mark",
+    "Add a small fix or piece of upkeep you pushed to the Daily summary: owner/name, the branch, the full sha of the last commit (and `first`, the first one, when you pushed more than one) and one line saying what changed in plain words. Not for work the user asked for. A change to how something looks or works is never only in the summary: show it first in a thread of its own, as a walkthrough, then add it with `visible` so its line is marked. Adding the same commit again changes nothing but its line and that mark",
 });
 
 export interface Add extends Schema.Schema.Type<typeof Add> {}
 
-/** Whose a push was: only one made without the user's say is news to them. */
+/** Whose a push was, which decides whether the summary lists it. */
 export const Whose = Schema.Literals(["automatic", "approved", "rewrite"]);
 
 export type Whose = typeof Whose.Type;

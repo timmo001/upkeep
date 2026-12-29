@@ -209,7 +209,7 @@ const whereWritten = (reply: IncomingReply, subject: string | undefined) => [
   `Plannotator Inbox reply${subject === undefined || subject === reply.thread ? "" : ` in "${subject}"`} (thread_id: ${reply.thread}, reply_to: ${reply.message})`,
   ...(subject !== undefined && isSummary(subject)
     ? [
-        "To undo something it lists, revert the commit, check it and push it like any fix: the coordinator that owns the repository does that.",
+        "To undo something it lists, revert the commit and treat that like any fix: the coordinator that owns the repository does that.",
       ]
     : []),
 ];

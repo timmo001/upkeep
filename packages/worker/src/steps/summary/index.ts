@@ -150,7 +150,7 @@ export const act = Effect.fn("daily-summary.act")(function* (
 
     return {
       outcome: "nothing",
-      summary: "Nothing was pushed unasked since the last summary",
+      summary: "Nothing to report since the last summary",
       findings,
       outputs: [],
       agent: false,

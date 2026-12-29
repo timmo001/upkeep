@@ -788,7 +788,7 @@ Research real-world coding, review and reasoning performance for each finding ag
 ---
 id: daily-summary
 title: Daily summary
-description: "Send the small fixes and upkeep that landed without you, by repository, with the code behind each line"
+description: "Send the small fixes and routine updates pushed since the last summary, by repository, with the code behind each line"
 coordinator: general
 enabled: true
 when: any-time
@@ -801,9 +801,9 @@ steps:
   - daily-summary: {}
 ---
 
-Runs at 07:00 every day, weekends and leave included, and covers everything since the last summary, up to 7 days back. Script only, with no agent: `daily-summary` sends one Inbox message by repository, with each change's code on an attached page, and remembers where it got to once that's sent. Nothing pushed, nothing sent. Its one switch is the automation's own.
+Runs at 07:00 every day, weekends and leave included, and covers the small fixes and routine updates pushed since the last summary, up to 7 days back. Script only, with no agent: `daily-summary` sends one Inbox message by repository, with each change's code on an attached page, and remembers where it got to once that's sent. Nothing pushed, nothing sent. Its one switch is the automation's own.
 
-A reply on a summary's thread wakes the coordinator the thread is on. An undo is a revert commit, checked and pushed like any fix, by the coordinator that owns the repository.
+A reply on a summary's thread wakes the coordinator the thread is on. An undo is a revert commit, made and checked like any fix, by the coordinator that owns the repository.
 ```
 
 ### 22. `automations/decision-check.md`

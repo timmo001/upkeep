@@ -143,13 +143,13 @@ These choices were answered differently from the report's recommendation, or a D
 
 ## Summaries and catch-ups
 
-- Small fixes and upkeep go in one daily summary, by repository, with the code behind each line. It takes the place of the summary of the whole day. (29 December 2026)
+- The small fixes and routine updates pushed since the last one go in one daily summary, by repository, with the code behind each line. It takes the place of the summary of the whole day. (29 December 2026)
 - Work the user asked for, and anything that changes how something looks or works, isn't in it: that's shown as it lands, in its own thread. (29 December 2026)
 - A reply is enough to disagree or change your mind. It's changed, or undone through Git. (29 December 2026)
 - It reads as a short report: fixes by repository; dependency updates, other upkeep and each bump across many repositories folded. A merge of the base, or a rebase onto it, is never a fix. (29 December 2026)
 - Visual, not a wall of text: pictures by default, videos only if he asks; not a copy of the OHF daily. (interview)
 - A Decision check automation recaps decisions over a day or week and checks for regressions, changes and lost decisions. (interview)
-- Daily summary at 07:00 every day, covering everything since the last one, up to 7 days back, and sent only when something landed; its time and its one switch are the automation's own. Decision check Mondays 08:00 and on demand, a setting. (report, 29 December 2026)
+- Daily summary at 07:00 every day, covering everything since the last one, up to 7 days back, and sent only when something was pushed; its time and its one switch are the automation's own. Decision check Mondays 08:00 and on demand, a setting. (report, 29 December 2026)
 - Time-away handling stays fluid: settings, not hard-coded rules. (interview)
 - Home Assistant catch-up is its own report, run by Coordinator: Home Assistant; it starts switched off. Reports link to and build on each other. (report, interview)
 - The catch-up is grouped by area across codebases (Core, frontend, docs, bots and so on), covering every area he follows; frontend first. (interview)
