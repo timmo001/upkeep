@@ -146,6 +146,8 @@ export interface Thread {
   readonly id: string;
   resolved: boolean;
   readonly comments: Array<Comment>;
+  /** It has more comments than a read returns. */
+  more?: boolean;
 }
 
 /** What GitHub says, and where the origins are. */
@@ -169,10 +171,14 @@ export interface World {
   draft: { readonly by: "Bot" | "User"; readonly at: number } | null;
   /** The fork the pull request's branch is on, and who owns it; see {@link toFork}. */
   fork: { readonly owner: string; readonly deleted: boolean } | null;
-  /** What GitHub won't do. */
-  readonly refuses: Set<"reply" | "resolve" | "ready">;
-  /** What was sent to Inbox threads. */
-  readonly inbox: Array<{ readonly thread: string; readonly body: string }>;
+  /** What GitHub won't do; `read` is reading a thread again. */
+  readonly refuses: Set<"reply" | "resolve" | "ready" | "read">;
+  /** What was sent to Inbox threads; `subject` is set when it was sent by subject. */
+  readonly inbox: Array<{
+    readonly thread: string;
+    readonly body: string;
+    readonly subject?: string;
+  }>;
   inboxDown: boolean;
   readonly notifications: Array<Notification>;
   /** The ids of the notification threads marked done. */
@@ -446,6 +452,38 @@ export const newClient = (world: World, writes: { n: number }) =>
         writes.n += 1;
 
         return json(request, 200, mutate(world, query, variables, writes.n));
+      }
+
+      // A thread read again just before anything is said in it
+      if (query.includes("... on PullRequestReviewThread")) {
+        if (world.refuses.has("read"))
+          return json(request, 200, { errors: [{ message: "Refused" }] });
+
+        const thread = world.threads.find(
+          (each) => each.id === variables?.["thread"],
+        );
+
+        return json(request, 200, {
+          data: {
+            viewer: { login: "me" },
+            node:
+              thread === undefined
+                ? null
+                : {
+                    comments: {
+                      pageInfo: { hasNextPage: thread.more === true },
+                      nodes: thread.comments.map((comment) => ({
+                        author: {
+                          login: comment.login,
+                          ...(comment.bot && { __typename: "Bot" }),
+                        },
+                        body: comment.body,
+                        url: `https://github.com/${repoName}/pull/1#${comment.id}`,
+                      })),
+                    },
+                  },
+          },
+        });
       }
 
       if (query.includes("viewerPermission"))
@@ -861,7 +899,11 @@ const inboxLayer = (world: World) =>
           : Effect.sync(() => {
               const thread = "thread" in input ? input.thread : "new";
 
-              world.inbox.push({ thread, body: input.body });
+              world.inbox.push({
+                thread,
+                body: input.body,
+                ...("subject" in input && { subject: input.subject }),
+              });
 
               return {
                 thread: InboxThreadId.make(thread),
@@ -1221,6 +1263,25 @@ export const comment = (env: Env, body = "please change this") => {
     login: "reviewer",
     body: `ev${env.counter.n} ${body}`,
     at: env.world.clock + 1000,
+  });
+};
+
+/** Copilot opens a review thread, which is one that takes a reply. */
+export const botThread = (env: Env) => {
+  env.counter.n += 1;
+
+  env.world.threads.push({
+    id: `T${env.counter.n}`,
+    resolved: false,
+    comments: [
+      {
+        id: `tc${env.counter.n}`,
+        login: "copilot-pull-request-reviewer",
+        bot: true,
+        body: `ev${env.counter.n} please change this`,
+        at: env.world.clock + 1000,
+      },
+    ],
   });
 };
 

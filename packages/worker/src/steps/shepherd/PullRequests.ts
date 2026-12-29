@@ -685,6 +685,141 @@ const isBot = (author: typeof Author.Type) =>
   author !== null &&
   (author.__typename === "Bot" || author.login.toLowerCase().endsWith("[bot]"));
 
+/** A bot or Copilot. An account that's gone is taken for a person. */
+const botOrCopilot = (author: typeof Author.Type) =>
+  author !== null && (isBot(author) || copilot.has(author.login.toLowerCase()));
+
+/** What a person other than the viewer wrote. */
+export interface Person {
+  readonly login: string | null;
+  readonly body: string;
+  readonly url: string;
+}
+
+/**
+ * Who's in what an item holds. Only a `bot-thread` takes a reply: a bot began
+ * it, and no one but bots and the viewer has said anything in it. A person who
+ * can't be read any more is null.
+ */
+export type Voice =
+  | { readonly of: "person"; readonly person: Person | null }
+  | { readonly of: "bot-thread" }
+  | { readonly of: "other" };
+
+interface Spoken {
+  readonly author: typeof Author.Type;
+  readonly body: string;
+  readonly url: string;
+}
+
+const personIn = (
+  spoken: ReadonlyArray<Spoken>,
+  viewer: string,
+): Voice | undefined => {
+  const found = spoken.find(
+    (each) =>
+      !botOrCopilot(each.author) &&
+      each.author?.login.toLowerCase() !== viewer.toLowerCase(),
+  );
+
+  return found === undefined
+    ? undefined
+    : {
+        of: "person",
+        person: {
+          login: found.author?.login ?? null,
+          body: found.body,
+          url: found.url,
+        },
+      };
+};
+
+const threadVoice = (
+  comments: ReadonlyArray<Spoken>,
+  viewer: string,
+): Voice => {
+  const first = comments[0];
+
+  return (
+    personIn(comments, viewer) ?? {
+      of:
+        first !== undefined && botOrCopilot(first.author)
+          ? "bot-thread"
+          : "other",
+    }
+  );
+};
+
+/** Who's in the thread, review or comment an event's key names, as the pull request was read. One that isn't there is taken for a person's. */
+export const voiceOf = (full: Full, key: string): Voice => {
+  const parts = partsOf(key);
+
+  if (parts?.kind === "thread") {
+    const id = parts.id.split(":")[0];
+    const thread = full.threads.find((each) => each.id === id);
+
+    if (thread !== undefined)
+      return threadVoice(thread.comments.nodes, full.viewer);
+  } else {
+    const found = (
+      parts?.kind === "review" ? full.reviews : full.comments
+    ).find((each) => each.id === parts?.id);
+
+    if (found !== undefined)
+      return personIn([found], full.viewer) ?? { of: "other" };
+  }
+
+  return { of: "person", person: null };
+};
+
+const threadDocument = `
+query ($thread: ID!) {
+  viewer { login }
+  node(id: $thread) {
+    ... on PullRequestReviewThread {
+      comments(first: 100) {
+        pageInfo { hasNextPage }
+        nodes { author { __typename login } body url }
+      }
+    }
+  }
+}
+`;
+
+const ThreadData = Schema.Struct({
+  viewer: Schema.Struct({ login: Schema.String }),
+  node: Schema.NullOr(
+    Schema.Struct({
+      comments: Schema.Struct({
+        pageInfo: Schema.Struct({ hasNextPage: Schema.Boolean }),
+        nodes: Schema.Array(
+          Schema.Struct({
+            author: Author,
+            body: Schema.String,
+            url: Schema.String,
+          }),
+        ),
+      }),
+    }),
+  ),
+});
+
+/**
+ * A review thread as it is now, for the moment before anything is said in it:
+ * who's in it, and whether a reply may go. One with more comments than were
+ * read takes none. Undefined when there's no such thread.
+ */
+export const readThread = Effect.fnUntraced(function* (thread: string) {
+  const data = yield* Graphql.query(threadDocument, { thread }, ThreadData);
+
+  if (data.node === null) return undefined;
+
+  const { nodes, pageInfo } = data.node.comments;
+  const voice = threadVoice(nodes, data.viewer.login);
+
+  return { voice, open: voice.of === "bot-thread" && !pageInfo.hasNextPage };
+});
+
 /** Associations that never count where write access can't be read. */
 const newcomers: ReadonlySet<string> = new Set([
   "FIRST_TIME_CONTRIBUTOR",

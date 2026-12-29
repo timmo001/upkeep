@@ -440,6 +440,10 @@ export interface Explained {
     readonly how: string;
   }>;
   readonly talk: ReadonlyArray<Talk.Say>;
+  /** Who's in each written item, with the threads as they are now. */
+  readonly voices: Talk.Voices;
+  /** The keys of the items whose reply would be posted if approved now. */
+  readonly posting: ReadonlySet<string>;
   /** Whether Approve also marks a bot's draft ready for review. */
   readonly readies?: boolean | undefined;
   /** `git diff` of what changed since the user sent the fix back. */
@@ -715,13 +719,23 @@ export const explain = (input: Explained): ReviewExplanation | undefined => {
     ),
   );
 
-  const replies = new Map(
-    talk.flatMap((say) =>
-      say.action === "reply" && say.text !== null
-        ? [[say.key, say.text] as const]
-        : [],
-    ),
-  );
+  const textsOf = (action: Talk.Say["action"]) =>
+    new Map(
+      talk.flatMap((say) =>
+        say.action === action && say.text !== null
+          ? [[say.key, say.text] as const]
+          : [],
+      ),
+    );
+
+  const replies = textsOf("reply");
+  const tells = textsOf("tell");
+
+  // What the agent didn't change: a reply turns it down, as does telling the user with nothing to resolve
+  const turnedDown = (key: string) =>
+    replies.has(key) ||
+    (tells.has(key) &&
+      !talk.some((say) => say.key === key && say.action === "resolve"));
 
   // Threads the agent left unmarked are marked from their own file and line
   const marked = new Map<number, string>();
@@ -733,7 +747,7 @@ export const explain = (input: Explained): ReviewExplanation | undefined => {
       item.path === undefined ||
       landed.has(at) ||
       unchanged.has(at) ||
-      (usable && replies.has(item.key))
+      (usable && turnedDown(item.key))
     )
       return;
 
@@ -853,9 +867,16 @@ export const explain = (input: Explained): ReviewExplanation | undefined => {
 
   const outcomeOf = (item: Talk.Item, at: number) => {
     const reply = replies.get(item.key);
+    const tell = tells.get(item.key);
 
-    const answer =
-      reply === undefined ? "" : ` The reply: \u201c${literal(reply)}\u201d`;
+    const answer = [
+      ...(tell === undefined ? [] : [` For you: ${prose(tell)}`]),
+      ...(reply === undefined
+        ? []
+        : [
+            ` ${input.posting.has(item.key) ? "The reply" : "A reply was drafted and won't be posted"}: \u201c${literal(reply)}\u201d`,
+          ]),
+    ].join("");
 
     const landing = landed.get(at);
 
@@ -881,9 +902,9 @@ export const explain = (input: Explained): ReviewExplanation | undefined => {
     if (why !== undefined && why !== "")
       return `${elsewhere}Not changed: ${prose(why)}${answer}`;
 
-    if (reply !== undefined) return `${elsewhere}Not changed.${answer}`;
+    if (turnedDown(item.key)) return `${elsewhere}Not changed.${answer}`;
 
-    return `${elsewhere}The agent didn't say where this landed.`;
+    return `${elsewhere}The agent didn't say where this landed.${answer}`;
   };
 
   const landings = every
@@ -922,9 +943,12 @@ export const explain = (input: Explained): ReviewExplanation | undefined => {
   const posted = talk.flatMap((say) => {
     const item = known.get(say.key);
 
-    return say.action === "reply" && say.text !== null && item !== undefined
+    return say.action === "reply" &&
+      say.text !== null &&
+      item !== undefined &&
+      input.posting.has(say.key)
       ? [
-          `On ${label(item).replace(/^Your/, "your")}${item.path === undefined ? "" : ` on ${code(item.path)}`}:\n\n> ${literal(Talk.replyBody(item, say.text))}`,
+          `On ${label(item).replace(/^Your/, "your")}${item.path === undefined ? "" : ` on ${code(item.path)}`}:\n\n> ${literal(say.text)}`,
         ]
       : [];
   });
@@ -932,6 +956,21 @@ export const explain = (input: Explained): ReviewExplanation | undefined => {
   const postedLead = posted.length === 1 ? "this reply:" : "these replies:";
 
   const approve = `Approve pushes ${counted(input.subjects.length, "commit")} to ${code(input.branch)}, resolves ${resolved === 0 ? "no review threads" : counted(resolved, "review thread")} and posts ${posted.length === 0 ? "no reply." : postedLead}`;
+
+  // What people raised, which approving never answers
+  const forYou = every.flatMap((item) => {
+    if (!Talk.personal(input.voices, item.key)) return [];
+
+    const tell = tells.get(item.key);
+
+    const closes = talk.some(
+      (say) => say.key === item.key && say.action === "resolve",
+    );
+
+    return [
+      `- ${label(item)}${item.path === undefined ? "" : ` on ${code(item.path)}`}${item.url === undefined ? "" : ` (${link(sourceLinkWords[whatOf[kindOf(item)]], item.url)})`}: ${tell === undefined ? "The agent left no note on it." : prose(tell)}${kindOf(item) !== "thread" ? "" : closes ? " Approve resolves the thread." : " The thread stays open."}`,
+    ];
+  });
 
   const answered = `${asked(every, true)} on ${link(`${repo}#${number}`, input.url)}${afterFeedback(every)}`;
   const added = changed.reduce((sum, file) => sum + file.added, 0);
@@ -954,6 +993,12 @@ export const explain = (input: Explained): ReviewExplanation | undefined => {
     `It waits for you because ${why.replace(/\.$/, "")}.`,
     approve,
     ...posted,
+    ...(forYou.length === 0
+      ? []
+      : [
+          "Yours to answer on GitHub, as nothing is posted to people:",
+          forYou.join("\n"),
+        ]),
     ...(input.readies === true
       ? ["Approve also marks it ready for review."]
       : []),

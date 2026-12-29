@@ -20,6 +20,7 @@ import { sizeSince } from "./Fix.ts";
 import { seenOf } from "./Store.ts";
 import {
   answer,
+  botThread,
   branch,
   claimsOf,
   close,
@@ -381,7 +382,7 @@ test("a fix whose review passed clean still ships", async () => {
 
 test("what a held fix said to do on GitHub is said once it's approved and pushed", async () => {
   await withEnv("approve-talk", async (env) => {
-    comment(env);
+    botThread(env);
     await pass(env, "watch");
 
     env.probe.row = "ask";
@@ -428,7 +429,8 @@ test("an edit the agent didn't commit holds the fix, and nothing is pushed or sa
     expect(pushed.failure).toBeUndefined();
     expect(pushed.out?.outcome).toBe("done");
     expect(tipOn(env.world.root, repoName, branch)).not.toBe(before);
-    expect(env.writes.n).toBeGreaterThan(said);
+    // A person's comment gets no reply, approved or not
+    expect(env.writes.n).toBe(said);
   });
 });
 
@@ -570,14 +572,14 @@ test("a fix sent back that only leaves edits uncommitted still offers the round 
 
 test("Shepherd's own reply, read back, is nothing new to fix", async () => {
   await withEnv("own-reply", async (env) => {
-    comment(env);
+    botThread(env);
     await pass(env, "watch");
 
     env.probe.talk = "Item 1: reply We keep the name, as the docs link to it.";
 
     expect((await pass(env, "fix")).out?.outcome).toBe("done");
-    expect(env.world.comments.map((each) => each.login)).toEqual([
-      "reviewer",
+    expect(env.world.threads[0]?.comments.map((each) => each.login)).toEqual([
+      "copilot-pull-request-reviewer",
       "me",
     ]);
 

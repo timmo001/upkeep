@@ -191,11 +191,21 @@ const run = (input: {
     said: `${text}\n${block}`,
     items,
     handled: [],
-    talk: items.map((item) => ({
+    // Every other item is a person's, so their text goes through both lists
+    talk: items.map((item, at) => ({
       key: item.key,
-      action: "reply" as const,
+      action: at % 2 === 0 ? ("reply" as const) : ("tell" as const),
       text,
     })),
+    voices: new Map(
+      items.map((item, at) => [
+        item.key,
+        at % 2 === 0
+          ? { of: "bot-thread" as const }
+          : { of: "person" as const, person: null },
+      ]),
+    ),
+    posting: new Set(items.map((item) => item.key)),
     after: input.after === null ? undefined : diffOf(input.after),
     waits: {
       row: text,

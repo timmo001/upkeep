@@ -122,7 +122,12 @@ export const blocker = (facts: Facts): string | null => {
 /** What became of a pull request's draft. */
 export type Outcome =
   | { readonly state: "not-draft" | "marked" | "refused" | "unread" }
-  | { readonly state: "stays"; readonly why: string };
+  /** `ours` when the draft is one Shepherd marks ready, and something on it stops that. */
+  | {
+      readonly state: "stays";
+      readonly why: string;
+      readonly ours?: true;
+    };
 
 /** An outcome in words, or null when it was never a draft. */
 export const sentence = (outcome: Outcome) => {
@@ -256,11 +261,11 @@ const gather = Effect.fnUntraced(function* (input: Asked) {
 
 /**
  * Whether approving a fix about to be held will mark the pull request ready, as
- * far as can be known now: its replies go through and its push lands.
+ * far as can be known now: its resolves and replies go through and its push lands.
  */
 export const foresee = Effect.fnUntraced(function* (
   input: Asked & {
-    /** The keys of the threads approving it replies to or resolves. */
+    /** The keys of the threads approving it resolves, or replies to and is let. */
     readonly answering: ReadonlyArray<string>;
     /** Whether the fix brings the branch up to its base. */
     readonly mends: boolean;
@@ -326,7 +331,8 @@ export const settle = Effect.fnUntraced(function* (
       mergeable: found.mergeable,
     });
 
-    if (why !== null) return { state: "stays", why } satisfies Outcome;
+    if (why !== null)
+      return { state: "stays", why, ours: true } satisfies Outcome;
 
     return yield* PullRequest.ready(number, { repository: repo }).pipe(
       Effect.as({ state: "marked" } satisfies Outcome),

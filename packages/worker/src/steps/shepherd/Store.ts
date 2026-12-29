@@ -83,7 +83,7 @@ export const HeldFix = Schema.Struct({
     Schema.Array(
       Schema.Struct({
         key: Schema.String,
-        action: Schema.Literals(["resolve", "reply"]),
+        action: Schema.Literals(["resolve", "reply", "tell"]),
         text: Schema.NullOr(Schema.String),
       }),
     ),

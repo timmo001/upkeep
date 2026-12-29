@@ -1,30 +1,43 @@
 /**
- * What a Shepherd fix says on GitHub once it lands. The agent ends with a
- * line for each numbered item it took up that a person or Copilot wrote:
- * resolve a thread the fix did what it asked, or reply briefly to turn
- * something down, explain a different fix or answer a question. Both go as
- * him, with the machine's own GitHub access. A fix that does what was asked
- * gets no reply, and test results never go on GitHub: CI shows them, and the
- * fix's own Evidence line keeps them on the run.
+ * What a Shepherd fix says on GitHub once it lands. It never answers a person:
+ * the only reply it posts goes in a review thread that a bot began and that,
+ * read again just before posting, holds only bots and the user. It has no
+ * setting and no way round it. The agent ends with a line for each numbered
+ * item: resolve a thread the fix did what it asked, reply to a bot that needs
+ * to know something, or tell the user about a person's item, which is never
+ * posted. Test results never go on GitHub: CI shows them, and the fix's own
+ * Evidence line keeps them on the run.
  */
-import { Api, GitHub, Review } from "@timmo001/effect-gh";
-import { Effect, Schema } from "effect";
+import { GitHub, Review } from "@timmo001/effect-gh";
+import { Effect } from "effect";
 import { GitHubAccess } from "../../runtime/GitHub.ts";
 import { RunLog } from "../../runtime/RunLog.ts";
-import { keyOf, partsOf, type EventKind } from "./PullRequests.ts";
+import {
+  keyOf,
+  partsOf,
+  readThread,
+  voiceOf,
+  type EventKind,
+  type Full,
+  type Voice,
+} from "./PullRequests.ts";
 
-const PostedComment = Schema.Struct({
-  node_id: Schema.optionalKey(Schema.String),
-});
-
-/** What the agent is told to end with, one line per item it took up. */
+/** What the agent is told to end with, one or two lines per item it took up. */
 export const instructions = [
-  "Then, for each numbered item a person or Copilot wrote (a review, thread or comment), one line saying what to do on GitHub once the fix lands:",
+  "Then say what to do once the fix lands, for each numbered item marked as a person's, a bot's thread or no reply. Nothing you write ever reaches a person: only a bot's own thread takes a reply.",
   "",
-  "Item <n>: resolve (the fix does what it asked; nothing is said, and its thread is resolved)",
-  "Item <n>: reply <a sentence or two> (only to turn it down, to explain a fix that differs from what was suggested, or to answer a question; plain words, posted as the person)",
+  "For a person's item:",
+  "Item <n>: tell <a sentence or two> (always: what changed and where, or why not, or what was asked; it's for the pull request's author to read and is never posted)",
+  "Item <n>: resolve (as well, only when the fix does what it asked)",
   "",
-  "Never reply with test results or what you ran, even when the item asks for them: CI shows them, and your Evidence line keeps them for the person.",
+  "For a bot's thread:",
+  "Item <n>: resolve (the fix does what it asked, or you've turned it down; the thread is resolved)",
+  "Item <n>: reply <a sentence or two> (only when the bot needs to know something or it would raise the same point again; plain words, posted as the person)",
+  "",
+  "For an item marked no reply:",
+  "Item <n>: resolve (the fix does what it asked), or Item <n>: tell <why nothing changed>",
+  "",
+  "Never write test results or what you ran in these lines, even when the item asks for them: CI shows them, and your Evidence line keeps them for the person.",
   "Fix a Copilot finding only when it's a real bug in this pull request's own code. Turn the rest down with a reply line and a resolve line for the same item, so its thread closes.",
 ].join("\n");
 
@@ -44,12 +57,15 @@ export interface Item {
   readonly line?: number;
 }
 
-/** What one line of the agent's talk asks for. */
+/** What one line of the agent's talk asks for. A `tell` is for the user, and never posted. */
 export interface Say {
   readonly key: string;
-  readonly action: "resolve" | "reply";
+  readonly action: "resolve" | "reply" | "tell";
   readonly text: string | null;
 }
+
+/** Who's in each written item, by its key. */
+export type Voices = ReadonlyMap<string, Voice>;
 
 /** Kinds no person or Copilot wrote: a check or a conflict has nobody to answer. */
 export const written = (kind: EventKind | undefined) =>
@@ -58,18 +74,43 @@ export const written = (kind: EventKind | undefined) =>
   kind !== "conflict" &&
   kind !== "feedback";
 
+/** Who's in the items, as the pull request was read. With no read, each is taken for a person's. */
+export const voicesOf = (
+  full: Full | undefined,
+  items: ReadonlyArray<Item>,
+): Voices =>
+  new Map(
+    items.flatMap(({ key }) =>
+      written(partsOf(key)?.kind)
+        ? [
+            [
+              key,
+              full === undefined
+                ? ({ of: "person", person: null } satisfies Voice)
+                : voiceOf(full, key),
+            ] as const,
+          ]
+        : [],
+    ),
+  );
+
+export const personal = (voices: Voices, key: string) =>
+  voices.get(key)?.of === "person";
+
 // Each part stays on its own line, so a bare "resolve" never takes the next
 const lineOf =
-  /^Item[ \t]+(\d+)[ \t]*:[ \t]*(resolve|reply|leave)\b[ \t:-]*(.*)$/gim;
+  /^Item[ \t]+(\d+)[ \t]*:[ \t]*(resolve|reply|tell|leave)\b[ \t:-]*(.*)$/gim;
 
 /**
  * The talk in what the agent said last, for the items it was given in order.
  * A line for an item no person or Copilot wrote, one with no such number, and
- * a reply with nothing to say are left out, and so is every other line.
+ * a reply or tell with nothing to say are left out, and so is every other line.
+ * A reply to a person's item is a tell.
  */
 export const parse = (
   said: string | null,
   items: ReadonlyArray<Item>,
+  voices: Voices,
 ): ReadonlyArray<Say> =>
   [...(said ?? "").matchAll(lineOf)].flatMap((match): ReadonlyArray<Say> => {
     const item = items[Number(match[1]) - 1];
@@ -81,8 +122,14 @@ export const parse = (
     if (action === "resolve")
       return [{ key: item.key, action: "resolve", text: null }];
 
-    if (action === "reply" && text !== "")
-      return [{ key: item.key, action: "reply", text }];
+    if ((action === "reply" || action === "tell") && text !== "")
+      return [
+        {
+          key: item.key,
+          action: personal(voices, item.key) ? "tell" : action,
+          text,
+        },
+      ];
 
     return [];
   });
@@ -100,22 +147,21 @@ export const named = (
     }),
   );
 
-/** The keys of the items a person or Copilot wrote that no line answers. */
+/** The keys of the items still to answer: those no line answers, and a person's that no resolve line closes. */
 export const unsaid = (
   items: ReadonlyArray<Item>,
   talk: ReadonlyArray<Say>,
+  voices: Voices,
 ): ReadonlyArray<string> =>
   items.flatMap(({ key }) =>
-    written(partsOf(key)?.kind) && !talk.some((say) => say.key === key)
+    written(partsOf(key)?.kind) &&
+    !talk.some(
+      (say) =>
+        say.key === key && (say.action === "resolve" || !personal(voices, key)),
+    )
       ? [key]
       : [],
   );
-
-/** A reply as it's posted: in its thread, or as a comment addressed to who it answers. */
-export const replyBody = (item: Item, text: string) =>
-  threadOf(item.key) !== null || item.author === null
-    ? text
-    : `@${item.author} ${text}`;
 
 /** A review thread's node ID, from its event's key, `<repo>#<n>:thread:<id>:<comment id>`. */
 export const threadOf = (key: string) => {
@@ -124,25 +170,77 @@ export const threadOf = (key: string) => {
   return parts?.kind === "thread" ? (parts.id.split(":")[0] ?? null) : null;
 };
 
-/** What was said on GitHub, and what couldn't be. */
+/** What was said on GitHub, and what wasn't. */
 export interface Performed {
-  /** The event keys of the comments and replies posted: the fix's own, and nothing to fix. */
+  /** The event keys of the replies posted: the fix's own, and nothing to fix. */
   readonly posted: ReadonlyArray<string>;
-  readonly resolved: number;
+  /** The keys of the items whose threads were resolved. */
+  readonly resolved: ReadonlyArray<string>;
   readonly replied: number;
-  readonly failed: ReadonlyArray<Say["action"]>;
+  readonly failed: ReadonlyArray<Say>;
+  /** The replies that may not be posted. Not a failure. */
+  readonly withheld: ReadonlyArray<Say>;
+  /** The people found in the threads as they were just before. */
+  readonly joined: Voices;
 }
 
 export const silent: Performed = {
   posted: [],
-  resolved: 0,
+  resolved: [],
   replied: 0,
   failed: [],
+  withheld: [],
+  joined: new Map(),
 };
+
+/** The thread as it is now, or undefined when it can't be read, which takes no reply. */
+const look = Effect.fnUntraced(function* (thread: string, title: string) {
+  const access = yield* GitHubAccess;
+  const runLog = yield* RunLog;
+  const user = yield* access.asUser();
+
+  return yield* readThread(thread).pipe(
+    Effect.provideService(GitHub, user),
+    Effect.catchCause((cause) =>
+      runLog
+        .warn(`Couldn't read the thread on ${title}: ${String(cause)}`)
+        .pipe(Effect.as(undefined)),
+    ),
+  );
+});
+
+/**
+ * What approving a fix held now would post, as far as can be known: the items
+ * whose reply would go through, and who's since been found in their threads.
+ */
+export const foreseen = Effect.fnUntraced(function* (
+  items: ReadonlyArray<Item>,
+  talk: ReadonlyArray<Say>,
+  voices: Voices,
+) {
+  const replies = new Set<string>();
+  const found = new Map(voices);
+
+  for (const say of talk) {
+    const thread = threadOf(say.key);
+    const item = items.find((each) => each.key === say.key);
+
+    if (say.action !== "reply" || thread === null || item === undefined)
+      continue;
+
+    const now = yield* look(thread, item.title);
+
+    if (now?.open === true) replies.add(say.key);
+    else if (now?.voice.of === "person") found.set(say.key, now.voice);
+  }
+
+  return { replies, voices: found };
+});
 
 /**
  * Say on GitHub what a fix's talk says, each item on its own, so one failing
- * leaves the rest.
+ * leaves the rest. A reply goes only in a review thread that's still a bot's
+ * and the user's alone.
  */
 export const perform = Effect.fnUntraced(function* (
   repo: string,
@@ -155,8 +253,10 @@ export const perform = Effect.fnUntraced(function* (
   const user = yield* access.asUser();
   const byKey = new Map(items.map((item) => [item.key, item]));
   const posted: Array<string> = [];
-  const failed: Array<Say["action"]> = [];
-  let resolved = 0;
+  const resolved: Array<string> = [];
+  const failed: Array<Say> = [];
+  const withheld: Array<Say> = [];
+  const joined = new Map<string, Voice>();
   let replied = 0;
 
   for (const say of talk) {
@@ -166,37 +266,43 @@ export const perform = Effect.fnUntraced(function* (
 
     const thread = threadOf(item.key);
 
+    // Read just before acting: someone may have joined, above all while the fix was held
+    const now = thread === null ? undefined : yield* look(thread, item.title);
+
+    if (now?.voice.of === "person") joined.set(item.key, now.voice);
+
+    if (say.action === "tell") continue;
+
+    const text = say.text ?? "";
+
+    if (say.action === "reply" && (thread === null || now?.open !== true)) {
+      withheld.push(say);
+      yield* runLog.info(
+        `Didn't reply to ${item.title}: ${
+          thread === null
+            ? "only a review thread takes a reply"
+            : now === undefined
+              ? "its thread couldn't be read"
+              : "its thread isn't only a bot's and yours, read whole"
+        }`,
+      );
+      continue;
+    }
+
     const said = Effect.gen(function* () {
+      if (thread === null) return;
+
       if (say.action === "resolve") {
-        if (thread !== null) {
-          yield* Review.resolve({ threadId: thread });
-          resolved += 1;
-          yield* runLog.info(`Resolved the thread on ${item.title}`);
-        }
+        yield* Review.resolve({ threadId: thread });
+        resolved.push(item.key);
+        yield* runLog.info(`Resolved the thread on ${item.title}`);
 
         return;
       }
 
-      const text = say.text ?? "";
+      const made = yield* Review.reply({ threadId: thread, body: text });
 
-      if (thread !== null) {
-        const made = yield* Review.reply({ threadId: thread, body: text });
-
-        posted.push(keyOf(repo, number, "thread", `${thread}:${made.id}`));
-      } else {
-        const made = yield* Api.json(
-          {
-            endpoint: `repos/${repo}/issues/${number}/comments`,
-            method: "POST",
-            body: { body: replyBody(item, text) },
-          },
-          PostedComment,
-        );
-
-        if (made.node_id !== undefined)
-          posted.push(keyOf(repo, number, "comment", made.node_id));
-      }
-
+      posted.push(keyOf(repo, number, "thread", `${thread}:${made.id}`));
       replied += 1;
       yield* runLog.info(`Replied to ${item.title}`);
     });
@@ -204,7 +310,7 @@ export const perform = Effect.fnUntraced(function* (
     yield* said.pipe(
       Effect.provideService(GitHub, user),
       Effect.catchCause((cause) => {
-        failed.push(say.action);
+        failed.push(say);
 
         return runLog.warn(
           `Couldn't ${say.action} on ${item.title}: ${String(cause)}`,
@@ -213,5 +319,12 @@ export const perform = Effect.fnUntraced(function* (
     );
   }
 
-  return { posted, resolved, replied, failed } satisfies Performed;
+  return {
+    posted,
+    resolved,
+    replied,
+    failed,
+    withheld,
+    joined,
+  } satisfies Performed;
 });

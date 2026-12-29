@@ -21,7 +21,9 @@
  * after; that nothing is pushed for a fix held for him or under `hold`, and
  * under `hold` nothing is said on GitHub or recorded either; that the branch
  * only moves forward and nothing anyone else pushed is lost; that no event is
- * fixed twice; that a line is said once in its Inbox thread; that nothing is
+ * fixed twice; that a line is said once in its Inbox thread; that no reply is
+ * ever posted to a person, in the conversation or in a thread one has spoken in,
+ * one who joins while the fix is held included; that nothing is
  * read or fixed out of work time for a work repository, and the sweep resumes
  * it; and that a merged pull request is removed from the list.
  */
@@ -69,6 +71,8 @@ import {
 
 type Act =
   | { op: "event"; what: "comment" | "stranger" | "failure" }
+  | { op: "thread"; by: "bot" | "person" }
+  | { op: "join" }
   | { op: "outside" }
   | { op: "merge" }
   | { op: "clock"; at: "day" | "night" }
@@ -115,7 +119,26 @@ interface Snap {
   readonly outsiders: number;
   readonly state: string;
   readonly saidTwice: number;
+  readonly answeredPeople: number;
 }
+
+const bot = "copilot-pull-request-reviewer";
+
+/** The replies posted where a person had spoken: in the conversation, or in a thread that wasn't only a bot's and the viewer's. */
+const answeredPeople = (app: App) =>
+  app.world.comments.filter((each) => each.login === "me").length +
+  app.world.threads.flatMap((thread) =>
+    thread.comments.filter(
+      (comment, at) =>
+        comment.login === "me" &&
+        !(
+          thread.comments[0]?.login === bot &&
+          thread.comments
+            .slice(0, at)
+            .every((before) => before.login === bot || before.login === "me")
+        ),
+    ),
+  ).length;
 
 interface App extends Env {
   merged: boolean;
@@ -149,6 +172,42 @@ const perform = async (app: App, a: Act): Promise<Reply> => {
         world.comments.push({
           id: `c${app.counter.n}`,
           login: a.what === "comment" ? "reviewer" : "stranger",
+          body: `ev${app.counter.n}`,
+          at: world.clock + 1000,
+        });
+
+      return { op: a.op };
+    }
+
+    case "thread": {
+      app.counter.n += 1;
+
+      world.threads.push({
+        id: `T${app.counter.n}`,
+        resolved: false,
+        comments: [
+          {
+            id: `tc${app.counter.n}`,
+            login: a.by === "bot" ? bot : "reviewer",
+            ...(a.by === "bot" && { bot: true }),
+            body: `ev${app.counter.n}`,
+            at: world.clock + 1000,
+          },
+        ],
+      });
+
+      return { op: a.op };
+    }
+
+    // A person speaks in the newest open thread, which may be while its fix is held
+    case "join": {
+      app.counter.n += 1;
+
+      world.threads
+        .findLast((thread) => !thread.resolved)
+        ?.comments.push({
+          id: `tc${app.counter.n}`,
+          login: "reviewer",
           body: `ev${app.counter.n}`,
           at: world.clock + 1000,
         });
@@ -317,10 +376,19 @@ const perform = async (app: App, a: Act): Promise<Reply> => {
 };
 
 const shepherdHost = host<App, Act, Reply, Snap>({
-  open: async (ctx) => ({
-    ...(await open(ctx.seed.toString())),
-    merged: false,
-  }),
+  open: async (ctx) => {
+    const env = await open(ctx.seed.toString());
+
+    // The agent answers every item it may have, to whoever wrote it
+    env.probe.talk = [1, 2, 3, 4]
+      .flatMap((item) => [
+        `Item ${item}: reply Done.`,
+        ...(item % 2 === 0 ? [`Item ${item}: resolve`] : []),
+      ])
+      .join("\n");
+
+    return { ...env, merged: false };
+  },
   act: (app, a) => perform(app, a),
   round: async (app, actions) => {
     const replies: Array<Reply> = [];
@@ -384,6 +452,7 @@ const shepherdHost = host<App, Act, Reply, Snap>({
         app.world.inbox.length -
         new Set(app.world.inbox.map((each) => `${each.thread}: ${each.body}`))
           .size,
+      answeredPeople: answeredPeople(app),
     };
   },
   close: async (app) => close(app),
@@ -404,6 +473,9 @@ export default test<
       choice<Act>({ op: "event", what: "comment" }, 3),
       choice<Act>({ op: "event", what: "stranger" }),
       choice<Act>({ op: "event", what: "failure" }),
+      choice<Act>({ op: "thread", by: "bot" }, 3),
+      choice<Act>({ op: "thread", by: "person" }),
+      choice<Act>({ op: "join" }, 2),
       choice<Act>({ op: "outside" }),
       choice<Act>({ op: "merge" }),
       choice<Act>({ op: "clock", at: "night" }),
@@ -538,6 +610,10 @@ export default test<
     expect(
       snap.outsiders,
       "a-branch-pushed-meanwhile-is-never-overwritten",
+    ).toEqual(0);
+    expect(
+      snap.answeredPeople,
+      "no-reply-is-posted-in-a-thread-with-a-person-in-it",
     ).toEqual(0);
   },
 });

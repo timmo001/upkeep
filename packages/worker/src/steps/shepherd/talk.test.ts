@@ -7,7 +7,7 @@ import { gen, property } from "@anomaly/tear/pbt";
 import { propTest } from "@anomaly/tear/pbt/bun";
 import { expect, test } from "bun:test";
 import { keyOf, type EventKind } from "./PullRequests.ts";
-import { parse, threadOf, type Item } from "./Talk.ts";
+import { parse, threadOf, unsaid, type Item, type Voices } from "./Talk.ts";
 
 const item = (id: string, kind: EventKind): Item => ({
   key: keyOf("a/b", 1, kind, id),
@@ -23,6 +23,13 @@ const items = [
   item("e", "conflict"),
 ];
 
+// The thread is a bot's; the comment and the review are people's
+const voices: Voices = new Map([
+  [keyOf("a/b", 1, "thread", "b:c1"), { of: "bot-thread" }],
+  [keyOf("a/b", 1, "comment", "c"), { of: "person", person: null }],
+  [keyOf("a/b", 1, "review", "d"), { of: "person", person: null }],
+]);
+
 test("each item line maps to the item of its number, in the order given", () => {
   const said = [
     "Fixed the test and kept the name.",
@@ -33,24 +40,37 @@ test("each item line maps to the item of its number, in the order given", () => 
     "Item 3: evidence bun test src/menu: 12 pass, 0 fail",
   ].join("\n");
 
-  expect(parse(said, items)).toEqual([
+  // A reply to a person's item is only ever told to the user
+  expect(parse(said, items, voices)).toEqual([
     { key: keyOf("a/b", 1, "thread", "b:c1"), action: "resolve", text: null },
     {
       key: keyOf("a/b", 1, "comment", "c"),
-      action: "reply",
+      action: "tell",
       text: "We keep the old name, as the docs link to it.",
     },
   ]);
 });
 
-test("an item with no such number, or a reply with nothing to say, is left out", () => {
-  expect(parse("Item 9: resolve\nItem 2: reply\nItem 1: shrug", items)).toEqual(
-    [],
+test("a person's item is answered only by resolving it", () => {
+  const talk = parse(
+    "Item 2: reply Kept.\nItem 3: tell Renamed it.\nItem 4: tell Done.\nItem 4: resolve",
+    items,
+    voices,
   );
-  expect(parse(null, items)).toEqual([]);
+
+  expect(unsaid(items, talk, voices)).toEqual([
+    keyOf("a/b", 1, "comment", "c"),
+  ]);
 });
 
-const action = gen.constantFrom("resolve", "reply");
+test("an item with no such number, or a reply with nothing to say, is left out", () => {
+  expect(
+    parse("Item 9: resolve\nItem 2: reply\nItem 1: shrug", items, voices),
+  ).toEqual([]);
+  expect(parse(null, items, voices)).toEqual([]);
+});
+
+const action = gen.constantFrom("resolve", "reply", "tell");
 
 const words = gen.stringOf(gen.constantFrom(..."abc xyz.,".split("")), {
   minLength: 0,
@@ -58,14 +78,14 @@ const words = gen.stringOf(gen.constantFrom(..."abc xyz.,".split("")), {
 });
 
 propTest(
-  "a line is read for exactly the items a person wrote, and a reply only with words",
+  "a line is read for exactly the items a person wrote, and a reply only with words and never to a person",
   property(
     gen.int({ min: 0, max: 8 }),
     action,
     words,
     (number, which, text, cx) => {
       const said = `Item ${number}: ${which} ${text}`;
-      const talk = parse(said, items);
+      const talk = parse(said, items, voices);
       const target = items[number - 1];
 
       const writtenByPerson =
@@ -75,7 +95,7 @@ propTest(
         );
 
       const expected =
-        !writtenByPerson || (which === "reply" && text.trim() === "") ? 0 : 1;
+        !writtenByPerson || (which !== "resolve" && text.trim() === "") ? 0 : 1;
 
       cx.collect(String(expected));
 
@@ -83,8 +103,12 @@ propTest(
 
       for (const say of talk) {
         expect(say.key).toBe(target?.key ?? "");
-        expect(say.action).toBe(which);
-        expect(say.text).toBe(which === "reply" ? text.trim() : null);
+        expect(say.action).toBe(
+          which === "reply" && voices.get(say.key)?.of === "person"
+            ? "tell"
+            : which,
+        );
+        expect(say.text).toBe(which === "resolve" ? null : text.trim());
       }
     },
   ),
@@ -106,7 +130,7 @@ propTest(
       { maxLength: 6 },
     ),
     (lines) => {
-      expect(parse(lines.join("\n"), items)).toEqual([]);
+      expect(parse(lines.join("\n"), items, voices)).toEqual([]);
     },
   ),
 );

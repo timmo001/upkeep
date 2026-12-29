@@ -187,8 +187,26 @@ const movable = (stack: PullRequests.Stack, shepherded: ReadonlySet<number>) =>
   stack.layers.length > 1 &&
   stack.layers.every((l) => shepherded.has(l.number));
 
-const itemLine = (event: PullRequests.Noticed, index: number) =>
-  `${index + 1}. ${event.kind}${event.author === null ? "" : ` by ${event.author}`}: ${event.title}${event.url === null ? "" : ` (${event.url})`}`;
+/** What a numbered item is, so the agent knows what it may say of it; none for one nobody wrote. */
+const tagOf = (voices: Talk.Voices, key: string) => {
+  switch (voices.get(key)?.of) {
+    case "person":
+      return "[a person's] ";
+    case "bot-thread":
+      return "[a bot's thread] ";
+    case "other":
+      return "[no reply] ";
+    default:
+      return "";
+  }
+};
+
+const itemLine = (
+  event: PullRequests.Noticed,
+  index: number,
+  voices: Talk.Voices,
+) =>
+  `${index + 1}. ${tagOf(voices, event.key)}${event.kind}${event.author === null ? "" : ` by ${event.author}`}: ${event.title}${event.url === null ? "" : ` (${event.url})`}`;
 
 /** How much of a bot's comment a fix is shown as context. */
 const contextReach = 2000;
@@ -219,6 +237,8 @@ export const promptFor = (input: {
   readonly contextThreads?: ReadonlyArray<PullRequests.Noticed>;
   /** What a fix the user sent back had dealt with, numbered before what's new. */
   readonly earlier?: ReadonlyArray<Talk.Item>;
+  /** Who's in each written item, which says what may be said of it. */
+  readonly voices: Talk.Voices;
   readonly done: ReadonlyArray<string>;
   readonly conflicted: boolean;
   readonly stack: PullRequests.Stack;
@@ -266,7 +286,7 @@ export const promptFor = (input: {
           "",
           ...earlier.map(
             (item, index) =>
-              `${index + 1}. ${item.author === null ? "" : `by ${item.author}: `}${item.title}${item.url === undefined ? "" : ` (${item.url})`}`,
+              `${index + 1}. ${tagOf(input.voices, item.key)}${item.author === null ? "" : `by ${item.author}: `}${item.title}${item.url === undefined ? "" : ` (${item.url})`}`,
           ),
           "",
         ]),
@@ -275,7 +295,7 @@ export const promptFor = (input: {
     ...(input.events.length === 0
       ? ["Nothing new from the pull request itself."]
       : input.events.map((event, index) =>
-          itemLine(event, earlier.length + index),
+          itemLine(event, earlier.length + index, input.voices),
         )),
     "",
     ...(input.contextThreads === undefined || input.contextThreads.length === 0
@@ -589,7 +609,41 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
               answered: [...taken, ...keys, ...performed.posted],
               left: [...(tracked.seen.left ?? []), ...left],
               failed: performed.failed.length,
-            }).pipe(Effect.map(Ready.sentence));
+            }).pipe(Effect.map((outcome): Ready.Outcome | null => outcome));
+
+      const sentenceOf = (outcome: Ready.Outcome | null) =>
+        outcome === null ? null : Ready.sentence(outcome);
+
+      // Tells the user what people raised in what the fix took up, which is theirs to answer
+      const report = (input: {
+        readonly entries: ReadonlyArray<Told.Left>;
+        readonly outcome: Ready.Outcome | null;
+        /** What happened, in a sentence or so. */
+        readonly line: string;
+        /** The held item the user approved, when this fix is one. */
+        readonly item?: HeldItem | undefined;
+      }) =>
+        live
+          ? Told.landed({
+              store,
+              repo,
+              number,
+              coordinator,
+              run,
+              ...(input.item !== undefined && { item: input.item }),
+              line: input.line,
+              entries: input.entries,
+              ready: input.outcome,
+            })
+          : Effect.void;
+
+      // Those of the items that are still to answer, with anyone found in a thread since it was read
+      const stillOpen = (
+        items: ReadonlyArray<Talk.Item>,
+        talk: ReadonlyArray<Talk.Say>,
+        voices: Talk.Voices,
+        performed: Talk.Performed,
+      ) => Talk.unsaid(items, talk, new Map([...voices, ...performed.joined]));
 
       const recorded = (text: string, ready: string | null) =>
         ready === null ? text : `${text}. ${ready}`;
@@ -647,7 +701,7 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
       const approved = heldFix !== undefined && decision?.choice === "approve";
 
       // The thread he approved it from hears how it went
-      const tell = (what: "pushed" | "gone" | "refused", line: string) =>
+      const tell = (what: "gone" | "refused", line: string) =>
         live && approved && Option.isSome(answer)
           ? Told.tell({
               store,
@@ -875,17 +929,30 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
           pushed !== undefined && "sha" in pushed ? [pushed] : [];
 
         // What the fix said to do on GitHub goes up now it has
+        const items = heldFix.items ?? [];
+        const talk = heldFix.talk ?? [];
+
+        // Who's in what it took up, for telling the user; a failed read must not stop a fix that's pushed
+        const voices = Talk.voicesOf(
+          yield* read(PullRequests.read(repo, number)).pipe(
+            Effect.catchCause((cause) =>
+              runLog
+                .warn(
+                  `Couldn't read who's in ${repo}#${number}: ${String(cause)}`,
+                )
+                .pipe(Effect.as(undefined)),
+            ),
+          ),
+          items,
+        );
+
         const performed = context.hold
           ? Talk.silent
-          : yield* Talk.perform(
-              repo,
-              number,
-              heldFix.items ?? [],
-              heldFix.talk ?? [],
-            );
+          : yield* Talk.perform(repo, number, items, talk);
 
-        const unsaid = Talk.unsaid(heldFix.items ?? [], heldFix.talk ?? []);
-        const ready = yield* settleDraft(heldFix.events, performed, unsaid);
+        const unsaid = stillOpen(items, talk, voices, performed);
+        const outcome = yield* settleDraft(heldFix.events, performed, unsaid);
+        const ready = sentenceOf(outcome);
 
         yield* record(
           "fixed",
@@ -895,7 +962,20 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
 
         if (live) yield* checkouts.release(base);
 
-        yield* tell("pushed", Told.pushed(pr, performed, ready));
+        const entries = Told.left({
+          repo,
+          items,
+          talk,
+          voices,
+          performed,
+        });
+
+        yield* report({
+          entries,
+          outcome,
+          line: Told.pushed(pr, performed, outcome, entries),
+          item: Option.getOrUndefined(answer),
+        });
         yield* finish({
           keys: [...heldFix.events, ...performed.posted],
           left: unsaid,
@@ -1149,6 +1229,14 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
 
       const restacked = behind && restacking && !conflicted;
 
+      const items: ReadonlyArray<Talk.Item> = [
+        ...earlier,
+        ...remaining.map(itemOf),
+      ];
+
+      // Who's in each item, which says what may be said of it
+      const voices = Talk.voicesOf(full, items);
+
       // A restack that changed what layers do is for the agent to check, with or without anything else to fix
       const agentRan = remaining.length > 0 || conflicted || judged.length > 0;
 
@@ -1170,6 +1258,7 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
                     .slice(0, 10)
                 : [],
               earlier,
+              voices,
               done,
               conflicted,
               stack,
@@ -1280,11 +1369,6 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
 
       const keys = [...events.map((event) => event.key), ...stale];
 
-      const items: ReadonlyArray<Talk.Item> = [
-        ...earlier,
-        ...remaining.map(itemOf),
-      ];
-
       // What an earlier fix said to do on GitHub stands for what it dealt with, unless this one said otherwise
       const spoken = Talk.named(said, items);
       const carried = new Set(earlier.map((item) => item.key));
@@ -1293,10 +1377,8 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
         ...(heldFix?.talk ?? []).filter(
           (say) => carried.has(say.key) && !spoken.has(say.key),
         ),
-        ...Talk.parse(said, items),
+        ...Talk.parse(said, items, voices),
       ];
-
-      const unsaid = Talk.unsaid(items, talk);
 
       const summary = [
         ran?.outcome.summary ??
@@ -1328,6 +1410,7 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
         text: string,
         blocked: string | undefined,
         readies: boolean,
+        forecast: Effect.Success<ReturnType<typeof Talk.foreseen>>,
       ) {
         const patch = yield* patchOf(git, landing, pull.head).pipe(
           Effect.mapError(failure),
@@ -1380,6 +1463,8 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
                     : [{ item: itemOf(event), how }];
                 }),
                 talk,
+                voices: forecast.voices,
+                posting: forecast.replies,
                 after,
                 waits: {
                   row: decided.row,
@@ -1445,21 +1530,35 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
 
         const pushes = kind === "ask" && keeping && !context.hold;
 
-        const readies = pushes
-          ? yield* Ready.foresee({
-              repo,
-              number,
-              trusted: config.trusted,
-              answered: [...taken, ...keys],
-              left: [...(tracked.seen.left ?? []), ...unsaid],
-              answering: talk.map((say) => say.key),
-              mends: events.some((event) => event.kind === "conflict"),
-            })
-          : false;
-
-        const detail: ReviewDetail | undefined = pushes
-          ? yield* changeOf(text, blocked, readies)
+        // What approving it would post and resolve, with the threads as they are now
+        const forecast = pushes
+          ? yield* Talk.foreseen(items, talk, voices)
           : undefined;
+
+        const readies =
+          forecast !== undefined &&
+          (yield* Ready.foresee({
+            repo,
+            number,
+            trusted: config.trusted,
+            answered: [...taken, ...keys],
+            left: [
+              ...(tracked.seen.left ?? []),
+              ...Talk.unsaid(items, talk, forecast.voices),
+            ],
+            answering: talk.flatMap((say) =>
+              forecast.replies.has(say.key) ||
+              (say.action === "resolve" && Talk.threadOf(say.key) !== null)
+                ? [say.key]
+                : [],
+            ),
+            mends: events.some((event) => event.kind === "conflict"),
+          }));
+
+        const detail: ReviewDetail | undefined =
+          forecast === undefined
+            ? undefined
+            : yield* changeOf(text, blocked, readies, forecast);
 
         const made = yield* holdItem({
           what: kind === "ask" ? "review" : "follow-up",
@@ -1545,16 +1644,23 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
           ? Talk.silent
           : yield* Talk.perform(repo, number, items, talk);
 
-        const ready = yield* settleDraft(keys, performed, unsaid);
+        const open = stillOpen(items, talk, voices, performed);
+        const outcome = yield* settleDraft(keys, performed, open);
+        const ready = sentenceOf(outcome);
 
         yield* record(
           "skipped",
           recorded(`Nothing to change: ${decided.row}`, ready),
           "skipped",
         );
+        yield* report({
+          entries: Told.left({ repo, items, talk, voices, performed }),
+          outcome,
+          line: `Nothing needed changing on ${repo}#${number}.`,
+        });
         yield* finish({
           keys: [...keys, ...performed.posted],
-          left: unsaid,
+          left: open,
         });
 
         return {
@@ -1694,7 +1800,9 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
 
       const performed = yield* Talk.perform(repo, number, items, talk);
 
-      const ready = yield* settleDraft(keys, performed, unsaid);
+      const open = stillOpen(items, talk, voices, performed);
+      const outcomeOfDraft = yield* settleDraft(keys, performed, open);
+      const ready = sentenceOf(outcomeOfDraft);
 
       if (outcome === "show")
         yield* log
@@ -1714,7 +1822,12 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
         recorded(`Pushed a fix: ${decided.row}`, ready),
         "fixed",
       );
-      yield* finish({ keys: [...keys, ...performed.posted], left: unsaid });
+      yield* report({
+        entries: Told.left({ repo, items, talk, voices, performed }),
+        outcome: outcomeOfDraft,
+        line: `Pushed a fix to ${repo}#${number}.`,
+      });
+      yield* finish({ keys: [...keys, ...performed.posted], left: open });
 
       return {
         outcome: "done",

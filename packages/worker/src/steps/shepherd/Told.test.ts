@@ -63,6 +63,14 @@ const holdAndSend = async (env: Env) => {
 
 const said = (env: Env) => env.world.inbox.map((each) => each.body);
 
+/** The line for the fix `holdAndSend` holds, with what the person raised. */
+const pushed = [
+  "Pushed the approved fix to acme/widgets#1. Nothing to resolve or reply to.",
+  "What people raised on acme/widgets#1:",
+  "- reviewer in a comment: \u201cev1 please change this\u201d ([on GitHub](https://github.com/acme/widgets/pull/1#c1))\n  - The agent left no note on it.",
+  "Nothing was posted in answer to them. Any answer is yours to write.",
+].join("\n\n");
+
 const comments =
   "Nothing was pushed to acme/widgets#1: the approved fix no longer applies to the branch. The comments are still open on GitHub.";
 
@@ -76,7 +84,7 @@ test("an approved fix says once, in the thread it was sent to, that it was pushe
     expect(env.world.inbox).toEqual([
       {
         thread: "thread_1",
-        body: "Pushed the approved fix to acme/widgets#1. Nothing to resolve or reply to.",
+        body: pushed,
       },
     ]);
   });
@@ -113,9 +121,7 @@ test("a refused push says so once, however often it's tried, and then that it wa
     rmSync(hook);
     await pass(env, "fix");
 
-    expect(said(env).slice(1)).toEqual([
-      "Pushed the approved fix to acme/widgets#1. Nothing to resolve or reply to.",
-    ]);
+    expect(said(env).slice(1)).toEqual([pushed]);
   });
 });
 
@@ -207,10 +213,9 @@ const drafts: ReadonlyArray<{
     ends: "It stays a draft: 1 request is still unanswered.",
   },
   {
-    name: "a reply failed",
-    talk: "Item 1: resolve\nItem 2: reply No, it's right.\nItem 2: resolve",
+    name: "a resolve failed",
     change: (world) => {
-      world.refuses.add("reply");
+      world.refuses.add("resolve");
     },
     ends: "It stays a draft: a reply or resolve didn't go through.",
   },
