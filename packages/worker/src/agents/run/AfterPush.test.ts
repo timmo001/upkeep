@@ -230,6 +230,12 @@ test("Approve on a change held for a failed check runs the check that failed", a
   expect(reply.validateCmd).toEqual("settings check");
 }, 60_000);
 
+test("the settings' check is found however its repository is cased", async () => {
+  const reply = await run({ checks: "fail", from: "settings-cased" });
+
+  expect(reply.ran).toContain("settings check");
+}, 60_000);
+
 test("a builder that asks while fixing a failed check holds its question", async () => {
   const reply = await run({ checks: "fail", rework: "ask" });
 

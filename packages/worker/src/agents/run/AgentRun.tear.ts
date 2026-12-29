@@ -195,7 +195,7 @@ interface RunAct {
   /** The coordinator has no session to wake. */
   readonly asleep?: true;
   /** Where the check comes from when the request names none: the repository's mise task, or Upkeep's settings for it. */
-  readonly from?: "mise" | "settings";
+  readonly from?: "mise" | "settings" | "settings-cased";
   /** The worker hands the run back while the builder works, and the run's next attempt picks it up. */
   readonly handBack?: true;
   /** The attempt that fails is followed by another of the same run, as the step's retry is. */
@@ -437,7 +437,7 @@ interface App {
   checkRuns: number;
   checkFeedback: number;
   ran: Array<string>;
-  from: "mise" | "settings" | undefined;
+  from: "mise" | "settings" | "settings-cased" | undefined;
   /** New builder sessions are parked while this is set. */
   parking: boolean;
 }
@@ -1134,8 +1134,14 @@ const newRuntime = (app: () => App, root: string) => {
         Effect.orDie(
           Effect.suspend(() =>
             Schema.decodeUnknownEffect(schema)(
-              app().from === "settings"
-                ? { checks: { [widgets]: ["settings check"] } }
+              app().from === "settings" || app().from === "settings-cased"
+                ? {
+                    checks: {
+                      [app().from === "settings" ? widgets : "Acme/Widgets"]: [
+                        "settings check",
+                      ],
+                    },
+                  }
                 : {},
             ),
           ),
