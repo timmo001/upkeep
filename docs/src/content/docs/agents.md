@@ -199,6 +199,7 @@ GitHub but not write to it, and nothing about that asks you:
   prompt later. It can't answer or clear what's held for you, answer a request,
   speak for a coordinator or hand a pull request to Shepherd. The only `dot`
   tool that writes there is the commit.
+- It can't publish: no artifacts, and no writes by the `files` tools.
 
 The session is made with no shell at all, and the plugin lifts that once it has
 it in hand. So a machine whose plugin is older than the worker starts no run's
@@ -207,10 +208,10 @@ run the agent, and the worker's log says to update the plugin.
 
 This stops an agent that tries what it's been told about, not one set on getting
 round it. The shell is refused by what a command says, so one that builds or
-hides those names still finds your login. Its `upkeep` and `opencode2` commands
-that start, wake or answer are refused as written only, and it can still hand a
-pull request to Shepherd from the shell. Tools a project turns on for itself,
-beyond a GitHub server, aren't covered. Git still pushes over SSH.
+hides those names still finds your login. Its `upkeep`, `opencode2` and `files`
+commands that start, wake, answer or publish are refused as written only, and it
+can still hand a pull request to Shepherd from the shell. Tools a project turns
+on for itself, beyond a GitHub server, aren't covered. Git still pushes over SSH.
 
 ### The prompt
 

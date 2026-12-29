@@ -69,8 +69,9 @@ const off = [
   ...["create", "update", "resume", "pause", "delete"].map(
     (tool) => `automation_${tool}`,
   ),
-  // Publishes a page
+  // Publishes a page or a file
   ...["create", "update", "delete"].map((tool) => `opencode_artifact_${tool}`),
+  "files.write *",
   // Upkeep's: answers or clears what's held, starts or ends sessions and
   // runs, hands work to Shepherd, or speaks for a coordinator
   ...[
@@ -109,6 +110,9 @@ export const noPosting: ReadonlyArray<PermissionRule> = [
     "upkeep requests reply",
     "upkeep sessions start",
     "upkeep sessions wake",
+    "files upload",
+    "files link",
+    "files delete",
     "opencode2 api",
     "opencode2 run",
   ].map((command) => deny("shell", `${command} *`)),
