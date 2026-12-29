@@ -2750,11 +2750,9 @@ export const make = Effect.gen(function* () {
         yield* git.exec("mise", ["trust", "--ignore", directory], {
           cwd: directory,
         });
-      else if (
-        (yield* fs.exists(`${directory}/mise.toml`)) ||
-        (yield* fs.exists(`${directory}/.mise.toml`))
-      )
-        yield* git.exec("mise", ["trust", directory], { cwd: directory });
+      // Subfolders with a config of their own too, which the agent can't trust
+      // for itself
+      else yield* git.exec("mise", ["trust", "--all"], { cwd: directory });
     }).pipe(Effect.ignore);
 
   const run = Effect.fn("AgentRun.run")(function* (request: AgentRequest) {
