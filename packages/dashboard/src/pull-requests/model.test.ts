@@ -24,6 +24,7 @@ import {
   applyChange,
   type Done,
   forget,
+  groupOf,
   groupsOf,
   type HeldDetail,
   keptFilters,
@@ -87,9 +88,23 @@ const itemGen = gen
     gen.bool(),
     gen.bool(),
     gen.int({ min: 0, max: sections.length - 1 }),
+    gen.bool(),
+    gen.int({ min: 0, max: 23 }),
   )
-  .map(([n, work, crossover, hidden, forever, section]) =>
+  .map(([n, work, crossover, hidden, forever, section, issue, closes]) =>
     itemOf(n, {
+      kind: issue ? "issue" : "pull",
+      ...(!issue && {
+        links: [
+          {
+            url: itemOf(closes).url,
+            repo: RepoSlug.make("acme/thing"),
+            number: closes,
+            title: `Item ${closes}`,
+            state: "OPEN",
+          },
+        ],
+      }),
       repo: RepoSlug.make(repos[n % repos.length] ?? "acme/thing"),
       work,
       crossover: crossover && !work,
@@ -178,7 +193,23 @@ propTest(
           (scope === "work" ? item.work || item.crossover : !item.work),
       );
 
-      expect(listed.toSorted()).toEqual(expected.map((i) => i.url).toSorted());
+      // Each is listed once, or is an issue folded under its pull request
+      const live = (item: PullRequestItem) =>
+        groupOf(item, scope) === item.section;
+
+      const closed = new Set(
+        expected
+          .filter((item) => item.kind === "pull" && live(item))
+          .flatMap((item) => item.links?.map((link) => link.url) ?? []),
+      );
+
+      const folded = expected.filter(
+        (item) => item.kind === "issue" && live(item) && closed.has(item.url),
+      );
+
+      expect([...listed, ...folded.map((i) => i.url)].toSorted()).toEqual(
+        expected.map((i) => i.url).toSorted(),
+      );
       expect(new Set(listed).size).toEqual(listed.length);
       expect(new Set(groups.map((group) => group.id)).size).toEqual(
         groups.length,

@@ -295,7 +295,32 @@ export const narrowed = (filters: Filters) =>
   filters.kind !== undefined;
 
 /**
- * The list under the filters, every item in one group and empty ones left out:
+ * The issues shown under a pull request's row instead of on rows of their
+ * own: those a listed pull request closes. One hidden or set aside keeps its
+ * own row, and none is left to a pull request that is.
+ */
+const foldedIssues = (
+  items: ReadonlyArray<PullRequestItem>,
+  scope: Scope,
+): ReadonlySet<string> => {
+  const live = items.filter((item) => groupOf(item, scope) === item.section);
+
+  const closed = new Set(
+    live.flatMap((item) =>
+      item.kind === "pull" ? (item.links?.map((link) => link.url) ?? []) : [],
+    ),
+  );
+
+  return new Set(
+    live.flatMap((item) =>
+      item.kind === "issue" && closed.has(item.url) ? [item.url] : [],
+    ),
+  );
+};
+
+/**
+ * The list under the filters, every item in one group or folded under its pull
+ * request, and empty groups left out:
  * what needs the person across repositories, then everything else by
  * repository, then what's set aside. A coordinator's own repositories come
  * before all of it, whole.
@@ -305,7 +330,7 @@ export const groupsOf = (
   filters: Filters,
   mine?: Mine,
 ): ReadonlyArray<Group> => {
-  const shown = items.filter(
+  const matched = items.filter(
     (item) =>
       (item.hiddenForever || inScope(item, filters.scope)) &&
       (filters.repo === undefined || item.repo === filters.repo) &&
@@ -313,6 +338,9 @@ export const groupsOf = (
       (filters.kind === undefined || item.kind === filters.kind) &&
       matches(item, filters.query),
   );
+
+  const under = foldedIssues(matched, filters.scope);
+  const shown = matched.filter((item) => !under.has(item.url));
 
   const placed = Map.groupBy(shown, (item) => groupOf(item, filters.scope));
 

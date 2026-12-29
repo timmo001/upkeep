@@ -326,12 +326,17 @@ and **Add to Shepherd**, each only where it applies. A Shepherd row offers
 The list starts with what needs you across every repository: **Needs you**,
 **Ready to approve** and **Needs a decision**. Everything else follows **By
 repository**, each with its pull requests, issues and notifications together,
-the repository with the most pressing item first. A row says what it needs in a
-chip, and a repository's heading counts what's in it to review and has **Go
-through**. A long repository shows its first rows with **Show more** under them.
+the repository with the most pressing item first. A row is its title, then one
+line with what it needs, what it is, its author, age and labels, and its ⋮. A
+repository's heading counts what's in it to review and has **Go through**. A
+long repository shows its first rows with **Show more** under them.
 Repositories with a single quiet item share one group, one where everything is
 only watched starts folded unless a kind is chosen, and what Shepherd is on has
 its own folded group below them, as do hidden items.
+
+A pull request's row says what it **Closes** and an issue's what it's **Fixed
+by**, and the open item has the same as a card. An issue listed with the pull
+request that closes it shows under that row instead of on its own.
 
 Opened over a coordinator's chat, its repositories come first, whole, under
 **`<name>`'s repositories**, and the rest under **Everywhere else**. Whose an
