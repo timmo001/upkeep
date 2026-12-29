@@ -1179,7 +1179,7 @@ export const make = Effect.gen(function* () {
     return Option.none<Rebase.Inspection>();
   });
 
-  /** Which of the request's checks fails on the change, none when all pass. */
+  /** Why a change that leaves edits uncommitted isn't pushed, none when it leaves none. */
   const uncommittedIn = Effect.fnUntraced(function* (worktree: Worktree) {
     const files = yield* checkouts
       .uncommitted(worktree)

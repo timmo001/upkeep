@@ -1204,6 +1204,12 @@ export const make = (config: CheckoutsConfig) =>
         ...exclude,
       ]);
 
+    /**
+     * Puts the run's trailer on the head commit alone, in place of any other
+     * run's, when the head is the worktree's own, and gives back the head: one
+     * the remote already has (a branch fast-forwarded onto its parent, with no
+     * commit of its own) is somebody else's commit and is left as it is.
+     */
     const stampHead = Effect.fnUntraced(function* (
       target: Worktree,
       run: RunId,
