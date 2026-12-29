@@ -907,6 +907,77 @@ test("models come from a session's machine or one named, and a pick reaches the 
   expect(result.missing).toMatchObject({ _tag: "SessionNotFound" });
 });
 
+test("a subagent takes its role's list for its parent's coordinator, else the role's, without the models cooling down", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      yield* ready;
+
+      const sessions = yield* Service;
+      const infra = yield* Infra.Service;
+      const seed = yield* infra.profiles();
+
+      yield* infra.setProfiles(
+        Schema.decodeUnknownSync(Profiles)({
+          ...Schema.encodeSync(Profiles)(seed),
+          coordinators: {
+            kestrel: {
+              builder: ["claude-agent/opus#high"],
+              researcher: [
+                "claude-agent/opus#high",
+                "github-copilot/claude-opus-5.5#high",
+              ],
+            },
+          },
+        }),
+      );
+
+      const listed = yield* begin({
+        role: "builder",
+        work: (yield* newWork(kestrel)).id,
+      });
+
+      const other = yield* begin({
+        role: "builder",
+        work: (yield* newWork(upkeep)).id,
+      });
+
+      const ask = (parent: SessionId) =>
+        sessions.subagentModels({ parent, role: "researcher" });
+
+      const own = yield* ask(listed.id);
+      const roles = yield* ask(other.id);
+      const unknown = yield* ask(SessionId.make("ses_unknown"));
+
+      // The builder under kestrel hits a limit on the list's first model
+      yield* failedWith(listed.id, {
+        type: "provider.quota",
+        message: "You've hit your weekly limit",
+        retryAfterMs: 3_600_000,
+      });
+
+      return {
+        seed,
+        own,
+        roles,
+        unknown,
+        cooled: yield* ask(listed.id),
+      };
+    }),
+  );
+
+  expect<ReadonlyArray<string>>(result.own).toEqual([
+    "claude-agent/opus#high",
+    "github-copilot/claude-opus-5.5#high",
+  ]);
+  expect<ReadonlyArray<string> | undefined>(result.roles).toEqual(
+    result.seed.roles.researcher,
+  );
+  expect(result.unknown).toEqual(result.roles);
+  expect<ReadonlyArray<string>>(result.cooled).toEqual([
+    "github-copilot/claude-opus-5.5#high",
+  ]);
+});
+
 test("a session's list is its work's repository's, else its coordinator's, else the role's, for every role, and the session records its place in it", async () => {
   const result = await run(
     Effect.gen(function* () {

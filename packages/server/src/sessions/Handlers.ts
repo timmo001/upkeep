@@ -111,6 +111,9 @@ export const layer = Layer.unwrap(
       ServerRpcs.toLayerHandler("sessions.ownerOf", (input) =>
         sessions.ownerOf(input),
       ),
+      ServerRpcs.toLayerHandler("sessions.subagentModels", (input) =>
+        sessions.subagentModels(input),
+      ),
       ServerRpcs.toLayerHandler("sessions.transcript", (input) =>
         sessions.transcript(input),
       ),

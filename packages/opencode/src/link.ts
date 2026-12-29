@@ -8,7 +8,7 @@
 /* oxlint-disable anti-slop/no-unsafe-dictionary-type, anti-slop/no-conditional-empty-object-spread, anti-slop/no-runtime-typeof, anti-slop/no-unknown-parameters -- this maps the host's untyped session events and briefs to the binary's JSON input */
 import { Option, Schema } from "effect";
 
-const roles = [
+export const roles = [
   "coordinator",
   "researcher",
   "investigator",
@@ -45,6 +45,14 @@ export interface Created {
   /** The OpenCode agent the session runs as, such as `quick` or `explore`. */
   readonly agent?: string | undefined;
   readonly metadata?: Readonly<Record<string, unknown>> | undefined;
+  /** The model OpenCode created it on. */
+  readonly model?:
+    | {
+        readonly providerID: string;
+        readonly id: string;
+        readonly variant?: string | undefined;
+      }
+    | undefined;
 }
 
 /** Where this plugin runs. */
@@ -66,6 +74,7 @@ export interface LinkInput {
   readonly directory: string;
   readonly title?: string;
   readonly repo?: string;
+  readonly profile?: string;
 }
 
 /**
@@ -79,6 +88,16 @@ const upkeepOf = (created: Created) =>
     : Option.flatMap(decodeMetadata(created.metadata ?? {}), (meta) =>
         Option.fromNullishOr(meta.upkeep),
       );
+
+/** A model as Upkeep writes it, `provider/id#variant`: none for one it would refuse, which would lose the whole link. */
+const profileOf = (model: Created["model"]) => {
+  if (model === undefined) return undefined;
+
+  const variant = model.variant === undefined ? "" : `#${model.variant}`;
+  const profile = `${model.providerID}/${model.id}${variant}`;
+
+  return /^[^/#\s]+\/[^#\s]+(#[^#\s]+)?$/.test(profile) ? profile : undefined;
+};
 
 /**
  * The parent is OpenCode's own when the session has one, else the one Upkeep
@@ -103,8 +122,12 @@ export const linkInput = (created: Created, where: Where): LinkInput => {
   const why =
     upkeep?.why ?? (agent === undefined ? undefined : `${agent} subagent`);
 
+  const profile =
+    created.parentID === undefined ? undefined : profileOf(created.model);
+
   return {
     session: created.sessionID,
+    ...(profile === undefined ? {} : { profile }),
     ...(parent === undefined ? {} : { parent }),
     ...(upkeep?.work === undefined ? {} : { work: upkeep.work }),
     ...(upkeep?.coordinator === undefined

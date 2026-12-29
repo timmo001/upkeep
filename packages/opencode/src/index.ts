@@ -32,6 +32,7 @@ import * as Replies from "./replies";
 import * as Reviews from "./reviews";
 import { isOwnService } from "./service";
 import { make } from "./sessions";
+import * as Subagents from "./subagents";
 import { missingNotice, pluginToken } from "./token";
 import { call, callTool, inputOf, loadManifest, usable } from "./upkeep";
 
@@ -97,6 +98,16 @@ export default Plugin.define({
       const loaded = yield* loadManifest.pipe(Effect.result);
       const ready = usable(loaded);
 
+      // A role's subagent starts on the role's list; without the binary, on its agent's model
+      if (Result.isSuccess(ready)) {
+        const roleModel = Subagents.make(
+          call,
+          context.model.list().pipe(Effect.map((found) => found.data)),
+        );
+
+        yield* context.tool.hook("execute.before", roleModel);
+      }
+
       // Notices for every session's first step: a missing binary, a mismatch,
       // no plugin token
       const everywhere: Array<string> = [];
@@ -159,13 +170,27 @@ export default Plugin.define({
           .pipe(
             Stream.runForEach((event) =>
               event.type === "session.created"
-                ? sessions.onCreated({
-                    sessionID: event.data.sessionID,
-                    directory: event.data.location.directory,
-                    parentID: event.data.parentID,
-                    title: event.data.title,
-                    agent: event.data.agent,
-                    metadata: event.data.metadata,
+                ? Effect.gen(function* () {
+                    const { parentID, model } = event.data;
+
+                    // A child created without a model runs on the default one
+                    const fallback =
+                      parentID !== undefined && model === undefined
+                        ? yield* context.model.default().pipe(
+                            Effect.map((found) => found.data ?? undefined),
+                            Effect.catchCause(() => Effect.succeed(undefined)),
+                          )
+                        : undefined;
+
+                    yield* sessions.onCreated({
+                      sessionID: event.data.sessionID,
+                      directory: event.data.location.directory,
+                      parentID,
+                      title: event.data.title,
+                      agent: event.data.agent,
+                      metadata: event.data.metadata,
+                      model: model ?? fallback,
+                    });
                   })
                 : sessions.onCompacted(event.data.sessionID),
             ),

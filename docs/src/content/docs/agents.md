@@ -103,6 +103,17 @@ The roles are `coordinator`, `researcher`, `investigator`, `builder`,
 `reviewer` and `quick`. Each role's model comes from the models setting, and no
 model picks another.
 
+A subagent whose agent is named for a role, such as `researcher`, `reviewer` or
+`quick`, takes that role's list as a worker would: its work's repository's,
+else its coordinator's, else the role's, leaving out models in cooldown. The
+plugin asks for it with `sessions.subagentModels` and names the first model the
+machine has on the `subagent` call, so the subagent is created on it. It keeps
+the model its agent file gives it when the call names one, when it continues an
+earlier subagent, and when Upkeep has no answer within 3 seconds, and so do
+other agents such as `general` and `explore`. A subagent's link records the
+model it was created on. A subagent isn't moved down its list when its model
+fails.
+
 The plugin's TUI part adds a block to the session sidebar showing its
 coordinator, work and owner chain. It only reads.
 

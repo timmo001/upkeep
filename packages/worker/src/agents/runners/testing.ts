@@ -166,6 +166,7 @@ export const sessionsLayer = (recording: Recording) =>
             })
           : Effect.fail(new SessionNotFound({ session }));
       },
+      subagentModels: unused,
       link: unused,
       wake: (input) => Effect.sync(() => void recording.woken.push(input)),
       compact: unused,

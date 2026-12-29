@@ -954,8 +954,13 @@ test("a window the service doesn't know is left out, and a service without the u
   await base.dispose();
 });
 
-/** A session the server has running on this machine that OpenCode here doesn't have. */
-const unlisted = (id: string, profile: string, startedAt: number) =>
+/** A session the server has running on this machine that OpenCode here doesn't have; one Upkeep started has the list it came from. */
+const unlisted = (
+  id: string,
+  profile: string,
+  startedAt: number,
+  models?: ReadonlyArray<string>,
+) =>
   Schema.decodeUnknownSync(Session)({
     id,
     title: "t",
@@ -963,6 +968,7 @@ const unlisted = (id: string, profile: string, startedAt: number) =>
     owner: { coordinator: "general" },
     why: "Linked from OpenCode",
     profile,
+    ...(models !== undefined && { models }),
     machine,
     runner: "headless",
     directory: "/d",
@@ -989,7 +995,7 @@ const ends = (recording: Recording) =>
 test("a linked session OpenCode answers 404 for is ended, a new one at the next check", async () => {
   const recording = serverHas(
     unlisted("ses_gone", "unknown/unknown", gone),
-    unlisted("ses_new", "unknown/unknown", start),
+    unlisted("ses_new", "github-copilot/claude-opus-5.5#high", start),
   );
 
   const base = ManagedRuntime.make(layer(fake, root, recording));
@@ -1030,7 +1036,7 @@ test("a linked session isn't ended while OpenCode refuses connections", async ()
 });
 
 test("one of Upkeep's own sessions OpenCode doesn't list is never asked about by the linked check", async () => {
-  const recording = serverHas(unlisted("ses_worker", "p/m", gone));
+  const recording = serverHas(unlisted("ses_worker", "p/m", gone, ["p/m"]));
   const base = ManagedRuntime.make(layer(fake, root, recording));
   const { pass } = await base.runPromise(make);
 

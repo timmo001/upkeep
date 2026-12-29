@@ -243,6 +243,16 @@ export const ModelSource = Schema.Union([
 
 export type ModelSource = typeof ModelSource.Type;
 
+/** What a subagent may start on: the session it is started from, and the role its agent is. */
+export const SubagentModels = Schema.Struct({
+  parent: SessionId,
+  role: Role,
+});
+
+export interface SubagentModels extends Schema.Schema.Type<
+  typeof SubagentModels
+> {}
+
 /** Switches a session to a model, from the next step of a turn under way or the next time it runs. */
 export const SetModel = Schema.Struct({
   session: SessionId,
@@ -317,6 +327,8 @@ export const Link = Schema.Struct({
   title: Schema.optionalKey(Schema.String),
   /** The folder's GitHub repository, which places a session nothing else owns. */
   repo: Schema.optionalKey(RepoSlug),
+  /** The model OpenCode created the session on, when the plugin knows it. */
+  profile: Schema.optionalKey(Profile),
 });
 
 export interface Link extends Schema.Schema.Type<typeof Link> {}

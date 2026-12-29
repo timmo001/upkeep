@@ -962,6 +962,7 @@ const newRuntime = (app: () => App, root: string) => {
     get: nope,
     list: nope,
     ownerOf: nope,
+    subagentModels: nope,
     link: nope,
     compact: nope,
     fresh: nope,

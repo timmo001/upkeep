@@ -103,6 +103,7 @@ import {
   SkillsRefused,
   type SessionRef,
   type SetModel,
+  type SubagentModels,
   StartSpec,
   Stopped,
   type TranscriptMessage,
@@ -1217,7 +1218,10 @@ export const layerSql = Layer.effectContext(
      * list of its work's or run's repository, else its coordinator's, else
      * the role's. A session starts on the first.
      */
-    const profileFor = Effect.fnUntraced(function* (role: Role, owner: Owner) {
+    const profileFor = Effect.fnUntraced(function* (
+      role: Role,
+      owner: Partial<Owner>,
+    ) {
       const profiles = yield* infra.profiles();
 
       const fromWork =
@@ -2960,6 +2964,23 @@ export const layerSql = Layer.effectContext(
       return yield* startWith(spec, undefined);
     });
 
+    const subagentModels = Effect.fn("Sessions.subagentModels")(function* (
+      input: SubagentModels,
+    ) {
+      const parent = yield* rowOf(input.parent);
+      const owner = parent === undefined ? undefined : toOwner(parent);
+
+      // General holds what nothing owns; its own lists aren't that session's
+      const models = yield* profileFor(
+        input.role,
+        owner === undefined || owner.flagged !== undefined ? {} : owner,
+      );
+
+      const cooled = yield* cooledNow();
+
+      return models.filter((each) => !cooled.has(modelOf(each)));
+    });
+
     const link = Effect.fn("Sessions.link")(function* (input: Link) {
       const caller = yield* Effect.serviceOption(CurrentCaller);
 
@@ -3013,7 +3034,7 @@ export const layerSql = Layer.effectContext(
         role,
         owner,
         why: input.why ?? "Linked from OpenCode",
-        profile: Profile.make(unknownProfile),
+        profile: input.profile ?? Profile.make(unknownProfile),
         machine: input.machine,
         runner: input.runner,
         directory: input.directory,
@@ -6727,6 +6748,7 @@ export const layerSql = Layer.effectContext(
         get,
         list,
         ownerOf,
+        subagentModels,
         link,
         wake,
         compact,

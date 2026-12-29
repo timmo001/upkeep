@@ -1456,6 +1456,7 @@ export class Server {
           }),
         list: () => Effect.sync(() => this.sessions),
         ownerOf: unused,
+        subagentModels: unused,
         link: unused,
         wake: ({ session, message }) =>
           Effect.suspend(() => {

@@ -32,6 +32,7 @@ import type {
   NoRunner,
   Observed,
   Owner,
+  Profile,
   ReadTranscript,
   RecordMedia,
   Rename,
@@ -43,6 +44,7 @@ import type {
   SessionNotFound,
   SessionRef,
   SetModel,
+  SubagentModels,
   SkillsRefused,
   StartSpec,
   Transcript,
@@ -66,6 +68,14 @@ export interface Interface {
   readonly ownerOf: (
     input: SessionRef,
   ) => Effect.Effect<Owner, SessionNotFound>;
+  /**
+   * The role's list for a subagent of `parent`, in order and without the
+   * models cooling down. A parent Upkeep doesn't know, or that nothing owns,
+   * gets the role's own list.
+   */
+  readonly subagentModels: (
+    input: SubagentModels,
+  ) => Effect.Effect<ReadonlyArray<Profile>>;
   /** Puts a session started outside Upkeep into the owner chain. */
   readonly link: (input: Link) => Effect.Effect<Session, LinkFailed>;
   readonly wake: (

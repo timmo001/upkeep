@@ -49,6 +49,7 @@ const sessionsStandIn = Layer.effect(
       get: () => unused,
       list: () => unused,
       ownerOf: () => unused,
+      subagentModels: () => unused,
       link: () => unused,
       wake: (wake) => Ref.update(woken, (all) => [...all, wake]),
       compact: () => unused,

@@ -92,6 +92,7 @@ export const sessionsLayer = Layer.effect(
           ? Effect.fail(new SessionNotFound({ session }))
           : Effect.succeed(owner);
       },
+      subagentModels: unused("subagentModels"),
       link: unused("link"),
       wake: (input) =>
         Effect.gen(function* () {

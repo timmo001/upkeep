@@ -715,8 +715,7 @@ export const make = Effect.gen(function* () {
   /**
    * Sessions linked on this machine that OpenCode doesn't list, such as one
    * whose own server has gone, so it's asked about each and they can end. Only
-   * a link leaves the model unknown, so Upkeep's own sessions aren't among
-   * them.
+   * a session Upkeep didn't start has no list, so its own aren't among them.
    */
   const unlistedLinks = Effect.fnUntraced(function* (
     looked: ReadonlySet<string>,
@@ -742,7 +741,7 @@ export const make = Effect.gen(function* () {
       );
 
     return live.flatMap((session) =>
-      session.profile === "unknown/unknown" &&
+      session.models === undefined &&
       now - DateTime.toEpochMillis(session.startedAt) >
         Duration.toMillis(learnWithin) &&
       !looked.has(session.id)

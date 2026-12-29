@@ -13,6 +13,7 @@ import {
   type Created,
   coordinatorSession,
   fromHomeAssistant,
+  type LinkInput,
   linkInput,
   placedByFolder,
   startedByUpkeep,
@@ -46,6 +47,7 @@ export const make = <ID extends string = string>(
   const coordinators = new Map<string, string>();
   const pending = new Map<string, Array<string>>();
   const inflight = new Map<string, Array<Deferred.Deferred<void>>>();
+  const children = new Set<string>();
 
   const notify = (sessionID: string, text: string) => {
     pending.set(sessionID, [...(pending.get(sessionID) ?? []), text]);
@@ -106,16 +108,27 @@ export const make = <ID extends string = string>(
       const send = (sent: object) =>
         call("sessions", "link", sent).pipe(Effect.result);
 
-      let result = yield* send(repo === undefined ? input : { ...input, repo });
+      let sent: LinkInput = repo === undefined ? input : { ...input, repo };
+      let result = yield* send(sent);
 
-      // An installed binary older than `repo` refuses the whole link, and the
+      // An installed binary older than a field refuses the whole link, and the
       // plugin's checkout can be ahead of it
-      if (
-        repo !== undefined &&
-        Result.isFailure(result) &&
-        result.failure.message.includes('takes no field "repo"')
-      )
-        result = yield* send(input);
+      while (Result.isFailure(result)) {
+        const { message } = result.failure;
+
+        const refused = (["repo", "profile"] as const).find(
+          (field) =>
+            sent[field] !== undefined &&
+            message.includes(`takes no field "${field}"`),
+        );
+
+        if (refused === undefined) break;
+
+        const { [refused]: _, ...rest } = sent;
+
+        sent = rest;
+        result = yield* send(sent);
+      }
 
       if (Result.isFailure(result)) {
         yield* Effect.logWarning(
@@ -193,15 +206,26 @@ export const make = <ID extends string = string>(
     });
 
   return {
-    onCreated: (created: Created) => track(created.sessionID, link(created)),
+    onCreated: (created: Created) => {
+      if (created.parentID !== undefined) children.add(created.sessionID);
+
+      return track(created.sessionID, link(created));
+    },
     onCompacted: (sessionID: ID) => track(sessionID, rebuild(sessionID)),
     /** Waits for the work still under way for a session, so its notices are all in. */
-    settled: (sessionID: string) =>
-      Effect.forEach(
+    settled: (sessionID: string) => {
+      const done = Effect.forEach(
         inflight.get(sessionID) ?? [],
         (done) => Deferred.await(done),
         { discard: true },
-      ),
+      );
+
+      // A subagent isn't held up by an Upkeep that doesn't answer: its link
+      // carries on, and a notice it leaves goes with a later step
+      return children.has(sessionID)
+        ? done.pipe(Effect.timeoutOption("2 seconds"), Effect.asVoid)
+        : done;
+    },
     /** The session's notices so far, which it then no longer has pending. */
     drain: (sessionID: string) => {
       const notices = pending.get(sessionID) ?? [];
