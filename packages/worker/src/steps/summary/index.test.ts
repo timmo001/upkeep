@@ -73,25 +73,26 @@ const commits = [
   commit("a", "Someone's own work", [], "theirs"),
 ];
 
-const github = () =>
-  scripted(({ path }) => {
-    const [, digit, pulls] =
-      /\/commits\/(\w)\w{39}(\/pulls)?$/.exec(path) ?? [];
+const answer = ({ path }: { readonly path: string }) => {
+  const [, digit, pulls] =
+    /\/commits\/(\w)\w{39}(\/pulls)?$/.exec(path) ?? [];
 
-    if (pulls !== undefined)
-      return {
-        body: [
-          {
-            number: Number(digit) + 4,
-            base: { ref: "main", repo: { full_name: "acme/widgets" } },
-          },
-        ],
-      };
+  if (pulls !== undefined)
+    return {
+      body: [
+        {
+          number: Number(digit) + 4,
+          base: { ref: "main", repo: { full_name: "acme/widgets" } },
+        },
+      ],
+    };
 
-    const found = commits.find((each) => each.sha === sha(digit ?? ""));
+  const found = commits.find((each) => each.sha === sha(digit ?? ""));
 
-    return found === undefined ? notFound : { body: found };
-  });
+  return found === undefined ? notFound : { body: found };
+};
+
+const github = () => scripted(answer);
 
 const until = DateTime.makeUnsafe("2026-12-30T07:00:00Z");
 
@@ -197,6 +198,35 @@ test("pushes that say the same share a range only when each sits on the one befo
   expect(apart).toContain(`commit/${sha("3")})`);
   expect(apart).toContain(`commit/${sha("5")})`);
   expect(apart).not.toContain("compare/");
+});
+
+test("a push in a repository the App may not read has only a link", async () => {
+  const { layer, sends } = services([
+    push("3", "ci"),
+    push("4", "ci"),
+    push("5", "ci", { repo: "acme/locked" }),
+  ]);
+
+  await execute(
+    scripted((asked) =>
+      asked.path.includes("acme/locked")
+        ? { status: 403, body: { message: "Resource not accessible" } }
+        : answer(asked),
+    ).fake,
+    "daily-summary",
+    Effect.gen(function* () {
+      const found = yield* check(input(), context(false));
+
+      yield* act(found, input(), context(false));
+    }).pipe(Effect.provide(layer)),
+  );
+
+  const body = sends[0]?.body ?? "";
+
+  expect(body).toContain("- Fix the build (1 file");
+  expect(body).toContain("- Tidy (1 file");
+  expect(body).toContain(`- Commit 5555555 · [5555555]`);
+  expect(body).toContain("1 push couldn't be read from GitHub");
 });
 
 test("a summary the Inbox doesn't take is tried again, and only a sent one moves on", async () => {

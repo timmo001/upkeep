@@ -3,13 +3,23 @@
  * so they're walked back from the head until one that isn't the run's, or to
  * the push's first commit when that's known.
  */
-import { Api, GitHub, type GitHubError } from "@timmo001/effect-gh";
+import {
+  Api,
+  GitHub,
+  type GitHubError,
+  isRateLimited,
+} from "@timmo001/effect-gh";
 import { Service as Upkeep } from "@upkeep/api/github/Service";
 import { StepFailed } from "@upkeep/api/steps";
 import type { Push } from "@upkeep/api/summary/Schema";
-import { Effect, Predicate, Schema } from "effect";
+import { Effect, Option, Predicate, Schema } from "effect";
 import * as Trailer from "../../checkouts/trailer.ts";
-import { GitHubAccess, githubFailure } from "../../runtime/GitHub.ts";
+import {
+  GitHubAccess,
+  githubFailure,
+  notGranted,
+  tokenFailure,
+} from "../../runtime/GitHub.ts";
 import type { Change, Commit } from "./report.ts";
 
 const Detail = Schema.Struct({
@@ -43,10 +53,13 @@ const toCommit = (detail: typeof Detail.Type): Commit => ({
   })),
 });
 
-/** A commit GitHub no longer has, or a repository it no longer shows; anything else fails the step. */
+/** A commit GitHub no longer has, or a repository it no longer shows or won't let the App read; anything else fails the step. */
 const gone = (error: GitHubError) =>
-  Predicate.isTagged(error, "GitHubHttpError") &&
-  (error.status === 404 || error.status === 422);
+  Predicate.isTagged(error, "GitHubHttpError")
+    ? error.status === 404 ||
+      error.status === 422 ||
+      (error.status === 403 && !isRateLimited(error))
+    : Option.exists(tokenFailure(error), notGranted);
 
 const readPush = Effect.fnUntraced(function* (
   push: Push,

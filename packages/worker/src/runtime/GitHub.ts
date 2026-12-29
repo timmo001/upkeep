@@ -71,6 +71,13 @@ export const tokenFailure = (error: GitHubError) =>
     ? Option.some(error.cause.reason.cause)
     : Option.none<TokenUnavailable>();
 
+/** A token GitHub won't make because the App isn't granted what it asks for. */
+export const notGranted = (token: TokenUnavailable) =>
+  Predicate.isTagged(token.cause, "GitHubUnavailable") &&
+  Predicate.hasProperty(token.cause, "message") &&
+  Predicate.isString(token.cause.message) &&
+  isNotGranted(token.cause.message);
+
 const reasonOf = (error: GitHubError) => {
   if (Predicate.isTagged(error, "GitHubHttpError"))
     return `GitHub: ${error.message} (HTTP ${error.status})`;
@@ -105,11 +112,7 @@ export const githubFailure = (step: string, error: GitHubError) =>
             onNone: () => true,
             onSome: (token) =>
               Predicate.isTagged(token.cause, "GitHubUnavailable") &&
-              !(
-                Predicate.hasProperty(token.cause, "message") &&
-                Predicate.isString(token.cause.message) &&
-                isNotGranted(token.cause.message)
-              ),
+              !notGranted(token),
           })
         : false,
   });
