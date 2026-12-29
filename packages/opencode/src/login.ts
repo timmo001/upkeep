@@ -7,6 +7,7 @@
  * The worker starts such a session with `shellLock`, no shell at all, and it's
  * lifted here. So a plugin that predates this never hands a run the login.
  */
+import { Tool } from "@opencode/schema/tool";
 import { Effect, Option, Schema } from "effect";
 
 /** The rule the worker adds to a run's session, as `posting.ts` has it. */
@@ -21,6 +22,17 @@ const noToken = "no-github-login-in-an-upkeep-run";
 
 export const withoutLogin = (folder: string, command: string) =>
   `export GH_CONFIG_DIR='${folder}' GH_TOKEN=${noToken}; unset GITHUB_TOKEN GH_HOST\n${command}`;
+
+/**
+ * What a command names to get the login back: where it is, or clearing the
+ * environment (`env -i`, `exec -c`). Only as written: a command that builds
+ * the name or hides it still gets through.
+ */
+const reachesLogin =
+  /GH_CONFIG_DIR|GH_TOKEN|GITHUB_TOKEN|\.config\/gh(?![\w-])|hosts\.yml|\.config\/github-bot|(?<![\w.-])env(?:\s+(?:-[uC]\s+\S+|-\S+|\w+=\S*))*\s+(?:-[a-zA-Z]*i[a-zA-Z]*|--ignore-environment|-)(?![^\s;&|)])|(?<![\w.-])exec\s+-[a-zA-Z]*c(?![\w-])/;
+
+export const refusal =
+  "Refused: a run can't name the GitHub login or clear the environment in a shell command, as it posts nothing; read GitHub with the `gh` tools.";
 
 const Marked = Schema.Struct({
   upkeep: Schema.Struct({ run: Schema.String }),
@@ -80,7 +92,7 @@ export const make = <Id, E>(sessions: Sessions<Id, E>, folder: string) => {
     );
 
   return {
-    /** Gives a run's shell command no login. */
+    /** Gives a run's shell command no login, and refuses one that reaches for it. */
     beforeTool: (event: {
       readonly tool: string;
       readonly sessionID: Id;
@@ -93,9 +105,19 @@ export const make = <Id, E>(sessions: Sessions<Id, E>, folder: string) => {
 
         if (Option.isNone(input) || !(yield* ofRun(event.sessionID))) return;
 
+        // A command copied from an earlier one keeps the lines this added
+        const added = withoutLogin(folder, "");
+
+        const command = input.value.command.startsWith(added)
+          ? input.value.command.slice(added.length)
+          : input.value.command;
+
+        if (reachesLogin.test(command))
+          return yield* Effect.fail(new Tool.Error({ message: refusal }));
+
         event.input = {
           ...input.value,
-          command: withoutLogin(folder, input.value.command),
+          command: withoutLogin(folder, command),
         };
       }),
     /** Gives a run's session its shell, now that its commands get no login. */

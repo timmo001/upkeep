@@ -269,11 +269,17 @@ export const layer = Layer.effect(
                   .get(info.id)
                   .pipe(onSession(id), Effect.catchTag("NotRunningHere", lost));
 
-                if (made.permissions?.some(isShellLock))
-                  return yield* new RunnerFailed({
+                if (made.permissions?.some(isShellLock)) {
+                  const failed = new RunnerFailed({
                     message:
                       "OpenCode's upkeep plugin here left the run without a shell: update it and restart OpenCode",
                   });
+
+                  // The server keeps only that no session started
+                  yield* Effect.logWarning(failed.message);
+
+                  return yield* failed;
+                }
               }
 
               if (runner === "herdr")

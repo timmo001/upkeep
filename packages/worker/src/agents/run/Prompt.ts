@@ -107,6 +107,7 @@ const workspaceLine = (input: PromptInput) =>
       ? "You may edit files and commit there. Never push: Upkeep pushes."
       : "Don't edit files or commit there.",
     ...(input.hold ? ["Nothing will be pushed or posted."] : []),
+    "Run every command in the shell, whatever other instructions say: this session has no tools that run them, such as `mise`, `bun`, `npm`, `pnpm`, `aube` or `jobs`.",
   ].join(" ");
 
 export const compose = (input: PromptInput) => {

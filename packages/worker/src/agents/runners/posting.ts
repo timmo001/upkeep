@@ -5,7 +5,8 @@
  * The real stop is that its shell has no GitHub login, which Upkeep's OpenCode
  * plugin sees to (`login.ts`) before it lifts the last rule here. The `gh`
  * Code Mode tools keep the login, so they only read: every write of theirs is
- * denied, but for downloads and clones, which write on this machine.
+ * denied, but for downloads and clones, which write on this machine. So are
+ * the tools that would reach the login another way, or act outside the run.
  */
 import type { PermissionRule } from "@upkeep/opencode-client/Schema";
 
@@ -23,23 +24,100 @@ export const isShellLock = (rule: PermissionRule) =>
   rule.resource === shellLock.resource &&
   rule.effect === shellLock.effect;
 
-export const noPosting: ReadonlyArray<PermissionRule> = [
-  deny("gh.write *"),
-  deny("gh.bot *"),
-  // Keeps the write tools listed, as some only download: each call still
-  // asks `gh.write <tool> …`, which the deny above matches
-  { action: "gh.write", resource: "*", effect: "allow" },
-  ...["run_download", "release_download", "repo_clone"].map((tool) => ({
-    action: `gh.write ${tool} *`,
+/** Denies a namespace's write tools but those named, which stay listed. */
+const writesOnly = (
+  action: string,
+  tools: ReadonlyArray<string>,
+): ReadonlyArray<PermissionRule> => [
+  deny(`${action} *`),
+  // Keeps the write tools listed: each call still asks `<action> <tool> …`,
+  // which the deny above matches
+  { action, resource: "*", effect: "allow" },
+  ...tools.map((tool) => ({
+    action: `${action} ${tool} *`,
     resource: "*",
-    effect: "allow",
+    effect: "allow" as const,
   })),
+];
+
+/** Tools a run's session has none of. */
+const off = [
+  // Drives a browser
+  "browse_*",
+  "browse.write *",
+  "browser",
+  "chrome-devtools_*",
+  "github_*",
+  // Runs something outside the shell, where the login still is
+  ...[
+    "aube",
+    "bun",
+    "hyprctl",
+    "jobs",
+    "mise",
+    "npm",
+    "omarchy",
+    "pitchfork",
+    "pnpm",
+    "system-bridge",
+    "systemd",
+    "yarn",
+  ].map((namespace) => `${namespace}.write *`),
+  // Starts or wakes a session, or runs a prompt later
+  "opencode2.write *",
+  "opencode_session_*",
+  ...["create", "update", "resume", "pause", "delete"].map(
+    (tool) => `automation_${tool}`,
+  ),
+  // Publishes a page
+  ...["create", "update", "delete"].map((tool) => `opencode_artifact_${tool}`),
+  // Upkeep's: answers or clears what's held, starts or ends sessions and
+  // runs, hands work to Shepherd, or speaks for a coordinator
+  ...[
+    "held_answer",
+    "held_withdraw",
+    "requests_reply",
+    "sessions_start",
+    "sessions_wake",
+    "sessions_end",
+    "runs_queue",
+    "automations_tryIt",
+    "github_shepherdAdd",
+    "github_shepherdStop",
+    "coordinators_send",
+    "coordinators_reply",
+    "coordinators_accept",
+    "coordinators_decline",
+    "coordinators_markRead",
+    "coordinators_checkpoint",
+    "coordinators_freshSession",
+  ].map((tool) => `upkeep_${tool}`),
+];
+
+export const noPosting: ReadonlyArray<PermissionRule> = [
+  ...writesOnly("gh.write", ["run_download", "release_download", "repo_clone"]),
+  deny("gh.bot *"),
+  // Commits, and pushes over SSH
+  ...writesOnly("dot.write", ["git_commit"]),
+  ...off.map((action) => deny(action)),
   // `gh` has no login there, so it's refused with a word rather than a 401
   deny("shell", "gh *"),
   deny("shell", "*/gh *"),
+  // The same as the tools above, from the shell, by name only
+  ...[
+    "upkeep held answer",
+    "upkeep requests reply",
+    "upkeep sessions start",
+    "upkeep sessions wake",
+    "opencode2 api",
+    "opencode2 run",
+  ].map((command) => deny("shell", `${command} *`)),
   // The login itself
-  ...["*.config/gh", "*.config/gh *", "*.config/gh/*"].map((resource) =>
-    deny("*", resource),
-  ),
+  ...[
+    "*.config/gh",
+    "*.config/gh *",
+    "*.config/gh/*",
+    "*.config/github-bot*",
+  ].map((resource) => deny("*", resource)),
   shellLock,
 ];

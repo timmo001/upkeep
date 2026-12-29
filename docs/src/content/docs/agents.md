@@ -187,19 +187,30 @@ GitHub but not write to it, and nothing about that asks you:
 - Its shell has no GitHub login. The plugin starts every command with an empty
   `gh` config folder and a token GitHub refuses, in its subagents too. A session
   the plugin can't read is treated as a run's.
+- A shell command that names `GH_TOKEN`, `GH_CONFIG_DIR`, `GITHUB_TOKEN`,
+  `~/.config/gh`, `hosts.yml` or the bot's token folder, or that clears the
+  environment (`env -i`, `exec -c`), is refused. So is a plain `gh` command.
 - Every write of the `gh` tools is refused, so reading goes through them.
   Downloading an artifact or a release and cloning still work.
-- A plain `gh` command and anything in `~/.config/gh` are refused outright.
+- It has no browser tools, and none of the tools that run commands outside the
+  shell (`mise`, `bun`, `npm`, `pnpm`, `aube`, `jobs`, services and desktop
+  control). Its commands go in the shell, and its prompt says so.
+- It can't start, wake or prompt a session, or set up anything that runs a
+  prompt later. It can't answer or clear what's held for you, answer a request,
+  speak for a coordinator or hand a pull request to Shepherd. The only `dot`
+  tool that writes there is the commit.
 
 The session is made with no shell at all, and the plugin lifts that once it has
-it in hand. So a machine whose plugin is older than the worker fails the start,
-saying to update the plugin, rather than running with your login.
+it in hand. So a machine whose plugin is older than the worker starts no run's
+agent there, rather than running with your login: the run says no machine can
+run the agent, and the worker's log says to update the plugin.
 
-This stops an agent that tries `gh` in whatever form, not one set on getting
-round it. A command that unsets both `GH_TOKEN` and `GH_CONFIG_DIR` finds your
-login again, as does a script run by another tool, such as a package script, and
-the browser tools drive a browser you're signed in to. Git still pushes over
-SSH.
+This stops an agent that tries what it's been told about, not one set on getting
+round it. The shell is refused by what a command says, so one that builds or
+hides those names still finds your login. Its `upkeep` and `opencode2` commands
+that start, wake or answer are refused as written only, and it can still hand a
+pull request to Shepherd from the shell. Tools a project turns on for itself,
+beyond a GitHub server, aren't covered. Git still pushes over SSH.
 
 ### The prompt
 

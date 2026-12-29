@@ -5,7 +5,7 @@
  */
 import { expect, test } from "bun:test";
 import { Effect } from "effect";
-import { make, shellLock, withoutLogin, type Session } from "./login";
+import { make, refusal, shellLock, withoutLogin, type Session } from "./login";
 
 const run = { upkeep: { run: "run_1" } };
 const other = { action: "shell", resource: "gh *", effect: "deny" } as const;
@@ -78,6 +78,45 @@ test("another session's command is left as it was", async () => {
     command: "gh api user",
     workdir: "/",
   });
+});
+
+test("a run's command that names the login or clears the environment is refused", async () => {
+  const { login } = open();
+
+  const tried = (command: string) =>
+    Effect.runPromise(
+      login
+        .beforeTool({ tool: "shell", sessionID: "fix", input: { command } })
+        .pipe(
+          Effect.as("ran"),
+          Effect.catch((error) => Effect.succeed(error.message)),
+        ),
+    );
+
+  for (const command of [
+    "env -u GH_CONFIG_DIR -u GH_TOKEN bash -c 'gh api user'",
+    "unset GITHUB_TOKEN",
+    "GH_CONFIG_DIR=$HOME/.config/gh ls",
+    "cat ~/.config/gh/x",
+    "cat $XDG_CONFIG_HOME/gh/hosts.yml",
+    "cat ~/.config/github-bot/token",
+    "env -i bash",
+    "/usr/bin/env -u HOME -i bash",
+    "env - bash",
+    "env --ignore-environment bash",
+    "exec -c bash",
+  ])
+    expect([command, await tried(command)]).toEqual([command, refusal]);
+
+  for (const command of [
+    "env",
+    "env FOO=1 mise run check",
+    "env grep -i x",
+    "docker run --env -i",
+    "git commit -m 'Use gh-dash in .config/gh-dash'",
+    withoutLogin("/tmp/none", "mise run check"),
+  ])
+    expect([command, await tried(command)]).toEqual([command, "ran"]);
 });
 
 test("only a run's session has its shell lock lifted", async () => {
