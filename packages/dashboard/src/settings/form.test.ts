@@ -9,7 +9,7 @@ import { gen, property } from "@anomaly/tear/pbt";
 import { propTest } from "@anomaly/tear/pbt/bun";
 import { Profiles, Settings, SettingsSave } from "@upkeep/api/infra/Schema";
 import { Remit } from "@upkeep/api/coordinators/Schema";
-import { Option, Schema, Struct } from "effect";
+import { Option, Schema } from "effect";
 import {
   candidate,
   profilesCandidate,
@@ -65,7 +65,6 @@ propTest(
   "every settings field round-trips through the form",
   property(settings, (value) => {
     const base = {
-      dailySummary: { enabled: true },
       decisionCheck: { enabled: value.checkOn, cron: value.checkCron },
       wikiBatch: { entries: value.entries, hours: value.hours },
       quietFollowsWorkTime: value.follows,
@@ -101,9 +100,9 @@ propTest(
 
     const back = decodeSave(candidate(toForm(held.value)));
 
-    // A blank one is cleared in words, since leaving it out would keep it, and the form has no summary switch
+    // A blank one is cleared in words, since leaving it out would keep it
     expect(Option.getOrUndefined(back)).toEqual({
-      ...Struct.omit(held.value, ["dailySummary"]),
+      ...held.value,
       coordinatorMachine: held.value.coordinatorMachine ?? null,
       homeCoordinator: held.value.homeCoordinator ?? null,
     });
@@ -260,7 +259,6 @@ propTest(
 );
 
 const fixed = decodeSettings({
-  dailySummary: { enabled: true },
   decisionCheck: { enabled: true, cron: "0 8 * * 1" },
   wikiBatch: { entries: 5, hours: 4 },
   quietFollowsWorkTime: false,

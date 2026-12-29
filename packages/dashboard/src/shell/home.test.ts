@@ -31,7 +31,6 @@ test("a late setting gives none picked after 3 seconds, without keeping it, then
   const pinned = CoordinatorId.make("amber");
 
   const settings: Settings = {
-    dailySummary: { enabled: true },
     decisionCheck: { enabled: true, cron: "0 8 * * 1" },
     wikiBatch: { entries: 10, hours: 24 },
     quietFollowsWorkTime: true,

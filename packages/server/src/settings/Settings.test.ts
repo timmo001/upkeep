@@ -51,7 +51,6 @@ test("with no row, settings are the defaults and nothing is written", async () =
     }),
   );
 
-  expect(settings.dailySummary).toEqual({ enabled: true });
   expect(settings.decisionCheck).toEqual({ enabled: true, cron: "0 8 * * 1" });
   expect(settings.wikiBatch).toEqual({ entries: 10, hours: 24 });
   expect(settings.workTime).toEqual({
@@ -73,7 +72,7 @@ test("settings read back as set, and a change writes one notable system row nami
 
       const next: Settings = Struct.assign(before, {
         backupsKept: 3,
-        dailySummary: { enabled: false },
+        freshSessionDays: 3,
       });
 
       const stored = yield* infra.setSettings(next);
@@ -92,7 +91,7 @@ test("settings read back as set, and a change writes one notable system row nami
   expect(changed.rows).toEqual([
     {
       kind: "system",
-      text: "Settings changed: backupsKept, dailySummary",
+      text: "Settings changed: backupsKept, freshSessionDays",
       notable: true,
       level: "info",
     },
@@ -242,7 +241,7 @@ test("emptying a filled list of tracked repositories is refused", async () => {
 });
 
 // Every server upgraded from before has one
-test("stored settings that still name a summary time read without it", async () => {
+test("stored settings that still name the old summary switch read without it", async () => {
   const read = await run(
     Effect.gen(function* () {
       const infra = yield* Infra.Service;
@@ -259,7 +258,7 @@ test("stored settings that still name a summary time read without it", async () 
     }),
   );
 
-  expect(read.dailySummary).toEqual({ enabled: false });
+  expect(read).not.toHaveProperty("dailySummary");
 });
 
 test("profiles start as the approved table and a change replaces the map and writes a row", async () => {

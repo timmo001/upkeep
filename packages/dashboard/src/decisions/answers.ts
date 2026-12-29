@@ -46,6 +46,7 @@ const sources: Readonly<Record<Answer["from"], string>> = {
   inbox: "the Inbox",
   session: "a session",
   cli: "the CLI",
+  opencode: "OpenCode",
 };
 
 /** What a host gives the controller: a way to run a call, and to take a row out of its list. */

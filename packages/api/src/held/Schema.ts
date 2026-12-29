@@ -18,6 +18,7 @@ import {
   WikiPath,
   WorkId,
 } from "../ids.ts";
+import { Role } from "../sessions/Schema.ts";
 
 export const HeldKind = Schema.Literals([
   "decision",
@@ -68,12 +69,38 @@ export const PullNote = Schema.Struct({
 
 export interface PullNote extends Schema.Schema.Type<typeof PullNote> {}
 
+/**
+ * What an agent that answered a permission thinks of a lasting rule for it,
+ * for the weekly audit: none, a fix to a rule that misreads a harmless
+ * command, a tool the command should be pointed at, or letting agents do
+ * something new.
+ */
+export const PermissionNote = Schema.Struct({
+  verdict: Schema.Literals(["none", "fix-rule", "use-tool", "new-allow"]),
+  /** The rule it would be. */
+  rule: Schema.optionalKey(Schema.NonEmptyString),
+  why: Schema.NonEmptyString,
+});
+
+export interface PermissionNote extends Schema.Schema.Type<
+  typeof PermissionNote
+> {}
+
 export const Answer = Schema.Struct({
   choice: Schema.optionalKey(Schema.NonEmptyString),
   text: Schema.optionalKey(Schema.String),
   scope: Schema.optionalKey(PermissionScope),
-  from: Schema.Literals(["dashboard", "inbox", "session", "cli"]),
+  /** `opencode` is a permission answered in OpenCode's terminal or app. */
+  from: Schema.Literals(["dashboard", "inbox", "session", "cli", "opencode"]),
   at: Instant,
+  /**
+   * A permission's choice as it was picked, when `choice` is what OpenCode is
+   * told, so a worker that doesn't know the pick still replies.
+   */
+  picked: Schema.optionalKey(Schema.NonEmptyString),
+  note: Schema.optionalKey(PermissionNote),
+  /** The standing answer that answered it. */
+  standing: Schema.optionalKey(Schema.NonEmptyString),
   /** Set on a `session` answer: never shown as his own, always as recorded by this session. */
   recordedBy: Schema.optionalKey(Recorder),
   /** Set on an answer an agent decided itself: it's that agent's, never his, whatever `from` says. */
@@ -95,10 +122,41 @@ export const recordedLine = (answer: Answer | undefined) => {
   if (answer?.decidedBy !== undefined)
     return `Answered by the agent ${answer.decidedBy.name}`;
 
+  if (answer?.from === "opencode") return "Answered in OpenCode";
+
   return answer?.from === "session"
     ? `Answered in chat, recorded by ${answer.recordedBy?.name ?? "an agent"}`
     : undefined;
 };
+
+/** OpenCode's three replies to a permission. */
+export const PermissionReply = Schema.Literals(["once", "always", "reject"]);
+
+export type PermissionReply = typeof PermissionReply.Type;
+
+/** The reply OpenCode is sent for a card's choice. */
+export const replyFor = (
+  choice: string | undefined,
+): PermissionReply | undefined => {
+  if (choice === "allow-once") return "once";
+
+  if (choice === "allow-always" || choice === "allow-for") return "always";
+
+  if (choice === "deny") return "reject";
+
+  return undefined;
+};
+
+/** Why a permission request went away without an answer. */
+export const PermissionEnding = Schema.Literals([
+  "session-ended",
+  "stopped",
+  "restarted",
+  "reloaded",
+  "unknown",
+]);
+
+export type PermissionEnding = typeof PermissionEnding.Type;
 
 export const HeldState = Schema.Literals([
   "open",
@@ -776,10 +834,164 @@ export const PermissionContext = Schema.Struct({
     Schema.Struct({ thread: InboxThreadId, title: Schema.String }),
   ),
   refs: Schema.optionalKey(PermissionRefs),
+  /** The request as OpenCode asked it, with secrets hidden. */
+  action: Schema.optionalKey(Schema.String),
+  resources: Schema.optionalKey(Schema.Array(Schema.String)),
+  /** The patterns OpenCode's "always" would save. */
+  save: Schema.optionalKey(Schema.Array(Schema.String)),
+  /** `metadata.required`: it's on the user's list, so only the user answers. */
+  required: Schema.optionalKey(Schema.Boolean),
+  /** The GitHub repository of the session's folder, from its `origin`. */
+  repository: Schema.optionalKey(RepoSlug),
 });
 
 export interface PermissionContext extends Schema.Schema.Type<
   typeof PermissionContext
+> {}
+
+/** A permission request a worker saw OpenCode ask, in any session on its machine. */
+export const AskedPermission = Schema.Struct({
+  /** OpenCode's `per_` id. */
+  request: Schema.NonEmptyString,
+  session: SessionId,
+  /** Set on a subagent's request. */
+  parent: Schema.optionalKey(SessionId),
+  agent: Schema.optionalKey(Schema.String),
+  directory: Schema.optionalKey(Schema.String),
+  repository: Schema.optionalKey(RepoSlug),
+  /** The tool call's id. */
+  call: Schema.optionalKey(Schema.String),
+  action: Schema.String,
+  resources: Schema.Array(Schema.String),
+  save: Schema.optionalKey(Schema.Array(Schema.String)),
+  required: Schema.optionalKey(Schema.Boolean),
+});
+
+export interface AskedPermission extends Schema.Schema.Type<
+  typeof AskedPermission
+> {}
+
+/** What the server has to say of a request it was told of. */
+export const AskedOutcome = Schema.Struct({
+  /** The standing answer that covers it: the worker allows it once. */
+  standing: Schema.optionalKey(Schema.NonEmptyString),
+});
+
+export interface AskedOutcome extends Schema.Schema.Type<typeof AskedOutcome> {}
+
+/** A request with what the server adds: the machine that saw it, and whose session asked. */
+export const RecordedPermission = Schema.Struct({
+  ...AskedPermission.fields,
+  machine: MachineId,
+  role: Schema.optionalKey(Role),
+  work: Schema.optionalKey(WorkId),
+  run: Schema.optionalKey(RunId),
+});
+
+export interface RecordedPermission extends Schema.Schema.Type<
+  typeof RecordedPermission
+> {}
+
+/** How OpenCode's request ended, as the worker saw it: its reply, else why it went. */
+export const SettledPermission = Schema.Struct({
+  request: Schema.NonEmptyString,
+  session: SessionId,
+  reply: Schema.optionalKey(PermissionReply),
+  endedBy: Schema.optionalKey(PermissionEnding),
+});
+
+export interface SettledPermission extends Schema.Schema.Type<
+  typeof SettledPermission
+> {}
+
+/**
+ * One event of a permission request, in the format the machines' own logs
+ * use, so an audit reads both and matches them by `request`. Unknown values
+ * are left out.
+ */
+export const PermissionRecord = Schema.Struct({
+  at: Instant,
+  machine: MachineId,
+  harness: Schema.Literal("opencode"),
+  event: Schema.Literals(["asked", "answered", "ended"]),
+  ...AskedPermission.fields,
+  role: Schema.optionalKey(Role),
+  work: Schema.optionalKey(WorkId),
+  run: Schema.optionalKey(RunId),
+  /** The card it got; none for a subagent's or a session Upkeep doesn't own. */
+  held: Schema.optionalKey(HeldId),
+  /** What it counts as: `action` plus what it would save, else the program. */
+  kind: Schema.optionalKey(Schema.String),
+  answer: Schema.optionalKey(PermissionReply),
+  scope: Schema.optionalKey(PermissionScope),
+  /** `coordinator` is any agent. */
+  answeredBy: Schema.optionalKey(
+    Schema.Literals(["user", "coordinator", "rule", "unknown"]),
+  ),
+  /** The session that answered. */
+  answeredIn: Schema.optionalKey(SessionId),
+  via: Schema.optionalKey(Schema.Literals(["upkeep", "opencode", "unknown"])),
+  endedBy: Schema.optionalKey(PermissionEnding),
+  note: Schema.optionalKey(PermissionNote),
+  standing: Schema.optionalKey(Schema.NonEmptyString),
+});
+
+export interface PermissionRecord extends Schema.Schema.Type<
+  typeof PermissionRecord
+> {}
+
+/** How long permission records are kept. */
+export const permissionRecordDays = 90;
+
+export const PermissionRecordFilter = Schema.Struct({
+  /** Only requests asked from then on. */
+  since: Schema.optionalKey(Instant),
+  /** Only requests that haven't ended. */
+  open: Schema.optionalKey(Schema.Boolean),
+  machine: Schema.optionalKey(MachineId),
+});
+
+export interface PermissionRecordFilter extends Schema.Schema.Type<
+  typeof PermissionRecordFilter
+> {}
+
+/** A coordinator passes a permission it has on to the user, saying why. */
+export const EscalateHeld = Schema.Struct({
+  held: HeldId,
+  reason: Schema.NonEmptyString,
+  session: Schema.optionalKey(SessionId),
+});
+
+export interface EscalateHeld extends Schema.Schema.Type<typeof EscalateHeld> {}
+
+/** A lasting answer to permissions, which Upkeep keeps itself for every machine. */
+export const StandingAnswer = Schema.Struct({
+  id: Schema.NonEmptyString,
+  action: Schema.String,
+  /** `exact` compares resources as text; `kind` matches as OpenCode's wildcards do. */
+  match: Schema.Literals(["kind", "exact"]),
+  patterns: Schema.Array(Schema.String),
+  reach: Schema.Literals(["repos", "owner", "everywhere"]),
+  /** For `repos`. */
+  repos: Schema.optionalKey(Schema.Array(RepoSlug)),
+  /** For `owner`. */
+  owner: Schema.optionalKey(Schema.NonEmptyString),
+  from: Schema.Literals(["dashboard", "inbox"]),
+  at: Instant,
+  /** The card whose answer made it. */
+  held: Schema.optionalKey(HeldId),
+});
+
+export interface StandingAnswer extends Schema.Schema.Type<
+  typeof StandingAnswer
+> {}
+
+export const StandingAnswerRef = Schema.Struct({
+  standing: Schema.NonEmptyString,
+});
+
+export interface StandingAnswerRef extends Schema.Schema.Type<
+  typeof StandingAnswerRef
 > {}
 
 export const Held = Schema.Struct({
@@ -810,6 +1022,21 @@ export const Held = Schema.Struct({
   settledAt: Schema.optionalKey(Instant),
   /** An agent pulled it back, saying why, from this session; never his answer. */
   pulledBack: Schema.optionalKey(PulledBack),
+  /**
+   * A permission a coordinator has before the user: who, and when it goes to
+   * the user anyway. Absent once the user has it.
+   */
+  withCoordinator: Schema.optionalKey(
+    Schema.Struct({ coordinator: CoordinatorId, until: Instant }),
+  ),
+  /** Why a permission a coordinator had came to the user; `by` when an agent passed it on. */
+  passedOn: Schema.optionalKey(
+    Schema.Struct({
+      reason: Schema.NonEmptyString,
+      at: Instant,
+      by: Schema.optionalKey(Recorder),
+    }),
+  ),
 });
 
 export interface Held extends Schema.Schema.Type<typeof Held> {}
@@ -880,6 +1107,7 @@ export const AnswerHeld = Schema.Struct({
   choice: Schema.optionalKey(Schema.NonEmptyString),
   text: Schema.optionalKey(Schema.String),
   scope: Schema.optionalKey(PermissionScope),
+  note: Schema.optionalKey(PermissionNote),
   from: Answer.fields.from,
   /** The session an agent's answer comes from, which the plugin and the CLI stamp. */
   session: Schema.optionalKey(SessionId),

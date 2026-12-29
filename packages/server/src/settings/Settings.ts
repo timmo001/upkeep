@@ -27,7 +27,6 @@ import { defaultProfiles } from "./profiles.ts";
 
 /** The defaults `settings()` answers with no row. */
 export const defaultSettings: Settings = {
-  dailySummary: { enabled: true },
   decisionCheck: { enabled: true, cron: "0 8 * * 1" },
   wikiBatch: { entries: 10, hours: 24 },
   quietFollowsWorkTime: true,
@@ -137,7 +136,6 @@ export const make = Effect.gen(function* () {
       coordinatorMachine = previous.coordinatorMachine ?? null,
       homeCoordinator = previous.homeCoordinator ?? null,
       loadLimits: saved = previous.loadLimits ?? null,
-      dailySummary = previous.dailySummary,
       ...rest
     } = input;
 
@@ -162,7 +160,6 @@ export const make = Effect.gen(function* () {
 
     const next: Settings = {
       ...rest,
-      dailySummary,
       ...(coordinatorMachine !== null && { coordinatorMachine }),
       ...(homeCoordinator !== null && { homeCoordinator }),
       ...(loadLimits !== null && { loadLimits }),

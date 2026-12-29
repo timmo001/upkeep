@@ -33,8 +33,10 @@
  * its report. Nor did `worker.stopScript`, which the server only asks of a
  * worker that reported a stuck script.
  * 32: attached files upload over plain HTTP, and messages carry them by id.
+ * 33: workers report every permission request and how it ended, and held items
+ * carry who has a permission and answers from OpenCode.
  */
-export const protocol = 32;
+export const protocol = 33;
 
 /**
  * The dashboard's build version on every request, and the running server's on

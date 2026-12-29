@@ -35,6 +35,41 @@ export const statements: ReadonlyArray<string> = [
     held TEXT PRIMARY KEY,
     detail TEXT NOT NULL
   ) STRICT`,
+  // One row per permission request, apart from `held`: most get no card of
+  // their own to keep, and the audit reads them for 90 days
+  `CREATE TABLE IF NOT EXISTS permission_records (
+    session TEXT NOT NULL,
+    request TEXT NOT NULL,
+    machine TEXT NOT NULL,
+    asked_at TEXT NOT NULL,
+    asked TEXT NOT NULL,
+    kind TEXT,
+    required INTEGER NOT NULL,
+    ended_at TEXT,
+    ended TEXT,
+    PRIMARY KEY (session, request)
+  ) STRICT`,
+  "CREATE INDEX IF NOT EXISTS permission_records_asked ON permission_records (asked_at)",
+  "CREATE INDEX IF NOT EXISTS permission_records_kind ON permission_records (kind, asked_at)",
+  // Lasting answers to permissions. A removed one stays, as records name it
+  `CREATE TABLE IF NOT EXISTS standing_answers (
+    id TEXT PRIMARY KEY,
+    action TEXT NOT NULL,
+    match TEXT NOT NULL,
+    patterns TEXT NOT NULL,
+    reach TEXT NOT NULL,
+    repos TEXT,
+    owner TEXT,
+    source TEXT NOT NULL,
+    held TEXT,
+    created_at TEXT NOT NULL,
+    removed_at TEXT
+  ) STRICT`,
+  // When a kind of permission was last raised as coming up too often
+  `CREATE TABLE IF NOT EXISTS permission_raised (
+    kind TEXT PRIMARY KEY,
+    at TEXT NOT NULL
+  ) STRICT`,
 ];
 
 /** When an item stopped being open, and who pulled it back and why; unset on items settled before each arrived. */
@@ -42,4 +77,9 @@ export const columns: ReadonlyArray<Column> = [
   { table: "held", name: "settled_at", type: "TEXT" },
   { table: "held", name: "pulled_back", type: "TEXT" },
   { table: "held", name: "permission", type: "TEXT" },
+  // A permission a coordinator has before the user: who, when it goes to the
+  // user anyway, and why it went
+  { table: "held", name: "with_coordinator", type: "TEXT" },
+  { table: "held", name: "ask_user_at", type: "TEXT" },
+  { table: "held", name: "passed_on", type: "TEXT" },
 ];
