@@ -16,7 +16,7 @@ import type {
 } from "./Schema.ts";
 
 /** Bump when a policy classifies differently, so old comparisons go stale. */
-export const policyVersion = 17;
+export const policyVersion = 18;
 
 export type Policy = NonNullable<ReleaseRepo["policy"]>;
 
@@ -159,8 +159,9 @@ const ownSubjects = /^(Update |Bump \S+ to \S*\d)/;
 const code =
   /\.([cm]?[jt]sx?|py|go|rs|sh|c|h|cc|cpp|hpp|java|kt|swift|qml|svelte|vue|astro|s?css|html|rb|php|lua)$/;
 
+// ha-overlay-effects checks its built bundle in under its integration's www
 const built =
-  /(^|\/)(dist|generated|__generated__|vendor)\/|\.generated\.|\.min\./;
+  /(^|\/)(dist|generated|__generated__|vendor)\/|\.generated\.|\.min\.|^custom_components\/overlay_effects\/www\//;
 
 /** Whether a path is code someone wrote for what's shipped. */
 const sourceFile = (path: string) =>
