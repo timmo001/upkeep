@@ -3705,6 +3705,7 @@ export const layerSql = Layer.effectContext(
     const switchModel = Effect.fnUntraced(function* (
       input: SetModel,
       picked: boolean,
+      owed: number | null,
     ) {
       const row = yield* requireRow(input.session);
 
@@ -3738,7 +3739,7 @@ export const layerSql = Layer.effectContext(
         return yield* noRunner(row);
       }
 
-      yield* recordModel(row, profileOf(input.model), picked);
+      yield* recordModel(row.id, profileOf(input.model), picked, owed);
 
       return row;
     });
@@ -3755,7 +3756,7 @@ export const layerSql = Layer.effectContext(
         input.session,
         Effect.gen(function* () {
           // Picked by hand, so it stays: with no move recorded there's nothing to go back from
-          const row = yield* switchModel(input, true);
+          const row = yield* switchModel(input, true, null);
 
           yield* saveMoved(row.id, undefined);
           yield* switched(row, profileOf(input.model));
@@ -3767,24 +3768,36 @@ export const layerSql = Layer.effectContext(
 
     /**
      * The session's model and its place in the list, or none off it, and
-     * whether it was picked by hand. Whatever a saved list still owed it is
-     * settled.
+     * whether it was picked by hand. `owed` is the row's `follow` as whoever
+     * chose the model read it: a list saved since is still owed, so the model
+     * has no place in it yet. A pick by hand settles every save.
      */
-    const recordModel = Effect.fnUntraced(function* (
-      row: Row,
-      profile: Profile,
-      picked: boolean,
-    ) {
-      const { models } = toSession(row);
+    const recordModel = Effect.fnUntraced(
+      function* (
+        id: string,
+        profile: Profile,
+        picked: boolean,
+        owed: number | null,
+      ) {
+        const row = yield* rowOf(id);
 
-      const position =
-        models === undefined ? undefined : positionOf(models, profile);
+        if (row === undefined) return;
 
-      yield* sql`UPDATE sessions SET profile = ${profile}, position = ${position ?? null}, switching = NULL,
-        picked = ${picked ? 1 : null}, follow = NULL, model_at = ${yield* nowIso} WHERE id = ${row.id}`.pipe(
-        Effect.orDie,
-      );
-    });
+        const newer = !picked && row.follow !== null && row.follow !== owed;
+        const { models } = toSession(row);
+
+        const position =
+          newer || models === undefined
+            ? undefined
+            : positionOf(models, profile);
+
+        yield* sql`UPDATE sessions SET profile = ${profile}, position = ${position ?? null}, switching = NULL,
+          picked = ${picked ? 1 : null}, follow = ${newer ? row.follow : null}, model_at = ${yield* nowIso} WHERE id = ${id}`;
+      },
+      // No save can land between the read and the write
+      sql.withTransaction,
+      Effect.orDie,
+    );
 
     const saveMoved = Effect.fnUntraced(function* (
       id: string,
@@ -3831,7 +3844,7 @@ export const layerSql = Layer.effectContext(
 
       // A saved list comes first. Not as a turn ends, so a failed one is still
       // answered on the model it failed on
-      if (row?.follow === 1) {
+      if (row !== undefined && row.follow !== null) {
         if (!turnEnded) yield* applyList(id);
 
         return;
@@ -3873,7 +3886,7 @@ export const layerSql = Layer.effectContext(
 
       /** Records that it's back at, or nearer, the top of its list. */
       const wentUp = Effect.fnUntraced(function* (index: number, to: Profile) {
-        yield* recordModel(row, to, false);
+        yield* recordModel(id, to, false, row.follow);
         // Part of the way up, it's below the top for what holds the top back now,
         // not for the failure that moved it down
         yield* saveMoved(
@@ -3917,7 +3930,7 @@ export const layerSql = Layer.effectContext(
 
           if (ours !== undefined) return yield* wentUp(index, ours);
 
-          yield* recordModel(row, Profile.make(message.model), true);
+          yield* recordModel(id, Profile.make(message.model), true, row.follow);
           yield* saveMoved(id, undefined);
           yield* publish(id);
 
@@ -4041,7 +4054,7 @@ export const layerSql = Layer.effectContext(
     const applyList = Effect.fnUntraced(function* (id: string) {
       const row = yield* rowOf(id);
 
-      if (row === undefined || row.follow !== 1) return false;
+      if (row === undefined || row.follow === null) return false;
 
       // A subagent that's gone idle has finished
       if (
@@ -4049,7 +4062,7 @@ export const layerSql = Layer.effectContext(
         row.queued === 1 ||
         (roleSubagent(row) && row.state === "idle")
       ) {
-        yield* sql`UPDATE sessions SET follow = NULL WHERE id = ${id}`.pipe(
+        yield* sql`UPDATE sessions SET follow = NULL WHERE id = ${id} AND follow = ${row.follow}`.pipe(
           Effect.orDie,
         );
 
@@ -4085,7 +4098,7 @@ export const layerSql = Layer.effectContext(
           message.model !== row.switching &&
           DateTime.formatIso(message.at) > row.model_at
         ) {
-          yield* recordModel(row, Profile.make(message.model), true);
+          yield* recordModel(id, Profile.make(message.model), true, row.follow);
           yield* saveMoved(id, undefined);
           yield* publish(id);
 
@@ -4119,7 +4132,7 @@ export const layerSql = Layer.effectContext(
       });
 
       if (next.profile === profile) {
-        yield* recordModel(row, profile, false);
+        yield* recordModel(id, profile, false, row.follow);
         yield* saveMoved(
           id,
           backAt === undefined
@@ -4137,6 +4150,7 @@ export const layerSql = Layer.effectContext(
         switchModel(
           { session: decodeSessionId(id), model: refOf(next.profile) },
           false,
+          row.follow,
         ).pipe(Effect.result),
       );
 
@@ -4169,7 +4183,7 @@ export const layerSql = Layer.effectContext(
       const owed = yield* sql<{
         readonly id: string;
         readonly machine: string;
-      }>`SELECT id, machine FROM sessions WHERE follow = 1 ORDER BY started_at, id`.pipe(
+      }>`SELECT id, machine FROM sessions WHERE follow IS NOT NULL ORDER BY started_at, id`.pipe(
         Effect.orDie,
       );
 
@@ -4196,7 +4210,7 @@ export const layerSql = Layer.effectContext(
 
       const waiting = yield* sql<{
         readonly id: string;
-      }>`SELECT id FROM sessions WHERE follow = 1 AND id IN ${sql.in(owed.map((row) => row.id))}`.pipe(
+      }>`SELECT id FROM sessions WHERE follow IS NOT NULL AND id IN ${sql.in(owed.map((row) => row.id))}`.pipe(
         Effect.orDie,
       );
 
@@ -4237,50 +4251,59 @@ export const layerSql = Layer.effectContext(
 
       const owed: Array<Row> = [];
 
-      for (const row of rows) {
-        const subagent = roleSubagent(row);
+      for (const listed of rows) {
+        const subagent = roleSubagent(listed);
 
         // General, explore and sessions Upkeep didn't start have no list
-        if (subagent ? row.state === "idle" : row.models === null) continue;
+        if (subagent ? listed.state === "idle" : listed.models === null)
+          continue;
 
-        const session = toSession(row);
+        const { role, owner } = toSession(listed);
 
-        const scope = yield* scopeOf(
-          subagent ? subagentOwner(session.owner) : session.owner,
-        );
+        const scope = yield* scopeOf(subagent ? subagentOwner(owner) : owner);
 
-        const before = modelsFor(previous, session.role, scope);
-        const after = modelsFor(next, session.role, scope);
+        const before = modelsFor(previous, role, scope);
+        const after = modelsFor(next, role, scope);
 
         if (encodeJson(before) === encodeJson(after)) continue;
 
-        // From before picks were kept: off its list is picked by hand
-        const picked =
-          row.picked === 1 ||
-          (row.model_at === null &&
-            positionOf(session.models ?? before, session.profile) ===
-              undefined);
+        yield* Effect.gen(function* () {
+          // Read again: a switch or a pick may have been recorded since
+          const row = yield* rowOf(listed.id);
 
-        if (row.queued === 1) {
-          yield* sql`UPDATE sessions SET models = ${encodeJson(after)}, profile = ${after[0]}, position = 0 WHERE id = ${row.id}`.pipe(
-            Effect.orDie,
-          );
-        } else {
+          if (row === undefined) return;
+
+          const session = toSession(row);
+
+          // From before picks were kept: off its list is picked by hand,
+          // unless that's only because an earlier save hasn't moved it yet
+          const picked =
+            row.picked === 1 ||
+            (row.model_at === null &&
+              row.follow === null &&
+              positionOf(session.models ?? before, session.profile) ===
+                undefined);
+
+          if (row.queued === 1) {
+            yield* sql`UPDATE sessions SET models = ${encodeJson(after)}, profile = ${after[0]}, position = 0 WHERE id = ${row.id}`;
+
+            return;
+          }
+
           // Until it's moved it has no place, so a failure starts from the top
           const position =
             picked && !subagent
               ? positionOf(after, session.profile)
               : undefined;
 
+          // A higher count each save, so a switch under way can't settle it
           yield* sql`UPDATE sessions SET models = ${subagent ? null : encodeJson(after)}, position = ${position ?? null},
-            picked = ${picked ? 1 : null}, follow = ${picked ? null : 1} WHERE id = ${row.id}`.pipe(
-            Effect.orDie,
-          );
+            picked = ${picked ? 1 : null}, follow = ${picked ? null : (row.follow ?? 0) + 1} WHERE id = ${row.id}`;
 
           if (!picked) owed.push(row);
-        }
+        }).pipe(sql.withTransaction, Effect.orDie);
 
-        yield* publish(row.id);
+        yield* publish(listed.id);
       }
 
       if (owed.length > 0)
@@ -4311,6 +4334,7 @@ export const layerSql = Layer.effectContext(
       const done = yield* switchModel(
         { session: decodeSessionId(row.id), model: refOf(next.profile) },
         false,
+        row.follow,
       ).pipe(Effect.result);
 
       if (Result.isFailure(done)) return false;

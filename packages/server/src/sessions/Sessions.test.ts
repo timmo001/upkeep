@@ -7092,3 +7092,60 @@ test("a saved list moves the sessions whose list it was to its first usable mode
   expect(result.log).toHaveLength(1);
   expect(result.again).toBe(0);
 });
+
+/** Saves this list for builders, as Settings does. */
+const saveBuilders = (models: ReadonlyArray<string>) =>
+  Effect.gen(function* () {
+    const infra = yield* Infra.Service;
+    const lists = yield* ListChanges;
+    const previous = yield* infra.profiles();
+
+    yield* listed(models);
+    yield* lists.follow(previous, yield* infra.profiles());
+  });
+
+/** Holds the next model switch until it's released. */
+const holdSwitch = Effect.gen(function* () {
+  const fixture = yield* Fixture;
+  const entered = yield* Deferred.make<void>();
+  const released = yield* Deferred.make<void>();
+
+  yield* Ref.set(
+    fixture.switchGate,
+    Ref.set(fixture.switchGate, Effect.void).pipe(
+      Effect.andThen(Deferred.succeed(entered, undefined)),
+      Effect.andThen(Deferred.await(released)),
+    ),
+  );
+
+  return {
+    entered: Deferred.await(entered),
+    release: Deferred.succeed(released, undefined),
+  };
+});
+
+test("a second save during the first's switch ends the session on the second list's model", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      yield* ready;
+      const sessions = yield* Service;
+
+      yield* saveBuilders([opus, copilot, gemini]);
+
+      const worker = yield* begin();
+      const held = yield* holdSwitch;
+
+      yield* saveBuilders([copilot, opus, gemini]);
+      yield* held.entered;
+      yield* saveBuilders([gemini, copilot, opus]);
+      yield* held.release;
+      yield* settle;
+
+      return yield* sessions.get({ session: worker.id });
+    }),
+  );
+
+  expect<string>(result.profile).toBe(gemini);
+  expect(result.models?.map(String)).toEqual([gemini, copilot, opus]);
+  expect(result.position).toBe(0);
+});

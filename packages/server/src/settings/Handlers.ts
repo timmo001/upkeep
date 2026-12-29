@@ -8,7 +8,7 @@ import * as Coordinators from "@upkeep/api/coordinators/Service";
 import { SettingsRefused, type SettingsSave } from "@upkeep/api/infra/Schema";
 import * as Infra from "@upkeep/api/infra/Service";
 import { ServerRpcs } from "@upkeep/api/server";
-import { Effect, Layer } from "effect";
+import { Effect, Layer, Semaphore } from "effect";
 import { ListChanges } from "../sessions/ListChanges.ts";
 import { requireScope } from "../tokens/scope.ts";
 
@@ -77,14 +77,20 @@ export const layer = Layer.mergeAll(
     Effect.gen(function* () {
       const infra = yield* Infra.Service;
       const lists = yield* ListChanges;
+      // One save at a time, so each is compared with the one before it
+      const saving = yield* Semaphore.make(1);
 
       return (profiles) =>
         requireScope(...operatorsAndAgents).pipe(
-          Effect.andThen(infra.profiles()),
-          Effect.flatMap((previous) =>
-            infra
-              .setProfiles(profiles)
-              .pipe(Effect.tap((saved) => lists.follow(previous, saved))),
+          Effect.andThen(
+            infra.profiles().pipe(
+              Effect.flatMap((previous) =>
+                infra
+                  .setProfiles(profiles)
+                  .pipe(Effect.tap((saved) => lists.follow(previous, saved))),
+              ),
+              saving.withPermits(1),
+            ),
           ),
         );
     }),
