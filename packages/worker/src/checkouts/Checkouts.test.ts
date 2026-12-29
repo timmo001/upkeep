@@ -555,6 +555,102 @@ test("pushMany keeps a stack a stack when its lower layer holds an agent's merge
   expect(sh(bare, ["rev-parse", "s2^{tree}"])).toBe(tree);
 });
 
+test("a push fails when HEAD moves while its commits are written again", async () => {
+  const repo = seedOrigin(root, "acme/site");
+  const signer = `${root}/signer`;
+
+  // Signing runs between the commits being listed and HEAD being moved
+  writeFileSync(
+    signer,
+    `#!/bin/sh
+cat > /dev/null
+git commit --quiet --allow-empty --no-gpg-sign -m Meanwhile
+printf '\\n[GNUPG:] SIG_CREATED \\n' >&2
+printf -- '-----BEGIN PGP SIGNATURE-----\\n\\n-----END PGP SIGNATURE-----\\n'
+`,
+    { mode: 0o755 },
+  );
+
+  const seen = await program(
+    Effect.gen(function* () {
+      const checkouts = yield* Checkouts;
+      const made = yield* checkouts.worktree({ repo, name: "agent", run: one });
+
+      write(made, "a.txt", "a");
+      sh(made.path, ["add", "-A"]);
+      sh(made.path, ["commit", "--quiet", "-m", "Change"]);
+      sh(made.path, ["config", "gpg.program", signer]);
+      sh(made.path, ["config", "commit.gpgsign", "true"]);
+
+      const exit = yield* Effect.exit(
+        checkouts.push(made, { branch: "x", run: one, hold: false }),
+      );
+
+      return {
+        exit,
+        log: sh(made.path, ["log", "-2", "--format=%s"]),
+      };
+    }),
+  );
+
+  expect(Exit.isFailure(seen.exit)).toBe(true);
+  expect(seen.log).toBe("Meanwhile\nChange");
+  expect(tipOn(root, repo, "x")).toBeUndefined();
+});
+
+test("a stack pushed again after a later layer was refused is still a stack", async () => {
+  const repo = seedOrigin(root, "acme/site");
+
+  await program(
+    Effect.gen(function* () {
+      const checkouts = yield* Checkouts;
+      const a = yield* checkouts.worktree({ repo, name: "a", run: one });
+      const b = yield* checkouts.worktree({ repo, name: "b", run: one });
+
+      write(a, "a.txt", "a");
+      sh(a.path, ["add", "-A"]);
+      sh(a.path, ["commit", "--quiet", "-m", "Lower"]);
+      sh(b.path, [
+        "checkout",
+        "--quiet",
+        "--detach",
+        sh(a.path, ["rev-parse", "HEAD"]),
+      ]);
+      write(b, "b.txt", "b");
+      sh(b.path, ["add", "-A"]);
+      sh(b.path, ["commit", "--quiet", "-m", "Upper\n\nUpkeep-Run: run-two"]);
+
+      const moves = [
+        { worktree: a, branch: "lower" },
+        { worktree: b, branch: "upper" },
+      ];
+
+      const refused = yield* Effect.exit(checkouts.pushMany(one, moves));
+
+      expect(failureOf(refused)).toBeInstanceOf(ForeignCommit);
+      sh(b.path, ["commit", "--quiet", "--amend", "-m", "Upper"]);
+
+      // For real the retry is later, so a commit written again has another id
+      const pinned = process.env.GIT_COMMITTER_DATE;
+
+      process.env.GIT_COMMITTER_DATE = new Date(Date.now()).toISOString();
+
+      yield* checkouts.pushMany(one, moves).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            if (pinned === undefined) delete process.env.GIT_COMMITTER_DATE;
+            else process.env.GIT_COMMITTER_DATE = pinned;
+          }),
+        ),
+      );
+    }),
+  );
+
+  expect(sh(remote(repo), ["rev-parse", "upper~1"])).toBe(
+    tipOn(root, repo, "lower") ?? "",
+  );
+});
+
 test("a commit with another run's trailer is refused, never rewritten", async () => {
   const repo = seedOrigin(root, "acme/site");
 

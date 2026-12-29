@@ -210,6 +210,15 @@ export interface Interface {
   readonly commits: (
     worktree: Worktree,
   ) => Effect.Effect<ReadonlyArray<CommitInfo>, Failure>;
+  /**
+   * The tracked files with changes no commit has, staged ones included, and
+   * an unfinished merge: what a push of the worktree would leave behind.
+   */
+  readonly uncommitted: (
+    worktree: Worktree,
+  ) => Effect.Effect<ReadonlyArray<string>, Failure>;
+  /** The environment naming who the commits written here are by. */
+  readonly authorEnv: Readonly<Record<string, string>>;
   readonly push: (
     worktree: Worktree,
     input: PushInput,
@@ -225,6 +234,10 @@ export interface Interface {
 export class Checkouts extends Context.Service<Checkouts, Interface>()(
   "@upkeep/worker/checkouts/Checkouts",
 ) {}
+
+/** How a change left uncommitted in a worktree is said, naming what {@link Interface.uncommitted} found. */
+export const leftUncommitted = (files: ReadonlyArray<string>) =>
+  `Changes were left uncommitted:\n${files.map((file) => `- ${file}`).join("\n")}`;
 
 const Stored = Schema.Struct({
   repo: RepoSlug,
@@ -1141,111 +1154,175 @@ export const make = (config: CheckoutsConfig) =>
       );
     });
 
-    /** The commits since the worktree started that the remote doesn't have, as of the last fetch, nor `exclude`. */
+    const headOf = (target: Worktree) =>
+      git
+        .run(["rev-parse", "HEAD"], options(target.path))
+        .pipe(Effect.map((out) => decodeSha(out.trim())));
+
+    /** The paths of tracked files with changes no commit has, and an unfinished merge. */
+    const uncommitted = Effect.fn("Checkouts.uncommitted")(function* (
+      target: Worktree,
+    ) {
+      const status = yield* git.run(
+        [
+          "status",
+          "--porcelain",
+          "-z",
+          "--no-renames",
+          "--untracked-files=no",
+          // A build's writes inside a submodule aren't a change; a moved one still shows
+          "--ignore-submodules=dirty",
+        ],
+        options(target.path),
+      );
+
+      const merging = yield* git.attempt(
+        ["rev-parse", "--quiet", "--verify", "MERGE_HEAD"],
+        options(target.path),
+      );
+
+      return [
+        ...status
+          .split("\0")
+          .filter((entry) => entry !== "")
+          .map((entry) => entry.slice(3)),
+        ...(merging.exitCode === 0 ? ["an unfinished merge"] : []),
+      ];
+    });
+
+    /** The commits from `from` since the worktree started that the remote doesn't have, as of the last fetch, nor `exclude`. */
     const unpublished = (
       target: Worktree,
       exclude: ReadonlyArray<string> = [],
+      from = "HEAD",
     ) =>
       listIn(target.path, [
-        "HEAD",
+        from,
         "--not",
         target.base,
         "--remotes=origin",
         ...exclude,
       ]);
 
-    const stampAll = Effect.fnUntraced(function* (
-      target: Worktree,
-      run: RunId,
-      exclude?: ReadonlyArray<string>,
-      moved: Rewrite.Moved = new Map(),
-    ) {
-      const own = yield* unpublished(target, exclude);
-
-      for (const each of own)
-        if (each.run !== undefined && each.run !== run)
-          return yield* new ForeignCommit({
-            repo: target.repo,
-            sha: each.sha,
-            run: each.run,
-          });
-
-      yield* Rewrite.rewrite(
-        git,
-        target.path,
-        own.map((each) => each.sha),
-        (message) =>
-          Trailer.runOf(message) === run ? message : Trailer.with(message, run),
-        moved,
-        authorEnv,
-      );
-    });
-
-    /**
-     * Puts the run's trailer on the head commit alone, in place of any other
-     * run's, when the head is the worktree's own: a head the remote already
-     * has (a branch fast-forwarded onto its parent, with no commit of its own)
-     * is somebody else's commit and is left as it is.
-     */
     const stampHead = Effect.fnUntraced(function* (
       target: Worktree,
       run: RunId,
     ) {
-      if ((yield* unpublished(target)).length === 0) return;
+      if ((yield* unpublished(target)).length === 0)
+        return yield* headOf(target);
 
       const message = yield* git.run(
         ["log", "-1", "--format=%B"],
         options(target.path),
       );
 
-      if (Trailer.runOf(message) === run) return;
+      if (Trailer.runOf(message) !== run)
+        yield* git.run(
+          [
+            "commit",
+            "--quiet",
+            "--amend",
+            "--no-verify",
+            "-m",
+            Trailer.with(message, run),
+          ],
+          options(target.path, undefined, authorEnv),
+        );
 
-      yield* git.run(
-        [
-          "commit",
-          "--quiet",
-          "--amend",
-          "--no-verify",
-          "-m",
-          Trailer.with(message, run),
-        ],
-        options(target.path, undefined, authorEnv),
+      return yield* headOf(target);
+    });
+
+    /**
+     * Stamps every worktree's own unpublished commits, lowest first, and gives
+     * back each one's stamped head, in the order of `moves`. Stamping writes
+     * them again, so a worktree stacked on one that changed has its commits
+     * written onto the new ones, and a stack stays a stack. Every worktree is
+     * read for another run's commits and then written before any HEAD moves,
+     * so a failure leaves them all as they were.
+     */
+    const stampStack = Effect.fnUntraced(function* (
+      moves: ReadonlyArray<{
+        readonly worktree: Worktree;
+        readonly expected?: Sha | undefined;
+      }>,
+      run: RunId,
+    ) {
+      const listed = yield* Effect.forEach(moves, (move) =>
+        Effect.gen(function* () {
+          const target = move.worktree;
+          const head = yield* headOf(target);
+
+          const own = yield* unpublished(
+            target,
+            move.expected === undefined ? [] : [move.expected],
+            head,
+          );
+
+          for (const each of own)
+            if (each.run !== undefined && each.run !== run)
+              return yield* new ForeignCommit({
+                repo: target.repo,
+                sha: each.sha,
+                run: each.run,
+              });
+
+          const count = yield* git.run(
+            ["rev-list", "--count", head],
+            options(target.path),
+          );
+
+          return {
+            target,
+            head,
+            shas: own.map((each) => each.sha),
+            count: Number(count.trim()),
+          };
+        }),
+      );
+
+      const moved: Rewrite.Moved = new Map();
+      const written = new Map<string, { from: Sha; to: Sha }>();
+
+      for (const { target, head, shas } of listed.toSorted(
+        (a, b) => a.count - b.count,
+      )) {
+        const to = yield* Rewrite.rewrite(
+          git,
+          target.path,
+          head,
+          shas,
+          (message) =>
+            Trailer.runOf(message) === run
+              ? message
+              : Trailer.with(message, run),
+          moved,
+          authorEnv,
+        );
+
+        written.set(target.path, { from: head, to: decodeSha(to) });
+      }
+
+      for (const [path, each] of written)
+        yield* Rewrite.move(git, path, each.from, each.to);
+
+      return listed.map(
+        ({ target, head }) => written.get(target.path)?.to ?? head,
       );
     });
 
-    const headOf = (target: Worktree) =>
-      git
-        .run(["rev-parse", "HEAD"], options(target.path))
-        .pipe(Effect.map((out) => decodeSha(out.trim())));
-
-    /**
-     * Stamps every worktree's own unpublished commits, lowest first. Stamping
-     * writes them again, so a worktree stacked on one that changed has its
-     * commits written onto the new ones, and a stack stays a stack.
-     */
-    const stampStack = Effect.fnUntraced(function* (
-      moves: ReadonlyArray<PushMove>,
-      run: RunId,
+    /** Stamps what a push takes, as its input says, and gives the commit to push. */
+    const stampFor = Effect.fnUntraced(function* (
+      target: Worktree,
+      input: PushInput,
     ) {
-      const counted = yield* Effect.forEach(moves, (move) =>
-        git
-          .run(["rev-list", "--count", "HEAD"], options(move.worktree.path))
-          .pipe(Effect.map((out) => ({ move, count: Number(out.trim()) }))),
-      );
+      if (input.stamp === "head") return yield* stampHead(target, input.run);
 
-      const order = counted
-        .toSorted((a, b) => a.count - b.count)
-        .map((each) => each.move);
+      const stamped =
+        input.stamp === "none"
+          ? []
+          : yield* stampStack([{ worktree: target }], input.run);
 
-      const moved: Rewrite.Moved = new Map();
-
-      for (const move of order)
-        yield* stampAll(
-          move.worktree,
-          run,
-          move.expected === undefined ? [] : [move.expected],
-          moved,
-        );
+      return stamped[0] ?? (yield* headOf(target));
     });
 
     const rejected = (
@@ -1349,14 +1426,13 @@ export const make = (config: CheckoutsConfig) =>
         Effect.gen(function* () {
           yield* ensure(target.repo);
 
-          if (input.stamp === "head") yield* stampHead(target, input.run);
-          else if (input.stamp !== "none") yield* stampAll(target, input.run);
+          const sha = yield* stampFor(target, input);
 
           const expected = expectedOf(target, input.branch);
 
           if (input.force !== true && expected !== undefined) {
             const forward = yield* git.attempt(
-              ["merge-base", "--is-ancestor", expected, "HEAD"],
+              ["merge-base", "--is-ancestor", expected, sha],
               options(target.path),
             );
 
@@ -1377,7 +1453,7 @@ export const make = (config: CheckoutsConfig) =>
               "--no-recurse-submodules",
               lease(input.branch, expected),
               remoteOf(target.repo, destination),
-              `HEAD:refs/heads/${input.branch}`,
+              `${sha}:refs/heads/${input.branch}`,
             ],
             { ...options(target.path), ...credentials },
           );
@@ -1391,13 +1467,6 @@ export const make = (config: CheckoutsConfig) =>
               refs,
               `${out.stderr}\n${out.stdout}`,
             );
-
-          const sha = decodeSha(
-            (yield* git.run(
-              ["rev-parse", "HEAD"],
-              options(target.path),
-            )).trim(),
-          );
 
           pushed.set(`${target.path}\0${input.branch}`, sha);
 
@@ -1448,11 +1517,7 @@ export const make = (config: CheckoutsConfig) =>
         Effect.gen(function* () {
           const directory = yield* ensure(repo);
 
-          yield* stampStack(moves, run);
-
-          const heads = yield* Effect.forEach(moves, (move) =>
-            headOf(move.worktree),
-          );
+          const heads = yield* stampStack(moves, run);
 
           // Nothing rewrites a fork's branch: what's on it is the user's, so a push there only adds to it
           if (destination !== repo)
@@ -1671,6 +1736,8 @@ export const make = (config: CheckoutsConfig) =>
       checkoutSubmodules,
       commit,
       commits,
+      uncommitted,
+      authorEnv,
       push,
       pushMany,
       sweep,

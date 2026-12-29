@@ -521,6 +521,7 @@ export const pushLayers = Effect.fnUntraced(function* (
     ctx.git,
     moves.map((move) => move.worktree),
     input.run,
+    checkouts.authorEnv,
   );
 
   return yield* checkouts.pushMany(input.run, moves);

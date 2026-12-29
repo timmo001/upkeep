@@ -270,6 +270,8 @@ const checkouts = Layer.succeed(
     checkoutSubmodules: () => Effect.void,
     commit: unused,
     commits: unused,
+    uncommitted: unused,
+    authorEnv: {},
     push: unused,
     pushMany: unused,
     sweep: unused,

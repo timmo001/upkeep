@@ -68,6 +68,19 @@ const withRun = (message: string, run: string) => {
   return [...lines.slice(0, block), ...kept].join("\n");
 };
 
+/** The message without the run trailer in its trailer block, whatever run it names. */
+export const without = (message: string) => {
+  const { lines, block } = split(message);
+
+  if (block === undefined) return message;
+
+  const kept = lines.slice(block).filter((each) => !runLine.test(each));
+
+  return kept.length === lines.length - block
+    ? message
+    : [...lines.slice(0, block), ...kept].join("\n").trimEnd();
+};
+
 /** The run a commit message's trailer names, when it has one. */
 export const runOf = (message: string): string | undefined => {
   const { lines, block } = split(message);

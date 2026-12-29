@@ -9,7 +9,7 @@ import { writeFileSync } from "node:fs";
 import { BunServices } from "@effect/platform-bun";
 import { Sha } from "@upkeep/api/ids";
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { Effect, Schema } from "effect";
+import { Effect, Exit, Schema } from "effect";
 import type { Worktree } from "../../checkouts/Checkouts.ts";
 import * as Git from "../../checkouts/Git.ts";
 import {
@@ -82,6 +82,63 @@ test("nothing is rewritten when no commit is another run's", async () => {
 
   expect(await unstamp(base, "run_new")).toBe(false);
   expect(sh(root, ["rev-parse", "HEAD"])).toBe(tip);
+});
+
+test("a line of the message that only starts like the trailer is left in it", async () => {
+  const base = commit("a.txt", "A");
+
+  commit(
+    "b.txt",
+    "B\n\nUpkeep-Run: is what a push carries.\nMore words.\n\nUpkeep-Run: run_old",
+  );
+
+  expect(await unstamp(base, "run_new")).toBe(true);
+  expect(messages(base)).toEqual([
+    "B\n\nUpkeep-Run: is what a push carries.\nMore words.",
+  ]);
+});
+
+test("a trailer in another letter case or spacing is taken off", async () => {
+  const base = commit("a.txt", "A");
+
+  commit("b.txt", "B\n\nupkeep-run:  run_old");
+
+  expect(await unstamp(base, "run_new")).toBe(true);
+  expect(messages(base)).toEqual(["B"]);
+});
+
+test("a HEAD that moves while commits are written again fails it, and is left where it went", async () => {
+  const base = commit("a.txt", "A");
+
+  commit("b.txt", "B\n\nUpkeep-Run: run_old");
+
+  let meanwhile = "";
+
+  const exit = await Effect.runPromiseExit(
+    Effect.gen(function* () {
+      const git = yield* Git.make;
+
+      return yield* Stamp.unstamp(
+        {
+          ...git,
+          run: (args, options) =>
+            git.run(args, options).pipe(
+              Effect.tap(() =>
+                Effect.sync(() => {
+                  if (args[0] === "commit-tree")
+                    meanwhile = commit("c.txt", "Meanwhile");
+                }),
+              ),
+            ),
+        },
+        worktreeAt(base),
+        "run_new",
+      );
+    }).pipe(Effect.provide(BunServices.layer)),
+  );
+
+  expect(Exit.isFailure(exit)).toBe(true);
+  expect(sh(root, ["rev-parse", "HEAD"])).toBe(meanwhile);
 });
 
 /**

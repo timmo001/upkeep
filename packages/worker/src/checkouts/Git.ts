@@ -35,6 +35,8 @@ export interface Options {
   readonly token?: Redacted.Redacted;
   /** Give git no other credential than `token`; see {@link onlyAuthEnv}. */
   readonly onlyToken?: boolean;
+  /** Written to the command's stdin, which is otherwise closed. */
+  readonly stdin?: string;
 }
 
 /** The environment that gives git a token for github.com over HTTPS. */
@@ -126,7 +128,10 @@ export const make = Effect.gen(function* () {
         const handle = yield* spawner.spawn(
           ChildProcess.make(command, [...args], {
             ...(options.cwd !== undefined && { cwd: options.cwd }),
-            stdin: "ignore",
+            stdin:
+              options.stdin === undefined
+                ? "ignore"
+                : Stream.make(new TextEncoder().encode(options.stdin)),
             detached: true,
             forceKillAfter: "2 seconds",
             extendEnv: true,

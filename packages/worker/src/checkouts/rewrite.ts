@@ -13,14 +13,16 @@ export type Moved = Map<string, string>;
 
 /**
  * Write `shas`, the worktree's own commits oldest first in topological order,
- * with the messages `messageOf` gives, from the first that changes, and move
- * HEAD to match without touching the files or the index. A parent in `moved`
- * takes its new id and any other stays as it is. Commits already in `moved`
- * aren't written twice, and those written here are added to it.
+ * with the messages `messageOf` gives, from the first that changes, and give
+ * back what `head`, its HEAD before they were listed, was written as. Nothing
+ * is moved: {@link move} does that. A parent in `moved` takes its new id and
+ * any other stays as it is. Commits already in `moved` aren't written twice,
+ * and those written here are added to it.
  */
 export const rewrite = Effect.fnUntraced(function* (
   git: Git.Git,
   cwd: string,
+  head: string,
   shas: ReadonlyArray<string>,
   messageOf: (message: string, sha: string) => string,
   moved: Moved,
@@ -63,17 +65,19 @@ export const rewrite = Effect.fnUntraced(function* (
     if (message === old && onto.every((each, i) => each === before[i]))
       continue;
 
+    // On stdin, as a long message doesn't fit in an argument
     const written = yield* git.run(
       [
         "commit-tree",
         tree,
         ...onto.flatMap((each) => ["-p", each]),
         ...(signed ? ["-S"] : []),
-        "-m",
-        message,
+        "-F",
+        "-",
       ],
       {
         cwd,
+        stdin: message.endsWith("\n") ? message : `${message}\n`,
         env: {
           ...env,
           GIT_AUTHOR_NAME: name,
@@ -86,12 +90,22 @@ export const rewrite = Effect.fnUntraced(function* (
     moved.set(sha, written.trim());
   }
 
-  const head = (yield* git.run(["rev-parse", "HEAD"], { cwd })).trim();
-  const to = moved.get(head);
+  return moved.get(head) ?? head;
+});
 
-  if (to !== undefined)
+/**
+ * Move HEAD from `from` to what it was written as, without touching the files
+ * or the index. Fails when HEAD is no longer `from`.
+ */
+export const move = Effect.fnUntraced(function* (
+  git: Git.Git,
+  cwd: string,
+  from: string,
+  to: string,
+) {
+  if (from !== to)
     yield* git.run(
-      ["update-ref", "-m", "upkeep: write commits again", "HEAD", to, head],
+      ["update-ref", "-m", "upkeep: write commits again", "HEAD", to, from],
       { cwd },
     );
 });

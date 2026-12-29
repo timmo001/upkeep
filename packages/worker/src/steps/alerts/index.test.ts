@@ -124,7 +124,7 @@ const host = Layer.effect(
 const layer = Layer.mergeAll(
   stepStateLayer,
   host,
-  Layer.mock(Checkouts, {}),
+  Layer.mock(Checkouts, { authorEnv: {} }),
 ).pipe(
   Layer.provideMerge(runLogLayer),
   Layer.provideMerge(runsLayer()),
