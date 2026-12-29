@@ -27,6 +27,93 @@ export const rowStyles = css`
     flex: none;
   }
 
+  .item > .meta strong {
+    font-weight: var(--gw-font-weight-strong);
+    color: var(--gw-color-text-primary);
+  }
+
+  .item > .meta .label,
+  .item > .meta .more-labels {
+    font-size: 11px;
+    line-height: 16px;
+  }
+
+  .visually-hidden {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    overflow: hidden;
+    white-space: nowrap;
+    clip-path: inset(50%);
+  }
+
+  /*
+   * A row of the list, not of Shepherd's: the title and what it has to say,
+   * then one line with the rest, and its ⋮ beside both
+   */
+  .item.listed {
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    grid-template-areas:
+      "title counts actions"
+      "meta meta actions";
+    column-gap: var(--gw-space-2);
+    align-content: start;
+  }
+
+  .item.listed > .row-actions {
+    position: relative;
+    inset: auto;
+    grid-area: actions;
+    align-self: start;
+    padding: 0;
+    pointer-events: auto;
+    background: none;
+    opacity: 1;
+  }
+
+  /* The ⋮ has Open on GitHub too: the button beside it is a mouse's shortcut */
+  .item.listed > .row-actions > .github {
+    position: absolute;
+    inset-inline-end: 100%;
+    pointer-events: none;
+    background: var(--gw-color-surface-overlay);
+    border-radius: var(--gw-radius-control);
+    opacity: 0;
+  }
+
+  .item.listed:hover > .row-actions > .github,
+  .item.listed:focus-within > .row-actions > .github,
+  .item.listed[data-menu-open] > .row-actions > .github {
+    pointer-events: auto;
+    opacity: 1;
+  }
+
+  @media (any-pointer: coarse) {
+    .item.listed > .row-actions > .github {
+      display: none;
+    }
+  }
+
+  .item.listed > .meta {
+    row-gap: 2px;
+  }
+
+  @container (width >= 30rem) {
+    .item.listed {
+      padding-block: var(--gw-space-2);
+    }
+  }
+
+  @container (width < 30rem) {
+    .item.listed .open .title {
+      display: -webkit-box;
+      white-space: normal;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: 2;
+      overflow-wrap: anywhere;
+    }
+  }
+
   .group .more-rows {
     display: flex;
     justify-content: start;

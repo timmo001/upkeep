@@ -306,7 +306,19 @@ const sleep = (ms: number, signal: AbortSignal) =>
   });
 
 /** The most labels a row draws before `+N`. */
-const rowLabels = 3;
+const rowLabels = 2;
+
+const kindName: Readonly<Record<PullRequestItem["kind"], string>> = {
+  pull: "Pull request",
+  issue: "Issue",
+  notification: "Notification",
+};
+
+/** Shorter, under a repository's heading */
+const headedKind: Readonly<Record<PullRequestItem["kind"], string>> = {
+  ...kindName,
+  pull: "PR",
+};
 
 /** Shepherd's settings as menu items, the one that's on ticked, for the panel and a row's menu. */
 const settingItems = (pr: ShepherdPr) =>
@@ -1673,6 +1685,8 @@ export class UpkeepPullRequests extends LitElement {
 
     return html`<span
       class="state ${draft ? "draft" : "open"}"
+      role="img"
+      aria-label=${draft ? "Draft pull request" : "Open pull request"}
       title=${draft ? "Draft pull request" : "Open pull request"}
       >${octicon(draft ? octPullRequestDraft : octPullRequest)}</span
     >`;
@@ -1877,6 +1891,7 @@ export class UpkeepPullRequests extends LitElement {
   private rowActions(item: PullRequestItem) {
     return html`<div class="row-actions">
       <gw-button
+        class="github"
         size="xs"
         appearance="plain"
         variant="neutral"
@@ -1893,6 +1908,22 @@ export class UpkeepPullRequests extends LitElement {
       >
       ${moreButton}
     </div>`;
+  }
+
+  /** What a row is and its number. Across repositories it names its repository too. */
+  private whatItIs(item: PullRequestItem, headed: boolean) {
+    const number = item.number === null ? "" : `#${item.number}`;
+
+    if (headed)
+      return html`<span>${headedKind[item.kind]} ${number}</span>`;
+
+    const short = item.repo.slice(item.repo.indexOf("/") + 1);
+
+    return html`<span
+      >${kindName[item.kind]} ·
+      <strong title=${item.repo} aria-hidden="true">${short}</strong
+      ><span class="visually-hidden">${item.repo}</span> ${number}</span
+    >`;
   }
 
   /**
@@ -1925,9 +1956,13 @@ export class UpkeepPullRequests extends LitElement {
             >${need.text}</gw-chip
           >`;
 
-    const pills = this.pills(item).filter(
-      (pill) => pill.key !== `signal:${need?.signal}`,
-    );
+    // The grey icon says draft and the bold title unread
+    const said = new Set([
+      `signal:${need?.signal}`,
+      "signal:draft",
+      "signal:unread",
+    ]);
+    const pills = this.pills(item).filter((pill) => !said.has(pill.key));
 
     const picked = this.md.selected === item.url;
     const github = item.github;
@@ -1939,7 +1974,7 @@ export class UpkeepPullRequests extends LitElement {
     const tone = checks === null ? undefined : checksTone(checks.state);
 
     return html`<li
-      class="item"
+      class="item listed"
       data-row=${item.url}
       data-section=${item.section}
       data-kind=${item.kind}
@@ -2005,16 +2040,7 @@ export class UpkeepPullRequests extends LitElement {
         }
       </div>
       <div class="meta">
-        ${headed ? chip : nothing}
-        <span
-          >${
-            !headed
-              ? refOf(item)
-              : item.number === null
-                ? "Notification"
-                : `#${item.number}`
-          }</span
-        >
+        ${headed ? chip : nothing} ${this.whatItIs(item, headed)}
         ${headed ? nothing : chip}
         ${
           item.author === null
@@ -2037,14 +2063,8 @@ export class UpkeepPullRequests extends LitElement {
         <span title=${new Date(item.activityAt).toLocaleString()}
           >${since(item.activityAt, now)}</span
         >
+        ${this.tagsOf(item, limit, true, pills)}
       </div>
-      ${
-        pills.length === 0
-          ? nothing
-          : html`<div class="tags">
-              ${this.tagsOf(item, limit, true, pills)}
-            </div>`
-      }
       ${this.rowActions(item)}
     </li>`;
   }
