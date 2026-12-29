@@ -61,6 +61,7 @@ import {
   PullRequestChange,
   type PullRequestDetailState,
   type PullRequestItem,
+  type LinkedItem,
   type PullRequestList,
   type Scope,
   sheetName,
@@ -307,6 +308,9 @@ const sleep = (ms: number, signal: AbortSignal) =>
 
 /** The most labels a row draws before `+N`. */
 const rowLabels = 2;
+
+const linkWords = (item: PullRequestItem) =>
+  item.kind === "pull" ? "Closes" : "Fixed by";
 
 const kindName: Readonly<Record<PullRequestItem["kind"], string>> = {
   pull: "Pull request",
@@ -1914,8 +1918,7 @@ export class UpkeepPullRequests extends LitElement {
   private whatItIs(item: PullRequestItem, headed: boolean) {
     const number = item.number === null ? "" : `#${item.number}`;
 
-    if (headed)
-      return html`<span>${headedKind[item.kind]} ${number}</span>`;
+    if (headed) return html`<span>${headedKind[item.kind]} ${number}</span>`;
 
     const short = item.repo.slice(item.repo.indexOf("/") + 1);
 
@@ -1962,6 +1965,7 @@ export class UpkeepPullRequests extends LitElement {
       "signal:draft",
       "signal:unread",
     ]);
+
     const pills = this.pills(item).filter((pill) => !said.has(pill.key));
 
     const picked = this.md.selected === item.url;
@@ -2065,7 +2069,7 @@ export class UpkeepPullRequests extends LitElement {
         >
         ${this.tagsOf(item, limit, true, pills)}
       </div>
-      ${this.rowActions(item)}
+      ${this.linkLines(item)} ${this.rowActions(item)}
     </li>`;
   }
 
@@ -3695,6 +3699,8 @@ export class UpkeepPullRequests extends LitElement {
     page: { readonly url: string; readonly title: string },
     detail: PullRequestDetailState["detail"],
   ) {
+    const kept = keptFor(this.items, page.url);
+
     return html`${
       detail.body === ""
         ? html`<p class="description">No description.</p>`
@@ -3703,7 +3709,7 @@ export class UpkeepPullRequests extends LitElement {
           >`
     }
     ${
-      detail.closes.length === 0
+      detail.closes.length === 0 || kept?.links !== undefined
         ? nothing
         : html`<p class="description">
             Closes
@@ -3715,6 +3721,72 @@ export class UpkeepPullRequests extends LitElement {
     }
     ${this.checks(detail)} ${this.threads(detail)} ${this.conversation(detail)}
     ${this.files(page, detail)}`;
+  }
+
+  /** The state of a linked pull request or issue, as GitHub draws it. */
+  private linkIcon(link: LinkedItem) {
+    const pull = link.url.includes("/pull/");
+
+    const [tone, paths] =
+      link.state === "MERGED"
+        ? ["merged", octMerge]
+        : link.state === "CLOSED"
+          ? pull
+            ? ["closed", octPullRequestClosed]
+            : ["closed issue", octIssueClosed]
+          : pull
+            ? ["open", octPullRequest]
+            : ["issue", octIssueOpened];
+
+    const words = `${link.state.toLowerCase()} ${pull ? "pull request" : "issue"}`;
+
+    return html`<span
+      class="state ${tone}"
+      role="img"
+      aria-label=${words}
+      title=${words}
+      >${octicon(paths)}</span
+    >`;
+  }
+
+  /** A row's third line: what it closes, or what fixes it. */
+  private linkLines(item: PullRequestItem) {
+    if (item.links === undefined) return nothing;
+
+    return html`<div class="links">
+      ${item.links.map(
+        (link) =>
+          html`<div class="linked">
+            <span aria-hidden="true">↳</span>${this.linkIcon(link)}
+            <span class="linked-text" title=${link.title}
+              ><span class="linked-ref"
+                >${linkWords(item)} ${link.repo}#${link.number}</span
+              >
+              ${link.title}</span
+            >
+          </div>`,
+      )}
+    </div>`;
+  }
+
+  /** The same, on the item's own page, each one a way to it. */
+  private linkCard(item: PullRequestItem | undefined) {
+    if (item?.links === undefined) return nothing;
+
+    return html`<gw-card data-part="links">
+      ${item.links.map(
+        (link) =>
+          html`<div class="link-card">
+            ${this.linkIcon(link)}
+            <div>
+              <div class="link-ref">
+                ${linkWords(item)} ${link.repo}#${link.number}
+              </div>
+              <div>${itemLink(link.url, link.title, this.followItem)}</div>
+            </div>
+          </div>`,
+      )}
+    </gw-card>`;
   }
 
   private detailView() {
@@ -3785,7 +3857,8 @@ export class UpkeepPullRequests extends LitElement {
       ${this.stepBar(place)} ${this.trailLines(item)}
       ${this.header(item, entry)}
       ${this.heldBanner(this.heldFor(item.url, item))}
-      ${this.shepherdPanel(item.url, item)} ${this.body(item, entry)}
+      ${this.shepherdPanel(item.url, item)} ${this.linkCard(item)}
+      ${this.body(item, entry)}
     </div>`;
   }
 

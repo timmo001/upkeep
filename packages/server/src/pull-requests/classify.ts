@@ -10,6 +10,7 @@
 import { RepoSlug } from "@upkeep/api/ids";
 import {
   type Facts,
+  type LinkedItem,
   type PullRequestFound,
   type Section,
   type Signal,
@@ -256,6 +257,25 @@ export const factsOf = (node: Node): Facts => {
           },
   };
 };
+
+/** The issues a pull request closes, or the pull requests that close an issue. */
+const linksOf = (node: Node): ReadonlyArray<LinkedItem> =>
+  (node.__typename === "PullRequest"
+    ? node.closingIssuesReferences
+    : node.closedByPullRequestsReferences
+  )?.nodes.flatMap((each) =>
+    each === null
+      ? []
+      : [
+          {
+            url: each.url,
+            repo: RepoSlug.make(each.repository.nameWithOwner),
+            number: each.number,
+            title: each.title,
+            state: each.state,
+          },
+        ],
+  ) ?? [];
 
 /** Everything that decides an item's section or what the sheet shows of it, so a move is kept. */
 export const fingerprintOf = (
@@ -515,6 +535,7 @@ export const read = (
   }
 
   const github = factsOf(node);
+  const links = linksOf(node);
 
   const item: Omit<PullRequestFound, "fingerprint"> = {
     url: node.url,
@@ -539,6 +560,7 @@ export const read = (
     updatedAt: time(node.updatedAt),
     signals,
     labels,
+    ...(links.length > 0 && { links }),
     notification: null,
   };
 

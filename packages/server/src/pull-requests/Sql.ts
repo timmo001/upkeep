@@ -458,9 +458,14 @@ export const layerSql = Layer.effect(
               if (collected.complete) gone.push(url);
             }
 
+          // A link's new title or state is sent out too, but isn't a change that
+          // brings a hidden item back, so the fingerprint leaves links out
+          const shown = (item: Stored | undefined) =>
+            item &&
+            JSON.stringify([item.found.fingerprint, item.found.links ?? []]);
+
           const changed = [...kept.values()].flatMap((item) =>
-            before.get(item.found.url)?.found.fingerprint ===
-            item.found.fingerprint
+            shown(before.get(item.found.url)) === shown(item)
               ? []
               : [item.found.url],
           );

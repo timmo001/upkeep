@@ -23,9 +23,19 @@ export type Author = typeof Author.Type;
 
 const Event = Schema.Struct({ author: Author, createdAt: Schema.String });
 
-/** Linked pull requests or issues, by their pages. */
-const Urls = Schema.Struct({
-  nodes: Schema.Array(Schema.NullOr(Schema.Struct({ url: Schema.String }))),
+/** Linked pull requests or issues. */
+const Linked = Schema.Struct({
+  nodes: Schema.Array(
+    Schema.NullOr(
+      Schema.Struct({
+        url: Schema.String,
+        number: Schema.Int,
+        title: Schema.String,
+        state: Schema.Literals(["OPEN", "CLOSED", "MERGED"]),
+        repository: Schema.Struct({ nameWithOwner: Schema.String }),
+      }),
+    ),
+  ),
 });
 
 const Common = {
@@ -116,7 +126,7 @@ export const Pull = Schema.Struct({
   }),
   baseRefName: Schema.String,
   headRefName: Schema.String,
-  closingIssuesReferences: Urls,
+  closingIssuesReferences: Linked,
   commits: Schema.Struct({
     nodes: Schema.Array(
       Schema.NullOr(
@@ -174,6 +184,7 @@ export type Pull = typeof Pull.Type;
 export const Issue = Schema.Struct({
   __typename: Schema.Literal("Issue"),
   ...Common,
+  closedByPullRequestsReferences: Schema.optionalKey(Linked),
 });
 
 export type Issue = typeof Issue.Type;
@@ -189,6 +200,8 @@ const common = `
   labels(first: 20) { nodes { name color } }
 `;
 
+const linked = "url number title state repository { nameWithOwner }";
+
 /** What's read of a pull request or issue, by a search or by its page. */
 export const fields = `
   __typename
@@ -199,7 +212,7 @@ export const fields = `
     copilotReview: reviews(author: "copilot-pull-request-reviewer[bot]", last: 1) {
       nodes { body commit { oid } }
     }
-    closingIssuesReferences(first: 10) { nodes { url } }
+    closingIssuesReferences(first: 10) { nodes { ${linked} } }
     commits(last: 1) {
       nodes {
         commit {
@@ -228,6 +241,7 @@ export const fields = `
   }
   ... on Issue {
     ${common}
+    closedByPullRequestsReferences(first: 10) { nodes { ${linked} } }
   }
 `;
 

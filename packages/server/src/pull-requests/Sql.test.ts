@@ -731,6 +731,58 @@ test("hiding an item until it changes, or for good, and bringing it back", async
   });
 });
 
+test("a new link is sent out without bringing a hidden item back", async () => {
+  const state = world();
+  const seen: Array<Seen> = [];
+
+  const result = await run(
+    state,
+    seen,
+    Effect.gen(function* () {
+      const sheet = yield* PullRequests;
+      yield* sheet.refresh({ force: true });
+      yield* sheet.hide({ url, hide: "until-changed" });
+
+      const feed = yield* Ref.make<ReadonlyArray<PullRequestChange>>([]);
+
+      const reading = yield* sheet.changes.pipe(
+        Stream.runForEach((change) =>
+          Ref.update(feed, (all) => [...all, change]),
+        ),
+        Effect.forkChild,
+      );
+
+      state.nodes = [
+        {
+          ...pull(),
+          closingIssuesReferences: {
+            nodes: [
+              {
+                url: "https://github.com/acme/thing/issues/3",
+                number: 3,
+                title: "The thing is missing",
+                state: "OPEN",
+                repository: { nameWithOwner: "acme/thing" },
+              },
+            ],
+          },
+        },
+      ];
+
+      yield* TestClock.adjust("2 minutes");
+      const list = yield* sheet.refresh({ force: true });
+      yield* Effect.yieldNow;
+      yield* Fiber.interrupt(reading);
+
+      return { item: list.items[0], feed: yield* Ref.get(feed) };
+    }),
+  );
+
+  expect(result.item?.hidden).toBe(true);
+  expect(result.item?.links?.map((link) => link.number)).toEqual([3]);
+  expect(result.feed.length).toBeGreaterThan(0);
+});
+
 test("the detail is read once for an item as it is, again when asked, with failed checks' logs cut to the last forty lines", async () => {
   const seen: Array<Seen> = [];
 

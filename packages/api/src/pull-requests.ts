@@ -184,6 +184,18 @@ export const ShepherdState = Schema.Literals([
 
 export type ShepherdState = typeof ShepherdState.Type;
 
+/** An issue a pull request closes, or a pull request that closes an issue. */
+export const LinkedItem = Schema.Struct({
+  /** Its page on GitHub. */
+  url: Schema.NonEmptyString,
+  repo: RepoSlug,
+  number: Schema.Int,
+  title: Schema.String,
+  state: Schema.Literals(["OPEN", "CLOSED", "MERGED"]),
+});
+
+export type LinkedItem = typeof LinkedItem.Type;
+
 /** What a collection finds of an item, before the sheet places it. */
 const foundFields = {
   /** Its page on GitHub, which it's known by. */
@@ -212,6 +224,8 @@ const foundFields = {
   updatedAt: Schema.Finite,
   signals: Schema.Array(Signal),
   labels: Schema.Array(Schema.String),
+  /** Left out when there are none, as on rows read before links were. */
+  links: Schema.optionalKey(Schema.Array(LinkedItem)),
   notification: Schema.NullOr(Notification),
   /** What can change it, so an unchanged item is left alone. */
   fingerprint: Schema.String,
