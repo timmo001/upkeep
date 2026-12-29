@@ -460,6 +460,114 @@ test("a held fix isn't pushed once its worktree has edits made since it was held
   });
 });
 
+test("approving a held fix whose agent left a merge unfinished ends it, saying why", async () => {
+  await withEnv("unmerged", async (env) => {
+    comment(env);
+    await pass(env, "watch");
+
+    env.probe.row = "ask";
+    env.probe.mid = "unmerged";
+
+    await pass(env, "fix");
+
+    const before = tipOn(env.world.root, repoName, branch);
+
+    expect(await answer(env, "approve")).toBe("approve");
+
+    const refused = await pass(env, "fix");
+
+    expect(refused.failure).toBeUndefined();
+    expect(refused.out?.outcome).toBe("failed");
+    expect(refused.out?.summary).toContain("merge conflicts unresolved");
+    expect(tipOn(env.world.root, repoName, branch)).toBe(before);
+
+    const after = await pass(env, "fix");
+
+    expect(after.failure).toBeUndefined();
+    expect(after.out?.outcome).not.toBe("failed");
+  });
+});
+
+test("a fix left all uncommitted offers no Approve, and Send back and Drop both work", async () => {
+  await withEnv("all-uncommitted", async (env) => {
+    comment(env);
+    await pass(env, "watch");
+
+    env.probe.mid = "uncommitted";
+    env.probe.files = [{ name: "README.md", content: "left uncommitted\n" }];
+
+    const before = tipOn(env.world.root, repoName, branch);
+
+    const offered = () =>
+      on(
+        env,
+        Effect.map(openHeld, (items) =>
+          items.flatMap((item) => item.choices.map((choice) => choice.id)),
+        ),
+      );
+
+    await pass(env, "fix");
+    expect(await offered()).toEqual(Exit.succeed(["send-back", "drop"]));
+    expect(await answer(env, "send-back", "commit it")).toBe("send-back");
+
+    const again = await pass(env, "fix");
+
+    expect(again.failure).toBeUndefined();
+    expect(again.out?.outcome).toBe("held");
+    expect(env.probe.prompts).toHaveLength(2);
+
+    const [, second] = env.probe.prompts;
+
+    // With the worktree gone there's nothing to rebuild: it starts again from the branch
+    rmSync(second?.worktree ?? "", { recursive: true, force: true });
+    expect(await answer(env, "send-back", "once more")).toBe("send-back");
+
+    const third = await pass(env, "fix");
+
+    expect(third.failure).toBeUndefined();
+    expect(third.out?.outcome).toBe("held");
+
+    const last = env.probe.prompts[2]?.worktree ?? "";
+
+    expect(existsSync(last)).toBe(true);
+    expect(await answer(env, "drop")).toBe("drop");
+
+    const dropped = await pass(env, "fix");
+
+    expect(dropped.failure).toBeUndefined();
+    expect(dropped.out?.summary).toContain("Dropped");
+    expect(existsSync(last)).toBe(false);
+    expect(existsSync(env.probe.prompts[0]?.worktree ?? "")).toBe(false);
+    expect(tipOn(env.world.root, repoName, branch)).toBe(before);
+  });
+});
+
+test("a fix sent back that only leaves edits uncommitted still offers the round before", async () => {
+  await withEnv("sent-back-uncommitted", async (env) => {
+    comment(env);
+    await pass(env, "watch");
+
+    env.probe.row = "ask";
+    await pass(env, "fix");
+
+    const before = tipOn(env.world.root, repoName, branch);
+
+    expect(await answer(env, "send-back", "say more")).toBe("send-back");
+
+    env.probe.mid = "uncommitted";
+    env.probe.files = [{ name: "README.md", content: "left uncommitted\n" }];
+    await pass(env, "fix");
+    expect(await answer(env, "approve")).toBe("approve");
+
+    const pushed = await pass(env, "fix");
+
+    expect(pushed.failure).toBeUndefined();
+    expect(pushed.out?.outcome).toBe("done");
+    expect(tipOn(env.world.root, repoName, branch)).not.toBe(before);
+    expect(fileOnBranch(env, "fix-1.txt")).toBe(true);
+  });
+});
+
 test("Shepherd's own reply, read back, is nothing new to fix", async () => {
   await withEnv("own-reply", async (env) => {
     comment(env);

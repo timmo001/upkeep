@@ -73,6 +73,7 @@ import {
   sh,
   tempRoot,
   tipOn,
+  tryGit,
 } from "../../checkouts/testing.ts";
 import { layerOf, type File } from "../../runtime/Config.ts";
 import { GitHubAccess } from "../../runtime/GitHub.ts";
@@ -99,8 +100,20 @@ export const hour = 3_600_000;
 
 export type Row = "ship" | "ask" | "failing-check";
 
-/** What happens while the agent works; with `leaves` it edits its first file again and leaves that out of its commit. */
-export type Mid = "none" | "workOn" | "outside" | "stop" | "fail" | "leaves";
+/**
+ * What happens while the agent works; with `leaves` it edits its first file
+ * again and leaves that out of its commit, with `uncommitted` it commits nothing,
+ * and with `unmerged` it leaves a merge stopped on a conflict.
+ */
+export type Mid =
+  | "none"
+  | "workOn"
+  | "outside"
+  | "stop"
+  | "fail"
+  | "leaves"
+  | "uncommitted"
+  | "unmerged";
 
 export type Mode = "watch" | "fix" | "sweep";
 
@@ -727,12 +740,31 @@ const agentLayer = (probe: Probe, world: World) =>
                 .writeFileString(`${worktree.path}/${file.name}`, file.content)
                 .pipe(Effect.mapError((error) => failed(String(error))));
 
-            yield* checkouts
-              .commit(worktree, {
-                message: `Fix ${current.run.id}`,
-                run: current.run.id,
-              })
-              .pipe(Effect.mapError((error) => failed(error.message)));
+            if (probe.mid !== "uncommitted")
+              yield* checkouts
+                .commit(worktree, {
+                  message: `Fix ${current.run.id}`,
+                  run: current.run.id,
+                })
+                .pipe(Effect.mapError((error) => failed(error.message)));
+
+            // Its own side and a commit from before it add the same file
+            if (probe.mid === "unmerged") {
+              const own = sh(worktree.path, ["rev-parse", "HEAD"]).trim();
+              const file = `${worktree.path}/${files[0]?.name}`;
+
+              sh(worktree.path, ["checkout", "--quiet", "--detach", "HEAD~1"]);
+              yield* fs
+                .writeFileString(file, "theirs\n")
+                .pipe(Effect.mapError((error) => failed(String(error))));
+              sh(worktree.path, ["add", "-A"]);
+              sh(worktree.path, ["commit", "--quiet", "-m", "Theirs"]);
+
+              const theirs = sh(worktree.path, ["rev-parse", "HEAD"]).trim();
+
+              sh(worktree.path, ["checkout", "--quiet", "--detach", own]);
+              tryGit(worktree.path, ["merge", "--quiet", theirs]);
+            }
 
             if (probe.mid === "leaves")
               yield* fs

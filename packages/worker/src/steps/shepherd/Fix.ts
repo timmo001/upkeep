@@ -661,9 +661,12 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
           ? Option.none()
           : yield* checkouts.open(heldFix.worktree).pipe(Effect.option);
 
-      // The worktree is on the machine that held the fix, which may not be this one: rebuilt from its patch here, or left for that machine
+      // The worktree is on the machine that held the fix, which may not be this one: rebuilt from its patch here, or left for that machine.
+      // One with nothing committed has nothing to rebuild, and starts again from the branch
       const rebuilt =
-        heldFix !== undefined && Option.isNone(reopened)
+        heldFix !== undefined &&
+        heldFix.commit !== heldFix.from &&
+        Option.isNone(reopened)
           ? yield* Rebuild.rebuild({
               heldFix,
               repo,
@@ -768,41 +771,47 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
             "failed",
           );
 
-        const reapplied =
-          since.length === 0 &&
-          (yield* Restack.reapply(
-            ctx,
-            onto,
-            rebuilt?.commit ?? heldFix.commit,
-            heldFix.from,
-            [`refs/remotes/origin/${pull.base}`],
-          ).pipe(
-            Effect.map(() => true),
-            Effect.catchTag("ReapplyFailed", (error) =>
-              record(
-                "failed",
-                `The held fix no longer applies: ${error.why}`,
-                "failed",
-              ).pipe(Effect.as(false)),
-            ),
-            Effect.mapError(failure),
-          ));
+        const outdated = "the approved fix no longer applies to the branch";
 
-        if (!reapplied) {
-          const why =
-            since.length > 0
-              ? `changes were left uncommitted in its worktree: ${since.join(", ")}`
-              : "the approved fix no longer applies to the branch";
+        // Why the fix isn't pushed, none once it's reapplied
+        const why =
+          since.length > 0
+            ? `changes were left uncommitted in its worktree: ${since.join(", ")}`
+            : yield* Restack.reapply(
+                ctx,
+                onto,
+                rebuilt?.commit ?? heldFix.commit,
+                heldFix.from,
+                [`refs/remotes/origin/${pull.base}`],
+              ).pipe(
+                Effect.as(undefined),
+                Effect.catchTags({
+                  ReapplyFailed: (error) =>
+                    record(
+                      "failed",
+                      `The held fix no longer applies: ${error.why}`,
+                      "failed",
+                    ).pipe(Effect.as(outdated)),
+                  CheckoutRefused: (error) =>
+                    record(
+                      "failed",
+                      `The held fix wasn't pushed: ${error.why}`,
+                      "failed",
+                    ).pipe(Effect.as(error.why)),
+                }),
+                Effect.mapError(failure),
+              );
 
+        if (why !== undefined) {
           yield* tell("gone", Told.notPushed(pr, why));
           yield* finish({ keys: heldFix.events, left: heldFix.events });
 
           return {
             outcome: "failed",
             summary:
-              since.length > 0
-                ? `The held fix on ${repo}#${number} wasn't pushed: ${why}`
-                : `The held fix on ${repo}#${number} no longer applies`,
+              why === outdated
+                ? `The held fix on ${repo}#${number} no longer applies`
+                : `The held fix on ${repo}#${number} wasn't pushed: ${why}`,
             outputs: [],
             agent: false,
           } satisfies Fixed;
@@ -1404,10 +1413,16 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
         text: string,
         blocked?: string,
       ) {
-        const keeping = commits.length > 0 || done.length > 0;
+        // A fix sent back still carries the last round's commits, though this one added none
+        const keeping =
+          commits.length > 0 ||
+          done.length > 0 ||
+          (sentBack && heldFix.commit !== heldFix.from);
 
         // Edits left uncommitted are only there, so it's kept for them too
-        if (live && (keeping || left.length > 0))
+        const holding = keeping || left.length > 0;
+
+        if (live && holding)
           yield* checkouts
             .keep(
               landing,
@@ -1441,7 +1456,14 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
               ? `Shepherd fix for ${repo}#${number}`
               : `Follow-up for ${repo}#${number}`,
           summary: text,
-          choices: kind === "ask" ? choicesFor(readies) : followUpChoices,
+          choices:
+            kind !== "ask"
+              ? followUpChoices
+              : choicesFor(readies).filter(
+                  // Uncommitted edits alone give Approve nothing to push
+                  (choice) =>
+                    choice.id !== "approve" || keeping || left.length === 0,
+                ),
           detail,
         });
 
@@ -1459,7 +1481,7 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
           );
 
         const pending: HeldFix | undefined =
-          kind === "ask" && keeping
+          kind === "ask" && holding
             ? {
                 held: made.id,
                 worktree: landing.path,

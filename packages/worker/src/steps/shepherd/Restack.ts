@@ -250,6 +250,35 @@ export class ReapplyFailed extends Schema.TaggedError<ReapplyFailed>()(
   }
 }
 
+/** A worktree a held fix can't be checked out in, which is as true on every later pass. */
+export class CheckoutRefused extends Schema.TaggedError<CheckoutRefused>()(
+  "CheckoutRefused",
+  { why: Schema.String },
+) {
+  override get message() {
+    return this.why;
+  }
+}
+
+const move = (ctx: Ctx, ref: string) =>
+  checkout(ctx, ref).pipe(
+    Effect.catch((error) =>
+      git(ctx, ["ls-files", "--unmerged"]).pipe(
+        Effect.orElseSucceed(() => ""),
+        Effect.flatMap((unmerged) =>
+          Effect.fail(
+            new CheckoutRefused({
+              why:
+                unmerged === ""
+                  ? `git couldn't check the fix out in its worktree: ${error.message.split("\n").at(0) ?? ""}`
+                  : "its worktree was left with merge conflicts unresolved",
+            }),
+          ),
+        ),
+      ),
+    ),
+  );
+
 /**
  * Reapply a held fix's own commits on top of `onto`, leaving the worktree
  * detached at the result. When the fix already has `onto` in its history, as
@@ -268,7 +297,7 @@ export const reapply = Effect.fnUntraced(function* (
   exclude: ReadonlyArray<string>,
 ) {
   if (yield* contains(ctx, commit, onto)) {
-    yield* checkout(ctx, commit);
+    yield* move(ctx, commit);
 
     return commit;
   }
@@ -313,7 +342,7 @@ export const reapply = Effect.fnUntraced(function* (
     ]),
   );
 
-  yield* checkout(ctx, onto);
+  yield* move(ctx, onto);
 
   if (own.length === 0) return onto;
 
