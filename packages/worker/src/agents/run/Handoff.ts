@@ -31,6 +31,12 @@ const Remembered = Schema.Struct({
 
 export interface Remembered extends Schema.Schema.Type<typeof Remembered> {}
 
+/** What a review of pushed commits raised. */
+const Reviewed = Schema.Struct({
+  findings: Schema.Array(Finding),
+  question: Schema.optionalKey(Question),
+});
+
 /** What a change has done that a later attempt of its run must not do again. */
 const Progress = Schema.Struct({
   /** A failed check has gone back to the builder. */
@@ -56,12 +62,7 @@ const Progress = Schema.Struct({
     }),
   ),
   /** What the review of the push raised. */
-  review: Schema.optionalKey(
-    Schema.Struct({
-      findings: Schema.Array(Finding),
-      question: Schema.optionalKey(Question),
-    }),
-  ),
+  review: Schema.optionalKey(Reviewed),
   /** The review's points have gone back to the builder. */
   pointsSentBack: Schema.optionalKey(Schema.Boolean),
   /** The fix, once it's pushed. */
@@ -74,6 +75,10 @@ const Progress = Schema.Struct({
       noticeable: Schema.optionalKey(Schema.String),
     }),
   ),
+  /** What the second review, of a large fix, raised. */
+  second: Schema.optionalKey(Reviewed),
+  /** The coordinator was woken with what's still open. */
+  passedOn: Schema.optionalKey(Schema.Boolean),
   /** A change people will notice has been passed on to be shown. */
   shown: Schema.optionalKey(Schema.Boolean),
 });

@@ -1801,8 +1801,22 @@ export const make = Effect.gen(function* () {
       automation: current.automation,
     });
 
-    if (yield* wakeCoordinator(coordinator, "review-findings", message))
-      return Option.none<StepOutcome["outputs"][number]>();
+    const ledger = yield* Tracking;
+
+    // Not cut off between the wake and the note of it, so a later attempt of
+    // the run doesn't wake it again
+    const woken = yield* wakeCoordinator(
+      coordinator,
+      "review-findings",
+      message,
+    ).pipe(
+      Effect.tap((sent) =>
+        sent ? (ledger?.note({ passedOn: true }) ?? Effect.void) : Effect.void,
+      ),
+      Effect.uninterruptible,
+    );
+
+    if (woken) return Option.none<StepOutcome["outputs"][number]>();
 
     return Option.some<StepOutcome["outputs"][number]>(
       yield* hold(request, keepOpen, "review-open", session, {
@@ -1947,17 +1961,26 @@ export const make = Effect.gen(function* () {
 
       // A large fix gets a second look, and never a second round of fixing
       if (size.lines >= 60 || size.files.length >= 3) {
-        const second = yield* reviewOf("re-review", `${pushed.sha}..HEAD`);
+        let second = before.second;
 
-        if (Result.isFailure(second)) why = second.failure;
-        else {
-          if (second.success.question !== undefined)
+        if (second === undefined) {
+          const read = yield* reviewOf("re-review", `${pushed.sha}..HEAD`);
+
+          if (Result.isFailure(read)) why = read.failure;
+          else {
+            second = read.success;
+            yield* note({ second });
+          }
+        }
+
+        if (second !== undefined) {
+          if (second.question !== undefined)
             questions.push({
               what: "re-review-question",
-              question: second.success.question,
+              question: second.question,
             });
 
-          open = second.success.findings;
+          open = second.findings;
 
           if (open.length > 0)
             why =
@@ -1993,21 +2016,23 @@ export const make = Effect.gen(function* () {
     }
 
     if (why !== undefined) {
-      const output = yield* passOn(
-        request,
-        pushed,
-        conversation.session,
-        keepOpen,
-        why,
-        [
-          `${request.title}: review points still open`,
-          `Pushed to ${pushed.repo} ${pushed.branch} at ${pushed.sha}${fixed === undefined ? ", with no fix on top" : `, then the fix at ${fixed.sha}`}.`,
-          why,
-          points(open),
-        ]
-          .filter((part) => part !== "")
-          .join("\n\n"),
-      );
+      const output = before.passedOn
+        ? Option.none<StepOutcome["outputs"][number]>()
+        : yield* passOn(
+            request,
+            pushed,
+            conversation.session,
+            keepOpen,
+            why,
+            [
+              `${request.title}: review points still open`,
+              `Pushed to ${pushed.repo} ${pushed.branch} at ${pushed.sha}${fixed === undefined ? ", with no fix on top" : `, then the fix at ${fixed.sha}`}.`,
+              why,
+              points(open),
+            ]
+              .filter((part) => part !== "")
+              .join("\n\n"),
+          );
 
       if (Option.isSome(output)) {
         outputs.push(output.value);
@@ -2030,14 +2055,6 @@ export const make = Effect.gen(function* () {
     const noticeable = pushed.noticeable ?? fixed?.noticeable;
 
     if (noticeable !== undefined && before.shown !== true) {
-      yield* show(
-        request,
-        worktree,
-        pushed,
-        fixed?.sha ?? pushed.sha,
-        noticeable,
-      );
-
       // Each push is already recorded: again, it only gains the mark
       for (const { sha } of [pushed, ...(fixed === undefined ? [] : [fixed])])
         yield* Recorded.keep(summaries, {
@@ -2049,7 +2066,14 @@ export const make = Effect.gen(function* () {
           visible: true,
         });
 
-      yield* note({ shown: true });
+      // Not cut off between the wake and the note of it, so it isn't shown twice
+      yield* show(
+        request,
+        worktree,
+        pushed,
+        fixed?.sha ?? pushed.sha,
+        noticeable,
+      ).pipe(Effect.andThen(note({ shown: true })), Effect.uninterruptible);
     }
 
     return restated(
