@@ -23,9 +23,10 @@
  *   moved, is held again recommending Start fresh.
  * - `revise-resume` sends the builder's own session in its kept worktree the
  *   note with why the change came back, once per answer; `revise-fresh` starts
- *   a new builder, on any machine, on a fresh checkout with the earlier change
- *   applied and the note. Either holds the new change as a review, unless the
- *   resumed builder commits nothing, which ends the settle there.
+ *   a new builder, on any machine, on a fresh checkout with the note and, when
+ *   a patch can carry it, the earlier change applied. Either holds the new
+ *   change as a review, unless the resumed builder commits nothing, which ends
+ *   the settle there.
  * - `drop` releases the kept worktree and ends the builder.
  *
  * The step is queued only for items that nobody else settles: Shepherd's held
@@ -884,13 +885,19 @@ const freshPrompt = (answered: Answered, note: string, applied: boolean) => {
     `What the user asked for:\n${note === "" ? "(no note: make it right)" : note}`,
     applied
       ? `The earlier attempt's commits are already in this checkout (see git log), for you to build on or redo:\n${describeCommits(detail.commits)}`
-      : `The earlier attempt couldn't be applied to ${detail.branch}'s current tip, so this checkout doesn't have it. Its commits were:\n${describeCommits(detail.commits)}`,
+      : `The earlier attempt wasn't applied to ${detail.branch}'s current tip, so this checkout doesn't have it. Its commits were:\n${describeCommits(detail.commits)}`,
     "Make the change in this checkout, commit it, and end with your outcome block.",
   ].join("\n\n");
 };
 
-/** The earlier change as a patch to apply: the stored one, or the kept worktree's own when the store cut it short and it's here. */
+/**
+ * The earlier change as a patch to apply: the stored one, or the kept
+ * worktree's own when the store cut it short and it's here. None for one a
+ * patch can't carry, whose patch would repeat the base's commits as copies.
+ */
 const earlier = Effect.fnUntraced(function* (detail: ReviewDetail) {
+  if (detail.rebased === true) return Option.none<string>();
+
   if (detail.partial !== true)
     return Option.some(withoutRunTrailers(detail.patch));
 
@@ -907,7 +914,7 @@ const earlier = Effect.fnUntraced(function* (detail: ReviewDetail) {
 /**
  * A fresh builder on a new checkout of the branch with the earlier change
  * applied to it (`git am --3way`), on whichever machine runs this. When it
- * doesn't apply the builder starts on the clean checkout and is told so.
+ * isn't applied the builder starts on the clean checkout and is told so.
  */
 const startFresh = Effect.fnUntraced(function* (
   answered: Answered,
@@ -951,7 +958,7 @@ const startFresh = Effect.fnUntraced(function* (
       yield* log.info(
         applied
           ? "Applied the earlier change, starting a new builder on it"
-          : "The earlier change doesn't apply, starting a new builder on the clean branch",
+          : "Starting a new builder on the clean branch, without the earlier change",
       );
 
       return yield* agent.run({

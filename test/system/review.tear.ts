@@ -50,7 +50,8 @@
  * - `mergeRevise`: a builder sent back merges main in: the change held again
  *   says only its worktree can land it, and Approve does.
  * - `mergeFresh`: Request changes, starting fresh, on a change held for its
- *   merge: the new builder's change has none, and may land anywhere again.
+ *   merge: the new builder's checkout has no copy of main's commits, and its
+ *   change, with no merge, may land anywhere again.
  * - `reviseResume`: Request changes with a note, resuming the builder,
  *   prompts the builder's own session once, with the note, and holds what it
  *   revised.
@@ -267,6 +268,7 @@ type Reply =
       readonly op: "mergeFresh";
       readonly result: string | undefined;
       readonly rebased: boolean | undefined;
+      readonly commits: ReadonlyArray<string>;
       readonly moved: boolean;
     }
   | {
@@ -1075,10 +1077,11 @@ const forceMoved = async (app: Suite): Promise<Reply> => {
 };
 
 /**
- * A branch `follow` and main each adding `shared.txt` their own way, with the
- * builder's worktree kept on `follow`: merging main into it conflicts.
+ * A branch `follow` and main each adding a file, `mainFile` on main, with the
+ * builder's worktree kept on `follow`. Main's is `shared.txt` as the branch's
+ * is unless said, so that merging main into the branch conflicts.
  */
-const diverged = async (app: Suite, repo: string) => {
+const diverged = async (app: Suite, repo: string, mainFile = "shared.txt") => {
   const { origin, work } = await makeOrigin(app, repo);
 
   await git(work, ["checkout", "--quiet", "-b", "follow"]);
@@ -1088,7 +1091,7 @@ const diverged = async (app: Suite, repo: string) => {
   await git(work, ["push", "--quiet", "origin", "HEAD:follow"]);
 
   await git(work, ["checkout", "--quiet", "main"]);
-  await write(`${work}/shared.txt`, "parent\n");
+  await write(`${work}/${mainFile}`, "parent\n");
   await git(work, ["add", "-A"]);
   await git(work, ["commit", "--quiet", "-m", "Parent moves"]);
   await git(work, ["push", "--quiet", "origin", "HEAD:main"]);
@@ -1477,9 +1480,15 @@ const mergeRevise = async (app: Suite): Promise<Reply> => {
 
 const mergeFresh = async (app: Suite): Promise<Reply> => {
   const repo = "acme/mergefresh";
-  const { origin, tree } = await diverged(app, repo);
+  const { origin, tree } = await diverged(app, repo, "parent.txt");
 
-  mergeMain(tree.path);
+  // A clean merge, so the stored patch, main's commit, would apply to the branch
+  await git(tree.path, [
+    "merge",
+    "--quiet",
+    "--no-edit",
+    "refs/remotes/origin/main",
+  ]);
 
   const item = await hold(
     app,
@@ -1504,6 +1513,7 @@ const mergeFresh = async (app: Suite): Promise<Reply> => {
     op: "mergeFresh",
     result: ended?.result,
     rebased: again.detail?.rebased,
+    commits: again.detail?.commits.map((each) => each.subject) ?? [],
     moved: (await git(origin, ["rev-parse", "follow"])) !== before,
   };
 };
@@ -1879,6 +1889,9 @@ const judge = (reply: Reply) => {
       return;
     case "mergeFresh":
       expect(reply.result, "fresh-after-merge-is-held").toEqual("held");
+      expect(reply.commits, "fresh-after-merge-copies-nothing").toEqual([
+        "Cover the empty case",
+      ]);
       expect(reply.rebased, "fresh-without-a-merge-lands-anywhere").toEqual(
         false,
       );
