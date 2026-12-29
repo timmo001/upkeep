@@ -269,7 +269,13 @@ export const upkeepRows = (data: UpkeepData): ReadonlyArray<Row> => {
               .join(" · "),
             icon: each.draft ? draftIcon : itemIcons[each.kind],
             group: `${heading.repo} · ${(heading.rest ? restLabel : kindLabel)[heading.kind]}`,
-            keywords: [each.url, `#${each.number}`, heading.repo],
+            keywords: [
+              each.url,
+              // Searched for whole, as `owner/name#number`
+              pullPlace(each),
+              ...(each.number === null ? [] : [`#${each.number}`]),
+              heading.repo,
+            ],
           },
         );
       }),
