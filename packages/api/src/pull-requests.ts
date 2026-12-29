@@ -41,6 +41,7 @@ export const commentPath = `${pullRequestsPath}/comment`;
 export const markReadPath = `${pullRequestsPath}/mark-read`;
 export const settingsPath = `${pullRequestsPath}/settings`;
 export const changesPath = `${pullRequestsPath}/changes`;
+export const openPath = `${pullRequestsPath}/open`;
 
 /** How long after a collection one asked for by hand is allowed, unless forced. */
 export const refreshEveryMs = 60_000;
@@ -298,6 +299,26 @@ export const order = (
 
   return (a, b) => newest(a, b) || byUrl(a, b);
 };
+
+/** An open pull request or issue in the user's own account, involving them or not. */
+export const OpenItem = Schema.Struct({
+  url: Schema.NonEmptyString,
+  kind: Schema.Literals(["pull", "issue"]),
+  repo: RepoSlug,
+  number: Schema.Int,
+  title: Schema.String,
+  author: Schema.NullOr(Schema.String),
+  draft: Schema.Boolean,
+  labels: Schema.Array(Schema.String),
+  updatedAt: Schema.Finite,
+});
+
+export interface OpenItem extends Schema.Schema.Type<typeof OpenItem> {}
+
+/** Everything open in the account, less what's hidden or left out of the sheet. */
+export const OpenList = Schema.Struct({ items: Schema.Array(OpenItem) });
+
+export interface OpenList extends Schema.Schema.Type<typeof OpenList> {}
 
 /** Which areas a view shows: work's, personal or both. */
 export const Scope = Schema.Literals(["work", "personal", "all"]);

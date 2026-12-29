@@ -5,6 +5,7 @@
  * read after an action reads as it did in the collection.
  */
 import { GitHubDecodeError } from "@timmo001/effect-gh";
+import { RepoSlug } from "@upkeep/api/ids";
 import { Effect, Schema } from "effect";
 
 /** How many results one page of a search reads. Each pull request carries Copilot's overview and its threads, and GitHub gives up on 50 of a busy repository's at once with a 502. */
@@ -238,6 +239,55 @@ export const searchDocument = `
     }
   }
 `;
+
+/** Only what the picker shows of what's open, so a whole account fits in a query or two. */
+const openFields = `
+  url number title isDraft updatedAt
+  repository { nameWithOwner }
+  author { login }
+  labels(first: 20) { nodes { name } }
+`;
+
+export const openDocument = `
+  query ($q: String!, $after: String) {
+    search(query: $q, type: ISSUE, first: 100, after: $after) {
+      pageInfo { hasNextPage endCursor }
+      nodes {
+        __typename
+        ... on PullRequest { ${openFields} }
+        ... on Issue { ${openFields.replace("isDraft ", "")} }
+      }
+    }
+  }
+`;
+
+const OpenNode = Schema.Struct({
+  __typename: Schema.Literals(["PullRequest", "Issue"]),
+  url: Schema.NonEmptyString,
+  number: Schema.Int,
+  title: Schema.String,
+  isDraft: Schema.optionalKey(Schema.Boolean),
+  updatedAt: Schema.String,
+  repository: Schema.Struct({ nameWithOwner: RepoSlug }),
+  author: Schema.NullOr(Schema.Struct({ login: Schema.String })),
+  labels: Schema.NullOr(
+    Schema.Struct({
+      nodes: Schema.Array(
+        Schema.NullOr(Schema.Struct({ name: Schema.String })),
+      ),
+    }),
+  ),
+});
+
+export const OpenPage = Schema.Struct({
+  search: Schema.Struct({
+    pageInfo: Schema.Struct({
+      hasNextPage: Schema.Boolean,
+      endCursor: Schema.NullOr(Schema.String),
+    }),
+    nodes: Schema.Array(Schema.NullOr(OpenNode)),
+  }),
+});
 
 /** A node of either kind, with its type name, before it's decoded as a pull request or an issue. */
 export const Raw = Schema.StructWithRest(

@@ -18,6 +18,8 @@ import {
   markReadPath,
   MergeRequest,
   mergePath,
+  OpenList,
+  openPath,
   PullRequestChange,
   PullRequestDetailState,
   PullRequestList,
@@ -98,6 +100,14 @@ const list = route("GET", pullRequestsPath, () =>
     const sheet = yield* PullRequests;
 
     return yield* json(PullRequestList, yield* sheet.list);
+  }),
+);
+
+const open = route("GET", openPath, () =>
+  Effect.gen(function* () {
+    const sheet = yield* PullRequests;
+
+    return yield* json(OpenList, yield* sheet.open);
   }),
 );
 
@@ -231,6 +241,7 @@ const changes = route("GET", changesPath, () =>
 
 export const routes = Layer.mergeAll(
   list,
+  open,
   refresh,
   detail,
   hide,

@@ -33,6 +33,8 @@ import {
   type MergeRequest,
   PullRequestChange as Change,
   PullRequestFound,
+  type OpenItem,
+  type OpenList,
   type PullRequestChange,
   type PullRequestItem,
   type PullRequestList,
@@ -62,8 +64,14 @@ import { UserGitHub } from "../github/UserGitHub.ts";
 import { WorkTimeCalendar } from "../runs/WorkTimeCalendar.ts";
 import * as Actions from "./actions.ts";
 import { ActionRefused } from "./actions.ts";
-import { notificationSignals, read, time, type Read } from "./classify.ts";
-import { collect, currentOf, teamsOf } from "./collect.ts";
+import {
+  notificationSignals,
+  onSite,
+  read,
+  time,
+  type Read,
+} from "./classify.ts";
+import { collect, currentOf, openOf, teamsOf } from "./collect.ts";
 import * as Detail from "./detail.ts";
 import { Thread } from "./graphql.ts";
 import { finish, type Hiding, itemOf, sorted, type Stored } from "./place.ts";
@@ -98,6 +106,9 @@ const keptDetails = 100;
 /** How long a read of an item the sheet doesn't keep answers for. */
 const outsideDetailMs = 60_000;
 const teamsFor = Duration.hours(1);
+
+/** How long a read of everything open in the account answers for. */
+const openForMs = 60_000;
 
 const Found = Schema.fromJsonString(PullRequestFound);
 const decodeFound = Schema.decodeUnknownSync(Found);
@@ -167,6 +178,12 @@ export const layerSql = Layer.effect(
 
     const teams = yield* Ref.make<
       { readonly at: number; readonly names: ReadonlySet<string> } | undefined
+    >(undefined);
+
+    /** What the last read of the account found, kept for a minute. */
+    const account = yield* Ref.make<
+      | { readonly at: number; readonly items: ReadonlyArray<OpenItem> }
+      | undefined
     >(undefined);
 
     // Meta
@@ -307,6 +324,29 @@ export const layerSql = Layer.effect(
         available: yield* user.available,
         error: Option.getOrNull(error),
       } satisfies PullRequestList;
+    });
+
+    const open = Effect.gen(function* () {
+      const now = yield* Clock.currentTimeMillis;
+      let known = yield* Ref.get(account);
+
+      if (known === undefined || now - known.at >= openForMs) {
+        const login = yield* user.login;
+        const items = yield* user.use((client) => openOf(client, login));
+
+        known = { at: now, items };
+        yield* Ref.set(account, known);
+      }
+
+      // Hiding and the settings apply as they are now, not as at the read
+      const { exclude } = yield* settings;
+      const hidden = new Set((yield* hiddenRows).map((row) => row.url));
+
+      return {
+        items: known.items.filter(
+          (item) => !hidden.has(item.url) && !onSite(item.url, exclude),
+        ),
+      } satisfies OpenList;
     });
 
     const publish = (change: PullRequestChange) =>
@@ -1060,6 +1100,7 @@ export const layerSql = Layer.effect(
 
     return PullRequests.of({
       list,
+      open,
       refresh,
       detail,
       hide,

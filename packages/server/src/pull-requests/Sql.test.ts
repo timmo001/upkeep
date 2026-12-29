@@ -148,9 +148,12 @@ interface World {
   autoMergeRefusal: string | null;
   /** Whether the user has a token. */
   token: boolean;
+  /** Everything open in the user's own account. */
+  account: ReadonlyArray<unknown>;
 }
 
 const world = (fields: Partial<World> = {}): World => ({
+  account: [],
   nodes: [pull()],
   current: pull(),
   threads: [],
@@ -290,9 +293,10 @@ const answer = (state: World, seen: ReadonlyArray<Seen>, call: Seen): Reply => {
               data: {
                 search: {
                   pageInfo: { hasNextPage: false, endCursor: null },
-                  nodes:
-                    variables.q ===
-                    "is:open is:pr review-requested:@me archived:false"
+                  nodes: variables.q?.startsWith("user:")
+                    ? state.account
+                    : variables.q ===
+                        "is:open is:pr review-requested:@me archived:false"
                       ? state.nodes
                       : [],
                 },
@@ -623,6 +627,51 @@ const fresh = <A, E>(
       return yield* body(sheet);
     }),
   );
+
+test("everything open in the user's account is read at most once a minute", async () => {
+  const issue = "https://github.com/timmo001/thing/issues/3";
+
+  const state = world({
+    account: [
+      {
+        __typename: "Issue",
+        url: issue,
+        number: 3,
+        title: "A nobody's issue",
+        updatedAt: "2026-12-01T08:00:00Z",
+        repository: { nameWithOwner: "timmo001/thing" },
+        author: { login: "someone" },
+        labels: { nodes: [{ name: "bug" }] },
+      },
+    ],
+  });
+
+  const seen: Array<Seen> = [];
+
+  const result = await fresh(state, seen, (sheet) =>
+    Effect.gen(function* () {
+      const reads = () =>
+        seen.filter((call) => call.body.includes("user:timmo001")).length;
+
+      const first = yield* sheet.open;
+
+      yield* sheet.open;
+
+      const within = reads();
+
+      yield* TestClock.adjust("2 minutes");
+      yield* sheet.open;
+
+      return { first: first.items, within, after: reads() };
+    }),
+  );
+
+  expect(result).toMatchObject({
+    first: [{ url: issue, kind: "issue", draft: false, labels: ["bug"] }],
+    within: 1,
+    after: 2,
+  });
+});
 
 test("hiding an item until it changes, or for good, and bringing it back", async () => {
   const state = world();

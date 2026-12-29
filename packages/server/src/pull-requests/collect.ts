@@ -7,7 +7,7 @@
  */
 import type { GitHub } from "@timmo001/effect-gh";
 import { RepoSlug } from "@upkeep/api/ids";
-import type { PullRequestSettings } from "@upkeep/api/pull-requests";
+import type { OpenItem, PullRequestSettings } from "@upkeep/api/pull-requests";
 import { Effect, Schema } from "effect";
 import {
   labelSearches,
@@ -26,6 +26,8 @@ import {
   Page,
   type Node,
   decodeNode,
+  openDocument,
+  OpenPage,
   Resources,
   resourcesDocument,
   pageSize,
@@ -83,6 +85,46 @@ const searchAll = Effect.fn("PullRequests.searchAll")(function* (
     for (const node of page.search.nodes)
       if (node?.__typename === "PullRequest" || node?.__typename === "Issue")
         found.push(yield* decodeNode(node));
+
+    const { hasNextPage, endCursor } = page.search.pageInfo;
+
+    after = hasNextPage && found.length < maxPerSearch ? endCursor : null;
+  } while (after !== null);
+
+  return found;
+});
+
+/** Everything open in one account, newest activity first, up to `maxPerSearch`. */
+export const openOf = Effect.fn("PullRequests.openOf")(function* (
+  client: Client,
+  login: string,
+) {
+  const q = `user:${login} is:open archived:false sort:updated-desc`;
+  const found: Array<OpenItem> = [];
+  let after: string | null = null;
+
+  do {
+    const page: typeof OpenPage.Type = yield* client.graphql(
+      openDocument,
+      { q, after },
+      OpenPage,
+    );
+
+    for (const node of page.search.nodes)
+      if (node !== null)
+        found.push({
+          url: node.url,
+          kind: node.__typename === "Issue" ? "issue" : "pull",
+          repo: node.repository.nameWithOwner,
+          number: node.number,
+          title: node.title,
+          author: node.author?.login ?? null,
+          draft: node.isDraft ?? false,
+          labels: (node.labels?.nodes ?? []).flatMap((label) =>
+            label === null ? [] : [label.name],
+          ),
+          updatedAt: time(node.updatedAt),
+        });
 
     const { hasNextPage, endCursor } = page.search.pageInfo;
 

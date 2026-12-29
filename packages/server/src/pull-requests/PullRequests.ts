@@ -11,6 +11,7 @@ import type {
   HideRequest,
   MarkReadRequest,
   MergeRequest,
+  OpenList,
   PullRequestChange,
   PullRequestDetailState,
   PullRequestItem,
@@ -38,6 +39,8 @@ export class PullRequests extends Context.Service<
   {
     /** The sheet as it's kept now, sorted by section. */
     readonly list: Effect.Effect<PullRequestList>;
+    /** Everything open in the user's own account, read at most once a minute. */
+    readonly open: Effect.Effect<OpenList, GitHubUnavailable>;
     /**
      * Collects again, unless it did within `refreshEveryMs` and `force` isn't
      * set, or is collecting now; answers the list either way.

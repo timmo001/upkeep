@@ -15,6 +15,8 @@ import {
   hidePath,
   markReadPath,
   mergePath,
+  OpenList,
+  openPath,
   PullRequestChange,
   PullRequestDetailState,
   PullRequestItem,
@@ -41,6 +43,9 @@ export const fetchList = async (server: Server) =>
   Schema.decodeUnknownSync(PullRequestList)(
     await send(server, pullRequestsPath),
   );
+
+export const fetchOpen = async (server: Server, signal?: AbortSignal) =>
+  Schema.decodeUnknownSync(OpenList)(await send(server, openPath, {}, signal));
 
 /** Collects again; the server holds to its own interval unless `force`. */
 export const refreshList = async (server: Server, force: boolean) =>

@@ -19,6 +19,7 @@ import {
   hidePath,
   markReadPath,
   mergePath,
+  openPath,
   PullRequestChange,
   pullRequestsPath,
   refreshPath,
@@ -62,6 +63,7 @@ const sheet = Layer.succeed(
   PullRequests,
   PullRequests.of({
     list: Effect.succeed(empty),
+    open: Effect.succeed({ items: [] }),
     refresh: () => Effect.succeed(empty),
     detail: ({ url }) => Effect.fail(new NotReadable({ url })),
     hide: ({ url }) =>
@@ -134,6 +136,7 @@ const guarded: ReadonlyArray<
   readonly [method: string, path: string, body: string | undefined]
 > = [
   ["GET", pullRequestsPath, undefined],
+  ["GET", openPath, undefined],
   ["POST", refreshPath, undefined],
   ["GET", `${detailPath}?url=${refused}`, undefined],
   ["POST", hidePath, JSON.stringify({ url: refused, hide: "forever" })],
@@ -203,7 +206,7 @@ test("every route takes a dashboard or CLI token and nothing else", async () => 
 
   // Each asked for what it refuses (the item that fails) and so isn't a 200 here
   expect(statuses.through).toEqual([
-    200, 200, 404, 200, 409, 409, 409, 409, 200, 200, 200,
+    200, 200, 200, 404, 200, 409, 409, 409, 409, 200, 200, 200,
   ]);
 });
 
