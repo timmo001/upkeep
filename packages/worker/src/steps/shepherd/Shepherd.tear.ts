@@ -23,7 +23,8 @@
  * only moves forward and nothing anyone else pushed is lost; that no event is
  * fixed twice; that a line is said once in its Inbox thread; that no reply is
  * ever posted to a person, in the conversation or in a thread one has spoken in,
- * one who joins while the fix is held included; that nothing is
+ * one who joins while the fix is held included; that no thread is resolved over
+ * a person who spoke after the agent read it; that nothing is
  * read or fixed out of work time for a work repository, and the sweep resumes
  * it; and that a merged pull request is removed from the list.
  */
@@ -120,6 +121,7 @@ interface Snap {
   readonly state: string;
   readonly saidTwice: number;
   readonly answeredPeople: number;
+  readonly closedOnPeople: number;
 }
 
 const bot = "copilot-pull-request-reviewer";
@@ -383,7 +385,7 @@ const shepherdHost = host<App, Act, Reply, Snap>({
     env.probe.talk = [1, 2, 3, 4]
       .flatMap((item) => [
         `Item ${item}: reply Done.`,
-        ...(item % 2 === 0 ? [`Item ${item}: resolve`] : []),
+        ...(item === 3 ? [] : [`Item ${item}: resolve`]),
       ])
       .join("\n");
 
@@ -453,6 +455,7 @@ const shepherdHost = host<App, Act, Reply, Snap>({
         new Set(app.world.inbox.map((each) => `${each.thread}: ${each.body}`))
           .size,
       answeredPeople: answeredPeople(app),
+      closedOnPeople: app.world.threads.filter((each) => each.closedOn).length,
     };
   },
   close: async (app) => close(app),
@@ -489,13 +492,15 @@ export default test<
       choice<Act>({ op: "sweep", hold: false }, 2),
       choice<Act>({ op: "sweep", hold: true }),
       ...(["ship", "ask", "failing-check"] as const).flatMap((row) =>
-        (["none", "workOn", "outside", "leaves"] as const).flatMap((mid) => [
-          choice<Act>(
-            { op: "fix", hold: false, row, mid },
-            row === "ship" ? 3 : 2,
-          ),
-          choice<Act>({ op: "fix", hold: true, row, mid }),
-        ]),
+        (["none", "workOn", "outside", "leaves", "join"] as const).flatMap(
+          (mid) => [
+            choice<Act>(
+              { op: "fix", hold: false, row, mid },
+              row === "ship" ? 3 : 2,
+            ),
+            choice<Act>({ op: "fix", hold: true, row, mid }),
+          ],
+        ),
       ),
     ];
   },
@@ -614,6 +619,10 @@ export default test<
     expect(
       snap.answeredPeople,
       "no-reply-is-posted-in-a-thread-with-a-person-in-it",
+    ).toEqual(0);
+    expect(
+      snap.closedOnPeople,
+      "no-thread-is-resolved-on-a-person-the-agent-never-heard",
     ).toEqual(0);
   },
 });

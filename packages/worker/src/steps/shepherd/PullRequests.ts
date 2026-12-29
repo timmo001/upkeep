@@ -715,7 +715,7 @@ interface Spoken {
 const personIn = (
   spoken: ReadonlyArray<Spoken>,
   viewer: string,
-): Voice | undefined => {
+): Person | undefined => {
   const found = spoken.find(
     (each) =>
       !botOrCopilot(each.author) &&
@@ -725,12 +725,9 @@ const personIn = (
   return found === undefined
     ? undefined
     : {
-        of: "person",
-        person: {
-          login: found.author?.login ?? null,
-          body: found.body,
-          url: found.url,
-        },
+        login: found.author?.login ?? null,
+        body: found.body,
+        url: found.url,
       };
 };
 
@@ -739,15 +736,16 @@ const threadVoice = (
   viewer: string,
 ): Voice => {
   const first = comments[0];
+  const person = personIn(comments, viewer);
 
-  return (
-    personIn(comments, viewer) ?? {
-      of:
-        first !== undefined && botOrCopilot(first.author)
-          ? "bot-thread"
-          : "other",
-    }
-  );
+  if (person !== undefined) return { of: "person", person };
+
+  return {
+    of:
+      first !== undefined && botOrCopilot(first.author)
+        ? "bot-thread"
+        : "other",
+  };
 };
 
 /** Who's in the thread, review or comment an event's key names, as the pull request was read. One that isn't there is taken for a person's. */
@@ -765,8 +763,11 @@ export const voiceOf = (full: Full, key: string): Voice => {
       parts?.kind === "review" ? full.reviews : full.comments
     ).find((each) => each.id === parts?.id);
 
-    if (found !== undefined)
-      return personIn([found], full.viewer) ?? { of: "other" };
+    if (found !== undefined) {
+      const person = personIn([found], full.viewer);
+
+      return person === undefined ? { of: "other" } : { of: "person", person };
+    }
   }
 
   return { of: "person", person: null };
@@ -779,7 +780,7 @@ query ($thread: ID!) {
     ... on PullRequestReviewThread {
       comments(first: 100) {
         pageInfo { hasNextPage }
-        nodes { author { __typename login } body url }
+        nodes { id author { __typename login } body url }
       }
     }
   }
@@ -794,6 +795,7 @@ const ThreadData = Schema.Struct({
         pageInfo: Schema.Struct({ hasNextPage: Schema.Boolean }),
         nodes: Schema.Array(
           Schema.Struct({
+            id: Schema.String,
             author: Author,
             body: Schema.String,
             url: Schema.String,
@@ -805,19 +807,34 @@ const ThreadData = Schema.Struct({
 });
 
 /**
- * A review thread as it is now, for the moment before anything is said in it:
- * who's in it, and whether a reply may go. One with more comments than were
- * read takes none. Undefined when there's no such thread.
+ * A review thread as it is now, for the moment before anything is said or
+ * resolved in it: who's in it, whether a reply may go, and the first person to
+ * speak after `seen`, the last comment there was when the agent read it (any
+ * person at all, when that one is gone). One with more comments than were read
+ * isn't `whole`, and takes no reply. Undefined when there's no such thread.
  */
-export const readThread = Effect.fnUntraced(function* (thread: string) {
+export const readThread = Effect.fnUntraced(function* (
+  thread: string,
+  seen: string,
+) {
   const data = yield* Graphql.query(threadDocument, { thread }, ThreadData);
 
   if (data.node === null) return undefined;
 
   const { nodes, pageInfo } = data.node.comments;
-  const voice = threadVoice(nodes, data.viewer.login);
+  const viewer = data.viewer.login;
+  const voice = threadVoice(nodes, viewer);
+  const whole = !pageInfo.hasNextPage;
 
-  return { voice, open: voice.of === "bot-thread" && !pageInfo.hasNextPage };
+  return {
+    voice,
+    whole,
+    open: voice.of === "bot-thread" && whole,
+    since: personIn(
+      nodes.slice(nodes.findIndex((each) => each.id === seen) + 1),
+      viewer,
+    ),
+  };
 });
 
 /** Associations that never count where write access can't be read. */

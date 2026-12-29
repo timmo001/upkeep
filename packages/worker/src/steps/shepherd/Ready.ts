@@ -11,6 +11,7 @@ import { Clock, Effect, Schedule, Schema } from "effect";
 import { GitHubAccess } from "../../runtime/GitHub.ts";
 import { RunLog } from "../../runtime/RunLog.ts";
 import * as PullRequests from "./PullRequests.ts";
+import * as Talk from "./Talk.ts";
 
 export const draftDocument = `
 query ($owner: String!, $name: String!, $number: Int!) {
@@ -231,16 +232,21 @@ const gather = Effect.fnUntraced(function* (input: Asked) {
   const answered = new Set(input.answered);
   const left = new Set(input.left);
 
+  const leftThreads = new Set(
+    input.left.flatMap((key) => Talk.threadOf(key) ?? []),
+  );
+
   // A thread says on GitHub whether it's answered; a review or comment only in
   // what Shepherd took up. A review with no words of its own asks nothing
   // beyond its threads
-  const unanswered = noticed.filter(
-    (event) =>
-      event.trusted &&
-      (event.kind === "thread" ||
-        ((event.kind === "comment" ||
+  const unanswered = noticed.filter((event) =>
+    event.kind === "thread"
+      ? // One left open on someone counts, whether or not they're trusted
+        event.trusted || leftThreads.has(Talk.threadOf(event.key) ?? "")
+      : event.trusted &&
+        (event.kind === "comment" ||
           (event.kind === "review" && event.asked?.body.trim() !== "")) &&
-          (!answered.has(event.key) || left.has(event.key)))),
+        (!answered.has(event.key) || left.has(event.key)),
   );
 
   const waiting = (yield* held.list({ states: ["open"] })).some(

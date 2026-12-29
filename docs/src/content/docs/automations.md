@@ -360,6 +360,10 @@ before posting, only bots and you have said anything. It posts nothing when the
 thread can't be read or has more comments than it read, and never answers a
 plain comment or a review, a bot's included.
 
+A thread someone has spoken in since the agent read it, a bot's or a person's,
+is left open, on Approve too: the agent never saw what they said. It stays yours
+to answer, so a bot's draft stays a draft.
+
 When a fix lands on something a person raised, you get one Inbox message for it:
 who asked, a short quote and a link, what was done or why not, and whether the
 thread was resolved. Any answer is yours to write. It goes in a thread for the

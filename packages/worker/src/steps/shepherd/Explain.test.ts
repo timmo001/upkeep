@@ -206,6 +206,7 @@ const run = (input: {
       ]),
     ),
     posting: new Set(items.map((item) => item.key)),
+    resolving: new Set(),
     after: input.after === null ? undefined : diffOf(input.after),
     waits: {
       row: text,

@@ -79,7 +79,9 @@ Once a fix lands, it resolves review threads on GitHub as the author. It never
 replies to people, under any setting, and approving a held fix doesn't change
 that. The one reply it posts goes in a review thread a bot started where, read
 again just before posting, only bots and the author have said anything. A plain
-comment or a review never gets a reply. What a person raised is told to the user
+comment or a review never gets a reply. A thread a person has spoken in since the
+agent read it is left open, on Approve too, and counts as theirs to answer. What a
+person raised is told to the user
 in the Inbox instead, once, with the link, what was done or why not and whether
 the thread was resolved: any answer is theirs to write. It never posts test
 results: CI shows them. An agent working inside a fix is told to post nothing

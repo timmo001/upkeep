@@ -49,12 +49,18 @@ const said = (performed: Talk.Performed) => {
   return [
     ...(done === "" ? [] : [`${done[0]?.toUpperCase()}${done.slice(1)}.`]),
     ...(missed === "" ? [] : [`Couldn't ${missed} on GitHub.`]),
+    ...(performed.kept.length === 0
+      ? []
+      : [`Left ${counted(performed.kept.length, "thread", "threads")} open.`]),
     ...(performed.withheld.length === 0
       ? []
       : [
           `Didn't post ${counted(performed.withheld.length, "reply", "replies")}.`,
         ]),
-    ...(done === "" && missed === "" && performed.withheld.length === 0
+    ...(done === "" &&
+    missed === "" &&
+    performed.kept.length === 0 &&
+    performed.withheld.length === 0
       ? ["Nothing to resolve or reply to."]
       : []),
   ].join(" ");
@@ -107,14 +113,19 @@ export const left = (input: {
 }): ReadonlyArray<Left> => {
   const { repo, performed, talk } = input;
   const voices = new Map([...input.voices, ...performed.joined]);
-  const open = new Set(Talk.unsaid(input.items, talk, voices));
+
+  const open = new Set(
+    Talk.stillOpen(input.items, talk, input.voices, performed),
+  );
 
   return input.items.flatMap((item): ReadonlyArray<Left> => {
     const voice = voices.get(item.key);
 
     if (voice?.of !== "person") return [];
 
-    const person = voice.person;
+    // Whoever spoke after the agent read the thread is the one to quote
+    const newer = performed.since.get(item.key);
+    const person = newer ?? voice.person;
     const by = person?.login ?? item.by ?? item.author;
     const quote = person === null ? item.quote : quoteOf(person.body);
     const url = person?.url ?? item.url;
@@ -130,16 +141,18 @@ export const left = (input: {
             `A reply was drafted and not posted: \u201c${literal(full(repo, drafted))}\u201d`,
           ]
         : []),
-      ...(told || drafted ? [] : ["The agent left no note on it."]),
+      ...(told || drafted || newer ? [] : ["The agent left no note on it."]),
       ...(kind === "thread"
         ? [
-            performed.resolved.includes(item.key)
-              ? "The thread is resolved."
-              : performed.failed.some(
-                    (say) => say.key === item.key && say.action === "resolve",
-                  )
-                ? "Couldn't resolve the thread."
-                : "The thread is still open.",
+            newer
+              ? "The thread is still open, as this was said after the agent read it."
+              : performed.resolved.includes(item.key)
+                ? "The thread is resolved."
+                : performed.failed.some(
+                      (say) => say.key === item.key && say.action === "resolve",
+                    )
+                  ? "Couldn't resolve the thread."
+                  : "The thread is still open.",
           ]
         : []),
     ].join(" ");

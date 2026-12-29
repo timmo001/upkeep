@@ -19,6 +19,7 @@ import {
   voiceOf,
   type EventKind,
   type Full,
+  type Person,
   type Voice,
 } from "./PullRequests.ts";
 
@@ -182,6 +183,10 @@ export interface Performed {
   readonly withheld: ReadonlyArray<Say>;
   /** The people found in the threads as they were just before. */
   readonly joined: Voices;
+  /** The keys of the items whose threads were left open, as a person spoke in them after the agent read them. */
+  readonly kept: ReadonlyArray<string>;
+  /** What each of those people said, by the item's key. */
+  readonly since: ReadonlyMap<string, Person>;
 }
 
 export const silent: Performed = {
@@ -191,27 +196,48 @@ export const silent: Performed = {
   failed: [],
   withheld: [],
   joined: new Map(),
+  kept: [],
+  since: new Map(),
 };
 
-/** The thread as it is now, or undefined when it can't be read, which takes no reply. */
-const look = Effect.fnUntraced(function* (thread: string, title: string) {
+/** The items still to answer once it's performed: those unsaid, with anyone found in a thread since, and the threads left open on someone. */
+export const stillOpen = (
+  items: ReadonlyArray<Item>,
+  talk: ReadonlyArray<Say>,
+  voices: Voices,
+  performed: Performed,
+): ReadonlyArray<string> => [
+  ...new Set([
+    ...unsaid(items, talk, new Map([...voices, ...performed.joined])),
+    ...performed.kept,
+  ]),
+];
+
+/** An item's thread as it is now, or undefined when it has none or it can't be read, which takes no reply. */
+const look = Effect.fnUntraced(function* (item: Item) {
+  const parts = partsOf(item.key);
+
+  if (parts?.kind !== "thread") return undefined;
+
+  const [thread = "", seen = ""] = parts.id.split(":");
   const access = yield* GitHubAccess;
   const runLog = yield* RunLog;
   const user = yield* access.asUser();
 
-  return yield* readThread(thread).pipe(
+  return yield* readThread(thread, seen).pipe(
     Effect.provideService(GitHub, user),
     Effect.catchCause((cause) =>
       runLog
-        .warn(`Couldn't read the thread on ${title}: ${String(cause)}`)
+        .warn(`Couldn't read the thread on ${item.title}: ${String(cause)}`)
         .pipe(Effect.as(undefined)),
     ),
   );
 });
 
 /**
- * What approving a fix held now would post, as far as can be known: the items
- * whose reply would go through, and who's since been found in their threads.
+ * What approving a fix held now would post and resolve, as far as can be
+ * known: the items whose reply would go through, those whose thread would be
+ * resolved or left open on someone, and who's since been found in them.
  */
 export const foreseen = Effect.fnUntraced(function* (
   items: ReadonlyArray<Item>,
@@ -219,28 +245,34 @@ export const foreseen = Effect.fnUntraced(function* (
   voices: Voices,
 ) {
   const replies = new Set<string>();
+  const resolves = new Set<string>();
+  const kept = new Set<string>();
   const found = new Map(voices);
 
   for (const say of talk) {
-    const thread = threadOf(say.key);
     const item = items.find((each) => each.key === say.key);
 
-    if (say.action !== "reply" || thread === null || item === undefined)
-      continue;
+    if (say.action === "tell" || item === undefined) continue;
 
-    const now = yield* look(thread, item.title);
+    const now = yield* look(item);
 
-    if (now?.open === true) replies.add(say.key);
-    else if (now?.voice.of === "person") found.set(say.key, now.voice);
+    if (now?.voice.of === "person") found.set(say.key, now.voice);
+
+    if (say.action === "reply") {
+      if (now?.open === true) replies.add(say.key);
+    } else if (now?.since !== undefined) kept.add(say.key);
+    // One that can't be read now is still tried on Approve
+    else if (threadOf(say.key) !== null) resolves.add(say.key);
   }
 
-  return { replies, voices: found };
+  return { replies, resolves, kept, voices: found };
 });
 
 /**
  * Say on GitHub what a fix's talk says, each item on its own, so one failing
  * leaves the rest. A reply goes only in a review thread that's still a bot's
- * and the user's alone.
+ * and the user's alone, and no thread is resolved once a person has spoken in
+ * it since the agent read it.
  */
 export const perform = Effect.fnUntraced(function* (
   repo: string,
@@ -256,7 +288,9 @@ export const perform = Effect.fnUntraced(function* (
   const resolved: Array<string> = [];
   const failed: Array<Say> = [];
   const withheld: Array<Say> = [];
+  const kept: Array<string> = [];
   const joined = new Map<string, Voice>();
+  const since = new Map<string, Person>();
   let replied = 0;
 
   for (const say of talk) {
@@ -267,9 +301,11 @@ export const perform = Effect.fnUntraced(function* (
     const thread = threadOf(item.key);
 
     // Read just before acting: someone may have joined, above all while the fix was held
-    const now = thread === null ? undefined : yield* look(thread, item.title);
+    const now = yield* look(item);
 
     if (now?.voice.of === "person") joined.set(item.key, now.voice);
+
+    if (now?.since !== undefined) since.set(item.key, now.since);
 
     if (say.action === "tell") continue;
 
@@ -287,6 +323,25 @@ export const perform = Effect.fnUntraced(function* (
         }`,
       );
       continue;
+    }
+
+    // Resolving would close it on someone the agent never heard
+    if (say.action === "resolve" && thread !== null) {
+      if (now?.since !== undefined) {
+        kept.push(item.key);
+        yield* runLog.info(
+          `Didn't resolve the thread on ${item.title}: someone has spoken in it since the agent read it`,
+        );
+        continue;
+      }
+
+      if (now?.whole !== true) {
+        failed.push(say);
+        yield* runLog.warn(
+          `Couldn't resolve on ${item.title}: its thread couldn't be read whole, so someone may have spoken in it`,
+        );
+        continue;
+      }
     }
 
     const said = Effect.gen(function* () {
@@ -326,5 +381,7 @@ export const perform = Effect.fnUntraced(function* (
     failed,
     withheld,
     joined,
+    kept,
+    since,
   } satisfies Performed;
 });

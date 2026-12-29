@@ -637,14 +637,6 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
             })
           : Effect.void;
 
-      // Those of the items that are still to answer, with anyone found in a thread since it was read
-      const stillOpen = (
-        items: ReadonlyArray<Talk.Item>,
-        talk: ReadonlyArray<Talk.Say>,
-        voices: Talk.Voices,
-        performed: Talk.Performed,
-      ) => Talk.unsaid(items, talk, new Map([...voices, ...performed.joined]));
-
       const recorded = (text: string, ready: string | null) =>
         ready === null ? text : `${text}. ${ready}`;
 
@@ -950,7 +942,7 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
           ? Talk.silent
           : yield* Talk.perform(repo, number, items, talk);
 
-        const unsaid = stillOpen(items, talk, voices, performed);
+        const unsaid = Talk.stillOpen(items, talk, voices, performed);
         const outcome = yield* settleDraft(heldFix.events, performed, unsaid);
         const ready = sentenceOf(outcome);
 
@@ -1465,6 +1457,7 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
                 talk,
                 voices: forecast.voices,
                 posting: forecast.replies,
+                resolving: forecast.resolves,
                 after,
                 waits: {
                   row: decided.row,
@@ -1545,13 +1538,9 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
             left: [
               ...(tracked.seen.left ?? []),
               ...Talk.unsaid(items, talk, forecast.voices),
+              ...forecast.kept,
             ],
-            answering: talk.flatMap((say) =>
-              forecast.replies.has(say.key) ||
-              (say.action === "resolve" && Talk.threadOf(say.key) !== null)
-                ? [say.key]
-                : [],
-            ),
+            answering: [...forecast.replies, ...forecast.resolves],
             mends: events.some((event) => event.kind === "conflict"),
           }));
 
@@ -1644,7 +1633,7 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
           ? Talk.silent
           : yield* Talk.perform(repo, number, items, talk);
 
-        const open = stillOpen(items, talk, voices, performed);
+        const open = Talk.stillOpen(items, talk, voices, performed);
         const outcome = yield* settleDraft(keys, performed, open);
         const ready = sentenceOf(outcome);
 
@@ -1800,7 +1789,7 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
 
       const performed = yield* Talk.perform(repo, number, items, talk);
 
-      const open = stillOpen(items, talk, voices, performed);
+      const open = Talk.stillOpen(items, talk, voices, performed);
       const outcomeOfDraft = yield* settleDraft(keys, performed, open);
       const ready = sentenceOf(outcomeOfDraft);
 

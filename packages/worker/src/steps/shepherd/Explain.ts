@@ -444,6 +444,8 @@ export interface Explained {
   readonly voices: Talk.Voices;
   /** The keys of the items whose reply would be posted if approved now. */
   readonly posting: ReadonlySet<string>;
+  /** The keys of the items whose threads Approve would resolve now. */
+  readonly resolving: ReadonlySet<string>;
   /** Whether Approve also marks a bot's draft ready for review. */
   readonly readies?: boolean | undefined;
   /** `git diff` of what changed since the user sent the fix back. */
@@ -933,12 +935,7 @@ export const explain = (input: Explained): ReviewExplanation | undefined => {
 
   const known = new Map(every.map((item) => [item.key, item]));
 
-  const resolved = talk.filter(
-    (say) =>
-      say.action === "resolve" &&
-      known.has(say.key) &&
-      Talk.threadOf(say.key) !== null,
-  ).length;
+  const resolved = [...input.resolving].filter((key) => known.has(key)).length;
 
   const posted = talk.flatMap((say) => {
     const item = known.get(say.key);
@@ -963,12 +960,8 @@ export const explain = (input: Explained): ReviewExplanation | undefined => {
 
     const tell = tells.get(item.key);
 
-    const closes = talk.some(
-      (say) => say.key === item.key && say.action === "resolve",
-    );
-
     return [
-      `- ${label(item)}${item.path === undefined ? "" : ` on ${code(item.path)}`}${item.url === undefined ? "" : ` (${link(sourceLinkWords[whatOf[kindOf(item)]], item.url)})`}: ${tell === undefined ? "The agent left no note on it." : prose(tell)}${kindOf(item) !== "thread" ? "" : closes ? " Approve resolves the thread." : " The thread stays open."}`,
+      `- ${label(item)}${item.path === undefined ? "" : ` on ${code(item.path)}`}${item.url === undefined ? "" : ` (${link(sourceLinkWords[whatOf[kindOf(item)]], item.url)})`}: ${tell === undefined ? "The agent left no note on it." : prose(tell)}${kindOf(item) !== "thread" ? "" : input.resolving.has(item.key) ? " Approve resolves the thread." : " The thread stays open."}`,
     ];
   });
 

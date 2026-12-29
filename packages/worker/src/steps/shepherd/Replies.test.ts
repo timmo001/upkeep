@@ -143,19 +143,58 @@ test("a bot's thread with no one else in it gets the reply, and the Inbox nothin
   });
 });
 
-test("a person who joins a bot's thread while the fix is held stops the reply, and the user is told", async () => {
+test("a person who joins a bot's thread while the fix is held stops the reply and the resolve, and the user is told", async () => {
   await withEnv("replies-joined", async (env) => {
     thread(env.world, bot);
     env.probe.talk = botTalk;
+    env.world.draft = { by: "Bot", at: monday + 6000 };
     await held(env);
     says(env.world, person);
     await approve(env);
 
     expect(posted(env.world)).toEqual([]);
-    expect(env.world.inbox[0]?.body).toContain("Didn't post 1 reply.");
+    expect(resolved(env.world)).toBe(false);
+    expect(env.world.draft).not.toBeNull();
+
+    const body = env.world.inbox[0]?.body;
+
+    expect(body).toContain("Left 1 thread open.");
+    expect(body).toContain("Didn't post 1 reply.");
+    expect(body).toContain("A reply was drafted and not posted");
+    expect(body).toContain("ev2 please rename this");
+    expect(body).toContain(`pull/1#tc2)`);
+    expect(body).toContain("The thread is still open");
+  });
+});
+
+test("a person who speaks again after the agent read their thread keeps it open", async () => {
+  await withEnv("replies-again", async (env) => {
+    thread(env.world, person);
+    env.probe.talk = fixed;
+    await held(env);
+    says(env.world, person);
+    await approve(env);
+
+    expect(resolved(env.world)).toBe(false);
+    expect(env.world.inbox[0]?.body).toContain("ev2 please rename this");
     expect(env.world.inbox[0]?.body).toContain(
-      "A reply was drafted and not posted",
+      "this was said after the agent read it",
     );
+  });
+});
+
+test("a person who joins a bot's thread while the agent works keeps it open", async () => {
+  await withEnv("replies-meanwhile", async (env) => {
+    thread(env.world, bot);
+    env.probe.talk = botTalk;
+    env.probe.mid = "join";
+    await shipped(env);
+
+    expect(posted(env.world)).toEqual([]);
+    expect(resolved(env.world)).toBe(false);
+    expect(env.world.inbox).toHaveLength(1);
+    expect(env.world.inbox[0]?.body).toContain("wait, not like that");
+    expect(env.world.inbox[0]?.body).toContain("The thread is still open");
   });
 });
 

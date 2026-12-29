@@ -105,12 +105,15 @@ export type Row = "ship" | "ask" | "failing-check";
  * What happens while the agent works; with `leaves` it edits its first file
  * again and leaves that out of its commit, with `uncommitted` it commits nothing,
  * and with `unmerged` it leaves a merge stopped on a conflict.
+ *
+ * With `join` a person comments in the newest open thread.
  */
 export type Mid =
   | "none"
   | "workOn"
   | "outside"
   | "stop"
+  | "join"
   | "fail"
   | "leaves"
   | "uncommitted"
@@ -148,6 +151,10 @@ export interface Thread {
   readonly comments: Array<Comment>;
   /** It has more comments than a read returns. */
   more?: boolean;
+  /** How many comments it had when the agent last ran. */
+  heard?: number;
+  /** Set when it was resolved over a person who spoke after that. */
+  closedOn?: boolean;
 }
 
 /** What GitHub says, and where the origins are. */
@@ -398,7 +405,12 @@ const mutate = (
   if (query.includes("resolveReviewThread")) {
     if (world.refuses.has("resolve")) return refused;
 
-    if (thread !== undefined) thread.resolved = true;
+    if (thread !== undefined) {
+      thread.resolved = true;
+      thread.closedOn ||= thread.comments
+        .slice(thread.heard ?? thread.comments.length)
+        .some((each) => each.bot !== true && each.login !== "me");
+    }
 
     return {
       data: { resolveReviewThread: { thread: { id, isResolved: true } } },
@@ -473,6 +485,7 @@ export const newClient = (world: World, writes: { n: number }) =>
                     comments: {
                       pageInfo: { hasNextPage: thread.more === true },
                       nodes: thread.comments.map((comment) => ({
+                        id: comment.id,
                         author: {
                           login: comment.login,
                           ...(comment.bot && { __typename: "Bot" }),
@@ -750,6 +763,9 @@ const agentLayer = (probe: Probe, world: World) =>
             probe.active += 1;
             probe.maxActive = Math.max(probe.maxActive, probe.active);
 
+            for (const thread of world.threads)
+              thread.heard = thread.comments.length;
+
             const failed = (message: string) =>
               new StepFailed({ step: "agent", message, transient: false });
 
@@ -838,6 +854,16 @@ const agentLayer = (probe: Probe, world: World) =>
                 ? claimed.failure._tag
                 : "claimed";
             }
+
+            if (probe.mid === "join")
+              world.threads
+                .findLast((thread) => !thread.resolved)
+                ?.comments.push({
+                  id: `late${probe.calls}`,
+                  login: "reviewer",
+                  body: `ev${900 + probe.calls} wait, not like that`,
+                  at: world.clock + 1000,
+                });
 
             if (probe.mid === "stop")
               yield* records
