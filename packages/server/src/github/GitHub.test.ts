@@ -1275,6 +1275,60 @@ test("a sweep with everyone due refreshes two, later sweeps reach the rest, and 
   ).toHaveLength(1);
 });
 
+test("the App's bot is read from GitHub once, as the co-author automatic commits carry", async () => {
+  const seen: Array<Seen> = [];
+  const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+
+  const reply = (call: Seen): Reply => {
+    if (call.path === "/app")
+      return { status: 200, body: { slug: "acme-app" } };
+
+    if (call.path === "/app/installations")
+      return { status: 200, body: [{ id: 7 }] };
+
+    if (call.path === "/app/installations/7/access_tokens")
+      return {
+        status: 201,
+        body: {
+          token: "ghs_1",
+          expires_at: DateTime.formatIso(
+            DateTime.makeUnsafe(start + 60 * 60 * 1000),
+          ),
+        },
+      };
+
+    if (decodeURIComponent(call.path) === "/users/acme-app[bot]")
+      return { status: 200, body: { id: 7, login: "acme-app[bot]" } };
+
+    return { status: 404, body: { message: "Not Found" } };
+  };
+
+  const result = await run(
+    {
+      seen,
+      reply,
+      config: {
+        app: Option.some({
+          id: "1234",
+          privateKey: Redacted.make(
+            privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
+          ),
+        }),
+      },
+    },
+    Effect.gen(function* () {
+      const github = yield* GitHub;
+
+      return [yield* github.coAuthor(), yield* github.coAuthor()];
+    }),
+  );
+
+  const name = "acme-app[bot] <7+acme-app[bot]@users.noreply.github.com>";
+
+  expect(result).toEqual([name, name]);
+  expect(seen.filter((call) => call.path === "/app")).toHaveLength(1);
+});
+
 test("an installation token is made for the use's permissions and cached per installation and use", async () => {
   const seen: Array<Seen> = [];
   const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });

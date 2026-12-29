@@ -39,6 +39,11 @@ export interface Interface {
   readonly token: (
     input: TokenRequest,
   ) => Effect.Effect<Token, NoInstallation | GitHubUnavailable>;
+  /**
+   * The App's bot as a `Co-authored-by` value, which automatic commits
+   * carry. Fails without an App, or when GitHub can't name it.
+   */
+  readonly coAuthor: () => Effect.Effect<string, GitHubUnavailable>;
   readonly attention: (
     input: AttentionOf,
   ) => Effect.Effect<ReadonlyArray<AttentionItem>>;

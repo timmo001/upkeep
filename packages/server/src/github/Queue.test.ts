@@ -52,6 +52,7 @@ const run = (messages: ReadonlyArray<unknown>) => {
         }),
       events: unused,
       token: unused,
+      coAuthor: unused,
       attention: unused,
       refreshAttention: unused,
       attentionChanges: () => Stream.empty,

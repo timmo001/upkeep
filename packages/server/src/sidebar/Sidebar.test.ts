@@ -202,6 +202,7 @@ const run = <A, E>(
       ingest: unused,
       events: () => Effect.succeed(world.events),
       token: unused,
+      coAuthor: unused,
       attention: unused,
       refreshAttention: unused,
       attentionChanges: () => Stream.empty,

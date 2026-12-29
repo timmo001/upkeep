@@ -67,6 +67,12 @@ const Minted = Schema.Struct({
   expires_at: Schema.String,
 });
 
+const App = Schema.Struct({ slug: Schema.String });
+
+const Installations = Schema.Array(Installation);
+
+const BotUser = Schema.Struct({ id: Schema.Int, login: Schema.String });
+
 interface Cached {
   readonly token: Redacted.Redacted;
   readonly expiresAt: DateTime.Utc;
@@ -172,6 +178,8 @@ export class AppTokens extends Context.Service<
     readonly token: (
       input: TokenRequest,
     ) => Effect.Effect<Token, NoInstallation | GitHubUnavailable>;
+    /** The App's bot as a `Co-authored-by` value, read from GitHub once. */
+    readonly coAuthor: () => Effect.Effect<string, GitHubUnavailable>;
   }
 >()("@upkeep/server/github/AppTokens") {}
 
@@ -299,6 +307,67 @@ export const layer = Layer.effect(
       return fresh;
     });
 
-    return AppTokens.of({ token });
+    const bot = yield* Ref.make(Option.none<string>());
+
+    // The App's JWT reads its slug. Its bot account's id, which GitHub's
+    // noreply address needs, takes an installation's token: any one will do.
+    const coAuthor = Effect.fn("AppTokens.coAuthor")(function* () {
+      const known = yield* Ref.get(bot);
+
+      if (Option.isSome(known)) return known.value;
+
+      const app = config.app;
+
+      if (Option.isNone(app))
+        return yield* new GitHubUnavailable({
+          message: "The server has no GitHub App",
+        });
+
+      const asApp = yield* clientFor(yield* jwt(app.value));
+
+      const { slug } = yield* asApp
+        .rest({ method: "GET", endpoint: "app" }, App)
+        .pipe(Effect.catch(unavailable));
+
+      const [installation] = yield* asApp
+        .rest({ method: "GET", endpoint: "app/installations" }, Installations)
+        .pipe(Effect.catch(unavailable));
+
+      if (installation === undefined)
+        return yield* new GitHubUnavailable({
+          message: "The GitHub App isn't installed anywhere",
+        });
+
+      const minted = yield* asApp
+        .rest(
+          {
+            method: "POST",
+            endpoint: `app/installations/${installation.id}/access_tokens`,
+            body: { permissions: { metadata: "read" } },
+          },
+          Minted,
+        )
+        .pipe(Effect.catch(unavailable));
+
+      const asInstallation = yield* clientFor(Redacted.make(minted.token));
+
+      const user = yield* asInstallation
+        .rest(
+          {
+            method: "GET",
+            endpoint: `users/${encodeURIComponent(`${slug}[bot]`)}`,
+          },
+          BotUser,
+        )
+        .pipe(Effect.catch(unavailable));
+
+      const found = `${user.login} <${user.id}+${user.login}@users.noreply.github.com>`;
+
+      yield* Ref.set(bot, Option.some(found));
+
+      return found;
+    });
+
+    return AppTokens.of({ token, coAuthor });
   }),
 );

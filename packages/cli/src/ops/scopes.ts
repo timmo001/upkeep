@@ -60,6 +60,7 @@ export const restricted: Readonly<
   "runs.emit": writers,
   "github.ingest": writers,
   "github.token": workerAndCli,
+  "github.coAuthor": workerAndCli,
   "notifier.subscribe": ["dashboard"],
   "notifier.unsubscribe": ["dashboard"],
   "notifier.setCategories": ["dashboard"],

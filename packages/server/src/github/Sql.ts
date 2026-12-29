@@ -568,6 +568,8 @@ export const layerSql = Layer.effect(
       return yield* tokens.token(input);
     });
 
+    const coAuthor = () => tokens.coAuthor();
+
     // Attention refresh
 
     const refresh = Effect.fn("GitHub.refreshAttention")(function* (
@@ -1219,6 +1221,7 @@ export const layerSql = Layer.effect(
       ingest,
       events,
       token,
+      coAuthor,
       attention,
       refreshAttention,
       attentionChanges: (input) =>

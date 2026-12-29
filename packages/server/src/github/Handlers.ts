@@ -53,6 +53,17 @@ export const layer = Layer.mergeAll(
     }),
   ),
   ServerRpcs.toLayerHandler(
+    "github.coAuthor",
+    Effect.gen(function* () {
+      const github = yield* Service;
+
+      return () =>
+        requireScope("worker", "cli").pipe(
+          Effect.andThen(() => github.coAuthor()),
+        );
+    }),
+  ),
+  ServerRpcs.toLayerHandler(
     "github.attention",
     Effect.gen(function* () {
       const github = yield* Service;

@@ -43,6 +43,10 @@ export class Rpcs extends RpcGroup.make(
     success: Token,
     error: Schema.Union([NoInstallation, GitHubUnavailable]),
   }),
+  Rpc.make("github.coAuthor", {
+    success: Schema.String,
+    error: GitHubUnavailable,
+  }),
   Rpc.make("github.attention", {
     payload: AttentionOf,
     success: Schema.Array(AttentionItem),
@@ -100,6 +104,7 @@ export const layerRemote = Layer.effect(
       ingest: (input) => call(client["github.ingest"](input)),
       events: (input) => call(client["github.events"](input)),
       token: (input) => call(client["github.token"](input)),
+      coAuthor: () => call(client["github.coAuthor"]()),
       attention: (input) => call(client["github.attention"](input)),
       refreshAttention: (input) =>
         call(client["github.refreshAttention"](input)),

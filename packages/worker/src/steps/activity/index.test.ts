@@ -105,6 +105,7 @@ const refused = GitHubService.of({
   shepherdRemove: unused,
   shepherdRecord: unused,
   shepherdEvents: unused,
+  coAuthor: unused,
 });
 
 test("a Try it run reads without keeping a cursor or validators, and a real one keeps them", async () => {
