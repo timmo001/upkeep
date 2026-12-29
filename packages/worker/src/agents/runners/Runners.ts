@@ -272,7 +272,7 @@ export const layer = Layer.effect(
                 if (made.permissions?.some(isShellLock)) {
                   const failed = new RunnerFailed({
                     message:
-                      "OpenCode's upkeep plugin here left the run without a shell: update it and restart OpenCode",
+                      "OpenCode's upkeep plugin here left the run without a shell: update it",
                   });
 
                   // The server keeps only that no session started
