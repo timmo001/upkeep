@@ -160,7 +160,7 @@ export interface Interface {
     ReadonlyArray<ModelInfo>,
     SessionNotFound | SessionEnded | NoRunner | WorkerOutdated
   >;
-  /** Switches a live session to a model from its next message on, and answers with it, its profile now the pick. */
+  /** Switches a live session to a model, from the next step of a turn under way or the next time it runs, and answers with it, its profile now the pick. */
   readonly setModel: (
     input: SetModel,
   ) => Effect.Effect<

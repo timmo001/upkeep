@@ -49,6 +49,7 @@ export class ModelPicker extends LitElement {
     loading: { type: Boolean },
     problem: {},
     none: {},
+    note: {},
     label: {},
     empty: {},
     appearance: { reflect: true },
@@ -64,6 +65,14 @@ export class ModelPicker extends LitElement {
 
     :host([appearance="field"]) {
       display: flex;
+    }
+
+    :host([appearance="menu"]) {
+      display: contents;
+    }
+
+    :host([appearance="menu"]) [data-model-button] {
+      display: none;
     }
 
     button {
@@ -216,12 +225,14 @@ export class ModelPicker extends LitElement {
   declare problem: string | undefined;
   /** The label of the row that clears the choice; without it there is none. */
   declare none: string | undefined;
+  /** Something to know about a pick before making it, said above the list. */
+  declare note: string | undefined;
   /** The picker's name, for the button and the popover's heading. */
   declare label: string;
   /** What the button says while nothing is set. */
   declare empty: string;
-  /** `toolbar` is a quiet button, `field` one that fills its row like a field. */
-  declare appearance: "toolbar" | "field";
+  /** `toolbar` is a quiet button, `field` one that fills its row like a field, and `menu` has no button: its owner calls `open`. */
+  declare appearance: "toolbar" | "field" | "menu";
   declare disabled: boolean;
 
   private readonly panel = createRef<GwPopover>();
@@ -236,6 +247,7 @@ export class ModelPicker extends LitElement {
     this.loading = false;
     this.problem = undefined;
     this.none = undefined;
+    this.note = undefined;
     this.label = "Model";
     this.empty = "Model";
     this.appearance = "toolbar";
@@ -256,14 +268,18 @@ export class ModelPicker extends LitElement {
     );
   }
 
-  private readonly onOpen = (event: Event) => {
-    const anchor =
-      event.currentTarget instanceof Element ? event.currentTarget : undefined;
-
+  /** Opens the popover next to `anchor`, or in the middle without one. */
+  open(anchor?: Element) {
     this.shown = true;
     this.dispatchEvent(new CustomEvent("model-open"));
     this.panel.value?.show(anchor);
     this.focusList();
+  }
+
+  private readonly onOpen = (event: Event) => {
+    this.open(
+      event.currentTarget instanceof Element ? event.currentTarget : undefined,
+    );
   };
 
   /** Its close is its own, not the page's around it. */
@@ -364,6 +380,11 @@ export class ModelPicker extends LitElement {
           : keyOf(current);
 
     return html`${
+        this.note === undefined
+          ? nothing
+          : html`<p class="note" data-note>${this.note}</p>`
+      }
+      ${
         unlisted(this.value, models)
           ? html`<p class="note" data-unlisted>
               ${this.value} isn't one of the models listed here. It stays as it

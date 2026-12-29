@@ -16,6 +16,7 @@ import {
   phChatCircle,
   phChecks,
   phCopy,
+  phCpu,
   phHouse,
   phPencilSimple,
   phStop,
@@ -37,6 +38,7 @@ export const idleFoldAfter = 6 * hour;
 export type RowAction =
   | "open"
   | "rename"
+  | "model"
   | "pin"
   | "focus"
   | "move"
@@ -51,6 +53,7 @@ export const rowActionOf = (value: string): RowAction | undefined => {
   switch (value) {
     case "open":
     case "rename":
+    case "model":
     case "pin":
     case "focus":
     case "move":
@@ -91,6 +94,8 @@ export interface MenuTarget {
   readonly state: string;
   readonly coordinator: boolean;
   readonly pin?: boolean;
+  /** The model it is on, as the model button says it, once it's known. */
+  readonly model?: string | undefined;
   readonly machine?: string | undefined;
   readonly move?: Move | undefined;
   readonly where?: Elsewhere;
@@ -207,6 +212,45 @@ const renameItem = (target: MenuTarget): MenuItem => {
 };
 
 /**
+ * Switch model: the model the session is on, and in a turn when a pick takes
+ * effect. Greyed out, with why, while the session's machine is offline (the
+ * worker switches it in OpenCode) and while an open move holds it.
+ */
+const modelItem = (target: MenuTarget): MenuItem => {
+  const { machine, move, model } = target;
+  const where = target.where ?? noWhere;
+
+  const item = {
+    value: "model",
+    label: "Switch model",
+    icon: phCpu,
+  };
+
+  if (move !== undefined)
+    return {
+      ...item,
+      description: `It's moving to ${machineLabel(where.names, move.to)}, so its model can be switched once it's there`,
+      disabled: true,
+    };
+
+  if (machine !== undefined && !isOnline(where, machine))
+    return {
+      ...item,
+      description: `${machineLabel(where.names, machine)} is offline, so its model can be switched once it's back`,
+      disabled: true,
+    };
+
+  if (model === undefined || model === "unknown/unknown") return item;
+
+  return {
+    ...item,
+    description: inTurn(target.state)
+      ? `${model}. A new one applies from its next step`
+      : model,
+  };
+};
+
+/**
  * Bring to front: opens the session in a Herdr window on a connected desktop,
  * so greyed out, with why, when no desktop is connected or the session's own
  * machine is offline.
@@ -258,7 +302,7 @@ const queuedItems: ReadonlyArray<MenuItem> = [
   },
 ];
 
-/** The items of a session's menu, in the order they show: Open, Rename, a coordinator's Add to home screen in the app, Bring to front, Move, Stop while it's in a turn, the copies, Select, and Archive last under a separator. A waiting start has only `queuedItems`. */
+/** The items of a session's menu, in the order they show: Open, Rename, Switch model, a coordinator's Add to home screen in the app, Bring to front, Move, Stop while it's in a turn, the copies, Select, and Archive last under a separator. A waiting start has only `queuedItems`. */
 export const menuItems = (
   session: SessionId,
   target: MenuTarget,
@@ -271,6 +315,7 @@ const liveItems = (
 ): ReadonlyArray<MenuItem> => [
   openItem,
   renameItem(target),
+  modelItem(target),
   ...(target.coordinator && target.pin === true ? [pinItem] : []),
   focusItem(target),
   ...moveItems(target),

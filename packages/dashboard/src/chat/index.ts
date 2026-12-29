@@ -36,6 +36,9 @@ import "./about.ts";
 import "./composer.ts";
 import "./menu.ts";
 import "./model.ts";
+import type { SessionModel } from "./model.ts";
+import { modelName } from "../models/switch.ts";
+import { modelOf } from "../models/picked.ts";
 import "./share.ts";
 import "../permission/list.ts";
 import { ContextConsumer } from "@lit/context";
@@ -741,6 +744,7 @@ export class Chat extends LitElement {
   private readonly viewer = createRef<GwImageViewer>();
   private readonly shareDialog = createRef<ShareDialog>();
   private readonly renamer = createRef<RenameDialog>();
+  private readonly switcher = createRef<SessionModel>();
   private readonly catalogs = new Catalogs(() => this.requestUpdate());
   private readonly fromUpkeep = new FromUpkeep(() => this.requestUpdate());
   private readonly redraw = () => this.requestUpdate();
@@ -854,6 +858,7 @@ export class Chat extends LitElement {
       title: session.title,
       state: session.state,
       coordinator: false,
+      model: modelName(modelOf(session), session.machine),
       machine: session.machine,
       queued: session.queued,
       ...(moving !== undefined && {
@@ -877,6 +882,7 @@ export class Chat extends LitElement {
         selected: this.selectedConsumer.value,
         moving: this.movingConsumer.value,
         renamer: this.renamer.value,
+        switcher: this.switcher.value,
         mover: this.mover.value,
         focuser: this.focuser.value,
         source: this,
@@ -3809,6 +3815,7 @@ export class Chat extends LitElement {
       ></upkeep-permissions>
       ${this.form(coordinator)} ${this.confirmView()}
       <upkeep-rename-dialog ${ref(this.renamer)}></upkeep-rename-dialog>
+      <upkeep-session-model menu ${ref(this.switcher)}></upkeep-session-model>
       <upkeep-move-dialog ${ref(this.mover)}></upkeep-move-dialog>
       <upkeep-focus-dialog ${ref(this.focuser)}></upkeep-focus-dialog>
       ${pictureViewer(this.viewer)}

@@ -151,7 +151,7 @@ export class Rpcs extends RpcGroup.make(
       WorkerOutdated,
     ]),
   }),
-  /** Switches the session to a model from its next message on, and records it as the session's profile. */
+  /** Switches the session to a model, from the next step of a turn under way or the next time it runs, and records it as the session's profile. */
   Rpc.make("sessions.setModel", {
     payload: SetModel,
     success: Session,

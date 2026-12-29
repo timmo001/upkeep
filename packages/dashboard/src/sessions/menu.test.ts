@@ -114,7 +114,7 @@ propTest(
 );
 
 propTest(
-  "only a coordinator's menu offers the home screen, after Rename, and only where it can be pinned",
+  "only a coordinator's menu offers the home screen, after Switch model, and only where it can be pinned",
   property(state, gen.bool(), gen.bool(), (each, own, pin) => {
     const values = menuOf({ coordinator: own, pin }, each).map(
       (item) => item.value,
@@ -123,7 +123,7 @@ propTest(
     expect(values.includes("pin")).toBe(own && pin);
 
     if (own && pin)
-      expect(values.indexOf("pin")).toBe(values.indexOf("rename") + 1);
+      expect(values.indexOf("pin")).toBe(values.indexOf("model") + 1);
   }),
 );
 
@@ -167,7 +167,7 @@ const itemOf = (items: ReturnType<typeof menuOf>, value: string) =>
   items.find((item) => item.value === value);
 
 propTest(
-  "Rename, Bring to front and Move follow Open in that order, then Stop and the copies",
+  "Rename, Switch model, Bring to front and Move follow Open in that order, then Stop and the copies",
   property(state, gen.bool(), (each, own) => {
     const values = menuOf(
       {
@@ -182,9 +182,15 @@ propTest(
       each,
     ).map((item) => item.value);
 
-    expect(values.slice(0, 4)).toEqual(["open", "rename", "focus", "move"]);
+    expect(values.slice(0, 5)).toEqual([
+      "open",
+      "rename",
+      "model",
+      "focus",
+      "move",
+    ]);
 
-    if (values.includes("stop")) expect(values[4]).toBe("stop");
+    if (values.includes("stop")) expect(values[5]).toBe("stop");
   }),
 );
 
@@ -339,11 +345,40 @@ propTest(
 );
 
 propTest(
+  "Switch model says the model, and when a turn runs that a new one waits for its next step, and is greyed out offline or moving",
+  property(state, gen.bool(), gen.bool(), (each, online, moving) => {
+    const item = itemOf(
+      menuOf(
+        {
+          model: "Opus",
+          machine: "station",
+          ...(moving && { move: moveOf("waiting") }),
+          where: whereOf(online ? ["station"] : [], ["desktop", "station"], []),
+        },
+        each,
+      ),
+      "model",
+    );
+
+    expect(item?.label).toBe("Switch model");
+    expect(item?.disabled === true).toBe(moving || !online);
+
+    if (!moving && online)
+      expect(item?.description).toBe(
+        each === "running" || each === "waiting"
+          ? "Opus. A new one applies from its next step"
+          : "Opus",
+      );
+  }),
+);
+
+propTest(
   "before the machines are listed nothing is greyed out for being offline or having no desktop",
   property(state, (each) => {
     const items = menuOf({ machine: "station" }, each);
 
     expect(itemOf(items, "rename")?.disabled).toBeFalsy();
+    expect(itemOf(items, "model")?.disabled).toBeFalsy();
     expect(itemOf(items, "focus")?.disabled).toBeFalsy();
   }),
 );

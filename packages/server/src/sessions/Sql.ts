@@ -3653,8 +3653,9 @@ export const layerSql = Layer.effectContext(
       return done.success;
     });
 
-    // Switches the model through the worker first, so OpenCode has it for the
-    // next message; the store's profile follows, so About and the peek show it
+    // Switches the model through the worker first: OpenCode reads it before every
+    // step, so a turn under way is on it from its next one; the store's profile
+    // follows, so About and the peek show it
     const setModel = Effect.fn("Sessions.setModel")(function* (
       input: SetModel,
     ) {

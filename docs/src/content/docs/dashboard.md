@@ -232,6 +232,14 @@ shows within that with no restart, and without `dot` the rows are plain titles.
 The agent's facts popover names the repository too, between what it is doing and
 its role.
 
+**Switch model**, in every session's menu (a coordinator's, a worker's or a
+subagent's), opens the model picker for that session with its machine's models;
+pick a model, and a reasoning level where it has them. It's the same switch as
+the composer's model button: a session in a turn uses the new model from its
+next step, without being stopped or sent anything, and an idle one the next time
+it runs. It stays on that model; nothing moves it back up its list. It's greyed
+out while the session's machine is offline or a move holds it.
+
 ### Needs you
 
 Every open permission prompt sits at the very top of the right column, with the

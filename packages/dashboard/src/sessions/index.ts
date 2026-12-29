@@ -132,6 +132,11 @@ import {
   namesOf,
 } from "./moves.ts";
 import "./rename.ts";
+import "../chat/model.ts";
+import type { SessionModel } from "../chat/model.ts";
+import { modelName, readModels } from "../models/switch.ts";
+import { modelOf, watchModels } from "../models/picked.ts";
+import { toast } from "@timmo001/groundwork-ui/gw-toast.ts";
 import type { RenameDialog } from "./rename.ts";
 import {
   addCoordinator,
@@ -473,6 +478,9 @@ export class Sessions extends LitElement {
       this.style.setProperty("--foot", `${Math.ceil(height)}px`);
   });
   private readonly menu = createRef<GwContextMenu>();
+  private readonly switcher = createRef<SessionModel>();
+  private menuSession: Session | undefined;
+  private unwatchModels: (() => void) | undefined;
   private readonly confirm = createRef<ArchiveDialog>();
   private readonly mover = createRef<MoveDialog>();
   private readonly renamer = createRef<RenameDialog>();
@@ -562,6 +570,7 @@ export class Sessions extends LitElement {
 
   override connectedCallback() {
     super.connectedCallback();
+    this.unwatchModels = watchModels(() => this.requestUpdate());
     this.refreshing = setInterval(() => void this.refresh(), refreshEvery);
     document.addEventListener("upkeep-select-like", this.onSelectLike);
 
@@ -582,6 +591,7 @@ export class Sessions extends LitElement {
 
   override disconnectedCallback() {
     super.disconnectedCallback();
+    this.unwatchModels?.();
     clearInterval(this.refreshing);
     this.refreshing = undefined;
     document.removeEventListener("upkeep-select-like", this.onSelectLike);
@@ -1044,7 +1054,65 @@ export class Sessions extends LitElement {
     // Who is online isn't streamed: it's read again as a menu opens, and the open menu follows
     this.shownMoving?.refresh();
     menu.items = this.itemsOf(subject);
+    void this.readForMenu(subject);
   };
+
+  /** The row's session as the server has it, which says the model it is on; undefined when it can't be read. */
+  private async sessionOf(id: SessionId) {
+    const found = await this.remote?.runPromise(
+      SessionsService.Service.use((sessions) =>
+        sessions.get({ session: id }),
+      ).pipe(Effect.option),
+    );
+
+    return found === undefined ? undefined : Option.getOrUndefined(found);
+  }
+
+  /** Reads the model of the row a menu opened on, which its Switch model item says. */
+  private async readForMenu(subject: Subject) {
+    const id = subject.row?.id;
+
+    if (id === undefined) return;
+
+    const session = await this.sessionOf(id);
+
+    if (session === undefined || this.menuFor !== subject) return;
+
+    this.menuSession = session;
+
+    const update = () => {
+      const menu = this.menu.value;
+
+      if (menu?.open === true && this.menuFor === subject)
+        menu.items = this.itemsOf(subject);
+    };
+
+    update();
+
+    // Its name comes with the machine's models, where none are kept yet
+    if (this.remote !== undefined) await readModels(this.remote, session);
+
+    update();
+  }
+
+  /** Opens the model picker for a row's session, next to its row. */
+  private async switchModelFrom(subject: Subject, id: SessionId) {
+    const session =
+      this.menuSession?.id === id ? this.menuSession : await this.sessionOf(id);
+
+    if (session === undefined) {
+      toast("Couldn't read the session to switch its model", {
+        tone: "danger",
+        key: "model",
+      });
+
+      return;
+    }
+
+    const [link] = this.listed(`[part~="link"][data-key="${subject.key}"]`);
+
+    await this.switcher.value?.open(session, link);
+  }
 
   /** The items of a row's menu, from what the page knows now of its moves and machines. */
   private itemsOf(subject: Subject): ReadonlyArray<MenuItem> {
@@ -1066,6 +1134,10 @@ export class Sessions extends LitElement {
           state: row.state,
           coordinator: own,
           pin,
+          model:
+            this.menuSession?.id === row.id
+              ? modelName(modelOf(this.menuSession), this.menuSession.machine)
+              : undefined,
           machine: row.machine,
           queued: row.queued,
           ...(moving !== undefined && {
@@ -1122,6 +1194,11 @@ export class Sessions extends LitElement {
     const moving = this.movingConsumer.value;
 
     switch (action) {
+      case "model":
+        this.refocus = false;
+        void this.switchModelFrom(subject, row.id);
+
+        return;
       case "rename":
         this.refocus = false;
         void Actions.rename(this.renamer.value, remote, {
@@ -1690,6 +1767,7 @@ export class Sessions extends LitElement {
       <upkeep-archive-dialog ${ref(this.confirm)}></upkeep-archive-dialog>
       <upkeep-move-dialog ${ref(this.mover)}></upkeep-move-dialog>
       <upkeep-rename-dialog ${ref(this.renamer)}></upkeep-rename-dialog>
+      <upkeep-session-model menu ${ref(this.switcher)}></upkeep-session-model>
       <upkeep-add-coordinator-dialog
         ${ref(this.adder)}
       ></upkeep-add-coordinator-dialog>

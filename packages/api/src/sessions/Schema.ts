@@ -243,7 +243,7 @@ export const ModelSource = Schema.Union([
 
 export type ModelSource = typeof ModelSource.Type;
 
-/** Switches a session to a model, from its next message on. */
+/** Switches a session to a model, from the next step of a turn under way or the next time it runs. */
 export const SetModel = Schema.Struct({
   session: SessionId,
   model: ModelRef,

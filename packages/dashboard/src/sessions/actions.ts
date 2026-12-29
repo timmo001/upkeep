@@ -32,6 +32,7 @@ import {
   machineLabel,
   type Names,
 } from "./moves.ts";
+import type { SessionModel } from "../chat/model.ts";
 import type { RenameDialog } from "./rename.ts";
 
 /** How many sessions a bulk archive ends at once: enough to be quick, few enough not to flood the worker. */
@@ -351,6 +352,9 @@ export interface ActionPage {
   readonly selected: Selected | undefined;
   readonly moving: Moving | undefined;
   readonly renamer: RenameDialog | undefined;
+  readonly switcher: SessionModel | undefined;
+  /** What the menu was opened from, for the model picker to open next to. */
+  readonly anchor?: Element | undefined;
   readonly mover: MoveDialog | undefined;
   readonly focuser: FocusDialog | undefined;
   readonly source: EventTarget;
@@ -379,6 +383,10 @@ export const runOnSession = (
         id: session.id,
         title: session.title,
       });
+
+      return;
+    case "model":
+      void page.switcher?.open(session, page.anchor);
 
       return;
     case "focus":

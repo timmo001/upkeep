@@ -28,6 +28,10 @@ import "../sessions/move.ts";
 import type { MoveDialog } from "../sessions/move.ts";
 import { menuItems, pinItem, rowActionOf } from "../sessions/menu.ts";
 import { elsewhereOf, holding } from "../sessions/moves.ts";
+import "./model.ts";
+import type { SessionModel } from "./model.ts";
+import { modelName } from "../models/switch.ts";
+import { modelOf, watchModels } from "../models/picked.ts";
 import "../sessions/rename.ts";
 import type { RenameDialog } from "../sessions/rename.ts";
 import { capitalised } from "../sessions/title.ts";
@@ -90,6 +94,8 @@ export class SessionMenu extends LitElement {
   private readonly mover = createRef<MoveDialog>();
   private readonly renamer = createRef<RenameDialog>();
   private readonly focuser = createRef<FocusDialog>();
+  private readonly switcher = createRef<SessionModel>();
+  private unwatch: (() => void) | undefined;
 
   private readonly items = memoised(
     (
@@ -101,12 +107,14 @@ export class SessionMenu extends LitElement {
       machine: string,
       moving: Moving | undefined,
       queued: boolean | undefined,
+      model: string,
     ) =>
       menuItems(session, {
         title,
         state,
         coordinator: own,
         pin,
+        model,
         machine,
         queued,
         ...(moving !== undefined && {
@@ -146,8 +154,14 @@ export class SessionMenu extends LitElement {
     this.header.value?.(this.button.value);
   }
 
+  override connectedCallback() {
+    super.connectedCallback();
+    this.unwatch = watchModels(() => this.requestUpdate());
+  }
+
   override disconnectedCallback() {
     super.disconnectedCallback();
+    this.unwatch?.();
     this.header.value?.(undefined);
   }
 
@@ -212,6 +226,8 @@ export class SessionMenu extends LitElement {
       selected: this.selected.value,
       moving: this.moving.value,
       renamer: this.renamer.value,
+      switcher: this.switcher.value,
+      anchor: this.button.value,
       mover: this.mover.value,
       focuser: this.focuser.value,
       source: this,
@@ -240,6 +256,7 @@ export class SessionMenu extends LitElement {
           session.machine,
           this.moving.value,
           session.queued,
+          modelName(modelOf(session), session.machine),
         )
       : pin
         ? unstarted
@@ -269,6 +286,7 @@ export class SessionMenu extends LitElement {
       <upkeep-archive-dialog ${ref(this.confirm)}></upkeep-archive-dialog>
       <upkeep-move-dialog ${ref(this.mover)}></upkeep-move-dialog>
       <upkeep-rename-dialog ${ref(this.renamer)}></upkeep-rename-dialog>
+      <upkeep-session-model menu ${ref(this.switcher)}></upkeep-session-model>
       <upkeep-focus-dialog ${ref(this.focuser)}></upkeep-focus-dialog>`;
   }
 }

@@ -76,6 +76,7 @@ export const sameKin = (a: Session, b: Session) =>
   a.contextPct === b.contextPct &&
   millis(a.stateSince) === millis(b.stateSince) &&
   a.title === b.title &&
+  a.profile === b.profile &&
   a.role === b.role &&
   a.why === b.why &&
   a.until === b.until &&
