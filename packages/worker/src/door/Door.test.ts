@@ -981,6 +981,39 @@ test("a reply left to the Inbox's wake isn't taken as answered once an agent wri
   await runtime.dispose();
 });
 
+test("a coordinator's scratch folder is listed for anyone, and an agent run's isn't", async () => {
+  const theirs = "/home/me/.cache/upkeep/scratch/abc";
+  const runs = "/home/me/.cache/upkeep/scratch/def";
+
+  server.sessions = [
+    sessionOf("ses_old", {
+      role: "coordinator",
+      state: "ended",
+      directory: theirs,
+      endedAt: start - 3 * 86_400_000,
+    }),
+    sessionOf("ses_run", {
+      role: "builder",
+      state: "ended",
+      directory: runs,
+      endedAt: start - 3 * 86_400_000,
+    }),
+  ];
+
+  const runtime = open();
+
+  const reply =
+    inbox.person(inbox.postAs("ses_old", theirs, "Asking"), "yes")?.id ?? "";
+
+  inbox.person(inbox.postAs("ses_run", runs, "A run's"), "yes");
+
+  await lateRounds(runtime);
+
+  expect(heard()).toEqual([[reply, "ses_old", "Coordinator"]]);
+
+  await runtime.dispose();
+});
+
 test("a late reply addressed to its ended session is passed on, though a listing for anyone calls it read", async () => {
   server.sessions = [endedDaysAgo("ses_old", 3)];
 

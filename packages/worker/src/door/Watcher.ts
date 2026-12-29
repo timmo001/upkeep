@@ -138,7 +138,7 @@ export const wakeGrace = Duration.minutes(3);
  */
 const takeOver = Duration.sum(wideEvery, every);
 
-/** Folders that only hold an agent run's own scratch threads, never a session's. */
+/** Folders of scratch threads, which are agent runs' own but for a coordinator's. */
 const scratch =
   /\/upkeep-agent-(?:heal|survey|wiki)-|\/\.cache\/upkeep\/scratch\//;
 
@@ -415,9 +415,14 @@ export const make = Effect.gen(function* () {
   /** Folders the Inbox said don't exist on this machine, and when: they are left alone for `wideEvery`. */
   const absent = new Map<string, number>();
 
-  /** The folders the Inbox has projects for, as last asked. */
+  /** The folders the Inbox has projects for, as last asked, the scratch ones apart. */
   let known:
-    { readonly at: number; readonly roots: ReadonlyArray<string> } | undefined;
+    | {
+        readonly at: number;
+        readonly roots: ReadonlyArray<string>;
+        readonly scratches: ReadonlyArray<string>;
+      }
+    | undefined;
 
   /** The full address the latest read gave, and when one last gave or was asked for it. */
   let answeredAt: string | undefined;
@@ -434,13 +439,16 @@ export const make = Effect.gen(function* () {
       now - known.at >= Duration.toMillis(projectsEvery)
     ) {
       const listed = yield* projects.pipe(
-        Effect.map((all) => [
-          ...new Set(all.filter((root) => !scratch.test(root))),
-        ]),
+        Effect.map((all) => [...new Set(all)]),
         Effect.option,
       );
 
-      if (Option.isSome(listed)) known = { at: now, roots: listed.value };
+      if (Option.isSome(listed))
+        known = {
+          at: now,
+          roots: listed.value.filter((root) => !scratch.test(root)),
+          scratches: listed.value.filter((root) => scratch.test(root)),
+        };
     }
 
     return known?.roots ?? [];
@@ -897,13 +905,11 @@ export const make = Effect.gen(function* () {
   ]);
 
   /**
-   * The sessions on this machine whose threads are looked for: the live ones
-   * and those that ended in the last 24 hours (whose owner takes their
-   * replies), coordinators first.
+   * Of the sessions on this machine, those whose threads are looked for: the
+   * live ones and those that ended in the last 24 hours (whose owner takes
+   * their replies), coordinators first.
    */
-  const sessionsToWatch = Effect.fnUntraced(function* (now: number) {
-    const all = yield* sessions.list({ machine: identity.machine });
-
+  const sessionsToWatch = (all: ReadonlyArray<Session>, now: number) => {
     const wanted = all.filter(
       (session) =>
         liveStates.has(session.state) ||
@@ -917,7 +923,7 @@ export const make = Effect.gen(function* () {
       (session.role === "coordinator" ? 0 : 1);
 
     return wanted.toSorted((a, b) => rank(a) - rank(b));
-  });
+  };
 
   /**
    * Of the threads listed for anyone, those no watched session's listing gave
@@ -1016,7 +1022,8 @@ export const make = Effect.gen(function* () {
    * answers to sessions that list theirs no more.
    */
   const sessionThreads = Effect.fnUntraced(function* (now: number) {
-    const watching = yield* sessionsToWatch(now);
+    const all = yield* sessions.list({ machine: identity.machine });
+    const watching = sessionsToWatch(all, now);
 
     const endedHere = watching.filter(
       (session) =>
@@ -1063,9 +1070,20 @@ export const make = Effect.gen(function* () {
       ),
     );
 
+    // Coordinators work in scratch folders of their own, which are listed for
+    // anyone too: an answer to an earlier session there is found no other way
+    const own = new Set(
+      all.flatMap((session) =>
+        session.role === "coordinator" ? [session.directory] : [],
+      ),
+    );
+
     const anyoneDue = rounds
       ? due(
-          roots.filter((root) => present(root, now)),
+          [
+            ...roots,
+            ...(known?.scratches ?? []).filter((root) => own.has(root)),
+          ].filter((root) => present(root, now)),
           lastAnyone,
           now,
           Duration.toMillis(wideEvery),
