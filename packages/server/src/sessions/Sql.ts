@@ -4415,6 +4415,51 @@ export const layerSql = Layer.effectContext(
         yield* coolDown(model, backAt, "limit");
       }
 
+      // Runs `choosing` once no switch is under way, with what a saved list
+      // still owes settled first, unless the session is off the model that
+      // failed by then. Nothing that wakes it goes in: a wake takes this lock
+      const stillOnIt = <A, E, R>(
+        choosing: (latest: Row) => Effect.Effect<A, E, R>,
+      ) =>
+        oneAtATime(
+          row.id,
+          Effect.gen(function* () {
+            yield* applyList(row.id);
+
+            const latest = yield* requireRow(decodeSessionId(row.id));
+            const { profile } = toSession(latest);
+
+            return modelOf(profile) === model
+              ? { on: undefined, chose: yield* choosing(latest) }
+              : { on: profile };
+          }),
+        );
+
+      const toldItMoved = (on: Profile) =>
+        carryOn(
+          row,
+          kind === "blocked"
+            ? `Your last reply was blocked by ${current}'s provider. You're now on ${on}. Carry on with the rest of your work. If the blocked step was the task itself, leave that step and report it rather than keep trying.`
+            : `Your last turn failed on ${current} (${gist(failure)}). You're now on ${on}. Carry on from where you were.`,
+        );
+
+      // Switched meanwhile, by a saved list, by hand or on its way back up
+      const carryOnThere = Effect.fnUntraced(function* (on: Profile) {
+        retried.delete(row.id);
+        yield* note(
+          `${row.title}'s turn failed on ${current}, and it's on ${on} now, so it's carrying on: ${gist(failure)}`,
+          row,
+          "warn",
+        );
+        yield* toldItMoved(on);
+
+        return true;
+      });
+
+      const waited = yield* stillOnIt(() => Effect.void);
+
+      if (waited.on !== undefined) return yield* carryOnThere(waited.on);
+
       if (kind === "provider") {
         const before = retried.get(row.id);
 
@@ -4464,22 +4509,34 @@ export const layerSql = Layer.effectContext(
         }
       }
 
-      const need =
-        row.context_pct === null || capacity === undefined
-          ? undefined
-          : Math.ceil((row.context_pct / 100) * capacity);
+      const switching = yield* stillOnIt(
+        Effect.fnUntraced(function* (latest: Row) {
+          const { models: list = models, position } = toSession(latest);
 
-      const next = choose({
-        models,
-        from: (session.position ?? -1) + 1,
-        cooled: yield* cooledNow(),
-        limits,
-        need,
-        leaving: model,
-        larger: kind === "context" ? capacity : undefined,
-      });
+          const need =
+            latest.context_pct === null || capacity === undefined
+              ? undefined
+              : Math.ceil((latest.context_pct / 100) * capacity);
 
-      if (next === undefined) {
+          const next = choose({
+            models: list,
+            from: (position ?? -1) + 1,
+            cooled: yield* cooledNow(),
+            limits,
+            need,
+            leaving: model,
+            larger: kind === "context" ? capacity : undefined,
+          });
+
+          return next === undefined
+            ? undefined
+            : { next, moved: yield* moveTo(latest, next, kind, backAt) };
+        }),
+      );
+
+      if (switching.on !== undefined) return yield* carryOnThere(switching.on);
+
+      if (switching.chose === undefined) {
         // A blocked reply's Log row is the one saying it stopped
         if (kind !== "blocked")
           yield* note(
@@ -4491,16 +4548,11 @@ export const layerSql = Layer.effectContext(
         return false;
       }
 
-      if (!(yield* moveTo(row, next, kind, backAt))) return false;
+      if (!switching.chose.moved) return false;
 
       retried.delete(row.id);
 
-      yield* carryOn(
-        row,
-        kind === "blocked"
-          ? `Your last reply was blocked by ${current}'s provider. You're now on ${next.profile}. Carry on with the rest of your work. If the blocked step was the task itself, leave that step and report it rather than keep trying.`
-          : `Your last turn failed on ${current} (${gist(failure)}). You're now on ${next.profile}. Carry on from where you were.`,
-      );
+      yield* toldItMoved(switching.chose.next.profile);
 
       return true;
     });

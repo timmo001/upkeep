@@ -7149,3 +7149,45 @@ test("a second save during the first's switch ends the session on the second lis
   expect(result.models?.map(String)).toEqual([gemini, copilot, opus]);
   expect(result.position).toBe(0);
 });
+
+test("a turn that fails while its session is being switched isn't moved again, and is told to carry on", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const sessions = yield* Service;
+      const sql = yield* SqlClient.SqlClient;
+
+      yield* saveBuilders([opus, copilot, gemini]);
+
+      const worker = yield* begin();
+      const held = yield* holdSwitch;
+
+      yield* saveBuilders([copilot, opus, gemini]);
+      yield* held.entered;
+
+      const failing = yield* Effect.forkChild(
+        failedWith(worker.id, {
+          type: "provider.rate-limit",
+          message: "Rate limit exceeded",
+          status: 429,
+        }),
+      );
+
+      yield* settle;
+      yield* held.release;
+      yield* Fiber.join(failing);
+
+      return {
+        session: yield* sessions.get({ session: worker.id }),
+        switches: (yield* fixture.switches).length,
+        cooled: yield* sql`SELECT model FROM model_cooldowns`,
+        told: (yield* fixture.delivered).at(-1)?.message,
+      };
+    }),
+  );
+
+  expect<string>(result.session.profile).toBe(copilot);
+  expect(result.switches).toBe(1);
+  expect(result.cooled).toEqual([{ model: "claude-agent/opus" }]);
+  expect(result.told).toContain(`You're now on ${copilot}`);
+});
