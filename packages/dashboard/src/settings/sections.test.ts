@@ -79,8 +79,8 @@ test("the searches people make land in the section that holds the setting", () =
   expect(sectionOf("backup")).toContain("backups");
   expect(find("backup now", all)[0]?.section).toBe("backups");
   expect(find("work time", all)[0]?.section).toBe("times");
-  expect(find("daily summary", all)[0]).toMatchObject({
-    id: "summary-on",
+  expect(find("decision check", all)[0]).toMatchObject({
+    id: "check-on",
     section: "times",
   });
   expect(sectionOf("pairing")).toEqual(["access"]);

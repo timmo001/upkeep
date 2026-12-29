@@ -137,6 +137,7 @@ export const make = Effect.gen(function* () {
       coordinatorMachine = previous.coordinatorMachine ?? null,
       homeCoordinator = previous.homeCoordinator ?? null,
       loadLimits: saved = previous.loadLimits ?? null,
+      dailySummary = previous.dailySummary,
       ...rest
     } = input;
 
@@ -161,6 +162,7 @@ export const make = Effect.gen(function* () {
 
     const next: Settings = {
       ...rest,
+      dailySummary,
       ...(coordinatorMachine !== null && { coordinatorMachine }),
       ...(homeCoordinator !== null && { homeCoordinator }),
       ...(loadLimits !== null && { loadLimits }),

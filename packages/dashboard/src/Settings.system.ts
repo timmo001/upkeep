@@ -423,7 +423,7 @@ const arrowKeys: ReadonlyArray<Extract<DriveAct, { kind: "arrow" }>["key"]> = [
 const searches = [
   "backup",
   "work time",
-  "daily summary",
+  "decision check",
   "pairing",
   "address",
   "stream",
@@ -630,7 +630,6 @@ type Nav = Parameters<typeof navigate>[0];
 type Edit = readonly [field: string, values: ReadonlyArray<string>];
 
 const settingEdits: ReadonlyArray<Edit> = [
-  ["summary-on", ["true", "false"]],
   ["check-on", ["true", "false"]],
   ["check-cron", ["0 9 * * *", "*/15 * * * *"]],
   ["batch-entries", ["5", "12"]],
@@ -750,7 +749,6 @@ const settingsFields = (
   settings: typeof Settings.Type,
   coordinators: ReadonlyArray<typeof Coordinator.Type>,
 ) => ({
-  "summary-on": String(settings.dailySummary.enabled),
   "check-on": String(settings.decisionCheck.enabled),
   "check-cron": settings.decisionCheck.cron,
   "batch-entries": String(settings.wikiBatch.entries),

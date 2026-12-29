@@ -42,7 +42,7 @@ export interface Section {
 export const sections: Readonly<Record<SectionId, Section>> = {
   times: {
     title: "Times and rules",
-    hint: "Daily summary, work time, what Upkeep follows and requests from home",
+    hint: "Checks, work time, what Upkeep follows and requests from home",
     icon: phClock,
   },
   models: {
@@ -123,11 +123,6 @@ export const settingsOf = (
   coordinators: ReadonlyArray<Named>,
   app: boolean,
 ): ReadonlyArray<Setting> => [
-  entry(
-    "summary-on",
-    "Daily summary",
-    "Post a summary of the day before, on the Daily summary automation's schedule.",
-  ),
   entry(
     "check-on",
     "Decision check",

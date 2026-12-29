@@ -77,7 +77,7 @@ export const resolveLoadLimits = (limits: LoadLimits = defaultLoadLimits) =>
 
 /** Settings he can change. Every time and rule is a setting, never hard-coded. */
 export const Settings = Schema.Struct({
-  /** When it runs is its automation's own schedule. */
+  /** Unused: the summary's one switch is its automation's. Workers of an older build still read it, so it goes with the next `protocol` raise. */
   dailySummary: Schema.Struct({ enabled: Schema.Boolean }),
   decisionCheck: Schema.Struct({
     enabled: Schema.Boolean,
@@ -133,11 +133,13 @@ export interface Settings extends Schema.Schema.Type<typeof Settings> {}
 
 /**
  * What a save sends: the whole settings, except that `coordinatorMachine`,
- * `homeCoordinator` and `loadLimits` keep what's stored when left out, so a
- * client that doesn't know one can't clear it. `null` clears it.
+ * `homeCoordinator`, `loadLimits` and `dailySummary` keep what's stored when
+ * left out, so a client that doesn't know one can't clear it. `null` clears
+ * one of the first three.
  */
 export const SettingsSave = Schema.Struct({
   ...Settings.fields,
+  dailySummary: Schema.optionalKey(Settings.fields.dailySummary),
   coordinatorMachine: Schema.optionalKey(Schema.NullOr(MachineId)),
   homeCoordinator: Schema.optionalKey(Schema.NullOr(CoordinatorId)),
   loadLimits: Schema.optionalKey(Schema.NullOr(LoadLimits)),

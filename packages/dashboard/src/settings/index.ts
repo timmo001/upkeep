@@ -1392,11 +1392,8 @@ export class SettingsSheet extends Sheet implements Guard {
   private settingsSection(form: SettingsForm) {
     return html`<section data-section="times">
       <div class="group">
-        <h3>Summary and checks</h3>
+        <h3>Checks</h3>
         <div class="fields">
-          ${this.check("summary-on", form.summaryOn, (summaryOn) =>
-            this.edit({ summaryOn }),
-          )}
           ${this.check("check-on", form.checkOn, (checkOn) =>
             this.edit({ checkOn }),
           )}

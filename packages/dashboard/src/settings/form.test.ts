@@ -9,7 +9,7 @@ import { gen, property } from "@anomaly/tear/pbt";
 import { propTest } from "@anomaly/tear/pbt/bun";
 import { Profiles, Settings, SettingsSave } from "@upkeep/api/infra/Schema";
 import { Remit } from "@upkeep/api/coordinators/Schema";
-import { Option, Schema } from "effect";
+import { Option, Schema, Struct } from "effect";
 import {
   candidate,
   profilesCandidate,
@@ -39,7 +39,6 @@ const some = <T>(pool: ReadonlyArray<T>) =>
   gen.array(gen.constantFrom(...pool), { minLength: 0, maxLength: 4 });
 
 const settings = gen.record({
-  summaryOn: gen.bool(),
   checkOn: gen.bool(),
   checkCron: gen.constantFrom("0 8 * * 1", "*/5 * * * *"),
   entries: gen.int({ min: 1, max: 50 }),
@@ -66,7 +65,7 @@ propTest(
   "every settings field round-trips through the form",
   property(settings, (value) => {
     const base = {
-      dailySummary: { enabled: value.summaryOn },
+      dailySummary: { enabled: true },
       decisionCheck: { enabled: value.checkOn, cron: value.checkCron },
       wikiBatch: { entries: value.entries, hours: value.hours },
       quietFollowsWorkTime: value.follows,
@@ -102,9 +101,9 @@ propTest(
 
     const back = decodeSave(candidate(toForm(held.value)));
 
-    // A blank one is cleared in words, since leaving it out would keep it
+    // A blank one is cleared in words, since leaving it out would keep it, and the form has no summary switch
     expect(Option.getOrUndefined(back)).toEqual({
-      ...held.value,
+      ...Struct.omit(held.value, ["dailySummary"]),
       coordinatorMachine: held.value.coordinatorMachine ?? null,
       homeCoordinator: held.value.homeCoordinator ?? null,
     });
