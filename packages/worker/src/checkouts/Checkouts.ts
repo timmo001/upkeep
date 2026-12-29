@@ -1237,14 +1237,15 @@ export const make = (config: CheckoutsConfig) =>
           "log",
           "--no-show-signature",
           "--date=raw",
-          "--format=%H%x1f%an%x1f%ae%x1f%ad",
+          "--format=%H%x1f%an%x1f%ae%x1f%ad%x1f%s",
           ...range,
         ],
         options(cwd),
       );
 
       return out.split("\n").flatMap((line) => {
-        const [sha = "", name = "", email = "", date = ""] = line.split("\x1f");
+        const [sha = "", name = "", email = "", date = "", subject = ""] =
+          line.split("\x1f");
 
         return sha === ""
           ? []
@@ -1253,6 +1254,7 @@ export const make = (config: CheckoutsConfig) =>
                 sha,
                 author: `${name}\x1f${email}\x1f${date}`,
                 at: Number(date.split(" ")[0]),
+                subject,
               },
             ];
       });
@@ -1261,10 +1263,13 @@ export const make = (config: CheckoutsConfig) =>
     /**
      * Those of `shas` this run or its agent wrote: none that `since` or origin
      * has, and none written again (rebased, picked, amended) from one of
-     * theirs, which keeps its author.
+     * theirs. That keeps its author, except when `git commit` finishes a rebase
+     * stopped on a conflict, so the subject of a commit `head` left behind
+     * counts too.
      */
     const writtenHere = Effect.fnUntraced(function* (
       target: Worktree,
+      head: Sha,
       shas: ReadonlyArray<string>,
       since: ReadonlyArray<string>,
     ) {
@@ -1287,8 +1292,21 @@ export const make = (config: CheckoutsConfig) =>
         ])).map((each) => each.author),
       );
 
+      const replaced = new Set(
+        (yield* authorsOf(target.path, [
+          "--ignore-missing",
+          ...since,
+          "--not",
+          head,
+        ])).map((each) => each.subject),
+      );
+
       return new Set(
-        mine.filter((each) => !before.has(each.author)).map((each) => each.sha),
+        mine
+          .filter(
+            (each) => !before.has(each.author) && !replaced.has(each.subject),
+          )
+          .map((each) => each.sha),
       );
     });
 
@@ -1383,7 +1401,7 @@ export const make = (config: CheckoutsConfig) =>
             ),
             authored: Whose.$is("Rewrite")(whose)
               ? new Set<string>()
-              : yield* writtenHere(target, ahead, whose.since),
+              : yield* writtenHere(target, head, ahead, whose.since),
             count: Number(count.trim()),
           };
         }),

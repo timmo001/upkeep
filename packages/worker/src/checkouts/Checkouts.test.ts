@@ -1752,3 +1752,45 @@ test("an automatic push credits the bot once on what the run wrote, never on a c
   expect(reworded).toBe("Reworded\n\nUpkeep-Run: run-one");
   expect(first).toBe("Theirs first\n\nUpkeep-Run: run-one");
 });
+
+test("a commit finished with `git commit` on a rebase's conflict is still not the bot's", async () => {
+  const repo = seedOrigin(root, "acme/site");
+
+  const theirs = outsidePush(root, repo, "feature", "a.txt", "a", "Theirs");
+
+  outsidePush(root, repo, "main", "a.txt", "m", "Main moves");
+
+  await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const checkouts = yield* Checkouts;
+
+        const made = yield* checkouts.worktree({
+          repo,
+          ref: "feature",
+          name: "agent",
+          run: one,
+        });
+
+        // It takes a new author, as somebody's commit written again
+        tryGit(made.path, ["rebase", "--quiet", "origin/main"]);
+        write(made, "a.txt", "both");
+        sh(made.path, ["add", "a.txt"]);
+        sh(made.path, ["commit", "--quiet", "-m", "Theirs"]);
+        sh(made.path, ["rebase", "--continue"]);
+
+        yield* checkouts.push(made, {
+          whose: Whose.Automatic({ since: [theirs] }),
+          branch: "feature",
+          run: one,
+          hold: false,
+          force: true,
+        });
+      }),
+    ).pipe(Effect.provide(layer(root, { auth: layerApp }))),
+  );
+
+  expect(messagesOn(root, repo, "feature")[0]).toBe(
+    "Theirs\n\nUpkeep-Run: run-one",
+  );
+});
