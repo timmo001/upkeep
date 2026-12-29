@@ -1,9 +1,10 @@
 /**
- * `<upkeep-pull-requests>`: the Pull requests sheet. Every open pull request
- * and issue that involves the user, in the sections the server placed them in,
- * as a list on the left and the picked item's detail on the right (a page of
- * its own on a narrow screen). It replaces Activity's GitHub tab and does
- * what the old Attention, Attention item and Shepherd pages did.
+ * `<upkeep-pull-requests>`: the Issues and PRs sheet. Every open pull request
+ * and issue that involves the user, with what needs them first and then by
+ * repository (`model.ts`), as a list on the left and the picked item's detail
+ * on the right (a page of its own on a narrow screen). It replaces Activity's
+ * GitHub tab and does what the old Attention, Attention item and Shepherd
+ * pages did.
  *
  * The list and its changes come from plain HTTP under `/api/pull-requests`
  * (`client.ts`): the list is loaded once, then the change feed applies one
@@ -44,6 +45,7 @@ import { toast } from "@timmo001/groundwork-ui/gw-toast.ts";
 import * as Automations from "@upkeep/api/automations/Service";
 import type { Automation } from "@upkeep/api/automations/Schema";
 import * as Coordinators from "@upkeep/api/coordinators/Service";
+import type { Coordinator } from "@upkeep/api/coordinators/Schema";
 import * as GitHub from "@upkeep/api/github/Service";
 import type {
   ShepherdEvent,
@@ -113,6 +115,7 @@ import {
   serverContext,
   type Target,
 } from "../shell/contexts.ts";
+import { entryHere } from "../shell/entry.ts";
 import { heldContext, emptyHeld } from "../shell/held.ts";
 import { followGithubLink, itemUrlOf } from "../shell/github-link.ts";
 import { itemLink } from "../shell/item-link.ts";
@@ -148,9 +151,14 @@ import {
   facetsOf,
   fillTemplate,
   forget,
-  foldedGroups,
+  type Filters,
   type Group,
-  groupHeading,
+  groupIds,
+  mineOf,
+  needOf,
+  rowsAtFirst,
+  startsFolded,
+  summaryOf,
   groupHelp,
   groupsOf,
   keptFilters,
@@ -350,6 +358,7 @@ export class UpkeepPullRequests extends LitElement {
     watchEvents: { state: true },
     shepherdAutomations: { state: true },
     shepherdLoad: { state: true },
+    coordinators: { state: true },
   };
 
   static override readonly styles = [
@@ -411,6 +420,13 @@ export class UpkeepPullRequests extends LitElement {
   >;
   declare private shepherdAutomations: ReadonlyArray<Automation>;
   declare private shepherdLoad: "idle" | "loading" | "ready" | "failed";
+  /** Read when the sheet opens over a coordinator's chat, to put its own repositories first. */
+  declare private coordinators: ReadonlyArray<Coordinator> | undefined;
+
+  private over: CoordinatorId | undefined;
+  private readFor: CoordinatorId | undefined;
+  /** The groups whose every row is shown. */
+  private readonly unrolled = new Set<string>();
 
   private readonly details = new Map<string, DetailEntry>();
   private readonly outcomes = new Map<string, Outcome>();
@@ -437,6 +453,7 @@ export class UpkeepPullRequests extends LitElement {
     param: "item",
     widthKey: "upkeep.pull-requests.list.width",
     transition: false,
+    // Each draw of the list sets the stops to the rows it has on show
     shown: (id) => {
       const row = this.renderRoot.querySelector(
         `[data-open="${CSS.escape(id)}"]`,
@@ -841,14 +858,49 @@ export class UpkeepPullRequests extends LitElement {
 
   // Where the picked item stands
 
-  private groups(): ReadonlyArray<Group> {
-    return groupsOf(this.items, {
+  private filters(): Filters {
+    return {
       scope: this.scope,
       query: this.query,
       repo: this.repo,
       label: this.label,
       kind: this.kind,
-    });
+    };
+  }
+
+  private groups(): ReadonlyArray<Group> {
+    return groupsOf(
+      this.items,
+      this.filters(),
+      mineOf(this.coordinators ?? [], this.over),
+    );
+  }
+
+  /** The coordinator whose chat the sheet was opened over, `undefined` when it was opened any other way. */
+  private chatOver() {
+    // Read only while this sheet is in the address, so what slides away as it closes stays as it was
+    if (
+      new URL(location.href).searchParams.get("sheet") === "pull-requests" &&
+      this.remote.value !== undefined
+    )
+      this.over = entryHere().chat;
+
+    return this.over;
+  }
+
+  private readCoordinators() {
+    this.remote.value?.runFork(
+      Effect.flatMap(Coordinators.Service, (coordinators) =>
+        coordinators.list(),
+      ).pipe(
+        Effect.catchCause(() => Effect.succeed([])),
+        Effect.tap((list) =>
+          Effect.sync(() => {
+            this.coordinators = list;
+          }),
+        ),
+      ),
+    );
   }
 
   private placeOf(): Neighbours | undefined {
@@ -1646,8 +1698,8 @@ export class UpkeepPullRequests extends LitElement {
     item: PullRequestItem,
     limit: number | undefined,
     fold = false,
+    all = this.pills(item),
   ) {
-    const all = this.pills(item);
     const shown = limit === undefined ? all : all.slice(0, limit);
     const rest = all.length - shown.length;
 
@@ -1840,7 +1892,40 @@ export class UpkeepPullRequests extends LitElement {
     </div>`;
   }
 
-  private row(item: PullRequestItem, now: number, tabbable: boolean) {
+  /**
+   * One row. Under a repository's heading it leaves the repository out, and
+   * the chip saying what it needs leads; under Needs you and the other lifted
+   * headings only Needs you has something left to say.
+   */
+  private row(
+    item: PullRequestItem,
+    now: number,
+    tabbable: boolean,
+    under: Group["id"],
+  ) {
+    const headed = under.startsWith("repo:") || under.startsWith("mine:");
+
+    const need =
+      headed ||
+      under === "lone" ||
+      under === "needs-you" ||
+      under === "approve" ||
+      under === "decide"
+        ? needOf(item)
+        : undefined;
+
+    // Under Ready to approve and Needs a decision the heading has said it
+    const chip =
+      need === undefined || under === "approve" || under === "decide"
+        ? nothing
+        : html`<gw-chip class="need" size="xs" tone=${need.tone}
+            >${need.text}</gw-chip
+          >`;
+
+    const pills = this.pills(item).filter(
+      (pill) => pill.key !== `signal:${need?.signal}`,
+    );
+
     const picked = this.md.selected === item.url;
     const github = item.github;
     const held = this.heldOf(item);
@@ -1917,7 +2002,17 @@ export class UpkeepPullRequests extends LitElement {
         }
       </div>
       <div class="meta">
-        <span>${refOf(item)}</span>
+        ${headed ? chip : nothing}
+        <span
+          >${
+            !headed
+              ? refOf(item)
+              : item.number === null
+                ? "Notification"
+                : `#${item.number}`
+          }</span
+        >
+        ${headed ? nothing : chip}
         ${
           item.author === null
             ? nothing
@@ -1941,60 +2036,126 @@ export class UpkeepPullRequests extends LitElement {
         >
       </div>
       ${
-        this.pills(item).length === 0
+        pills.length === 0
           ? nothing
-          : html`<div class="tags">${this.tagsOf(item, limit, true)}</div>`
+          : html`<div class="tags">
+              ${this.tagsOf(item, limit, true, pills)}
+            </div>`
       }
       ${this.rowActions(item)}
     </li>`;
   }
 
-  private groupView(group: Group, now: number, tabbable: string | undefined) {
-    const first = group.items[0];
-    const folded = foldedGroups.has(group.id);
+  /** Shows the rest of a group's rows, below the ones already there, with the focus on the first of them. */
+  private async unroll(group: Group, from: number) {
+    this.unrolled.add(group.id);
+    this.touch();
+    await this.updateComplete;
 
-    return html`<div class="group" data-group=${group.id}>
-      <gw-section
-        heading=${groupHeading[group.id]}
-        count=${group.items.length}
-        storage-key=${`upkeep.pull-requests.section.${group.id}`}
-        ?collapsed=${folded}
-        title=${groupHelp[group.id]}
-      >
-        <span slot="actions" class="count-actions">
+    const next = group.items[from];
+
+    if (next === undefined) return;
+
+    const row = this.renderRoot.querySelector(
+      `[data-open="${CSS.escape(next.url)}"]`,
+    );
+
+    if (row instanceof HTMLElement) row.focus({ preventScroll: true });
+  }
+
+  private groupView(
+    group: Group,
+    now: number,
+    tabbable: string | undefined,
+    rows: number,
+  ) {
+    const first = group.items[0];
+    const section = groupIds.find((id) => id === group.id);
+    const repository = section === undefined && group.id !== "lone";
+    const more = group.items.length - rows;
+
+    return html`${
+        group.band === undefined
+          ? nothing
+          : html`<h3 class="band">${group.band}</h3>`
+      }
+      <div class="group" data-group=${group.id}>
+        <gw-section
+          heading=${group.heading}
+          count=${group.items.length}
+          storage-key=${
+            section === undefined
+              ? `upkeep.pull-requests.repo.${group.id}`
+              : `upkeep.pull-requests.section.${group.id}`
+          }
+          ?collapsed=${startsFolded(group)}
+          title=${section === undefined ? group.heading : groupHelp[section]}
+        >
+          <span slot="actions" class="count-actions">
+            ${
+              repository
+                ? summaryOf(group.items).map(
+                    (each) =>
+                      html`<gw-chip class="summary" size="xs" tone=${each.tone}
+                        >${each.text}</gw-chip
+                      >`,
+                  )
+                : nothing
+            }
+            ${
+              first === undefined ||
+              group.id === "hidden-forever" ||
+              group.id === "lone"
+                ? nothing
+                : html`<gw-button
+                    class="go-through"
+                    size="xs"
+                    appearance="plain"
+                    variant="neutral"
+                    icon=${phArrowRight}
+                    data-action="go-through"
+                    title=${`Go through ${group.heading}, one after another (j and k step)`}
+                    @click=${() => {
+                      const found = this.renderRoot.querySelector(
+                        `[data-group="${CSS.escape(group.id)}"] gw-section`,
+                      );
+
+                      if (found instanceof HTMLElement)
+                        found.removeAttribute("collapsed");
+
+                      this.md.pick(first.url);
+                    }}
+                    >Go through</gw-button
+                  >`
+            }
+          </span>
+          <ul>
+            ${repeat(
+              group.items.slice(0, rows),
+              (each) => each.url,
+              (each) => this.row(each, now, each.url === tabbable, group.id),
+            )}
+          </ul>
           ${
-            first === undefined || group.id === "hidden-forever"
+            more === 0
               ? nothing
               : html`<gw-button
-                  size="xs"
+                  class="more-rows"
+                  size="small"
                   appearance="plain"
                   variant="neutral"
-                  icon=${phArrowRight}
-                  data-action="go-through"
-                  title=${`Go through ${groupHeading[group.id]}, one after another (j and k step)`}
-                  @click=${() => {
-                    const section = this.renderRoot.querySelector(
-                      `[data-group="${group.id}"] gw-section`,
-                    );
-
-                    if (section instanceof HTMLElement)
-                      section.removeAttribute("collapsed");
-
-                    this.md.pick(first.url);
-                  }}
-                  >Go through</gw-button
+                  data-action="show-rows"
+                  @click=${() => void this.unroll(group, rows)}
+                  >Show ${more} more
+                  ${
+                    group.id === "lone"
+                      ? "repositories"
+                      : `in ${group.heading.slice(group.heading.indexOf("/") + 1)}`
+                  }</gw-button
                 >`
           }
-        </span>
-        <ul>
-          ${repeat(
-            group.items,
-            (each) => each.url,
-            (each) => this.row(each, now, each.url === tabbable),
-          )}
-        </ul>
-      </gw-section>
-    </div>`;
+        </gw-section>
+      </div>`;
   }
 
   private bar(items: ReadonlyArray<PullRequestItem>) {
@@ -2210,13 +2371,26 @@ export class UpkeepPullRequests extends LitElement {
   }
 
   private listView(now: number) {
-    const groups = this.groups();
+    // Its repositories aren't known yet, and drawing without them would move every row
+    const waiting = this.over !== undefined && this.coordinators === undefined;
+    const groups = waiting ? [] : this.groups();
+    const filters = this.filters();
 
-    const stops = groups.flatMap((group) =>
-      group.items.map((each) => each.url),
+    const rows = groups.map((group) => {
+      const first = rowsAtFirst(group, filters);
+
+      // Stepping or a link onto a row further down shows the whole group, and it stays
+      if (
+        group.items.findIndex((each) => each.url === this.md.selected) >= first
+      )
+        this.unrolled.add(group.id);
+
+      return this.unrolled.has(group.id) ? group.items.length : first;
+    });
+
+    this.md.stops = groups.flatMap((group, index) =>
+      group.items.slice(0, rows[index]).map((each) => each.url),
     );
-
-    this.md.stops = stops;
 
     const tabbable = this.md.tabbable();
 
@@ -2248,7 +2422,7 @@ export class UpkeepPullRequests extends LitElement {
       <div class="scroll">
         ${
           groups.length === 0
-            ? this.load === "loading"
+            ? this.load === "loading" || waiting
               ? html`<gw-skeleton-lines
                   lines="4"
                   data-empty
@@ -2267,7 +2441,12 @@ export class UpkeepPullRequests extends LitElement {
                 @open=${this.openRowMenu}
                 @select=${this.chooseFromRow}
               >
-                ${groups.map((group) => this.groupView(group, now, tabbable))}
+                ${repeat(
+                  groups,
+                  (group) => group.id,
+                  (group, index) =>
+                    this.groupView(group, now, tabbable, rows[index] ?? 0),
+                )}
               </gw-context-menu>`
         }
       </div>`;
@@ -2687,8 +2866,7 @@ export class UpkeepPullRequests extends LitElement {
           place === undefined
             ? nothing
             : html`<span data-place
-                >${place.group === "shepherd" ? "Shepherd" : groupHeading[place.group]}
-                · ${place.at} of ${place.total}</span
+                >${place.heading} · ${place.at} of ${place.total}</span
               >`
         }
       </div>
@@ -3757,6 +3935,14 @@ export class UpkeepPullRequests extends LitElement {
   }
 
   protected override willUpdate(changed: PropertyValues) {
+    const over = this.chatOver();
+
+    if (over !== this.readFor) {
+      this.readFor = over;
+
+      if (over !== undefined) this.readCoordinators();
+    }
+
     this.followTarget();
 
     if (this.load === "ready" || this.load === "refused") this.settleAddress();

@@ -1,10 +1,13 @@
 /**
- * What the Pull requests sheet works out from its list, kept apart from the
+ * What the Issues and PRs sheet works out from its list, kept apart from the
  * element so it can be property-tested: which scope an item is in, the groups
- * the list draws (the sections, then crossover, hidden and hidden forever),
+ * the list draws (a coordinator's own repositories, what needs the person, the
+ * repositories, then crossover, hidden and hidden forever),
  * the neighbours "Go through" steps between, one change applied to the list,
  * and how GitHub's colours, approvals and merges are put to the person.
  */
+import type { Coordinator } from "@upkeep/api/coordinators/Schema";
+import type { CoordinatorId } from "@upkeep/api/ids";
 import {
   type MergeMethod,
   order,
@@ -14,9 +17,11 @@ import {
   type Scope,
   type Section,
   sections,
+  signalLabel,
   type SignalKind,
 } from "@upkeep/api/pull-requests";
 import { Match } from "effect";
+import { holdersOf } from "../chat/by-repository.ts";
 
 export type GroupId = Section | "crossover" | "hidden" | "hidden-forever";
 
@@ -200,9 +205,54 @@ export const facetsOf = (
 };
 
 export interface Group {
-  readonly id: GroupId;
+  /** A section, one repository (`mine:` for the coordinator's own), or the repositories with one quiet item. */
+  readonly id: GroupId | `repo:${string}` | `mine:${string}` | "lone";
+  readonly heading: string;
+  /** The band drawn over it, where one starts. */
+  readonly band?: string;
   readonly items: ReadonlyArray<PullRequestItem>;
 }
+
+/** The coordinator whose chat the sheet was opened over, and what's its own. */
+export interface Mine {
+  readonly name: string;
+  readonly has: (item: Pick<PullRequestItem, "repo" | "labels">) => boolean;
+}
+
+/**
+ * `undefined` for one that holds no repositories, such as General, which the
+ * routing rule otherwise gives everything nobody else has.
+ */
+export const mineOf = (
+  coordinators: ReadonlyArray<Coordinator>,
+  id: CoordinatorId | undefined,
+): Mine | undefined => {
+  const found = coordinators.find((each) => each.id === id);
+
+  if (found === undefined) return undefined;
+
+  const { repos, ownerGlobs, paths } = found.remit;
+
+  if (repos.length + ownerGlobs.length + paths.length === 0) return undefined;
+
+  const holders = holdersOf(coordinators);
+
+  return {
+    name: found.name,
+    has: (item) => holders(item.repo, item.labels).includes(found.id),
+  };
+};
+
+/** The sections drawn above the repositories, across all of them. */
+const liftedIds: ReadonlyArray<GroupId> = ["needs-you", "approve", "decide"];
+
+/** What's drawn under the repositories, out of the way. */
+const asideIds: ReadonlyArray<GroupId> = [
+  "shepherd",
+  "crossover",
+  "hidden",
+  "hidden-forever",
+];
 
 /** How a group sorts: a section by its own order, what is set aside by the newest activity. */
 const orderOf = (id: GroupId) =>
@@ -212,10 +262,48 @@ const orderOf = (id: GroupId) =>
       : id,
   );
 
-/** The groups under the filters, each sorted, empty ones left out. */
+const rankOf = (item: PullRequestItem) => sections.indexOf(item.section);
+
+/** By section, then by that section's own order. */
+const pressing = (a: PullRequestItem, b: PullRequestItem) =>
+  rankOf(a) - rankOf(b) || order(a.section)(a, b);
+
+/** A group for each repository, the one with the most pressing item first. */
+const repositories = (
+  items: ReadonlyArray<PullRequestItem>,
+  whose: "repo" | "mine",
+): ReadonlyArray<Group> =>
+  [...Map.groupBy(items.toSorted(pressing), (item) => item.repo)].map(
+    ([repo, found]) => ({
+      id: `${whose}:${repo}`,
+      heading: repo,
+      items: found,
+    }),
+  );
+
+const banded = (
+  groups: ReadonlyArray<Group>,
+  band: string,
+): ReadonlyArray<Group> =>
+  groups.map((group, index) => (index === 0 ? { ...group, band } : group));
+
+/** Whether anything but the scope narrows the list, which then shows everything that matches. */
+export const narrowed = (filters: Filters) =>
+  filters.query !== "" ||
+  filters.repo !== undefined ||
+  filters.label !== undefined ||
+  filters.kind !== undefined;
+
+/**
+ * The list under the filters, every item in one group and empty ones left out:
+ * what needs the person across repositories, then everything else by
+ * repository, then what's set aside. A coordinator's own repositories come
+ * before all of it, whole.
+ */
 export const groupsOf = (
   items: ReadonlyArray<PullRequestItem>,
   filters: Filters,
+  mine?: Mine,
 ): ReadonlyArray<Group> => {
   const shown = items.filter(
     (item) =>
@@ -228,13 +316,187 @@ export const groupsOf = (
 
   const placed = Map.groupBy(shown, (item) => groupOf(item, filters.scope));
 
-  return groupIds.flatMap((id) => {
-    const found = placed.get(id);
+  // What's neither hidden nor set aside as crossover
+  const live = shown.filter(
+    (item) => groupOf(item, filters.scope) === item.section,
+  );
 
-    return found === undefined
+  const own = live.filter((item) => mine?.has(item) === true);
+  const held = new Set(own.map((item) => item.url));
+
+  const sectioned = (ids: ReadonlyArray<GroupId>): ReadonlyArray<Group> =>
+    ids.flatMap((id) => {
+      const found = (placed.get(id) ?? []).filter(
+        (item) => !held.has(item.url),
+      );
+
+      return found.length === 0
+        ? []
+        : [
+            {
+              id,
+              heading: groupHeading[id],
+              items: found.toSorted(orderOf(id)),
+            },
+          ];
+    });
+
+  const repos = repositories(
+    live.filter(
+      (item) =>
+        !held.has(item.url) &&
+        item.section !== "shepherd" &&
+        !liftedIds.includes(item.section),
+    ),
+    "repo",
+  );
+
+  // One quiet item doesn't earn a heading of its own
+  const lone = narrowed(filters)
+    ? []
+    : repos.filter(
+        (group) =>
+          group.items.length === 1 &&
+          group.items.every(
+            (item) => rankOf(item) > sections.indexOf("review"),
+          ),
+      );
+
+  const byRepository: ReadonlyArray<Group> = [
+    ...repos.filter((group) => !lone.includes(group)),
+    ...(lone.length === 0
       ? []
-      : [{ id, items: found.toSorted(orderOf(id)) }];
+      : [
+          {
+            id: "lone" as const,
+            heading: "Repositories with one quiet item",
+            items: lone.flatMap((group) => group.items),
+          },
+        ]),
+  ];
+
+  const lifted = sectioned(liftedIds);
+
+  const everywhere = [
+    ...lifted,
+    ...(lifted.length === 0
+      ? byRepository
+      : banded(byRepository, "By repository")),
+    ...sectioned(asideIds),
+  ];
+
+  return mine === undefined || own.length === 0
+    ? everywhere
+    : [
+        ...banded(repositories(own, "mine"), `${mine.name}'s repositories`),
+        ...banded(everywhere, "Everywhere else"),
+      ];
+};
+
+/** How many of a group's rows show before "Show more"; narrowing shows them all. */
+export const rowsAtFirst = (group: Group, filters: Filters) => {
+  const cap = group.id.startsWith("mine:")
+    ? 8
+    : group.id.startsWith("repo:")
+      ? group.items.every((item) => rankOf(item) >= sections.indexOf("backlog"))
+        ? 3
+        : 5
+      : group.id === "lone"
+        ? 5
+        : undefined;
+
+  // A button for a single row would take the row's own room
+  return cap === undefined || narrowed(filters) || group.items.length <= cap + 1
+    ? group.items.length
+    : cap;
+};
+
+/** Whether a group starts folded away: the folded sections, and a repository where everything is only watched. */
+export const startsFolded = (group: Group) => {
+  const section = groupIds.find((id) => id === group.id);
+
+  return section === undefined
+    ? group.id.startsWith("repo:") &&
+        group.items.every((item) => item.section === "watching")
+    : foldedGroups.has(section);
+};
+
+export type Tone =
+  "warning" | "success" | "important" | "info" | "danger" | "neutral";
+
+/** What a row says it needs, and the signal that already says so, `undefined` for one that needs nothing. */
+export const needOf = (
+  item: Pick<PullRequestItem, "section" | "signals">,
+):
+  | {
+      readonly text: string;
+      readonly tone: Tone;
+      readonly signal: SignalKind | undefined;
+    }
+  | undefined => {
+  const need = (text: string, tone: Tone, signal?: SignalKind) => ({
+    text,
+    tone,
+    signal,
   });
+
+  return Match.value(item.section).pipe(
+    Match.when("needs-you", () => {
+      const first = item.signals.find(
+        (signal) => signal.kind !== "draft" && signal.kind !== "unread",
+      );
+
+      if (first === undefined) return need("Needs you", "warning");
+
+      const words = signalLabel[first.kind];
+      const text = `${words.charAt(0).toUpperCase()}${words.slice(1)}`;
+
+      return need(
+        first.detail === null ? text : `${text} (${first.detail})`,
+        "warning",
+        first.kind,
+      );
+    }),
+    Match.when("approve", () =>
+      need("Ready to approve", "success", "approvable"),
+    ),
+    Match.when("decide", () => need("Needs a decision", "important")),
+    Match.when("review", () => need("To review", "info", "reviewable")),
+    Match.when("blocked", () => need("Blocked", "danger")),
+    Match.when("stale", () => need("Going stale", "warning")),
+    Match.when("waiting", () => need("Waiting", "neutral")),
+    Match.when("shepherd", () => need("Shepherd", "info")),
+    Match.whenOr("backlog", "watching", () => undefined),
+    Match.exhaustive,
+  );
+};
+
+/** What a repository's heading says is in it to act on. */
+export const summaryOf = (items: ReadonlyArray<PullRequestItem>) => {
+  const count = (section: Section) =>
+    items.filter((item) => item.section === section).length;
+
+  const needs = count("needs-you");
+
+  return (
+    [
+      {
+        count: needs,
+        text: `${needs} need${needs === 1 ? "s" : ""} you`,
+        tone: "warning",
+      },
+      {
+        count: count("approve"),
+        text: `${count("approve")} to approve`,
+        tone: "success",
+      },
+      {
+        count: count("review"),
+        text: `${count("review")} to review`,
+        tone: "info",
+      },
+    ] as const
+  ).filter((each) => each.count > 0);
 };
 
 /** One change to the list: an item written over its earlier self or added, or removed. */
@@ -286,7 +548,8 @@ export interface Step {
 
 /** Where an item stands among its group's, with the ones either side of it. */
 export interface Neighbours {
-  readonly group: GroupId | "shepherd";
+  readonly group: Group["id"];
+  readonly heading: string;
   /** One-based. */
   readonly at: number;
   readonly total: number;
@@ -305,6 +568,7 @@ export const neighboursAmong = (
     ? undefined
     : {
         group: "shepherd",
+        heading: "Shepherd",
         at: index + 1,
         total: steps.length,
         previous: steps[index - 1],
@@ -323,6 +587,7 @@ export const neighboursOf = (
     if (index !== -1)
       return {
         group: group.id,
+        heading: group.heading,
         at: index + 1,
         total: group.items.length,
         previous: group.items[index - 1],
@@ -332,10 +597,6 @@ export const neighboursOf = (
 
   return undefined;
 };
-
-/** The first item of a group, where "Go through" starts. */
-export const firstOf = (groups: ReadonlyArray<Group>, id: GroupId) =>
-  groups.find((group) => group.id === id)?.items[0];
 
 /** Each of Upkeep's signals' tone as a GitHub label colour, so they draw as the same pills as GitHub's labels. */
 export const signalColors: Readonly<Record<SignalKind, string>> = {

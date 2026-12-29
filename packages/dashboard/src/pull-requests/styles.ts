@@ -10,6 +10,45 @@ export const rowStyles = css`
     min-width: 0;
   }
 
+  /* Where what follows stops being across repositories, or starts being someone's */
+  .band {
+    margin: 0;
+    padding: var(--gw-space-2) var(--gw-space-3) var(--gw-space-1);
+    font-size: var(--gw-font-size-xs);
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--gw-color-accent);
+    background: var(--gw-color-fill-accent-quiet);
+    border-block-end: var(--gw-border-width) solid var(--gw-color-border-normal);
+  }
+
+  .item > .meta .need {
+    flex: none;
+  }
+
+  .group .more-rows {
+    display: flex;
+    justify-content: start;
+    padding-inline-start: var(--gw-space-5);
+  }
+
+  /* A narrow list's repository heading has room for what's in it, not for the button too */
+  @container (width < 30rem) {
+    .group .count-actions > .summary ~ .go-through {
+      display: none;
+    }
+
+    .group .count-actions > .summary ~ .summary {
+      display: none;
+    }
+
+    /* Without the button after it, the count would sit on the edge */
+    .group .count-actions:has(> .summary) {
+      padding-inline-end: var(--gw-space-3);
+    }
+  }
+
   .group > gw-section {
     --gw-section-gap: 0;
   }

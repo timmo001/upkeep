@@ -3,6 +3,7 @@
  * applied one at a time is the last write of each address not removed since;
  * the groups put every shown item in exactly one place, with an item hidden
  * for good shown whatever the scope and crossover set aside only under Work;
+ * a coordinator's own come first and repositories by their most pressing item;
  * stepping between neighbours visits a group in order; a label's colours are
  * always readable; the trail keeps one line for each item, newest first; and
  * only a web address becomes a link; and a detail is read once for each
@@ -32,6 +33,7 @@ import {
   neighboursOf,
   needsRead,
   remember,
+  rowsAtFirst,
   startingApproval,
   type Step,
 } from "./model.ts";
@@ -68,9 +70,17 @@ const itemOf = (
   ...fields,
 });
 
+const repos = ["acme/thing", "acme/other", "acme/third", "acme/fourth"];
+
+/** A coordinator holding one of the repositories. */
+const alpha = {
+  name: "Alpha",
+  has: (item: Pick<PullRequestItem, "repo">) => item.repo === "acme/other",
+};
+
 const itemGen = gen
   .tuple(
-    gen.int({ min: 0, max: 5 }),
+    gen.int({ min: 0, max: 23 }),
     gen.bool(),
     gen.bool(),
     gen.bool(),
@@ -79,6 +89,7 @@ const itemGen = gen
   )
   .map(([n, work, crossover, hidden, forever, section]) =>
     itemOf(n, {
+      repo: RepoSlug.make(repos[n % repos.length] ?? "acme/thing"),
       work,
       crossover: crossover && !work,
       hidden: hidden && !forever,
@@ -147,14 +158,16 @@ propTest(
 );
 
 propTest(
-  "every item the filters let through is in exactly one group",
+  "every item the filters let through is in exactly one group, under its section or its repository",
   property(
     gen.array(itemGen, { maxLength: 12 }),
     gen.int({ min: 0, max: 2 }),
-    (all, pick) => {
+    gen.bool(),
+    (all, pick, fromChat) => {
       const items = [...new Map(all.map((item) => [item.url, item])).values()];
       const scope = scopes[pick] ?? "all";
-      const groups = groupsOf(items, { ...noFilters, scope });
+      const mine = fromChat ? alpha : undefined;
+      const groups = groupsOf(items, { ...noFilters, scope }, mine);
       const listed = groups.flatMap((group) => group.items.map((i) => i.url));
 
       const expected = items.filter(
@@ -166,18 +179,106 @@ propTest(
 
       expect(listed.toSorted()).toEqual(expected.map((i) => i.url).toSorted());
       expect(new Set(listed).size).toEqual(listed.length);
+      expect(new Set(groups.map((group) => group.id)).size).toEqual(
+        groups.length,
+      );
 
       for (const group of groups) {
+        expect(group.items.length).toBeGreaterThan(0);
+
         for (const item of group.items) {
+          const aside =
+            scope === "work" && item.crossover && !item.work && !item.hidden;
+
           if (item.hiddenForever) expect(group.id).toEqual("hidden-forever");
           else if (item.hidden) expect(group.id).toEqual("hidden");
-          else if (scope === "work" && item.crossover && !item.work)
-            expect(group.id).toEqual("crossover");
-          else expect(group.id).toEqual(item.section);
+          else if (aside) expect(group.id).toEqual("crossover");
+          else if (mine?.has(item) === true)
+            expect(group.id).toEqual(`mine:${item.repo}`);
+          else if (
+            ["needs-you", "approve", "decide", "shepherd"].includes(
+              item.section,
+            )
+          )
+            expect(group.id).toEqual(item.section);
+          else expect([`repo:${item.repo}`, "lone"]).toContain(group.id);
         }
       }
     },
   ),
+);
+
+propTest(
+  "a coordinator's own come first, then what needs you, then repositories by their most pressing item, then what's set aside",
+  property(
+    gen.array(itemGen, { maxLength: 16 }),
+    gen.bool(),
+    (all, fromChat) => {
+      const items = [...new Map(all.map((item) => [item.url, item])).values()];
+
+      const groups = groupsOf(
+        items,
+        { ...noFilters, scope: "all" },
+        fromChat ? alpha : undefined,
+      );
+
+      const place = (id: string) =>
+        [
+          /^mine:/,
+          /^needs-you$/,
+          /^approve$/,
+          /^decide$/,
+          /^repo:/,
+          /^lone$/,
+          /^shepherd$/,
+          /^hidden$/,
+          /^hidden-forever$/,
+        ].findIndex((pattern) => pattern.test(id));
+
+      const places = groups.map((group) => place(group.id));
+
+      expect(places).toEqual(places.toSorted((a, b) => a - b));
+
+      const rank = (item: PullRequestItem) => sections.indexOf(item.section);
+
+      for (const whose of ["mine:", "repo:"]) {
+        const best = groups
+          .filter((group) => group.id.startsWith(whose))
+          .map((group) => {
+            const ranks = group.items.map(rank);
+
+            expect(ranks).toEqual(ranks.toSorted((a, b) => a - b));
+
+            return ranks[0] ?? 0;
+          });
+
+        expect(best).toEqual(best.toSorted((a, b) => a - b));
+      }
+    },
+  ),
+);
+
+propTest(
+  "a group shows its first rows, or all of them under a narrowed list",
+  property(gen.array(itemGen, { maxLength: 24 }), (all) => {
+    const items = [...new Map(all.map((item) => [item.url, item])).values()];
+    const filters = { ...noFilters, scope: "all" as const };
+    const narrowing = { ...filters, query: "item" };
+
+    for (const group of groupsOf(items, filters, alpha)) {
+      const rows = rowsAtFirst(group, filters);
+
+      // Never one row behind a button, and never a section cut short
+      expect(group.items.length - rows).not.toEqual(1);
+      expect(rows).toBeGreaterThan(0);
+
+      if (!/^(mine:|repo:|lone$)/.test(group.id))
+        expect(rows).toEqual(group.items.length);
+    }
+
+    for (const group of groupsOf(items, narrowing, alpha))
+      expect(rowsAtFirst(group, narrowing)).toEqual(group.items.length);
+  }),
 );
 
 propTest(
@@ -399,6 +500,7 @@ test("the Shepherd tab steps along its own list, ends included", () => {
 
   expect(neighboursAmong(steps, "b")).toEqual({
     group: "shepherd",
+    heading: "Shepherd",
     at: 2,
     total: 3,
     previous: steps[0],

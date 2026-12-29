@@ -321,6 +321,24 @@ and **Add to Shepherd**, each only where it applies. A Shepherd row offers
 **Review fix** when one is held, **Open on GitHub**, **Copy link**, its
 **Setting** and **Hours** with the current one ticked, and **Stop**.
 
+### Issues and PRs
+
+The list starts with what needs you across every repository: **Needs you**,
+**Ready to approve** and **Needs a decision**. Everything else follows **By
+repository**, each with its pull requests, issues and notifications together,
+the repository with the most pressing item first. A row says what it needs in a
+chip, and a repository's heading counts what's in it to review and has **Go
+through**. A long repository shows its first rows with **Show more** under them.
+Repositories with a single quiet item share one group, one where everything is
+only watched starts folded, and what Shepherd is on has its own folded group
+below them, as do hidden items.
+
+Opened over a coordinator's chat, its repositories come first, whole, under
+**`<name>`'s repositories**, and the rest under **Everywhere else**. Whose an
+item is goes by the same rule as the + menu's, an `integration:` label of a
+path the coordinator holds included. General and Requests hold no repositories,
+and opening the sheet any other way, or from a link, puts nothing first.
+
 ### Decisions
 
 **Decisions** is everything waiting on you, in one list, in the server's order:
