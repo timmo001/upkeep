@@ -5,9 +5,11 @@
  * and a release ships in the same rollout so mise-installed workers can
  * catch up. `sessions.link`'s optional `repo` didn't raise it: an older server
  * ignores it, the plugin retries without it on an older binary, and a bump
- * would strand machines not yet upgraded. Its optional `profile` and
- * `sessions.subagentModels` didn't either: an older server ignores the one and
- * refuses the other, and a subagent starts on its agent's model. `worker.catalog`, `worker.command`,
+ * would strand machines not yet upgraded. Its optional `profile` and `named`
+ * and `sessions.subagentModels` didn't either: an older server ignores those
+ * two and refuses the other, and a subagent starts on its agent's model. A
+ * move's `listed` didn't: an older client reads it as a provider error.
+ * `worker.catalog`, `worker.command`,
  * `sessions.catalog` and `sessions.command` didn't either: an older worker
  * answers them `WorkerOutdated`, and `skills` go to a session only from what
  * its catalogue returned, so one that can't list is never sent a field it

@@ -129,4 +129,10 @@ export const columns: ReadonlyArray<Column> = [
   { table: "session_wakes", name: "opencode", type: "TEXT" },
   /** The model a switch back up the list was sent for and not answered in time. */
   { table: "sessions", name: "switching", type: "TEXT" },
+  /** 1 while its model was picked by hand or named in the subagent call, so a changed list doesn't move it. */
+  { table: "sessions", name: "picked", type: "INTEGER" },
+  /** 1 while a changed list still has to move it. */
+  { table: "sessions", name: "follow", type: "INTEGER" },
+  /** When the server last set its model; empty on sessions from before this was kept. */
+  { table: "sessions", name: "model_at", type: "TEXT" },
 ];

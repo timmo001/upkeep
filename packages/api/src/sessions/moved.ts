@@ -38,9 +38,14 @@ export const reasonText: Record<MoveReason, string> = {
   provider: "provider error",
 };
 
-/** Why a session moved, in words: its reason, unless the provider blocked the reply. */
-export const movedReason = (moved: Moved): string =>
-  moved.blocked === true ? "blocked by the provider" : reasonText[moved.reason];
+/** Why a session moved, in words: a saved list, a blocked reply, else its reason. */
+export const movedReason = (moved: Moved): string => {
+  if (moved.listed === true) return "model list changed";
+
+  return moved.blocked === true
+    ? "blocked by the provider"
+    : reasonText[moved.reason];
+};
 
 /** `Moved <session> from A to B: reason, back at <time>`; without a title, `Moved from A to B: ...`. */
 export const movedText = (moved: Moved, title?: string): string =>

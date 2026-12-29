@@ -35,7 +35,7 @@ import * as Machines from "@upkeep/api/machines/Service";
 import { Fired } from "@upkeep/api/runs/Schema";
 import * as Runs from "@upkeep/api/runs/Service";
 import { pushNowSubject } from "@upkeep/api/runs/heal";
-import type { StartSpec } from "@upkeep/api/sessions/Schema";
+import { Profile, type StartSpec } from "@upkeep/api/sessions/Schema";
 import { Service } from "@upkeep/api/sessions/Service";
 import * as Work from "@upkeep/api/work/Service";
 import {
@@ -57,6 +57,7 @@ import { CoordinatorHooks } from "../coordinators/Hooks.ts";
 import { Files } from "../requests/Files.ts";
 import { Fixture, layer, withoutSessions, type Options } from "./testing.ts";
 import { layerSql } from "./Sql.ts";
+import { ListChanges } from "./ListChanges.ts";
 import { Relocation } from "./Relocation.ts";
 import { workerNotes } from "./workerNotes.ts";
 
@@ -6953,4 +6954,141 @@ test("what an agent types into a session says which agent, and it can't run a co
   ]);
   expect(result.unnamed).toMatchObject({ _tag: "Unauthorized" });
   expect(result.command).toMatchObject({ _tag: "Unauthorized" });
+});
+
+test("a saved list moves the sessions whose list it was to its first usable model, and leaves a pick, a named model and an unchanged list alone", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const sessions = yield* Service;
+      const lists = yield* ListChanges;
+      const infra = yield* Infra.Service;
+
+      yield* fixture.connect("beta");
+
+      const save = (models: ReadonlyArray<string>) =>
+        Effect.gen(function* () {
+          const previous = yield* infra.profiles();
+          const seed = Schema.encodeSync(Profiles)(previous);
+
+          const saved = yield* infra.setProfiles(
+            Schema.decodeUnknownSync(Profiles)({
+              ...seed,
+              roles: { ...seed.roles, builder: models, quick: models },
+            }),
+          );
+
+          yield* lists.follow(previous, saved);
+          yield* settle;
+        });
+
+      yield* coordinatorOf(upkeep);
+      yield* save([opus, copilot, gemini]);
+
+      const work = (yield* newWork(upkeep)).id;
+      const running = yield* begin({ work, machine: alpha, title: "Running" });
+      const idle = yield* begin({ work, machine: alpha, title: "Idle" });
+      const picked = yield* begin({ work, machine: alpha, title: "Picked" });
+      const away = yield* begin({ work, title: "Away", machine: beta });
+      const spent = yield* begin({ work, machine: alpha, title: "Spent" });
+
+      yield* sessions.observe({ session: idle.id, state: "idle" });
+      yield* sessions.setModel({
+        session: picked.id,
+        model: { providerID: "claude-agent", id: "opus", variant: "high" },
+      });
+
+      const subagent = (
+        id: string,
+        agent: "quick" | "general",
+        named = false,
+      ) =>
+        fixture.adopt("alpha", id).pipe(
+          Effect.andThen(
+            sessions.link({
+              session: SessionId.make(id),
+              parent: running.id,
+              ...(agent === "quick" && { role: agent }),
+              why: `${agent} subagent`,
+              machine: alpha,
+              runner: "headless",
+              directory: "/tmp/sub",
+              profile: Profile.make(opus),
+              ...(named && { named }),
+            }),
+          ),
+        );
+
+      yield* subagent("ses_listed", "quick");
+      yield* subagent("ses_named", "quick", true);
+      yield* subagent("ses_general", "general");
+
+      // Down on gemini already, with copilot, which the next list puts first, cooled
+      yield* failedWith(spent.id, blocked);
+      yield* failedWith(spent.id, {
+        type: "provider.rate-limit",
+        message: "Rate limit exceeded",
+        status: 429,
+        retryAfterMs: 3_600_000,
+      });
+
+      yield* fixture.disconnect("beta");
+
+      const before = (yield* fixture.switches).length;
+
+      yield* save([copilot, gemini]);
+
+      const moved = (yield* fixture.switches)
+        .slice(before)
+        .map((each) => [each.session, each.model.id])
+        .sort((a, b) => String(a).localeCompare(String(b)));
+
+      const offline = yield* sessions.get({ session: away.id });
+
+      const log = (yield* logged).filter((line) =>
+        line.startsWith("Model list changed"),
+      );
+
+      yield* fixture.connect("beta");
+      yield* settle;
+
+      const after = (yield* fixture.switches).length;
+
+      // Saved again as it is
+      yield* save([copilot, gemini]);
+
+      return {
+        ids: { running, idle, picked, away, spent },
+        moved,
+        offline,
+        running: yield* sessions.get({ session: running.id }),
+        back: yield* sessions.get({ session: away.id }),
+        picked: yield* sessions.get({ session: picked.id }),
+        log,
+        again: (yield* fixture.switches).length - after,
+      };
+    }),
+  );
+
+  const { running, idle, spent, away, picked } = result.ids;
+
+  // Copilot is cooled, so gemini; `spent`, already on it, isn't switched
+  expect(result.moved.map(([session]) => session)).not.toContain(spent.id);
+  expect(result.moved).toEqual(
+    [
+      [running.id, "gemini-4-neon"],
+      [idle.id, "gemini-4-neon"],
+      [SessionId.make("ses_listed"), "gemini-4-neon"],
+    ].sort((a, b) => String(a).localeCompare(String(b))),
+  );
+  expect(result.running.moved).toMatchObject({ listed: true, to: gemini });
+  expect(result.running.moved?.backAt).toBeDefined();
+  expect<string>(result.offline.profile).toBe(opus);
+  expect<string>(result.back.profile).toBe(gemini);
+  expect<string>(result.back.id).toBe(away.id);
+  expect<string>(result.picked.profile).toBe(opus);
+  expect<string>(result.picked.id).toBe(picked.id);
+  expect(result.picked.models?.map(String)).toEqual([copilot, gemini]);
+  expect(result.log).toHaveLength(1);
+  expect(result.again).toBe(0);
 });

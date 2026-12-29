@@ -237,8 +237,9 @@ subagent's), opens the model picker for that session with its machine's models;
 pick a model, and a reasoning level where it has them. It's the same switch as
 the composer's model button: a session in a turn uses the new model from its
 next step, without being stopped or sent anything, and an idle one the next time
-it runs. It stays on that model; nothing moves it back up its list. It's greyed
-out while the session's machine is offline or a move holds it.
+it runs. It stays on that model; nothing moves it back up its list, and saving a
+model list leaves it there. It's greyed out while the session's machine is
+offline or a move holds it.
 
 ### Needs you
 

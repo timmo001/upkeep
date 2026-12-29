@@ -86,6 +86,8 @@ export const Moved = Schema.Struct({
   backAt: Schema.optionalKey(Instant),
   /** The provider's safeguards refused the reply. Its `reason` stays `provider`, which a client from before this reads. */
   blocked: Schema.optionalKey(Schema.Boolean),
+  /** A save changed its list; nothing failed. Its `reason` stays `provider`, as above. */
+  listed: Schema.optionalKey(Schema.Boolean),
 });
 
 export interface Moved extends Schema.Schema.Type<typeof Moved> {}
@@ -329,6 +331,8 @@ export const Link = Schema.Struct({
   repo: Schema.optionalKey(RepoSlug),
   /** The model OpenCode created the session on, when the plugin knows it. */
   profile: Schema.optionalKey(Profile),
+  /** The subagent call that made it named that model, so a changed list doesn't move it. */
+  named: Schema.optionalKey(Schema.Boolean),
 });
 
 export interface Link extends Schema.Schema.Type<typeof Link> {}

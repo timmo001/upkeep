@@ -97,12 +97,14 @@ export default Plugin.define({
 
       const loaded = yield* loadManifest.pipe(Effect.result);
       const ready = usable(loaded);
+      const named = Subagents.namedCalls();
 
       // A role's subagent starts on the role's list; without the binary, on its agent's model
       if (Result.isSuccess(ready)) {
         const roleModel = Subagents.make(
           call,
           context.model.list().pipe(Effect.map((found) => found.data)),
+          named,
         );
 
         yield* context.tool.hook("execute.before", roleModel);
@@ -161,6 +163,8 @@ export default Plugin.define({
             // Two briefs are better than none
             Effect.catchCause(() => Effect.succeed(true)),
           ),
+        undefined,
+        named.take,
       );
 
       // Without a binary that speaks this protocol, a session event has nothing to call

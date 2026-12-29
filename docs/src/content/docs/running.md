@@ -462,5 +462,15 @@ They apply at once.
 | Speakers for replies       | The Home Assistant satellites a reply to a light user who is home is announced on, from 08:00 to 21:00. None                                                                                   |
 
 Nothing picks a model for another: each role's models come from the models
-setting, and a session starts on the first of its list. Settings also holds each coordinator's description and remit, the
-tokens, the machines and the notification subscriptions.
+setting, and a session starts on the first of its list. Settings also holds each
+coordinator's description and remit, the tokens, the machines and the
+notification subscriptions.
+
+Saving a model list also moves the open sessions whose list it was, to its first
+model not cooled down and with room for what they hold: a session in a turn from
+its next step, without being stopped or sent anything, and an idle one the next
+time it runs. One on a machine that's offline, or held by a move, moves when it's
+back. A model picked by hand for a session, or named in a subagent call, stays,
+and the session takes the new list for where it goes if that model fails.
+`general` and `explore` subagents have no list. Each session moved shows a Moved
+line, and the Log has one row for the save.

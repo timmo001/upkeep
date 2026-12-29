@@ -12,6 +12,8 @@ A profile is written `<provider>/<id>#<variant>`, such as `github-copilot/claude
 
 A session records the list it was started from and the place in it that it runs on (`models` and `position` on `Session`); the place is empty once it's switched by hand to a model that isn't in the list.
 
+Saving `Profiles` gives every open session whose list it changed the new one and switches it, the way `sessions.setModel` does, to the first entry that isn't cooled down and has room for what it holds. A model picked by hand (in Upkeep, or in OpenCode since Upkeep last set it) or named in the `subagent` call stays. A session from before picks were recorded counts as picked when its model isn't on its list. What can't be switched now (an offline machine, a move, every entry cooled down) is tried again when the machine connects, before the session's next message and on the server's sweep. The session's `moved` has `listed: true`, and the save writes one Log row. A role's subagent follows while it's running; a session with no list (`general`, `explore`, one Upkeep didn't start) doesn't.
+
 Six roles, the `Role` literals in `packages/api/src/sessions/Schema.ts`. There is no `writer` role: writing (docs, reports, wiki proposals) is a builder's job from a full brief. A Shepherd fix runs on the investigator's list.
 
 | Role           | First                                   | Second                                | Used for                                              |

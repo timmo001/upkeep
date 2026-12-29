@@ -45,10 +45,60 @@ export const firstAvailable = (
     );
   });
 
+/** The subagent calls that named a model, each until the child it makes is linked. */
+export const namedCalls = () => {
+  let kept: ReadonlyArray<{
+    readonly parent: string;
+    readonly agent: string;
+    readonly model: string;
+  }> = [];
+
+  return {
+    add: (parent: string, agent: string, model: string) => {
+      // A call that's refused makes no child, so old ones are let go
+      kept = [...kept.slice(-50), { parent, agent, model }];
+    },
+    /** Whether this child came from one of them. */
+    take: (created: {
+      readonly parentID?: string | undefined;
+      readonly agent?: string | undefined;
+      readonly model?: ModelRef | undefined;
+    }) => {
+      const { parentID, agent, model } = created;
+
+      if (model === undefined) return false;
+
+      const at = kept.findIndex((each) => {
+        const [name, variant] = each.model.split("#");
+
+        return (
+          each.parent === parentID &&
+          each.agent === agent &&
+          name === `${model.providerID}/${model.id}` &&
+          (variant === undefined || variant === model.variant)
+        );
+      });
+
+      if (at === -1) return false;
+
+      kept = kept.filter((_, index) => index !== at);
+
+      return true;
+    },
+  };
+};
+
+interface ModelRef {
+  readonly providerID: string;
+  readonly id: string;
+  readonly variant?: string | undefined;
+}
+
 /** The `tool.execute.before` hook: `call` asks Upkeep, `available` OpenCode. */
 export const make = <E>(
   call: Call,
   available: Effect.Effect<ReadonlyArray<Available>, E>,
+  named = namedCalls(),
 ) =>
   Effect.fnUntraced(
     function* (event: {
@@ -61,13 +111,19 @@ export const make = <E>(
       const input = Option.getOrUndefined(decodeInput(event.input));
 
       // A follow-up keeps its child's model, and a model named in the call wins
-      if (input === undefined || input.model || input.sessionID) return;
+      if (input === undefined || input.sessionID) return;
 
       const role = roles.find(
         (each) => each === input.agent && each !== "coordinator",
       );
 
       if (role === undefined) return;
+
+      if (input.model) {
+        named.add(event.sessionID, role, input.model);
+
+        return;
+      }
 
       const profiles = yield* call("sessions", "subagentModels", {
         parent: event.sessionID,

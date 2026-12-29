@@ -58,7 +58,7 @@ import {
   WorkId,
 } from "@upkeep/api/ids";
 import * as Infra from "@upkeep/api/infra/Service";
-import type { Models } from "@upkeep/api/infra/Schema";
+import type { Models, Profiles } from "@upkeep/api/infra/Schema";
 import { modelsFor, positionOf } from "@upkeep/api/infra/models";
 import * as Log from "@upkeep/api/log/Service";
 import type { NewEntry } from "@upkeep/api/log/Schema";
@@ -174,6 +174,7 @@ import {
 } from "./owner.ts";
 import { handOverList } from "../moves/plan.ts";
 import { Snapshots } from "../moves/Snapshots.ts";
+import { ListChanges } from "./ListChanges.ts";
 import { type Placement, Relocation } from "./Relocation.ts";
 import { lacksMethod } from "./outdated.ts";
 import {
@@ -223,6 +224,9 @@ interface Row {
   readonly stopped: string | null;
   readonly queued: number | null;
   readonly switching: string | null;
+  readonly picked: number | null;
+  readonly follow: number | null;
+  readonly model_at: string | null;
 }
 
 interface QueuedRow {
@@ -1214,16 +1218,10 @@ export const layerSql = Layer.effectContext(
     // ---- profiles -------------------------------------------------------
 
     /**
-     * The models a session of this role and owner may run on, in order: the
-     * list of its work's or run's repository, else its coordinator's, else
-     * the role's. A session starts on the first.
+     * The coordinator and repositories that choose a session's list: its
+     * work's or run's repository before its coordinator.
      */
-    const profileFor = Effect.fnUntraced(function* (
-      role: Role,
-      owner: Partial<Owner>,
-    ) {
-      const profiles = yield* infra.profiles();
-
+    const scopeOf = Effect.fnUntraced(function* (owner: Partial<Owner>) {
       const fromWork =
         owner.work === undefined
           ? []
@@ -1240,11 +1238,35 @@ export const layerSql = Layer.effectContext(
               Effect.catchTag("RunNotFound", () => Effect.succeed(undefined)),
             );
 
-      return modelsFor(profiles, role, {
+      return {
         coordinator: owner.coordinator,
         repos: fromRun === undefined ? fromWork : [...fromWork, fromRun],
-      });
+      };
     });
+
+    /**
+     * The models a session of this role and owner may run on, in order: the
+     * list of its work's or run's repository, else its coordinator's, else
+     * the role's. A session starts on the first.
+     */
+    const profileFor = Effect.fnUntraced(function* (
+      role: Role,
+      owner: Partial<Owner>,
+    ) {
+      const profiles = yield* infra.profiles();
+
+      return modelsFor(profiles, role, yield* scopeOf(owner));
+    });
+
+    /** Who a subagent's list is chosen for. General holds what nothing owns; its own lists aren't that session's. */
+    const subagentOwner = (owner: Owner | undefined): Partial<Owner> =>
+      owner === undefined || owner.flagged !== undefined ? {} : owner;
+
+    /** A subagent OpenCode made for one of Upkeep's roles, which started on that role's list without keeping it. */
+    const roleSubagent = (row: Row) =>
+      row.parent !== null &&
+      row.role !== "coordinator" &&
+      row.why === `${row.role} subagent`;
 
     // ---- cooldowns and limits -------------------------------------------
 
@@ -1320,13 +1342,14 @@ export const layerSql = Layer.effectContext(
 
     const writeSession = (session: Session, compactedAt?: string) =>
       Effect.gen(function* () {
-        yield* sql`INSERT INTO sessions (id, title, role, owner, owner_coordinator, owner_work, owner_run, parent, why, until, profile, machine, runner, directory, state, started_at, ended_at, replaces, compacted_at, state_at, models, position, queued)
+        yield* sql`INSERT INTO sessions (id, title, role, owner, owner_coordinator, owner_work, owner_run, parent, why, until, profile, machine, runner, directory, state, started_at, ended_at, replaces, compacted_at, state_at, models, position, queued, model_at)
           VALUES (${session.id}, ${session.title}, ${session.role}, ${encodeJson(session.owner)}, ${session.owner.coordinator},
             ${session.owner.work ?? null}, ${session.owner.run ?? null}, ${session.owner.parent ?? null}, ${session.why},
             ${session.until ?? null}, ${session.profile}, ${session.machine}, ${session.runner}, ${session.directory},
             ${session.state}, ${DateTime.formatIso(session.startedAt)}, ${session.endedAt === undefined ? null : DateTime.formatIso(session.endedAt)},
             ${session.replaces ?? null}, ${compactedAt ?? null}, ${DateTime.formatIso(session.startedAt)},
-            ${session.models === undefined ? null : encodeJson(session.models)}, ${session.position ?? null}, ${session.queued === true ? 1 : null})
+            ${session.models === undefined ? null : encodeJson(session.models)}, ${session.position ?? null}, ${session.queued === true ? 1 : null},
+            ${DateTime.formatIso(session.startedAt)})
           ON CONFLICT (id) DO NOTHING`;
 
         yield* sql`DELETE FROM sessions_search WHERE id = ${session.id}`;
@@ -2970,11 +2993,8 @@ export const layerSql = Layer.effectContext(
       const parent = yield* rowOf(input.parent);
       const owner = parent === undefined ? undefined : toOwner(parent);
 
-      // General holds what nothing owns; its own lists aren't that session's
-      const models = yield* profileFor(
-        input.role,
-        owner === undefined || owner.flagged !== undefined ? {} : owner,
-      );
+      // General holds what nothing owns
+      const models = yield* profileFor(input.role, subagentOwner(owner));
 
       const cooled = yield* cooledNow();
 
@@ -3043,6 +3063,11 @@ export const layerSql = Layer.effectContext(
       };
 
       yield* insertSession(session);
+
+      if (input.named === true)
+        yield* sql`UPDATE sessions SET picked = 1 WHERE id = ${session.id}`.pipe(
+          Effect.orDie,
+        );
 
       const row = yield* requireRow(session.id).pipe(Effect.orDie);
 
@@ -3677,8 +3702,9 @@ export const layerSql = Layer.effectContext(
     // Switches the model through the worker first: OpenCode reads it before every
     // step, so a turn under way is on it from its next one; the store's profile
     // follows, so About and the peek show it
-    const setModel = Effect.fn("Sessions.setModel")(function* (
+    const switchModel = Effect.fnUntraced(function* (
       input: SetModel,
+      picked: boolean,
     ) {
       const row = yield* requireRow(input.session);
 
@@ -3712,31 +3738,50 @@ export const layerSql = Layer.effectContext(
         return yield* noRunner(row);
       }
 
-      const profile = profileOf(input.model);
+      yield* recordModel(row, profileOf(input.model), picked);
 
-      // Picked by hand, so it stays: with no move recorded there's nothing to go back from
-      yield* recordModel(row, profile);
-      yield* saveMoved(row.id, undefined);
-
-      const after = yield* requireRow(input.session);
-
-      yield* publish(after.id);
-      yield* note(`Switched ${row.title} to ${profile}`, row, "info", false);
-
-      return toSession(after);
+      return row;
     });
 
-    /** The session's model and its place in the list, or none off it. */
+    const switched = Effect.fnUntraced(function* (row: Row, profile: Profile) {
+      yield* publish(row.id);
+      yield* note(`Switched ${row.title} to ${profile}`, row, "info", false);
+    });
+
+    const setModel = Effect.fn("Sessions.setModel")(function* (
+      input: SetModel,
+    ) {
+      return yield* oneAtATime(
+        input.session,
+        Effect.gen(function* () {
+          // Picked by hand, so it stays: with no move recorded there's nothing to go back from
+          const row = yield* switchModel(input, true);
+
+          yield* saveMoved(row.id, undefined);
+          yield* switched(row, profileOf(input.model));
+
+          return toSession(yield* requireRow(input.session));
+        }),
+      );
+    });
+
+    /**
+     * The session's model and its place in the list, or none off it, and
+     * whether it was picked by hand. Whatever a saved list still owed it is
+     * settled.
+     */
     const recordModel = Effect.fnUntraced(function* (
       row: Row,
       profile: Profile,
+      picked: boolean,
     ) {
       const { models } = toSession(row);
 
       const position =
         models === undefined ? undefined : positionOf(models, profile);
 
-      yield* sql`UPDATE sessions SET profile = ${profile}, position = ${position ?? null}, switching = NULL WHERE id = ${row.id}`.pipe(
+      yield* sql`UPDATE sessions SET profile = ${profile}, position = ${position ?? null}, switching = NULL,
+        picked = ${picked ? 1 : null}, follow = NULL, model_at = ${yield* nowIso} WHERE id = ${row.id}`.pipe(
         Effect.orDie,
       );
     });
@@ -3784,6 +3829,14 @@ export const layerSql = Layer.effectContext(
     ) {
       const row = yield* rowOf(id);
 
+      // A saved list comes first. Not as a turn ends, so a failed one is still
+      // answered on the model it failed on
+      if (row?.follow === 1) {
+        if (!turnEnded) yield* applyList(id);
+
+        return;
+      }
+
       if (row === undefined || row.state !== "idle" || row.moved === null)
         return;
 
@@ -3809,15 +3862,7 @@ export const layerSql = Layer.effectContext(
         return;
 
       // One limit for all that's asked of the machine
-      const until =
-        (yield* Clock.currentTimeMillis) + Duration.toMillis(goBackLimit);
-
-      const beforeLimit = <A, E, R>(asking: Effect.Effect<A, E, R>) =>
-        Effect.flatMap(Clock.currentTimeMillis, (at) =>
-          asking.pipe(
-            Effect.timeoutOption(Duration.millis(Math.max(0, until - at))),
-          ),
-        );
+      const beforeLimit = yield* withinLimit;
 
       const looked = yield* beforeLimit(lookAt(row));
 
@@ -3828,7 +3873,7 @@ export const layerSql = Layer.effectContext(
 
       /** Records that it's back at, or nearer, the top of its list. */
       const wentUp = Effect.fnUntraced(function* (index: number, to: Profile) {
-        yield* recordModel(row, to);
+        yield* recordModel(row, to, false);
         // Part of the way up, it's below the top for what holds the top back now,
         // not for the failure that moved it down
         yield* saveMoved(
@@ -3872,7 +3917,7 @@ export const layerSql = Layer.effectContext(
 
           if (ours !== undefined) return yield* wentUp(index, ours);
 
-          yield* recordModel(row, Profile.make(message.model));
+          yield* recordModel(row, Profile.make(message.model), true);
           yield* saveMoved(id, undefined);
           yield* publish(id);
 
@@ -3884,20 +3929,7 @@ export const layerSql = Layer.effectContext(
 
       if (Option.isNone(read)) return;
 
-      const limits = read.value;
-      const own = limits.get(modelOf(profile));
-      const capacity = own === undefined ? undefined : capacityOf(own);
-
-      const next = choose({
-        models,
-        from: 0,
-        cooled,
-        limits,
-        need:
-          row.context_pct === null || capacity === undefined
-            ? undefined
-            : Math.ceil((row.context_pct / 100) * capacity),
-      });
+      const next = chooseAgain(row, models, cooled, read.value);
 
       if (next === undefined || next.index >= position) {
         yield* saveMoved(id, {
@@ -3920,9 +3952,7 @@ export const layerSql = Layer.effectContext(
 
       if (Option.isNone(switched)) {
         // It may still go through, and a later turn on it is then no pick
-        yield* sql`UPDATE sessions SET switching = ${modelOf(next.profile)} WHERE id = ${id}`.pipe(
-          Effect.orDie,
-        );
+        yield* switchingTo(id, next.profile);
 
         return;
       }
@@ -3931,7 +3961,48 @@ export const layerSql = Layer.effectContext(
         yield* wentUp(next.index, next.profile);
     });
 
-    const goBack = (id: string, turnEnded = false): Effect.Effect<void> =>
+    /** Runs what's asked of the machine under one time limit, from now. */
+    const withinLimit = Effect.gen(function* () {
+      const until =
+        (yield* Clock.currentTimeMillis) + Duration.toMillis(goBackLimit);
+
+      return <A, E, R>(asking: Effect.Effect<A, E, R>) =>
+        Effect.flatMap(Clock.currentTimeMillis, (at) =>
+          asking.pipe(
+            Effect.timeoutOption(Duration.millis(Math.max(0, until - at))),
+          ),
+        );
+    });
+
+    /** The highest entry of `models` usable now, with room for what the session holds. */
+    const chooseAgain = (
+      row: Row,
+      models: ReadonlyArray<Profile>,
+      cooled: ReadonlySet<string>,
+      limits: Limits,
+    ) => {
+      const own = limits.get(modelOf(toSession(row).profile));
+      const capacity = own === undefined ? undefined : capacityOf(own);
+
+      return choose({
+        models,
+        from: 0,
+        cooled,
+        limits,
+        need:
+          row.context_pct === null || capacity === undefined
+            ? undefined
+            : Math.ceil((row.context_pct / 100) * capacity),
+      });
+    };
+
+    const switchingTo = (id: string, profile: Profile) =>
+      sql`UPDATE sessions SET switching = ${modelOf(profile)} WHERE id = ${id}`.pipe(
+        Effect.orDie,
+      );
+
+    /** Runs what changes a session's model on its own, one session at a time. */
+    const oneAtATime = <A, E, R>(id: string, effect: Effect.Effect<A, E, R>) =>
       Effect.suspend(() => {
         const entry = returning.get(id) ?? {
           lock: Semaphore.makeUnsafe(1),
@@ -3942,7 +4013,7 @@ export const layerSql = Layer.effectContext(
         entry.users += 1;
 
         return entry.lock
-          .withPermits(1)(goBackUnlocked(id, turnEnded))
+          .withPermits(1)(effect)
           .pipe(
             Effect.ensuring(
               Effect.sync(() => {
@@ -3952,7 +4023,272 @@ export const layerSql = Layer.effectContext(
               }),
             ),
           );
-      }).pipe(logged("going back up a list"));
+      });
+
+    const goBack = (id: string, turnEnded = false): Effect.Effect<void> =>
+      oneAtATime(id, goBackUnlocked(id, turnEnded)).pipe(
+        logged("going back up a list"),
+      );
+
+    // ---- following a changed list ----------------------------------------
+
+    /**
+     * Moves a session a saved list still owes a move to its first usable model,
+     * as a swap by hand does; true when it switched. What can't be done now, on
+     * a machine that's away or with everything cooled down, stays owed. Only
+     * inside `oneAtATime`.
+     */
+    const applyList = Effect.fnUntraced(function* (id: string) {
+      const row = yield* rowOf(id);
+
+      if (row === undefined || row.follow !== 1) return false;
+
+      // A subagent that's gone idle has finished
+      if (
+        row.state === "ended" ||
+        row.queued === 1 ||
+        (roleSubagent(row) && row.state === "idle")
+      ) {
+        yield* sql`UPDATE sessions SET follow = NULL WHERE id = ${id}`.pipe(
+          Effect.orDie,
+        );
+
+        return false;
+      }
+
+      const client = yield* channel.worker(MachineId.make(row.machine));
+
+      if (Option.isNone(client) || (yield* keptBack(row))) return false;
+
+      const session = toSession(row);
+      const { profile, moved } = session;
+
+      const models =
+        session.models ??
+        (yield* profileFor(session.role, subagentOwner(session.owner)));
+
+      const beforeLimit = yield* withinLimit;
+
+      // A model picked in OpenCode since Upkeep last set it stays too
+      if (row.model_at !== null) {
+        const looked = yield* beforeLimit(lookAt(row));
+
+        if (Option.isNone(looked)) return false;
+
+        const message = looked.value?.message;
+
+        if (
+          message?.role === "assistant" &&
+          message.error === undefined &&
+          message.model !== undefined &&
+          message.model !== modelOf(profile) &&
+          message.model !== row.switching &&
+          DateTime.formatIso(message.at) > row.model_at
+        ) {
+          yield* recordModel(row, Profile.make(message.model), true);
+          yield* saveMoved(id, undefined);
+          yield* publish(id);
+
+          return false;
+        }
+      }
+
+      const read = yield* beforeLimit(limitsOf(row.machine));
+
+      if (Option.isNone(read)) return false;
+
+      const next = chooseAgain(row, models, yield* cooledNow(), read.value);
+
+      if (next === undefined) return false;
+
+      const backAt =
+        next.index === 0
+          ? undefined
+          : yield* returnAt(models.slice(0, next.index));
+
+      const at = yield* DateTime.now;
+
+      const listed = (from: Profile): Moved => ({
+        from,
+        to: next.profile,
+        // What a client from before `listed` reads
+        reason: "provider",
+        listed: true,
+        at,
+        ...(backAt !== undefined && { backAt }),
+      });
+
+      if (next.profile === profile) {
+        yield* recordModel(row, profile, false);
+        yield* saveMoved(
+          id,
+          backAt === undefined
+            ? undefined
+            : moved?.to === profile
+              ? { ...moved, backAt }
+              : listed(models[0]),
+        );
+        yield* publish(id);
+
+        return false;
+      }
+
+      const done = yield* beforeLimit(
+        switchModel(
+          { session: decodeSessionId(id), model: refOf(next.profile) },
+          false,
+        ).pipe(Effect.result),
+      );
+
+      if (Option.isNone(done)) {
+        yield* switchingTo(id, next.profile);
+
+        return false;
+      }
+
+      if (Result.isFailure(done.value)) return false;
+
+      yield* saveMoved(id, listed(profile));
+      yield* publish(id);
+
+      return true;
+    });
+
+    const moveOwed = (id: string) =>
+      oneAtATime(id, applyList(id)).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logError(
+            `Sessions: moving ${id} to its new list failed`,
+            cause,
+          ).pipe(Effect.as(false)),
+        ),
+      );
+
+    /** Tries again what saved lists still owe, on one machine or on all. */
+    const followOwed = Effect.fnUntraced(function* (machine?: MachineId) {
+      const owed = yield* sql<{
+        readonly id: string;
+        readonly machine: string;
+      }>`SELECT id, machine FROM sessions WHERE follow = 1 ORDER BY started_at, id`.pipe(
+        Effect.orDie,
+      );
+
+      yield* Effect.forEach(
+        owed.filter(
+          (each) => machine === undefined || each.machine === machine,
+        ),
+        (each) => moveOwed(each.id),
+        { concurrency: 4, discard: true },
+      );
+    });
+
+    /** The one Log row for a save: what it moved, and how many move later. */
+    const moveAll = Effect.fnUntraced(function* (owed: ReadonlyArray<Row>) {
+      const done = yield* Effect.forEach(
+        owed,
+        (row) => Effect.map(moveOwed(row.id), (moved) => ({ row, moved })),
+        { concurrency: 4 },
+      );
+
+      const moved = done.flatMap((each) =>
+        each.moved ? [each.row.title] : [],
+      );
+
+      const waiting = yield* sql<{
+        readonly id: string;
+      }>`SELECT id FROM sessions WHERE follow = 1 AND id IN ${sql.in(owed.map((row) => row.id))}`.pipe(
+        Effect.orDie,
+      );
+
+      const sessions = (count: number) =>
+        `${count} ${count === 1 ? "session" : "sessions"}`;
+
+      const more = moved.length > 5 ? ` and ${moved.length - 5} more` : "";
+
+      const said = [
+        ...(moved.length === 0
+          ? []
+          : [
+              `Moved ${sessions(moved.length)} to a new list's model: ${moved.slice(0, 5).join(", ")}${more}`,
+            ]),
+        ...(waiting.length === 0
+          ? []
+          : [`${sessions(waiting.length)} will move when they can`]),
+      ];
+
+      if (said.length === 0) return;
+
+      yield* log.append({
+        kind: "system",
+        text: `Model list changed. ${said.join(". ")}`,
+        notable: true,
+        level: "info",
+      });
+    });
+
+    const followLists = Effect.fn("Sessions.followLists")(function* (
+      previous: Profiles,
+      next: Profiles,
+    ) {
+      const rows =
+        yield* sql<Row>`SELECT * FROM sessions WHERE state != 'ended' ORDER BY started_at, id`.pipe(
+          Effect.orDie,
+        );
+
+      const owed: Array<Row> = [];
+
+      for (const row of rows) {
+        const subagent = roleSubagent(row);
+
+        // General, explore and sessions Upkeep didn't start have no list
+        if (subagent ? row.state === "idle" : row.models === null) continue;
+
+        const session = toSession(row);
+
+        const scope = yield* scopeOf(
+          subagent ? subagentOwner(session.owner) : session.owner,
+        );
+
+        const before = modelsFor(previous, session.role, scope);
+        const after = modelsFor(next, session.role, scope);
+
+        if (encodeJson(before) === encodeJson(after)) continue;
+
+        // From before picks were kept: off its list is picked by hand
+        const picked =
+          row.picked === 1 ||
+          (row.model_at === null &&
+            positionOf(session.models ?? before, session.profile) ===
+              undefined);
+
+        if (row.queued === 1) {
+          yield* sql`UPDATE sessions SET models = ${encodeJson(after)}, profile = ${after[0]}, position = 0 WHERE id = ${row.id}`.pipe(
+            Effect.orDie,
+          );
+        } else {
+          // Until it's moved it has no place, so a failure starts from the top
+          const position =
+            picked && !subagent
+              ? positionOf(after, session.profile)
+              : undefined;
+
+          yield* sql`UPDATE sessions SET models = ${subagent ? null : encodeJson(after)}, position = ${position ?? null},
+            picked = ${picked ? 1 : null}, follow = ${picked ? null : 1} WHERE id = ${row.id}`.pipe(
+            Effect.orDie,
+          );
+
+          if (!picked) owed.push(row);
+        }
+
+        yield* publish(row.id);
+      }
+
+      if (owed.length > 0)
+        yield* moveAll(owed).pipe(
+          logged("moving sessions to a new list"),
+          Effect.forkIn(scope),
+        );
+    });
 
     // ---- failures -------------------------------------------------------
 
@@ -3972,12 +4308,14 @@ export const layerSql = Layer.effectContext(
     ) {
       const from = toSession(row).profile;
 
-      const switched = yield* setModel({
-        session: decodeSessionId(row.id),
-        model: refOf(next.profile),
-      }).pipe(Effect.result);
+      const done = yield* switchModel(
+        { session: decodeSessionId(row.id), model: refOf(next.profile) },
+        false,
+      ).pipe(Effect.result);
 
-      if (Result.isFailure(switched)) return false;
+      if (Result.isFailure(done)) return false;
+
+      yield* switched(row, next.profile);
 
       const now = yield* DateTime.now;
 
@@ -6371,6 +6709,9 @@ export const layerSql = Layer.effectContext(
 
     yield* sweepFinished.pipe(
       logged("ending the sessions nothing needs any more"),
+      Effect.andThen(
+        followOwed().pipe(logged("moving sessions to a new list")),
+      ),
       Effect.andThen(Effect.sleep(checkStuckEvery)),
       Effect.forever,
       Effect.forkScoped,
@@ -6536,7 +6877,14 @@ export const layerSql = Layer.effectContext(
     yield* channel.changes.pipe(
       Stream.filter((change) => change.connected),
       Stream.runForEach((change) =>
-        deliverTo(change.machine).pipe(logged("delivering stored wakes")),
+        deliverTo(change.machine).pipe(
+          logged("delivering stored wakes"),
+          Effect.andThen(
+            followOwed(change.machine).pipe(
+              logged("moving sessions to a new list"),
+            ),
+          ),
+        ),
       ),
       Effect.forkScoped,
     );
@@ -6782,6 +7130,7 @@ export const layerSql = Layer.effectContext(
           sentTo,
         }),
       ),
+      Context.add(ListChanges, ListChanges.of({ follow: followLists })),
     );
   }),
 );

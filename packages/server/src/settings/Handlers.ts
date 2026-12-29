@@ -9,6 +9,7 @@ import { SettingsRefused, type SettingsSave } from "@upkeep/api/infra/Schema";
 import * as Infra from "@upkeep/api/infra/Service";
 import { ServerRpcs } from "@upkeep/api/server";
 import { Effect, Layer } from "effect";
+import { ListChanges } from "../sessions/ListChanges.ts";
 import { requireScope } from "../tokens/scope.ts";
 
 const operatorsAndAgents = ["dashboard", "cli", "plugin", "worker"] as const;
@@ -73,13 +74,20 @@ export const layer = Layer.mergeAll(
   ),
   ServerRpcs.toLayerHandler(
     "infra.setProfiles",
-    Effect.map(
-      Effect.service(Infra.Service),
-      (infra) => (profiles) =>
+    Effect.gen(function* () {
+      const infra = yield* Infra.Service;
+      const lists = yield* ListChanges;
+
+      return (profiles) =>
         requireScope(...operatorsAndAgents).pipe(
-          Effect.andThen(infra.setProfiles(profiles)),
-        ),
-    ),
+          Effect.andThen(infra.profiles()),
+          Effect.flatMap((previous) =>
+            infra
+              .setProfiles(profiles)
+              .pipe(Effect.tap((saved) => lists.follow(previous, saved))),
+          ),
+        );
+    }),
   ),
   ServerRpcs.toLayerHandler(
     "infra.recommendations",

@@ -50,3 +50,19 @@ test("a call is left as it was when Upkeep fails or has nothing this machine has
   );
   expect(await after(input, Effect.succeed("unreadable"))).toEqual(input);
 });
+
+test("a child made by a call that named its model is told apart, and only once", () => {
+  const named = Subagents.namedCalls();
+
+  const child = {
+    parentID: "ses_parent",
+    agent: "researcher",
+    model: { providerID: "stand-in", id: "two", variant: "high" },
+  };
+
+  named.add("ses_parent", "researcher", "stand-in/two");
+
+  expect(named.take({ ...child, parentID: "ses_other" })).toBe(false);
+  expect(named.take(child)).toBe(true);
+  expect(named.take(child)).toBe(false);
+});

@@ -42,6 +42,7 @@ export const make = <ID extends string = string>(
   own: Effect.Effect<boolean>,
   here: (sessionID: ID) => Effect.Effect<boolean>,
   repoOf = originRepo,
+  wasNamed: (created: Created) => boolean = () => false,
 ) => {
   // The coordinator's sessions, by the coordinator they belong to
   const coordinators = new Map<string, string>();
@@ -99,7 +100,10 @@ export const make = <ID extends string = string>(
         return;
       }
 
-      const input = linkInput(created, where);
+      const input: LinkInput = {
+        ...linkInput(created, where),
+        ...(wasNamed(created) && { named: true }),
+      };
 
       const repo = placedByFolder(input)
         ? yield* repoOf(input.directory)
@@ -116,7 +120,7 @@ export const make = <ID extends string = string>(
       while (Result.isFailure(result)) {
         const { message } = result.failure;
 
-        const refused = (["repo", "profile"] as const).find(
+        const refused = (["repo", "profile", "named"] as const).find(
           (field) =>
             sent[field] !== undefined &&
             message.includes(`takes no field "${field}"`),

@@ -75,6 +75,8 @@ export interface LinkInput {
   readonly title?: string;
   readonly repo?: string;
   readonly profile?: string;
+  /** The subagent call that made it named that model. */
+  readonly named?: boolean;
 }
 
 /**
