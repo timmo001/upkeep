@@ -165,10 +165,9 @@ is how it gathers debt, so:
 
 ## Rollout
 
-Changes made here are pushed as they land, with no go-ahead needed and no
-Plannotator review. `main` is the live branch: changes land there. CI is a
-check that runs after the push, not the way a change gets proved. Once
-`mise run check` passes for a change:
+`main` is the live branch: changes land there. CI is a check that runs after the
+push, not the way a change gets proved. Once `mise run check` passes for a
+change:
 
 1. Commit the session's own changes through `dot git commit`, leaving other
    sessions' work alone, but don't push yet.
