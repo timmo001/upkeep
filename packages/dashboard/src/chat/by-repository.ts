@@ -30,6 +30,8 @@ export interface Heading {
   readonly repo: RepoSlug;
   readonly kind: Listed["kind"];
   readonly items: ReadonlyArray<Listed>;
+  /** The coordinator's own of this repository and kind are headed higher up. */
+  readonly rest: boolean;
 }
 
 /**
@@ -121,7 +123,7 @@ const headed = (entries: ReadonlyArray<Entry>): ReadonlyArray<Heading> => {
     (["pull", "issue"] as const).flatMap((kind) => {
       const own = items.filter((item) => item.kind === kind);
 
-      return own.length === 0 ? [] : [{ repo, kind, items: own }];
+      return own.length === 0 ? [] : [{ repo, kind, items: own, rest: false }];
     }),
   );
 };
@@ -144,16 +146,25 @@ export const byRepository = (input: {
 
   const shown = kept.filter((item) => !item.hidden && !item.hiddenForever);
 
+  const mine = headed([
+    ...shown.filter(isMine).map((sheet) => ({ sheet })),
+    // What the sheet doesn't have of the coordinator's own repositories
+    ...input.open
+      .filter((item) => !known.has(item.url) && isMine(item))
+      .map((open) => ({ open })),
+  ]);
+
   return {
-    mine: headed([
-      ...shown.filter(isMine).map((sheet) => ({ sheet })),
-      // What the sheet doesn't have of the coordinator's own repositories
-      ...input.open
-        .filter((item) => !known.has(item.url) && isMine(item))
-        .map((open) => ({ open })),
-    ]),
+    mine,
     others: headed(
       shown.filter((item) => !isMine(item)).map((sheet) => ({ sheet })),
-    ),
+    ).map((heading): Heading => ({
+      repo: heading.repo,
+      kind: heading.kind,
+      items: heading.items,
+      rest: mine.some(
+        (own) => own.repo === heading.repo && own.kind === heading.kind,
+      ),
+    })),
   };
 };

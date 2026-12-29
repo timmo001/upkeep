@@ -161,10 +161,11 @@ and commits in their own groups. A worker's chat counts as its coordinator's.
 
 A coordinator's repositories are those routing gives it. One with a path in
 someone else's repository also has the items labelled for that component, such
-as `integration: system_bridge`. In its repositories in your own account,
-everything open is listed, not only what involves you; an item the sheet doesn't
-hold says who opened it. That's read as the menu opens and kept for a minute.
-Items you've hidden, and notifications, are left out.
+as `integration: system_bridge`. The rest of that repository comes lower down,
+under `Other issues` and `Other pull requests`. In its repositories in your own
+account, everything open is listed, not only what involves you; an item the
+sheet doesn't hold says who opened it. That's read as the menu opens and kept
+for a minute. Items you've hidden, and notifications, are left out.
 
 You can also type a command: a message starting with `/name` runs it.
 

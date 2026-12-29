@@ -127,6 +127,8 @@ test("the coordinator's own come first, the most pressing at the top", () => {
     ["home-assistant/core", "pull", [6]],
     ["acme/other", "pull", [1]],
   ]);
+  // Only the heading already used higher up is the repository's rest
+  expect(found.others.map((heading) => heading.rest)).toEqual([true, false]);
 });
 
 test("with no coordinator nothing is first and only the sheet's are listed", () => {

@@ -78,6 +78,11 @@ const draftIcon = menuIcon(octPullRequestDraft);
 
 const kindLabel = { pull: "Pull requests", issue: "Issues" } as const;
 
+const restLabel = {
+  pull: "Other pull requests",
+  issue: "Other issues",
+} as const;
+
 export interface Row extends OptionItem {
   readonly picks: Picked;
 }
@@ -263,7 +268,7 @@ export const upkeepRows = (data: UpkeepData): ReadonlyArray<Row> => {
               .filter((part) => part !== undefined)
               .join(" · "),
             icon: each.draft ? draftIcon : itemIcons[each.kind],
-            group: `${heading.repo} · ${kindLabel[heading.kind]}`,
+            group: `${heading.repo} · ${(heading.rest ? restLabel : kindLabel)[heading.kind]}`,
             keywords: [each.url, `#${each.number}`, heading.repo],
           },
         );
