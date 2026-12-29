@@ -34,6 +34,7 @@ import {
   parseProfile,
   partsOf,
   profileFor,
+  rowOn,
   unlisted,
 } from "./pick.ts";
 
@@ -336,7 +337,10 @@ export class ModelPicker extends LitElement {
     if (model.variants.length === 0) this.panel.value?.close();
   };
 
+  /** A press on any effort, the one it's on included, which `change` wouldn't say. */
   private readonly onVariant = (event: Event) => {
+    event.stopPropagation();
+
     const target = event.currentTarget;
     const current = parseProfile(this.value);
     const model = find(this.models ?? [], current);
@@ -348,7 +352,9 @@ export class ModelPicker extends LitElement {
     )
       return;
 
-    this.pick(profileFor(model, current, target.value));
+    const picked = profileFor(model, current, target.value);
+
+    if (picked !== this.value) this.pick(picked);
     this.panel.value?.close();
   };
 
@@ -358,7 +364,13 @@ export class ModelPicker extends LitElement {
   }
 
   private rows(): ReadonlyArray<OptionItem> {
-    const listed = optionsOf(this.models ?? []);
+    const current = parseProfile(this.value);
+
+    const listed = optionsOf(this.models ?? []).map((row) =>
+      current !== undefined && row.value === keyOf(current)
+        ? rowOn(row, current.variant)
+        : row,
+    );
 
     return this.none === undefined
       ? listed
@@ -435,7 +447,7 @@ export class ModelPicker extends LitElement {
                   label: variant,
                 }))}
                 .value=${current?.variant ?? variants[0] ?? ""}
-                @change=${this.onVariant}
+                @pick=${this.onVariant}
               ></gw-segmented>
             </div>`
           : nothing

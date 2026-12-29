@@ -111,6 +111,18 @@ export const optionsOf = (
   return built;
 };
 
+/** The picked model's row, its chip saying the effort the profile is on rather than the one a pick starts with. */
+export const rowOn = (
+  row: OptionItem,
+  variant: string | undefined,
+): OptionItem => {
+  const { chip, ...rest } = row;
+
+  if (chip === undefined) return row;
+
+  return variant === undefined ? rest : { ...rest, chip: variant };
+};
+
 /** A button's text: the model's name, its variant and its provider, apart. */
 export interface ModelLabel {
   readonly name: string;
