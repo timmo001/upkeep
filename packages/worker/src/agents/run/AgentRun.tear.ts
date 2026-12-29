@@ -35,7 +35,7 @@
  * back without it.
  */
 /* oxlint-disable timmo-effect/prefer-platform-services -- the model's fixtures need synchronous real git and files, outside the service under test */
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { BunServices } from "@effect/platform-bun";
 import {
   assert,
@@ -94,6 +94,7 @@ import {
   tryGit,
 } from "../../checkouts/testing.ts";
 import * as Fixtures from "../../runtime/fixtures.ts";
+import { WorkerConfig } from "../../runtime/Config.ts";
 import { HandBack } from "../../runtime/HandBack.ts";
 import { layer as runLogLayer } from "../../runtime/RunLog.ts";
 import { CurrentRun } from "../../runtime/Steps.ts";
@@ -174,6 +175,8 @@ interface RunAct {
    * `rewrites` is `fixed`, changing a tracked file each time it runs.
    */
   readonly checks?: "pass" | "fail" | "fixed" | "rewrites" | "uncommitted";
+  /** Where the check comes from when the request names none: the repository's mise task, or Upkeep's settings for it. */
+  readonly from?: "mise" | "settings";
   /** The worker hands the run back while the builder works, and the run's next attempt picks it up. */
   readonly handBack?: true;
   /** The attempt that fails is followed by another of the same run, as the step's retry is. */
@@ -209,6 +212,10 @@ const Reply = Schema.Struct({
   recommended: Schema.NullOr(Schema.String),
   heldWithSubject: Schema.Number,
   feedback: Schema.Number,
+  /** Failed checks sent back to the builder. */
+  checkFeedback: Schema.Number,
+  /** The check commands run. */
+  ran: Schema.Array(Schema.String),
   /** Builders ended while OpenCode had dropped mid-turn and they might still be running. */
   endedMidOutage: Schema.Number,
   reportId: Schema.NullOr(Schema.String),
@@ -370,6 +377,9 @@ interface App {
   checks: "none" | "pass" | "fail" | "fixed" | "rewrites" | "uncommitted";
   /** How often the request's check has run for this action. */
   checkRuns: number;
+  checkFeedback: number;
+  ran: Array<string>;
+  from: "mise" | "settings" | undefined;
   /** New builder sessions are parked while this is set. */
   parking: boolean;
 }
@@ -465,6 +475,13 @@ const commitIn = (app: App, directory: string) => {
     `change ${app.commits}\n`,
   );
   sh(directory, ["add", `agent-${app.commits - 1}.txt`]);
+
+  // A change whose check is the repository's own has the task it comes from
+  if (app.from === "mise") {
+    writeFileSync(`${directory}/mise.toml`, '[tasks.check]\nrun = "true"\n');
+    sh(directory, ["add", "mise.toml"]);
+  }
+
   sh(directory, ["commit", "--quiet", "-m", "Agent change"]);
   app.builderCommits += 1;
 };
@@ -529,6 +546,10 @@ const newRuntime = (app: () => App, root: string) => {
 
             found.text = agentText(state.contract, "valid");
           }
+        } else if (text.startsWith("Nothing was pushed")) {
+          state.checkFeedback += 1;
+          commitIn(state, found.directory);
+          found.text = reworkedText("fix");
         } else if (text.startsWith("A reviewer raised")) {
           state.feedback += 1;
 
@@ -884,8 +905,10 @@ const newRuntime = (app: () => App, root: string) => {
     Layer.succeed(
       CheckRunner,
       CheckRunner.of({
-        run: ({ worktree }) =>
+        run: ({ worktree, command }) =>
           Effect.sync(() => {
+            app().ran.push(command);
+
             if (app().checks === "rewrites")
               writeFileSync(
                 `${worktree.path}/README.md`,
@@ -906,8 +929,32 @@ const newRuntime = (app: () => App, root: string) => {
     ),
   );
 
+  // Upkeep's settings on this machine: the `deps` step's checks for widgets,
+  // where an action has some
+  const config = Layer.succeed(
+    WorkerConfig,
+    WorkerConfig.of({
+      path: "worker.json",
+      token: Option.none(),
+      selfUpdate: Option.none(),
+      tools: Option.none(),
+      steps: [],
+      section: (_key, schema) =>
+        Effect.orDie(
+          Effect.suspend(() =>
+            Schema.decodeUnknownEffect(schema)(
+              app().from === "settings"
+                ? { checks: { [widgets]: ["settings check"] } }
+                : {},
+            ),
+          ),
+        ),
+    }),
+  );
+
   const dependencies = Layer.mergeAll(
     standIns,
+    config,
     coordinatorsLayer,
     infraLayer,
     runLogLayer,
@@ -948,13 +995,22 @@ const drive = async <A, E>(
   return finished;
 };
 
+const searchPath = process.env["PATH"] ?? "";
+
 const agentHost = host<App, Act, Reply, Snap>({
   open: (ctx) => {
     const root = tempRoot();
 
     seedOrigin(root, widgets);
     seedOrigin(root, gadgets);
-    Object.assign(process.env, { XDG_CACHE_HOME: `${root}/cache` });
+    // A stand-in `mise`, so setting up a change that has a mise config installs
+    // nothing and doesn't wait on the real one
+    mkdirSync(`${root}/bin`, { recursive: true });
+    writeFileSync(`${root}/bin/mise`, "#!/bin/sh\n", { mode: 0o755 });
+    Object.assign(process.env, {
+      XDG_CACHE_HOME: `${root}/cache`,
+      PATH: `${root}/bin:${searchPath}`,
+    });
 
     let current: App | undefined;
 
@@ -992,6 +1048,9 @@ const agentHost = host<App, Act, Reply, Snap>({
       rebase: "none",
       checks: "none",
       checkRuns: 0,
+      checkFeedback: 0,
+      ran: [],
+      from: undefined,
       parking: false,
       cutAtStart: false,
       asks: false,
@@ -1009,6 +1068,9 @@ const agentHost = host<App, Act, Reply, Snap>({
     app.rebase = a.rebase ?? "none";
     app.checks = a.checks ?? "none";
     app.checkRuns = 0;
+    app.checkFeedback = 0;
+    app.ran = [];
+    app.from = a.from;
     app.contract = a.contract;
     app.agent = a.agent;
     app.reviewer = a.reviewer;
@@ -1123,7 +1185,7 @@ const agentHost = host<App, Act, Reply, Snap>({
           ...(a.rebase === undefined &&
             a.checks !== undefined && {
               thread: `${a.repo}: security alerts`,
-              checks: ["model check"],
+              ...(a.from === undefined && { checks: ["model check"] }),
             }),
           ...(a.rebase !== undefined && {
             ref: branch,
@@ -1420,6 +1482,8 @@ const agentHost = host<App, Act, Reply, Snap>({
           each.about.subject === `model:${run}`,
       ).length,
       feedback: app.feedback,
+      checkFeedback: app.checkFeedback,
+      ran: app.ran,
       endedMidOutage: app.endedMidOutage,
       handedBack,
       warned: app.warned,
@@ -1597,7 +1661,15 @@ const runs: ReadonlyArray<RunAct> = [
       checks,
     })),
   ),
-  // Push-first, its check failing as first built and passing once reworked,
+  // The same with no check named: the repository's own runs
+  ...(["mise", "settings"] as const).flatMap((from) =>
+    (["pass", "fail", "fixed"] as const).map((checks): RunAct => ({
+      ...plain("change", "valid", false),
+      from,
+      checks,
+    })),
+  ),
+  // Push-first, its check failing as first built and passing once sent back,
   // and one that also leaves a tracked file changed each time
   ...(["fixed", "rewrites"] as const).map((checks): RunAct => ({
     ...plain("change", "valid", false),
@@ -1684,14 +1756,18 @@ export default test<Act, Seen, { agent: typeof agentHost }>({
     const a = sent.action;
     const change = a.contract === "change";
 
-    // A change that fails its checks, or leaves an edit uncommitted, isn't
-    // pushed, even where changes push first
+    // A change still failing its checks once sent back, or leaving an edit
+    // uncommitted, isn't pushed, even where changes push first
     const failingChecks =
       a.rebase === undefined &&
-      (a.checks === "fail" ||
-        a.checks === "fixed" ||
-        a.checks === "rewrites" ||
-        a.checks === "uncommitted");
+      (a.checks === "fail" || a.checks === "uncommitted");
+
+    const sentForCheck =
+      change &&
+      a.repo === widgets &&
+      !a.hold &&
+      a.rebase === undefined &&
+      (a.checks === "fail" || a.checks === "fixed" || a.checks === "rewrites");
 
     const policy =
       change && a.repo === widgets && !a.hold && !failingChecks
@@ -2083,6 +2159,24 @@ export default test<Act, Seen, { agent: typeof agentHost }>({
       const sentBack = policy === "review-first" && a.reviewer !== "pass";
       const reverted = sentBack && a.rework === "revert";
 
+      expect(reply.checkFeedback, "a-failed-check-goes-back-once").toEqual(
+        sentForCheck ? 1 : 0,
+      );
+
+      if (sentForCheck) {
+        const command =
+          a.from === undefined
+            ? "model check"
+            : a.from === "mise"
+              ? "mise run --force check"
+              : "settings check";
+
+        expect(
+          [...new Set(reply.ran)],
+          "the-repository's-own-check-runs-when-none-is-named",
+        ).toEqual([command]);
+      }
+
       if (policy === "review-first") {
         assert(
           reply.outcome === (reverted ? "nothing" : "held"),
@@ -2151,13 +2245,6 @@ export default test<Act, Seen, { agent: typeof agentHost }>({
             reply.reviewers,
             "a-reworked-change-is-reviewed-again",
           ).toEqual(2);
-
-          if (a.checks === "fixed" || a.checks === "rewrites") {
-            expect(
-              reply.recommended,
-              "a-check-the-rework-fixed-isnt-held-against-it",
-            ).toEqual("approve");
-          }
 
           if (a.reviewer === "points-then-pass") {
             const [summary = ""] = reply.heldSummaries;

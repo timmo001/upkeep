@@ -170,10 +170,14 @@ question comes with a recommendation. It's held for you in
 [Decisions](/dashboard#decisions) and the outcome is `held`.
 
 A `change` agent commits in its checkout and never pushes: Upkeep pushes. In a
-repository listed under **Push first** in Settings, the change is pushed, then
-reviewed, and the reviewer's points are held for you. In any other, a reviewer
-reads it first and nothing is pushed before you say. Under Try it or a hold,
-nothing is pushed or posted.
+repository listed under **Push first** in Settings, a check runs first: the ones
+the step's findings name, else the commands Upkeep's `deps` settings give the
+repository, else its mise `check` task. A change that fails it goes back to the
+agent once, and one that still fails is held for you instead. The check has 30
+minutes, and a repository with none is pushed without one, which the run log
+says. The change is then pushed and reviewed, and the reviewer's points are held
+for you. In any other repository, a reviewer reads it first and nothing is
+pushed before you say. Under Try it or a hold, nothing is pushed or posted.
 
 ### The prompt
 

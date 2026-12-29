@@ -44,6 +44,7 @@ import {
   identity,
   Layer,
   Option,
+  Path,
   Predicate,
   Result,
   Schema,
@@ -56,9 +57,12 @@ import {
   type Worktree,
 } from "../../checkouts/Checkouts.ts";
 import * as Git from "../../checkouts/Git.ts";
+import { WorkerConfig } from "../../runtime/Config.ts";
 import { HandBack } from "../../runtime/HandBack.ts";
 import { RunLog } from "../../runtime/RunLog.ts";
 import { CurrentRun } from "../../runtime/Steps.ts";
+import { DepsConfig, sectionKey } from "../../steps/deps/config.ts";
+import { commandsFor } from "../../steps/deps/shared.ts";
 import { branchMoved } from "../../steps/drift/Problem.ts";
 import * as Handoffs from "./Handoff.ts";
 import { tellLanded } from "./Landed.ts";
@@ -235,6 +239,9 @@ const failed = (message: string, transient = false) =>
  * with no outcome block.
  */
 const resumedWithin = Duration.seconds(30);
+
+/** How long setting up and running a change's checks has, so one that hangs doesn't hold up the runs behind it. */
+const checkMinutes = 30;
 
 /** How long one look for an open permission has, subagents and all. */
 const lookWithin = Duration.seconds(10);
@@ -418,6 +425,8 @@ export const make = Effect.gen(function* () {
   const checkRunner = yield* CheckRunner;
   const git = yield* Git.make;
   const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const workerConfig = yield* WorkerConfig;
   const log = yield* Log;
   const runLog = yield* RunLog;
   const opencode = yield* OpenCodeAccess;
@@ -1057,6 +1066,55 @@ export const make = Effect.gen(function* () {
       }),
     );
 
+  /** One more turn from the builder on its own session, about its change. */
+  const sendBack = Effect.fnUntraced(function* (
+    request: AgentRequest,
+    session: SessionId,
+    message: string,
+  ) {
+    yield* opencode
+      .prompt(
+        session,
+        `${message}${request.closing === undefined ? "" : ` ${request.closing}`}`,
+      )
+      .pipe(
+        Effect.mapError((error) =>
+          failed(error.message, error.kind === "unavailable"),
+        ),
+      );
+
+    return yield* readTurn(
+      request.title,
+      session,
+      "change",
+      request.closing,
+      minutesFor(request.role, request.minutes),
+      yield* Clock.currentTimeMillis,
+    );
+  });
+
+  /** A builder sent back that asks a question instead: it's held, and the run ends there. */
+  const heldOnQuestion = Effect.fnUntraced(function* (
+    request: AgentRequest,
+    keepOpen: Effect.Effect<void>,
+    session: SessionId,
+    parsed: Parsed,
+    question: Question,
+  ) {
+    const output = yield* hold(
+      request,
+      keepOpen,
+      "question",
+      session,
+      yield* asQuestion(question),
+    );
+
+    return restated(parsed.outcome, "held", [
+      ...parsed.outcome.outputs,
+      output,
+    ]);
+  });
+
   /**
    * The reviewer's points on the worktree's commits, sent back to the builder
    * once, then a second review of what it did. A builder that asks a question
@@ -1098,44 +1156,24 @@ export const make = Effect.gen(function* () {
       `The reviewer raised ${found.length} points, sending them back once`,
     );
 
-    yield* opencode
-      .prompt(
-        conversation.session,
-        `A reviewer raised these points on your change:\n${points(found)}\n\nFix what's right, commit, and end with your outcome block.${request.closing === undefined ? "" : ` ${request.closing}`}`,
-      )
-      .pipe(
-        Effect.mapError((error) =>
-          failed(error.message, error.kind === "unavailable"),
-        ),
-      );
-
-    const reworked = yield* readTurn(
-      request.title,
+    const reworked = yield* sendBack(
+      request,
       conversation.session,
-      "change",
-      request.closing,
-      minutesFor(request.role, request.minutes),
-      yield* Clock.currentTimeMillis,
+      `A reviewer raised these points on your change:\n${points(found)}\n\nFix what's right, commit, and end with your outcome block.`,
     );
 
     latest.text = reworked.text;
 
-    if (reworked.parsed.question !== undefined) {
-      const output = yield* hold(
-        request,
-        keepOpen,
-        "question",
-        conversation.session,
-        yield* asQuestion(reworked.parsed.question),
-      );
-
+    if (reworked.parsed.question !== undefined)
       return Result.fail(
-        restated(reworked.parsed.outcome, "held", [
-          ...reworked.parsed.outcome.outputs,
-          output,
-        ]),
+        yield* heldOnQuestion(
+          request,
+          keepOpen,
+          conversation.session,
+          reworked.parsed,
+          reworked.parsed.question,
+        ),
       );
-    }
 
     const base = reworked.parsed.outcome;
 
@@ -1236,7 +1274,28 @@ export const make = Effect.gen(function* () {
     });
 
   /**
-   * Which of the request's checks fails on the change, none when all pass.
+   * The commands a change has to pass before it's pushed: the ones the request
+   * names, else the repository's own, picked as the `deps` step picks them.
+   */
+  const checksFor = Effect.fnUntraced(function* (
+    request: AgentRequest,
+    worktree: Worktree,
+  ) {
+    if (request.checks !== undefined && request.checks.length > 0)
+      return request.checks;
+
+    const deps = yield* workerConfig
+      .section(sectionKey, DepsConfig)
+      .pipe(Effect.mapError((error) => failed(error.message)));
+
+    return yield* commandsFor(deps.checks[worktree.repo], worktree.path).pipe(
+      Effect.provideService(FileSystem.FileSystem, fs),
+      Effect.provideService(Path.Path, path),
+    );
+  });
+
+  /**
+   * Which check fails on the change, none when all pass or there's none to run.
    * Edits left uncommitted fail it first: the checks would pass on files the
    * push leaves behind.
    */
@@ -1248,40 +1307,54 @@ export const make = Effect.gen(function* () {
 
     if (left !== undefined) return left;
 
-    const checks = request.checks ?? [];
+    const checks = yield* checksFor(request, worktree);
 
-    if (checks.length === 0) return undefined;
+    if (checks.length === 0) {
+      yield* runLog.warn(
+        "No check ran: Upkeep's settings name none for this repository and it has no `check` task",
+      );
+
+      return undefined;
+    }
+
+    const run = Effect.gen(function* () {
+      const installed = yield* checkouts.install(worktree).pipe(Effect.result);
+
+      if (Result.isFailure(installed))
+        return `Nothing was pushed: setting up to run the checks failed: ${installed.failure.message}`;
+
+      const head = yield* git
+        .run(["rev-parse", "HEAD"], { cwd: worktree.path })
+        .pipe(Effect.mapError((error) => failed(error.message)));
+
+      for (const command of checks) {
+        const ran = yield* checkRunner.run({
+          worktree,
+          repo: worktree.repo,
+          commit: Schema.decodeSync(Sha)(head.trim()),
+          command,
+          kind: "suite",
+          speed: "fast",
+        });
+
+        if (!ran.passed)
+          return `Nothing was pushed: \`${command}\` failed:\n${ran.summary}`;
+      }
+
+      return undefined;
+    });
 
     return yield* puttingBack(
       worktree,
-      Effect.gen(function* () {
-        const installed = yield* checkouts
-          .install(worktree)
-          .pipe(Effect.result);
-
-        if (Result.isFailure(installed))
-          return `Nothing was pushed: setting up to run the checks failed: ${installed.failure.message}`;
-
-        const head = yield* git
-          .run(["rev-parse", "HEAD"], { cwd: worktree.path })
-          .pipe(Effect.mapError((error) => failed(error.message)));
-
-        for (const command of checks) {
-          const ran = yield* checkRunner.run({
-            worktree,
-            repo: worktree.repo,
-            commit: Schema.decodeSync(Sha)(head.trim()),
-            command,
-            kind: "suite",
-            speed: "fast",
-          });
-
-          if (!ran.passed)
-            return `Nothing was pushed: \`${command}\` failed:\n${ran.summary}`;
-        }
-
-        return undefined;
-      }),
+      run.pipe(
+        Effect.timeoutOrElse({
+          duration: Duration.minutes(checkMinutes),
+          orElse: () =>
+            Effect.succeed(
+              `Nothing was pushed: ${checks.map((each) => `\`${each}\``).join(", ")} didn't finish within ${checkMinutes} minutes, so it was stopped.`,
+            ),
+        }),
+      ),
     );
   });
 
@@ -1479,7 +1552,7 @@ export const make = Effect.gen(function* () {
   const change = Effect.fnUntraced(function* (
     request: AgentRequest,
     workspace: Workspace,
-    conversation: Conversation,
+    built: Conversation,
     keepOpen: Effect.Effect<void>,
     latest: Latest,
   ) {
@@ -1489,9 +1562,10 @@ export const make = Effect.gen(function* () {
     if (worktree === undefined)
       return yield* failed("A change needs a checkout of its repository");
 
-    const summary = conversation.parsed.outcome.summary;
+    // What the builder last said: a failed check sends it back for another turn
+    let conversation = built;
 
-    const commits = yield* checkouts
+    let commits = yield* checkouts
       .commits(worktree)
       .pipe(Effect.mapError(checkoutFailed));
 
@@ -1579,6 +1653,60 @@ export const make = Effect.gen(function* () {
 
     let failedCheck = yield* gate();
 
+    // A change that fails a check goes back to its builder once, with the
+    // failure. Edits left uncommitted are held as they are
+    if (
+      policy === "push-first" &&
+      failedCheck !== undefined &&
+      (yield* uncommittedIn(worktree)) === undefined
+    ) {
+      yield* runLog.info(
+        "A check failed, so the change goes back to its builder once",
+      );
+
+      const fixed = yield* sendBack(
+        request,
+        conversation.session,
+        `${failedCheck}\n\nFix it in your change, commit, and end with your outcome block, its summary covering the whole change. Never skip or loosen a check to get it passing; if it fails for a reason your change didn't cause, say so.`,
+      ).pipe(
+        // A builder that can't go on leaves the change to be held, not lost
+        Effect.catchTag("StepFailed", (error) =>
+          error.transient
+            ? Effect.fail(error)
+            : runLog
+                .warn(`The builder couldn't fix the check: ${error.message}`)
+                .pipe(Effect.as(undefined)),
+        ),
+      );
+
+      // It may have committed or left edits even when its turn didn't end well
+      commits = yield* checkouts
+        .commits(worktree)
+        .pipe(Effect.mapError(checkoutFailed));
+
+      if (fixed === undefined)
+        failedCheck = (yield* uncommittedIn(worktree)) ?? failedCheck;
+      else {
+        latest.text = fixed.text;
+
+        if (fixed.parsed.question !== undefined)
+          return yield* heldOnQuestion(
+            request,
+            keepOpen,
+            conversation.session,
+            fixed.parsed,
+            fixed.parsed.question,
+          );
+
+        conversation = { ...conversation, ...fixed };
+
+        if (commits.length === 0)
+          return restated(conversation.parsed.outcome, "nothing");
+
+        failedCheck = yield* gate();
+      }
+    }
+
     if (policy === "push-first" && failedCheck === undefined) {
       const branch = worktree.branch;
 
@@ -1620,7 +1748,7 @@ export const make = Effect.gen(function* () {
         request,
         workspace,
         worktree,
-        summary,
+        conversation.parsed.outcome.summary,
         "review",
       );
 
@@ -1698,7 +1826,7 @@ export const make = Effect.gen(function* () {
               Result.succeed({
                 found: noPoints,
                 base: conversation.parsed.outcome,
-                summary,
+                summary: conversation.parsed.outcome.summary,
                 commits,
                 reworked: false,
               }),
