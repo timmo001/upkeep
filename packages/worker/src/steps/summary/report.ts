@@ -187,11 +187,12 @@ const links = (publicUrl: string, { repo, changes }: Entry) => {
   if (first === undefined || last === undefined) return "";
 
   // A range over pushes with other commits between them would take those in
-  const followOn = changes.slice(1).every((change, index) => {
-    const before = changes[index]?.push;
+  const followOn = changes.every((change, index) => {
+    const before = changes[index - 1]?.push;
 
     return (
-      change.push.branch === before?.branch && change.base === before.commit
+      before === undefined ||
+      (change.push.branch === before.branch && change.base === before.commit)
     );
   });
 
