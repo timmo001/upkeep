@@ -75,19 +75,19 @@ export const enabled = (policy: Policy, manager: string) =>
 const matchesFiles = (file: string, patterns: ReadonlyArray<string>) =>
   patterns.some((pattern) => matchesPattern(file, pattern));
 
+/** Whether a file is a manifest or lockfile the managers read by default. */
+export const dependencyFile = (file: string) =>
+  /(^|\/)bun\.lockb?$/.test(file) ||
+  /(^|\/)uv\.lock$/.test(file) ||
+  Lockfiles.names.some((name) => file === name || file.endsWith(`/${name}`)) ||
+  Object.values(filePatterns).some((patterns) => matchesFiles(file, patterns));
+
 /** The files of a repository's tree that any manager would read. */
 export const wanted = (policy: Policy, tree: ReadonlyArray<string>) =>
   tree.filter(
     (file) =>
       !ignored(policy, file) &&
-      (/(^|\/)bun\.lockb?$/.test(file) ||
-        /(^|\/)uv\.lock$/.test(file) ||
-        Lockfiles.names.some(
-          (name) => file === name || file.endsWith(`/${name}`),
-        ) ||
-        Object.values(filePatterns).some((patterns) =>
-          matchesFiles(file, patterns),
-        ) ||
+      (dependencyFile(file) ||
         policy.customManagers.some((manager) =>
           matchesFiles(file, manager.files),
         )),
