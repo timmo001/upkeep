@@ -15,7 +15,7 @@
     "@timmo001/groundwork-mobile": "0.115.0",
     "@timmo001/groundwork-pwa": "0.115.0",
     "@timmo001/groundwork-tokens": "0.115.0",
-    "@timmo001/groundwork-ui": "0.114.0",
+    "@timmo001/groundwork-ui": "0.115.0",
     "effect": "4.2.2"
   },
   "devDependencies": {
