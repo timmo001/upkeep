@@ -2292,14 +2292,16 @@ export const make = Effect.gen(function* () {
       };
 
       // An attempt that picks the run up carries on from here
-      yield* ledger?.note({
-        pushed: landed,
-        built: {
-          session: conversation.session,
-          text: latest.text,
-          outcome: conversation.parsed.outcome,
-        },
-      }) ?? Effect.void;
+      yield* (
+        ledger?.note({
+          pushed: landed,
+          built: {
+            session: conversation.session,
+            text: latest.text,
+            outcome: conversation.parsed.outcome,
+          },
+        }) ?? Effect.void
+      );
 
       return yield* afterPush(
         request,
@@ -2868,28 +2870,28 @@ export const make = Effect.gen(function* () {
                   parsed: { outcome: built.outcome },
                 }
               : request.resume === undefined
-              ? yield* converse(
-                  {
-                    key: request.key,
-                    role: request.role,
-                    prompt: request.prompt,
-                    contract: request.output,
-                    title: request.title,
-                    why: request.why,
-                    findings: request.findings,
-                    edits: request.edits,
-                    minutes: minutesFor(request.role, request.minutes),
-                    standing,
-                    ...(request.checks !== undefined && {
-                      checks: request.checks,
-                    }),
-                    ...(request.closing !== undefined && {
-                      closing: request.closing,
-                    }),
-                  },
-                  workspace,
-                )
-              : yield* resumed(request, request.resume.session, workspace);
+                ? yield* converse(
+                    {
+                      key: request.key,
+                      role: request.role,
+                      prompt: request.prompt,
+                      contract: request.output,
+                      title: request.title,
+                      why: request.why,
+                      findings: request.findings,
+                      edits: request.edits,
+                      minutes: minutesFor(request.role, request.minutes),
+                      standing,
+                      ...(request.checks !== undefined && {
+                        checks: request.checks,
+                      }),
+                      ...(request.closing !== undefined && {
+                        closing: request.closing,
+                      }),
+                    },
+                    workspace,
+                  )
+                : yield* resumed(request, request.resume.session, workspace);
 
           yield* Effect.addFinalizer((exit) =>
             Effect.gen(function* () {

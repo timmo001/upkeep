@@ -151,14 +151,7 @@ const carriedThrough: ReadonlyArray<Outage> = [
 ];
 
 type Rework =
-  | "fix"
-  | "half"
-  | "revert"
-  | "ask"
-  | "large"
-  | "amend"
-  | "refuse"
-  | "broken";
+  "fix" | "half" | "revert" | "ask" | "large" | "amend" | "refuse" | "broken";
 
 type End = "works" | "refused" | "drops";
 
@@ -431,7 +424,7 @@ interface App {
     | "uncommitted"
     | "hang";
   /** The turn the worker is about to restart during. */
-  stall: "review" | "fix" | "check" | undefined;
+  stall: "review" | "fix" | "second" | "check" | undefined;
   moves: "clean" | "conflict" | undefined;
   asleep: boolean;
   woken: Array<string>;
@@ -691,15 +684,15 @@ const newRuntime = (app: () => App, root: string) => {
           }
 
           found.text =
-            state.rework === "broken"
-              ? "I'm done."
-              : state.rework === "refuse"
-                ? `Not fixed: the point is wrong, the list is never empty.\n${reworkedText("fix")}`
-                : reworkedText(
-                    state.rework === "large" || state.rework === "amend"
-                      ? "fix"
-                      : state.rework,
-                  );
+            state.rework === "refuse"
+              ? `Not fixed: the point is wrong, the list is never empty.\n${reworkedText("fix")}`
+              : reworkedText(
+                  state.rework === "large" || state.rework === "amend"
+                    ? "fix"
+                    : state.rework,
+                );
+
+          if (state.rework === "broken") found.text = "I'm done.";
         }
       }),
     wait: (id) =>
@@ -708,15 +701,16 @@ const newRuntime = (app: () => App, root: string) => {
         const found = state.sessions.find((each) => each.id === id);
 
         // The turn the worker restarts during never ends for that attempt
+        const builder = found?.role !== "reviewer";
+
         if (
           state.stall !== undefined &&
-          (state.stall === "review"
-            ? found?.role === "reviewer"
-            : state.stall === "second"
-              ? found?.role === "reviewer" && state.feedback > 0
-              : found?.role !== "reviewer" &&
-                (state.stall === "fix" ? state.feedback : state.checkFeedback) >
-                  0)
+          {
+            review: !builder,
+            fix: builder && state.feedback > 0,
+            second: !builder && state.feedback > 0,
+            check: builder && state.checkFeedback > 0,
+          }[state.stall]
         ) {
           state.stall = undefined;
 
