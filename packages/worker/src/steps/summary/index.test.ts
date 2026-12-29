@@ -68,6 +68,8 @@ const commits = [
   ),
   commit("2", "Someone's own work, rebased", ["a"], "rebased over"),
   commit("3", `Fix the build\n\n${Trailer.line("run_3")}`, ["a"], "the fix"),
+  commit("4", `Tidy\n\n${Trailer.line("run_4")}`, ["3"], "right on top"),
+  commit("5", `Tidy\n\n${Trailer.line("run_5")}`, ["2"], "further on"),
   commit("a", "Someone's own work", [], "theirs"),
 ];
 
@@ -161,6 +163,40 @@ test("merging or rebasing onto the base is never a fix: it says what was brought
 
   for (const theirs of ["Merge remote", "merged in", "rebased over"])
     expect(`${body}${page}`).not.toContain(theirs);
+});
+
+test("pushes that say the same share a range only when each sits on the one before", async () => {
+  const bodyOf = async (...digits: ReadonlyArray<string>) => {
+    const { layer, sends } = services(
+      digits.map((digit) =>
+        push(digit, "ci", {
+          branch: "main",
+          line: "Tidy",
+          at: `2026-12-30T0${digit}:00:00Z`,
+        }),
+      ),
+    );
+
+    await execute(
+      github().fake,
+      "daily-summary",
+      Effect.gen(function* () {
+        const found = yield* check(input(), context(false));
+
+        yield* act(found, input(), context(false));
+      }).pipe(Effect.provide(layer)),
+    );
+
+    return sends[0]?.body ?? "";
+  };
+
+  expect(await bodyOf("3", "4")).toContain("compare/aaaaaaa...4444444)");
+
+  const apart = await bodyOf("3", "5");
+
+  expect(apart).toContain(`commit/${sha("3")})`);
+  expect(apart).toContain(`commit/${sha("5")})`);
+  expect(apart).not.toContain("compare/");
 });
 
 test("a summary the Inbox doesn't take is tried again, and only a sent one moves on", async () => {

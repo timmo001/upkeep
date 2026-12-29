@@ -179,18 +179,23 @@ const link = (
   return `[${range ?? short(commit)}](${github})${sheet}`;
 };
 
-/** One link to everything an entry covers: a range on one branch, else each push's own. */
+/** One link to everything an entry covers: a range when each push sits directly on the one before, on one branch, else each push's own. */
 const links = (publicUrl: string, { repo, changes }: Entry) => {
   const [first] = changes;
   const last = changes.at(-1);
 
   if (first === undefined || last === undefined) return "";
 
-  const oneBranch = changes.every(
-    (change) => change.push.branch === first.push.branch,
-  );
+  // A range over pushes with other commits between them would take those in
+  const followOn = changes.slice(1).every((change, index) => {
+    const before = changes[index]?.push;
 
-  if (!oneBranch)
+    return (
+      change.push.branch === before?.branch && change.base === before.commit
+    );
+  });
+
+  if (changes.length > 1 && (!followOn || first.base === undefined))
     return changes
       .map((change) =>
         link(
