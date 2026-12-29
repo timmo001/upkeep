@@ -981,6 +981,48 @@ test("a reply left to the Inbox's wake isn't taken as answered once an agent wri
   await runtime.dispose();
 });
 
+test("a reply still waiting, or new since the last look, is passed on though the session answered a later one", async () => {
+  server.sessions = [coordinator(), builder()];
+
+  const runtime = open();
+  const thread = inbox.postAs("ses_coord", "/repo/a", "Asking");
+  const asked = inbox.postIn(thread, "ses_build", "Mine");
+
+  const waiting =
+    inbox.person(thread, "yes", {}, { replyTo: asked.id })?.id ?? "";
+
+  await passes(runtime);
+
+  inbox.scriptIn(thread, "Noted");
+
+  const later = inbox.person(thread, "and this")?.id ?? "";
+
+  await passes(runtime);
+
+  inbox.postIn(thread, "ses_coord", "Done");
+
+  for (let n = 0; n < 10; n++) await passes(runtime);
+
+  expect(heardFrom()).toEqual(["ses_coord", "ses_coord"]);
+  expect(heard().map(([message]) => message)).toEqual([later, waiting]);
+
+  const unlooked =
+    inbox.person(thread, "one", {}, { replyTo: thread })?.id ?? "";
+
+  inbox.person(thread, "two", {}, { replyTo: thread });
+  inbox.postIn(thread, "ses_coord", "Done with that");
+
+  for (let n = 0; n < 10; n++) await passes(runtime);
+
+  expect(heard().map(([message]) => message)).toEqual([
+    later,
+    waiting,
+    unlooked,
+  ]);
+
+  await runtime.dispose();
+});
+
 test("a coordinator's scratch folder is listed for anyone, and an agent run's isn't", async () => {
   const theirs = "/home/me/.cache/upkeep/scratch/abc";
   const runs = "/home/me/.cache/upkeep/scratch/def";

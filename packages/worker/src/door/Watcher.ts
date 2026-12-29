@@ -624,6 +624,12 @@ export const make = Effect.gen(function* () {
             }),
           );
 
+    /** Whether an agent, whoever it was, replied to this very message. */
+    const repliedTo = (message: Message) =>
+      messages.some(
+        (one) => one.author.kind === "agent" && one.reply_to === message.id,
+      );
+
     /**
      * Whether a reply of his that another agent read is passed on to
      * `session`: it is when that agent isn't `session`, unless it was already
@@ -645,12 +651,7 @@ export const make = Effect.gen(function* () {
       if (message.to?.session != null && bare(message.to.session) !== session)
         return false;
 
-      if (
-        messages.some(
-          (one) => one.author.kind === "agent" && one.reply_to === message.id,
-        )
-      )
-        return false;
+      if (repliedTo(message)) return false;
 
       // Read by no session is the door's own read (the Inbox records one even
       // for a peek), so no agent has had it
@@ -756,14 +757,14 @@ export const make = Effect.gen(function* () {
         if (session !== undefined && about) continue;
 
         if (session === undefined && !about) {
-          const repliedTo = messages.some(
+          const answered = messages.some(
             (one) =>
               one.author.kind === "agent" &&
               one.author.session != null &&
               one.reply_to === message.id,
           );
 
-          if (had || repliedTo || index <= sessionMark) continue;
+          if (had || answered || index <= sessionMark) continue;
 
           if (now - DateTime.toEpochMillis(at) <= Duration.toMillis(takeOver)) {
             left = true;
@@ -812,9 +813,14 @@ export const make = Effect.gen(function* () {
         (had ||
           message.taken_back_at != null ||
           message.to?.session != null ||
-          messages.some(
-            (one) => one.author.kind === "agent" && one.reply_to === message.id,
-          ));
+          repliedTo(message));
+
+      // A later reply the session answered doesn't settle one no agent has
+      // had or replied to that is still waiting, or new since the last look
+      const owed =
+        !had &&
+        !repliedTo(message) &&
+        (waiting.has(message.id) || (passedMark >= 0 && index > passedMark));
 
       // There, one an agent already had is never passed on because the card
       // is new, and one no agent had is never taken as answered
@@ -844,7 +850,7 @@ export const make = Effect.gen(function* () {
         woken ||
         theirs ||
         taken.has(message.id) ||
-        index <= replied ||
+        (index <= replied && !owed) ||
         index <= passedMark ||
         (elsewhere && !forwarded) ||
         (message.id !== person &&
