@@ -49,6 +49,7 @@ import * as Catalog from "./Catalog.ts";
 import { onService, onSession, streamOnSession } from "./errors.ts";
 import * as LoadedFolders from "../LoadedFolders.ts";
 import * as Headless from "./Headless.ts";
+import { isShellLock } from "./posting.ts";
 import * as Herdr from "./Herdr.ts";
 import { inert } from "./inert.ts";
 import { markingOfSession, withTitle } from "./meta.ts";
@@ -254,16 +255,26 @@ export const layer = Layer.effect(
 
           yield* restore(
             Effect.gen(function* () {
+              const lost = () =>
+                new RunnerFailed({ message: "OpenCode lost the new session" });
+
               yield* send(info.id, prompt).pipe(
                 onSession(id),
-                Effect.mapError((error) =>
-                  Predicate.isTagged(error, "NotRunningHere")
-                    ? new RunnerFailed({
-                        message: "OpenCode lost the new session",
-                      })
-                    : error,
-                ),
+                Effect.catchTag("NotRunningHere", lost),
               );
+
+              // Only a plugin that keeps the GitHub login from a run lifts this
+              if (input.spec.run !== undefined) {
+                const made = yield* oc
+                  .get(info.id)
+                  .pipe(onSession(id), Effect.catchTag("NotRunningHere", lost));
+
+                if (made.permissions?.some(isShellLock))
+                  return yield* new RunnerFailed({
+                    message:
+                      "OpenCode's upkeep plugin here left the run without a shell: update it and restart OpenCode",
+                  });
+              }
 
               if (runner === "herdr")
                 yield* terminals

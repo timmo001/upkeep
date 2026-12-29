@@ -24,9 +24,10 @@ import type { Tool } from "@opencode/schema/tool";
 import { Effect, Option, Result, Schema, Stream } from "effect";
 // oxlint-disable-next-line timmo-effect/prefer-platform-services -- the plugin carries no platform layer, so it reads with plain Node
 import { realpath } from "node:fs/promises";
-import { hostname } from "node:os";
+import { homedir, hostname } from "node:os";
 import * as Cutoff from "./cutoff";
 import * as Inbox from "./inbox";
+import * as Login from "./login";
 import * as Replies from "./replies";
 import * as Reviews from "./reviews";
 import { isOwnService } from "./service";
@@ -74,6 +75,23 @@ export default Plugin.define({
       );
       yield* context.tool.hook("execute.before", (event) =>
         hold(event.sessionID),
+      );
+
+      // A run's shell gets no GitHub login, whatever else here fails to load
+      const login = Login.make<Session.ID, unknown>(
+        {
+          get: (sessionID) => context.session.get({ sessionID }),
+          allow: (sessionID, permissions) =>
+            context.session.update({ sessionID, permissions }),
+        },
+        `${process.env.XDG_CACHE_HOME ?? `${homedir()}/.cache`}/upkeep/no-github-login`,
+      );
+
+      yield* context.tool.hook("execute.before", (event) =>
+        login.beforeTool(event),
+      );
+      yield* context.session.hook("prompt", (event) =>
+        login.onPrompt(event.sessionID),
       );
 
       const loaded = yield* loadManifest.pipe(Effect.result);

@@ -10,7 +10,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { RunSession } from "@upkeep/api/channel";
-import { SessionId } from "@upkeep/api/ids";
+import { RunId, SessionId } from "@upkeep/api/ids";
 import { FakeOpenCode } from "@upkeep/opencode-client/testing";
 import {
   Effect,
@@ -27,11 +27,13 @@ import { Attachments } from "./Attachments.ts";
 import { layer as runnersLayer } from "./Runners.ts";
 import { layer, newRecording } from "./testing.ts";
 import { markingOf } from "./meta.ts";
+import { shellLock } from "./posting.ts";
 
 const promptRoute = "POST api/session/:id/prompt";
 
 const decodeRun = Schema.decodeUnknownSync(RunSession);
 const decodeSession = Schema.decodeUnknownSync(SessionId);
+const decodeRunId = Schema.decodeUnknownSync(RunId);
 
 const run = (key: string) =>
   decodeRun({
@@ -101,6 +103,36 @@ test("a start whose prompt fails gives the session up, and the retry makes a pro
   expect(fake.prompts).toHaveLength(1);
   expect(fake.prompts[0]?.session).toBe(retried.id);
   expect(keyed("k")).toHaveLength(1);
+
+  await runtime.dispose();
+});
+
+test("a run's session is made with no GitHub writes, and fails where its shell stays locked", async () => {
+  const runtime = open();
+  const input = run("k");
+
+  const start = Effect.flatMap(SessionRunner, (runner) =>
+    runner.start({ ...input, spec: { ...input.spec, run: decodeRunId("r1") } }),
+  );
+
+  fake.liftsShellLock = false;
+
+  const failed = await runtime.runPromiseExit(start);
+
+  expect(JSON.stringify(failed)).toContain("left the run without a shell");
+  expect([...fake.sessions.values()].every((each) => each.archived)).toBe(true);
+
+  fake.liftsShellLock = true;
+
+  const made = await runtime.runPromise(start);
+  const rules = fake.sessions.get(made.id)?.rules ?? [];
+
+  expect(rules).toContainEqual({
+    action: "gh.write *",
+    resource: "*",
+    effect: "deny",
+  });
+  expect(rules).not.toContainEqual(shellLock);
 
   await runtime.dispose();
 });

@@ -20,6 +20,7 @@ import {
   Schema,
 } from "effect";
 import { markingFor, markingOfSession, type Marking } from "./meta.ts";
+import { noPosting } from "./posting.ts";
 import { join, split } from "./profile.ts";
 
 /** The brief, a blank line and `---`, then the prompt; the prompt alone with no brief. */
@@ -98,6 +99,7 @@ export const create = (
     model: { providerID: parts.providerID, modelID: parts.modelID },
     variant: parts.variant,
     metadata: markingFor(input.key, input.spec, runner),
+    ...(input.spec.run !== undefined && { permission: noPosting }),
   });
 };
 

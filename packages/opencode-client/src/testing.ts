@@ -86,6 +86,8 @@ export interface FakeSession {
   readonly created: number;
   messages: Array<FakeMessage>;
   permissions: Array<FakePermission>;
+  /** The permission rules it was made with. */
+  rules: ReadonlyArray<typeof Rule.Type>;
   forms: Array<{ readonly id: string; readonly title: string }>;
   /** What the usage read says of the context window; a limit of 0 is one the service doesn't know. */
   context: { measured: number; limit: number };
@@ -112,11 +114,18 @@ const bodyOf = (request: HttpClientRequest.HttpClientRequest): unknown => {
   }
 };
 
+const Rule = Schema.Struct({
+  action: Schema.String,
+  resource: Schema.String,
+  effect: Schema.String,
+});
+
 const Created = Schema.Struct({
   title: Schema.optionalKey(Schema.String),
   location: Schema.Struct({ directory: Schema.String }),
   metadata: Schema.optionalKey(Schema.Json),
   model: Schema.Json,
+  permissions: Schema.optionalKey(Schema.Array(Rule)),
 });
 
 const decodeCreated = Schema.decodeUnknownOption(Created);
@@ -207,6 +216,8 @@ const decodeHandoff = Schema.decodeUnknownOption(Handoff);
 export class FakeOpenCode {
   /** While false every call fails to connect. */
   up = true;
+  /** Off for a machine whose Upkeep plugin is older than the worker. */
+  liftsShellLock = true;
   readonly sessions = new Map<string, FakeSession>();
   /** Every prompt received, in order, with the files and skills it carried. */
   readonly prompts: Array<{
@@ -358,6 +369,7 @@ export class FakeOpenCode {
         ...(session.archived && { archived: session.created }),
       },
       metadata: session.metadata,
+      permissions: session.rules,
     };
   }
 
@@ -414,6 +426,7 @@ export class FakeOpenCode {
       created: this.next(),
       messages: [],
       permissions: [],
+      rules: [],
       forms: [],
       context: { measured: 0, limit: 0 },
       inbox: [],
@@ -637,6 +650,7 @@ export class FakeOpenCode {
         ...(message.content !== undefined && { content: message.content }),
       })),
       permissions: [],
+      rules: [],
       forms: [],
       context: { measured: 0, limit: 0 },
       inbox: [],
@@ -887,6 +901,8 @@ export class FakeOpenCode {
           metadata: input.value.metadata ?? {},
         });
 
+        made.rules = input.value.permissions ?? [];
+
         return this.json(request, 200, { data: this.info(made) });
       }
 
@@ -975,6 +991,12 @@ export class FakeOpenCode {
           skills,
         });
         this.trail.push(`prompt ${session.id}`);
+
+        // As Upkeep's plugin does for a run's session
+        if (this.liftsShellLock)
+          session.rules = session.rules.filter(
+            (rule) => !(rule.action === "shell" && rule.resource === "*"),
+          );
 
         // The same id again adds nothing, as OpenCode answers with what it has
         if (

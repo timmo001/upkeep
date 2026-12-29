@@ -179,6 +179,28 @@ says. The change is then pushed and reviewed, and the reviewer's points are held
 for you. In any other repository, a reviewer reads it first and nothing is
 pushed before you say. Under Try it or a hold, nothing is pushed or posted.
 
+### It can't post as you
+
+A session Upkeep's worker starts for a run, Shepherd's fixes included, can read
+GitHub but not write to it, and nothing about that asks you:
+
+- Its shell has no GitHub login. The plugin starts every command with an empty
+  `gh` config folder and a token GitHub refuses, in its subagents too. A session
+  the plugin can't read is treated as a run's.
+- Every write of the `gh` tools is refused, so reading goes through them.
+  Downloading an artifact or a release and cloning still work.
+- A plain `gh` command and anything in `~/.config/gh` are refused outright.
+
+The session is made with no shell at all, and the plugin lifts that once it has
+it in hand. So a machine whose plugin is older than the worker fails the start,
+saying to update the plugin, rather than running with your login.
+
+This stops an agent that tries `gh` in whatever form, not one set on getting
+round it. A command that unsets both `GH_TOKEN` and `GH_CONFIG_DIR` finds your
+login again, as does a script run by another tool, such as a package script, and
+the browser tools drive a browser you're signed in to. Git still pushes over
+SSH.
+
 ### The prompt
 
 An agent starts from one text, made the same way every time. In order: its role
