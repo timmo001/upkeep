@@ -147,6 +147,15 @@ test("a fix turn that asks, cut off by a restart, is still passed on with the pu
   expect(reply.woken[0]).toContain("asked instead of fixing");
 }, 60_000);
 
+test("a fix turn that fails after a restart wakes the coordinator, as without one", async () => {
+  const reply = await run({ restart: "fix", rework: "broken" });
+
+  expect([reply.outcome, reply.builders]).toEqual(["done", 1]);
+  expect(reply.outputs).toEqual(["Push"]);
+  expect(reply.woken).toHaveLength(1);
+  expect(reply.woken[0]).toContain("didn't finish the fix");
+}, 60_000);
+
 const line = "The list now sorts by name";
 
 test("a change people will notice is passed on once to be shown", async () => {

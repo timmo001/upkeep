@@ -1127,6 +1127,27 @@ export const make = Effect.gen(function* () {
     );
   });
 
+  /**
+   * The turn a builder was sent back on, for an attempt that picks it up. It
+   * only reads it: a session that's gone fails the turn, and starts no other.
+   */
+  const sentBack = Effect.fnUntraced(function* (
+    request: AgentRequest,
+    session: SessionId,
+  ) {
+    const ledger = yield* Tracking;
+    const left = ledger?.earlier(request.key) ?? Option.none();
+
+    return yield* readTurn(
+      request.title,
+      session,
+      "change",
+      request.closing,
+      minutesFor(request.role, request.minutes),
+      Option.isSome(left) ? left.value.at : yield* Clock.currentTimeMillis,
+    );
+  });
+
   /** A builder sent back that asks a question instead: it's held, and the run ends there. */
   const heldOnQuestion = Effect.fnUntraced(function* (
     request: AgentRequest,
@@ -1860,15 +1881,17 @@ export const make = Effect.gen(function* () {
         `The reviewer raised ${findings.length} points, sending them back once`,
       );
 
-      // Sent already, the builder's last turn is its answer to them
-      const turn = before.pointsSentBack
-        ? Result.succeed(conversation)
-        : yield* sendBack(
-            request,
-            conversation.session,
-            fixBrief(pushed, findings),
-            note({ pointsSentBack: true }),
-          ).pipe(Effect.result);
+      // Sent already, the builder's turn on them is only read
+      const turn = yield* (
+        before.pointsSentBack
+          ? sentBack(request, conversation.session)
+          : sendBack(
+              request,
+              conversation.session,
+              fixBrief(pushed, findings),
+              note({ pointsSentBack: true }),
+            )
+      ).pipe(Effect.result);
 
       if (Result.isFailure(turn)) {
         const error = turn.failure;
@@ -2245,7 +2268,14 @@ export const make = Effect.gen(function* () {
       };
 
       // An attempt that picks the run up carries on from here
-      yield* ledger?.note({ pushed: landed }) ?? Effect.void;
+      yield* ledger?.note({
+        pushed: landed,
+        built: {
+          session: conversation.session,
+          text: latest.text,
+          outcome: conversation.parsed.outcome,
+        },
+      }) ?? Effect.void;
 
       return yield* afterPush(
         request,
@@ -2807,8 +2837,24 @@ export const make = Effect.gen(function* () {
 
           const standing = yield* standingFor(request);
 
+          const progress = ledger?.progress() ?? {};
+
+          // With the fix turn still to read, converse would start a new
+          // builder for a session that's gone, and fail the run for a turn
+          // that did, so afterPush reads it instead
+          const built =
+            progress.pointsSentBack && progress.fixed === undefined
+              ? progress.built
+              : undefined;
+
           const conversation =
-            request.resume === undefined
+            built !== undefined
+              ? {
+                  session: built.session,
+                  text: built.text,
+                  parsed: { outcome: built.outcome },
+                }
+              : request.resume === undefined
               ? yield* converse(
                   {
                     key: request.key,

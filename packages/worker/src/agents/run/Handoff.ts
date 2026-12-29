@@ -9,7 +9,7 @@
  * them (a checkout has its own week).
  */
 import { RepoSlug, type RunId, SessionId, Sha } from "@upkeep/api/ids";
-import { Finding } from "@upkeep/api/steps";
+import { Finding, StepOutcome } from "@upkeep/api/steps";
 import {
   Clock,
   Config,
@@ -45,6 +45,14 @@ const Progress = Schema.Struct({
       summary: Schema.String,
       /** What's different for the people who use it, when they'll notice. */
       noticeable: Schema.optionalKey(Schema.String),
+    }),
+  ),
+  /** The builder's turn behind the push, for a later attempt to carry on from. */
+  built: Schema.optionalKey(
+    Schema.Struct({
+      session: SessionId,
+      text: Schema.String,
+      outcome: StepOutcome,
     }),
   ),
   /** What the review of the push raised. */

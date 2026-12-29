@@ -150,7 +150,15 @@ const carriedThrough: ReadonlyArray<Outage> = [
   "reworking",
 ];
 
-type Rework = "fix" | "half" | "revert" | "ask" | "large" | "amend" | "refuse";
+type Rework =
+  | "fix"
+  | "half"
+  | "revert"
+  | "ask"
+  | "large"
+  | "amend"
+  | "refuse"
+  | "broken";
 
 type End = "works" | "refused" | "drops";
 
@@ -681,13 +689,15 @@ const newRuntime = (app: () => App, root: string) => {
           }
 
           found.text =
-            state.rework === "refuse"
-              ? `Not fixed: the point is wrong, the list is never empty.\n${reworkedText("fix")}`
-              : reworkedText(
-                  state.rework === "large" || state.rework === "amend"
-                    ? "fix"
-                    : state.rework,
-                );
+            state.rework === "broken"
+              ? "I'm done."
+              : state.rework === "refuse"
+                ? `Not fixed: the point is wrong, the list is never empty.\n${reworkedText("fix")}`
+                : reworkedText(
+                    state.rework === "large" || state.rework === "amend"
+                      ? "fix"
+                      : state.rework,
+                  );
         }
       }),
     wait: (id) =>
