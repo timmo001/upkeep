@@ -411,12 +411,16 @@ export const rowsAtFirst = (group: Group, filters: Filters) => {
     : cap;
 };
 
-/** Whether a group starts folded away: the folded sections, and a repository where everything is only watched. */
-export const startsFolded = (group: Group) => {
+/**
+ * Whether a group starts folded away: the folded sections, and a repository
+ * where everything is only watched, unless a kind is chosen.
+ */
+export const startsFolded = (group: Group, filters: Filters) => {
   const section = groupIds.find((id) => id === group.id);
 
   return section === undefined
-    ? group.id.startsWith("repo:") &&
+    ? filters.kind === undefined &&
+        group.id.startsWith("repo:") &&
         group.items.every((item) => item.section === "watching")
     : foldedGroups.has(section);
 };

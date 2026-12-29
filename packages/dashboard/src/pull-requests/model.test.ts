@@ -34,6 +34,7 @@ import {
   needsRead,
   remember,
   rowsAtFirst,
+  startsFolded,
   startingApproval,
   type Step,
 } from "./model.ts";
@@ -328,6 +329,23 @@ propTest(
     }
   }),
 );
+
+test("a repository only watched starts folded, unless a kind is chosen", () => {
+  const folded = (kind: "notification" | undefined) => {
+    const filters = { ...noFilters, scope: "all" as const, kind };
+
+    return groupsOf(
+      [
+        itemOf(1, { kind: "notification" }),
+        itemOf(2, { kind: "notification" }),
+      ],
+      filters,
+    ).map((group) => [group.id, startsFolded(group, filters)]);
+  };
+
+  expect(folded(undefined)).toEqual([["repo:acme/thing", true]]);
+  expect(folded("notification")).toEqual([["repo:acme/thing", false]]);
+});
 
 propTest(
   "a label's colours are always a six-digit fill with readable ink",

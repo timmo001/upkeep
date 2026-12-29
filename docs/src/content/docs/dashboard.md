@@ -330,8 +330,8 @@ the repository with the most pressing item first. A row says what it needs in a
 chip, and a repository's heading counts what's in it to review and has **Go
 through**. A long repository shows its first rows with **Show more** under them.
 Repositories with a single quiet item share one group, one where everything is
-only watched starts folded, and what Shepherd is on has its own folded group
-below them, as do hidden items.
+only watched starts folded unless a kind is chosen, and what Shepherd is on has
+its own folded group below them, as do hidden items.
 
 Opened over a coordinator's chat, its repositories come first, whole, under
 **`<name>`'s repositories**, and the rest under **Everywhere else**. Whose an

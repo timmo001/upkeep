@@ -2111,7 +2111,7 @@ export class UpkeepPullRequests extends LitElement {
               ? `upkeep.pull-requests.repo.${group.id}`
               : `upkeep.pull-requests.section.${group.id}`
           }
-          ?collapsed=${startsFolded(group)}
+          ?collapsed=${startsFolded(group, this.filters())}
           title=${section === undefined ? group.heading : groupHelp[section]}
         >
           <span slot="actions" class="count-actions">
