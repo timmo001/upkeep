@@ -1508,14 +1508,18 @@ const mergeFresh = async (app: Suite): Promise<Reply> => {
   };
 };
 
-/** The prompts that started fresh builders, on any worker, with whether the checkout they were started in has the earlier change. */
-const freshPrompts = (app: Suite) =>
+/** The prompts that started fresh builders for `repo`, on any worker, with whether the checkout they were started in has the earlier change. */
+const freshPrompts = (app: Suite, repo: string) =>
   Promise.all(
     workers.flatMap((machine) => {
       const fake = app.opencode.get(machine)?.fake;
 
       return (fake?.prompts ?? [])
-        .filter((prompt) => prompt.text.includes("An earlier builder made one"))
+        .filter(
+          (prompt) =>
+            prompt.text.includes(`a change to ${repo},`) &&
+            prompt.text.includes("An earlier builder made one"),
+        )
         .map(async (prompt): Promise<Fresh> => {
           const directory = fake?.sessions.get(prompt.session)?.directory;
 
@@ -1533,7 +1537,6 @@ const reviseFresh = async (app: Suite): Promise<Reply> => {
   const repo = "acme/fresh";
   const { item } = await builder(app, repo);
   const before = await tip(app, repo);
-  const already = (await freshPrompts(app)).length;
   const stop = answeringEverywhere(app, "Covered it");
 
   const ended = await settled(app, item, "revise-fresh", {
@@ -1544,7 +1547,7 @@ const reviseFresh = async (app: Suite): Promise<Reply> => {
   return {
     op: "reviseFresh",
     result: ended?.result,
-    prompts: (await freshPrompts(app)).slice(already),
+    prompts: await freshPrompts(app, repo),
     moved: (await tip(app, repo)) !== before,
   };
 };
@@ -1562,7 +1565,6 @@ const freshAway = async (app: Suite): Promise<Reply> => {
   );
 
   const before = await tip(app, repo);
-  const already = (await freshPrompts(app)).length;
   const stop = answeringEverywhere(app, "Covered it");
 
   const ended = await settled(app, item, "revise-fresh", {
@@ -1573,7 +1575,7 @@ const freshAway = async (app: Suite): Promise<Reply> => {
   return {
     op: "freshAway",
     result: ended?.result,
-    prompts: (await freshPrompts(app)).slice(already),
+    prompts: await freshPrompts(app, repo),
     moved: (await tip(app, repo)) !== before,
   };
 };
