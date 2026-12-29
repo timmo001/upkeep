@@ -7,7 +7,6 @@ import { Rpc, RpcClient, RpcGroup } from "effect/rpc";
 import { CoordinatorRef } from "../coordinators/Schema.ts";
 import { Authenticated } from "../auth.ts";
 import { call } from "../remote.ts";
-import { SearchQuery } from "../search.ts";
 import {
   BriefPages,
   IndexEntry,
@@ -26,6 +25,7 @@ import {
   ProposalRef,
   Rely,
   SaveState,
+  Search,
   Stamp,
 } from "./Schema.ts";
 import { Service } from "./Service.ts";
@@ -38,7 +38,7 @@ export class Rpcs extends RpcGroup.make(
     error: PageNotFound,
   }),
   Rpc.make("wiki.search", {
-    payload: SearchQuery,
+    payload: Search,
     success: Schema.Array(IndexEntry),
   }),
   Rpc.make("wiki.brief", { payload: CoordinatorRef, success: BriefPages }),

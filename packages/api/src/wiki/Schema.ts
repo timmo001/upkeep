@@ -5,8 +5,9 @@
  * overturn or remove a decision of the user's without their words, or an
  * automation page change without them, waits for the user.
  */
-import { Schema } from "effect";
+import { Schema, SchemaGetter } from "effect";
 import { Recorder } from "../held/Schema.ts";
+import { SearchQuery } from "../search.ts";
 import {
   CoordinatorId,
   HeldId,
@@ -215,6 +216,25 @@ export const Notice = Schema.Struct({
 export interface Notice extends Schema.Schema.Type<typeof Notice> {}
 
 export const PathRef = Schema.Struct({ path: WikiPath });
+
+/** A search of the pages. `query` is taken for `text`, as agents reach for it. */
+export const Search = Schema.Struct({
+  ...SearchQuery.fields,
+  text: Schema.optionalKey(SearchQuery.fields.text),
+  query: Schema.optionalKey(SearchQuery.fields.text),
+  limit: Schema.optionalKey(SearchQuery.fields.limit),
+}).pipe(
+  Schema.decodeTo(Schema.toType(SearchQuery), {
+    decode: SchemaGetter.transform(
+      ({ query, text = query, limit = 10, ...rest }) => ({
+        ...rest,
+        text: text ?? "",
+        limit,
+      }),
+    ),
+    encode: SchemaGetter.transform((search) => search),
+  }),
+);
 
 export interface PathRef extends Schema.Schema.Type<typeof PathRef> {}
 

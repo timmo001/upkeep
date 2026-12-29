@@ -105,6 +105,8 @@ export const toolName = (op: Pick<Operation, "service" | "op">) =>
   `upkeep_${op.service}_${op.op}`;
 
 const notes: Readonly<Record<string, string>> = {
+  "wiki.search":
+    "text is what to look for, and is needed; limit is 10 unless set",
   "sessions.start":
     "When every capable machine is full it returns at once with a waiting session (queued: true, state: 'waiting') and starts it once a machine has room, as a new session that replaces it. sessions.end cancels it, and wakes follow through once it starts",
   "wiki.propose":

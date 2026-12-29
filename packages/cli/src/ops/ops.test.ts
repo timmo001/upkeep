@@ -115,6 +115,18 @@ test("the valid inputs decode", () => {
     expect(Exit.isSuccess(decodeText(tag, JSON.stringify(input)))).toBe(true);
 });
 
+test("wiki.search takes query for text, and needs no limit", () => {
+  expect(direct("wiki.search", { query: "bun" })).toEqual(
+    Exit.succeed({ text: "bun", limit: 10 }),
+  );
+  expect(Exit.isFailure(direct("wiki.search", { limit: 3 }))).toBe(true);
+
+  const input = tools.find((tool) => tool.tag === "wiki.search")?.input;
+
+  expect(Object.keys(input?.properties ?? {})).toContain("query");
+  expect(input?.required ?? []).toEqual([]);
+});
+
 test("--json - reads the input from standard input, however large, and any other text is the input itself", async () => {
   const { op } = codec("wiki.propose");
   const big = JSON.stringify({ text: "x".repeat(300_000) });
