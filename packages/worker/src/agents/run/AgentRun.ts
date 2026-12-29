@@ -51,6 +51,7 @@ import {
 } from "effect";
 import {
   Checkouts,
+  leftUncommitted,
   type Pushed,
   type Worktree,
 } from "../../checkouts/Checkouts.ts";
@@ -1179,10 +1180,29 @@ export const make = Effect.gen(function* () {
   });
 
   /** Which of the request's checks fails on the change, none when all pass. */
+  const uncommittedIn = Effect.fnUntraced(function* (worktree: Worktree) {
+    const files = yield* checkouts
+      .uncommitted(worktree)
+      .pipe(Effect.mapError(checkoutFailed));
+
+    return files.length === 0
+      ? undefined
+      : `Nothing was pushed. ${leftUncommitted(files)}`;
+  });
+
+  /**
+   * Which of the request's checks fails on the change, none when all pass.
+   * Edits left uncommitted fail it first: the checks would pass on files the
+   * push leaves behind.
+   */
   const failingCheck = Effect.fnUntraced(function* (
     request: AgentRequest,
     worktree: Worktree,
   ) {
+    const left = yield* uncommittedIn(worktree);
+
+    if (left !== undefined) return left;
+
     const checks = request.checks ?? [];
 
     if (checks.length === 0) return undefined;
@@ -1493,11 +1513,15 @@ export const make = Effect.gen(function* () {
     const heldOutcome = (outputs: StepOutcome["outputs"]) =>
       restated(conversation.parsed.outcome, "held", outputs);
 
-    // A change that fails its checks isn't pushed: it's held for review
-    let failedCheck =
+    // A change that fails its checks, or leaves edits uncommitted, isn't pushed:
+    // it's held for review. Under review-first no check runs, only the edits are
+    // looked for
+    const gate = () =>
       policy === "push-first"
-        ? yield* failingCheck(request, worktree)
-        : undefined;
+        ? failingCheck(request, worktree)
+        : uncommittedIn(worktree);
+
+    let failedCheck = yield* gate();
 
     if (policy === "push-first" && failedCheck === undefined) {
       const branch = worktree.branch;
@@ -1648,7 +1672,7 @@ export const make = Effect.gen(function* () {
 
     // Reworked after a failed check: what's held is the change as it is now
     if (failedCheck !== undefined && result.reworked)
-      failedCheck = yield* failingCheck(request, worktree);
+      failedCheck = yield* gate();
 
     const verdict: ReviewResult =
       state.failure === undefined
@@ -1678,8 +1702,12 @@ export const make = Effect.gen(function* () {
 
     const heldBecause =
       request.onto !== undefined
-        ? heldBecauseOf(found, state.failure, state.inspected, state.checked) ||
-          undefined
+        ? [
+            heldBecauseOf(found, state.failure, state.inspected, state.checked),
+            failedCheck ?? "",
+          ]
+            .filter((part) => part !== "")
+            .join("\n\n") || undefined
         : failedCheck === undefined
           ? undefined
           : [

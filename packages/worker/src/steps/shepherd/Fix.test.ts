@@ -401,6 +401,65 @@ test("what a held fix said to do on GitHub is said once it's approved and pushed
   });
 });
 
+test("an edit the agent didn't commit holds the fix, and nothing is pushed or said until it's approved", async () => {
+  await withEnv("left-uncommitted", async (env) => {
+    comment(env);
+    await pass(env, "watch");
+
+    env.probe.row = "ship";
+    env.probe.talk = "Item 1: reply We keep the name, as the docs link to it.";
+    env.probe.mid = "leaves";
+
+    const before = tipOn(env.world.root, repoName, branch);
+    const said = env.writes.n;
+    const held = await pass(env, "fix");
+
+    expect(held.failure).toBeUndefined();
+    expect(held.out?.outcome).toBe("held");
+    expect(JSON.stringify(held.out?.outputs)).toContain("- fix-1.txt");
+    expect(tipOn(env.world.root, repoName, branch)).toBe(before);
+    expect(env.writes.n).toBe(said);
+
+    // The user was told of the file, so approving pushes what was committed
+    expect(await answer(env, "approve")).toBe("approve");
+
+    const pushed = await pass(env, "fix");
+
+    expect(pushed.failure).toBeUndefined();
+    expect(pushed.out?.outcome).toBe("done");
+    expect(tipOn(env.world.root, repoName, branch)).not.toBe(before);
+    expect(env.writes.n).toBeGreaterThan(said);
+  });
+});
+
+test("a held fix isn't pushed once its worktree has edits made since it was held", async () => {
+  await withEnv("edited-since", async (env) => {
+    comment(env);
+    await pass(env, "watch");
+
+    env.probe.row = "ask";
+    env.probe.talk = "Item 1: reply We keep the name, as the docs link to it.";
+
+    await pass(env, "fix");
+
+    const before = tipOn(env.world.root, repoName, branch);
+    const said = env.writes.n;
+
+    writeFileSync(
+      `${env.probe.prompts[0]?.worktree}/fix-1.txt`,
+      "edited since\n",
+    );
+    expect(await answer(env, "approve")).toBe("approve");
+
+    const refused = await pass(env, "fix");
+
+    expect(refused.failure).toBeUndefined();
+    expect(refused.out?.outcome).toBe("failed");
+    expect(tipOn(env.world.root, repoName, branch)).toBe(before);
+    expect(env.writes.n).toBe(said);
+  });
+});
+
 test("Shepherd's own reply, read back, is nothing new to fix", async () => {
   await withEnv("own-reply", async (env) => {
     comment(env);

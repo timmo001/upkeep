@@ -168,8 +168,11 @@ interface RunAct {
    * What the repository's own check says of a resolved rebase: it passes or
    * fails; absent, the repository has no check, so nothing vouches for it.
    */
-  /** `fixed` fails on the change as first built and passes once it's reworked. */
-  readonly checks?: "pass" | "fail" | "fixed";
+  /**
+   * `fixed` fails on the change as first built and passes once it's reworked;
+   * `uncommitted` passes, over an edit the agent left out of its commit.
+   */
+  readonly checks?: "pass" | "fail" | "fixed" | "uncommitted";
   /** The worker hands the run back while the builder works, and the run's next attempt picks it up. */
   readonly handBack?: true;
   /** The attempt that fails is followed by another of the same run, as the step's retry is. */
@@ -363,7 +366,7 @@ interface App {
   dropped: boolean;
   endedMidOutage: number;
   rebase: "none" | "clean" | "resolved";
-  checks: "none" | "pass" | "fail" | "fixed";
+  checks: "none" | "pass" | "fail" | "fixed" | "uncommitted";
   /** How often the request's check has run for this action. */
   checkRuns: number;
   /** New builder sessions are parked while this is set. */
@@ -720,6 +723,12 @@ const newRuntime = (app: () => App, root: string) => {
           if (state.rebase !== "none") rebaseIn(state, created.directory);
           else if (needsCommit(state)) commitIn(state, created.directory);
 
+          if (state.checks === "uncommitted" && needsCommit(state))
+            writeFileSync(
+              `${created.directory}/agent-${state.commits - 1}.txt`,
+              "left uncommitted\n",
+            );
+
           created.text = agentText(state.contract, state.agent);
         }
 
@@ -871,6 +880,7 @@ const newRuntime = (app: () => App, root: string) => {
           Effect.sync(() => ({
             passed:
               app().checks === "pass" ||
+              app().checks === "uncommitted" ||
               (app().checks === "fixed" && app().checkRuns++ > 0),
             skipped: false,
             summary: "the model's check",
@@ -1564,7 +1574,7 @@ const runs: ReadonlyArray<RunAct> = [
   ]),
   // A push-first change with checks of its own, and a thread to say it landed in
   ...([widgets, gadgets] as const).flatMap((repo) =>
-    (["pass", "fail"] as const).map((checks): RunAct => ({
+    (["pass", "fail", "uncommitted"] as const).map((checks): RunAct => ({
       ...plain("change", "valid", false),
       repo,
       checks,
@@ -1635,9 +1645,13 @@ export default test<Act, Seen, { agent: typeof agentHost }>({
     const a = sent.action;
     const change = a.contract === "change";
 
-    // A change that fails its checks isn't pushed, even where changes push first
+    // A change that fails its checks, or leaves an edit uncommitted, isn't
+    // pushed, even where changes push first
     const failingChecks =
-      a.rebase === undefined && (a.checks === "fail" || a.checks === "fixed");
+      a.rebase === undefined &&
+      (a.checks === "fail" ||
+        a.checks === "fixed" ||
+        a.checks === "uncommitted");
 
     const policy =
       change && a.repo === widgets && !a.hold && !failingChecks

@@ -86,6 +86,7 @@ const Reply = Schema.Struct({
   hold: Schema.optionalKey(Schema.Boolean),
   night: Schema.optionalKey(Schema.Boolean),
   row: Schema.optionalKey(Schema.String),
+  mid: Schema.optionalKey(Schema.String),
   tipBefore: Schema.optionalKey(Schema.String),
   tipAfter: Schema.optionalKey(Schema.String),
   landed: Schema.optionalKey(Schema.Number),
@@ -195,6 +196,9 @@ const perform = async (app: App, a: Act): Promise<Reply> => {
         a.choice === "send-back" ? "please do it again" : undefined,
       );
 
+      // A fix sent back is for the agent to do again, over the same events
+      if (answered === "send-back") app.probe.settled.clear();
+
       return { op: a.op, answered };
     }
 
@@ -292,6 +296,7 @@ const perform = async (app: App, a: Act): Promise<Reply> => {
         hold,
         night: isNight,
         row: a.op === "fix" ? a.row : "none",
+        mid: probe.mid,
         findings: Exit.isSuccess(exit) ? exit.value.findings : 0,
         tipBefore,
         tipAfter,
@@ -412,7 +417,7 @@ export default test<
       choice<Act>({ op: "sweep", hold: false }, 2),
       choice<Act>({ op: "sweep", hold: true }),
       ...(["ship", "ask", "failing-check"] as const).flatMap((row) =>
-        (["none", "workOn", "outside"] as const).flatMap((mid) => [
+        (["none", "workOn", "outside", "leaves"] as const).flatMap((mid) => [
           choice<Act>(
             { op: "fix", hold: false, row, mid },
             row === "ship" ? 3 : 2,
@@ -474,6 +479,13 @@ export default test<
         `${raw.row}`,
       );
 
+    if (raw.mid === "leaves" && (raw.agentCalls ?? 0) > 0)
+      assert(
+        raw.landed === 0 && raw.writes === 0,
+        "nothing-is-pushed-or-said-over-an-edit-left-uncommitted",
+        `${raw.row}: ${raw.landed} pushed, ${raw.writes} said`,
+      );
+
     if (raw.workOn !== undefined)
       assert(
         raw.workOn === "ShepherdFixRunning",
@@ -488,7 +500,13 @@ export default test<
         `${raw.agentCalls}`,
       );
 
-    if (raw.op === "sweep" && raw.merged === true && raw.hold !== true)
+    // A sweep at night does nothing at all, so the pull request stays until a day one
+    if (
+      raw.op === "sweep" &&
+      raw.merged === true &&
+      raw.hold !== true &&
+      raw.night !== true
+    )
       assert(
         raw.state === undefined || raw.state === "stopped",
         "a-merged-pull-request-is-removed-from-the-list",

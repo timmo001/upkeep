@@ -44,7 +44,7 @@ import { AgentRun } from "../../agents/run/AgentRun.ts";
 import { diffOf, patchOf, storedPatch } from "../../agents/run/Patch.ts";
 import { semanticOf } from "../../agents/run/Semantic.ts";
 import { CheckRunner, miseCheckOf } from "../../agents/run/Checks.ts";
-import { Checkouts } from "../../checkouts/Checkouts.ts";
+import { Checkouts, leftUncommitted } from "../../checkouts/Checkouts.ts";
 import * as Git from "../../checkouts/Git.ts";
 import { GitHubAccess } from "../../runtime/GitHub.ts";
 import { RunLog } from "../../runtime/RunLog.ts";
@@ -752,46 +752,70 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
 
         if (onto === null) return yield* failed(`${branch} is gone`);
 
-        const reapplied = yield* Restack.reapply(
-          ctx,
-          onto,
-          rebuilt?.commit ?? heldFix.commit,
-          heldFix.from,
-          [`refs/remotes/origin/${pull.base}`],
-        ).pipe(
-          Effect.map(() => true),
-          Effect.catchTag("ReapplyFailed", (error) =>
-            record(
-              "failed",
-              `The held fix no longer applies: ${error.why}`,
-              "failed",
-            ).pipe(Effect.as(false)),
-          ),
-          Effect.mapError(failure),
-        );
+        // The push takes the held commits alone, so edits made in the worktree since it was held would be left behind
+        const since = Option.isSome(reopened)
+          ? (yield* checkouts
+              .uncommitted(base)
+              .pipe(Effect.mapError(failure))).filter(
+              (file) => !heldFix.uncommitted?.includes(file),
+            )
+          : [];
+
+        if (since.length > 0)
+          yield* record(
+            "failed",
+            `The held fix wasn't pushed. ${leftUncommitted(since)}`,
+            "failed",
+          );
+
+        const reapplied =
+          since.length === 0 &&
+          (yield* Restack.reapply(
+            ctx,
+            onto,
+            rebuilt?.commit ?? heldFix.commit,
+            heldFix.from,
+            [`refs/remotes/origin/${pull.base}`],
+          ).pipe(
+            Effect.map(() => true),
+            Effect.catchTag("ReapplyFailed", (error) =>
+              record(
+                "failed",
+                `The held fix no longer applies: ${error.why}`,
+                "failed",
+              ).pipe(Effect.as(false)),
+            ),
+            Effect.mapError(failure),
+          ));
 
         if (!reapplied) {
-          yield* tell(
-            "gone",
-            Told.notPushed(
-              pr,
-              "the approved fix no longer applies to the branch",
-            ),
-          );
+          const why =
+            since.length > 0
+              ? `changes were left uncommitted in its worktree: ${since.join(", ")}`
+              : "the approved fix no longer applies to the branch";
+
+          yield* tell("gone", Told.notPushed(pr, why));
           yield* finish({ keys: heldFix.events, left: heldFix.events });
 
           return {
             outcome: "failed",
-            summary: `The held fix on ${repo}#${number} no longer applies`,
+            summary:
+              since.length > 0
+                ? `The held fix on ${repo}#${number} wasn't pushed: ${why}`
+                : `The held fix on ${repo}#${number} no longer applies`,
             outputs: [],
             agent: false,
           } satisfies Fixed;
         }
 
         if (!context.hold)
-          yield* Stamp.unstamp(git, base, run, [onto]).pipe(
-            Effect.mapError(failure),
-          );
+          yield* Stamp.unstamp(
+            git,
+            base,
+            run,
+            [onto],
+            checkouts.authorEnv,
+          ).pipe(Effect.mapError(failure));
 
         const pushed = yield* (
           context.hold
@@ -1198,25 +1222,37 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
       const reviewOpen = ran?.review?.open === true;
       const command = yield* checkCommandOf(config, repo, landing.path);
 
-      const checked = Option.isSome(command)
-        ? yield* checkRunner
-            .run({
-              worktree: landing,
-              repo,
-              commit: decodeSha(
-                (yield* git
-                  .run(["rev-parse", "HEAD"], { cwd: landing.path })
-                  .pipe(Effect.mapError(failure))).trim(),
-              ),
-              command: command.value,
-              kind: "suite",
-              speed: "fast",
-            })
-            .pipe(Effect.provideService(CurrentRun, current))
-        : undefined;
+      // Looked for before the checks, which would pass on files the push leaves behind
+      const left =
+        ran?.worktree === undefined
+          ? []
+          : yield* checkouts
+              .uncommitted(ran.worktree)
+              .pipe(Effect.mapError(failure));
+
+      const checked =
+        left.length === 0 && Option.isSome(command)
+          ? yield* checkRunner
+              .run({
+                worktree: landing,
+                repo,
+                commit: decodeSha(
+                  (yield* git
+                    .run(["rev-parse", "HEAD"], { cwd: landing.path })
+                    .pipe(Effect.mapError(failure))).trim(),
+                ),
+                command: command.value,
+                kind: "suite",
+                speed: "fast",
+              })
+              .pipe(Effect.provideService(CurrentRun, current))
+          : undefined;
 
       const outcome =
-        stop !== null || checked?.passed === false || reviewOpen
+        stop !== null ||
+        left.length > 0 ||
+        checked?.passed === false ||
+        reviewOpen
           ? "ask"
           : decided.outcome;
 
@@ -1245,6 +1281,7 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
           `Fixed ${repo}#${number} in code: ${done.join(", ")}`,
         `Row: ${decided.row} (${outcome})`,
         ...(stop === null ? [] : [`Stop: ${stop}`]),
+        ...(left.length > 0 ? [leftUncommitted(left)] : []),
         ...(checked?.passed === false
           ? [`The check failed:\n${checked.summary}`]
           : []),
@@ -1369,7 +1406,8 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
       ) {
         const keeping = commits.length > 0 || done.length > 0;
 
-        if (live && keeping)
+        // Edits left uncommitted are only there, so it's kept for them too
+        if (live && (keeping || left.length > 0))
           yield* checkouts
             .keep(
               landing,
@@ -1432,6 +1470,10 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
                 events: keys,
                 items,
                 talk,
+                // What the check run here left, as well as what the agent did
+                uncommitted: yield* checkouts
+                  .uncommitted(landing)
+                  .pipe(Effect.mapError(failure)),
               }
             : undefined;
 
@@ -1456,7 +1498,11 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
       });
 
       if (outcome === "ask" || outcome === "follow-up")
-        return yield* holdFix(outcome, summary);
+        return yield* holdFix(
+          outcome,
+          summary,
+          left.length > 0 ? "the fix left changes uncommitted" : undefined,
+        );
 
       // ship or show
       if (nothingToPush) {
@@ -1547,7 +1593,13 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
                 read: readTips,
               });
             })
-          : Stamp.unstamp(git, landing, run, [pull.head]).pipe(
+          : Stamp.unstamp(
+              git,
+              landing,
+              run,
+              [pull.head],
+              checkouts.authorEnv,
+            ).pipe(
               Effect.andThen(
                 checkouts.pushMany(run, [
                   {

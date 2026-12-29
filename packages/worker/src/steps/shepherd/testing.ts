@@ -99,7 +99,8 @@ export const hour = 3_600_000;
 
 export type Row = "ship" | "ask" | "failing-check";
 
-export type Mid = "none" | "workOn" | "outside" | "stop" | "fail";
+/** What happens while the agent works; with `leaves` it edits its first file again and leaves that out of its commit. */
+export type Mid = "none" | "workOn" | "outside" | "stop" | "fail" | "leaves";
 
 export type Mode = "watch" | "fix" | "sweep";
 
@@ -732,6 +733,14 @@ const agentLayer = (probe: Probe, world: World) =>
                 run: current.run.id,
               })
               .pipe(Effect.mapError((error) => failed(error.message)));
+
+            if (probe.mid === "leaves")
+              yield* fs
+                .writeFileString(
+                  `${worktree.path}/${files[0]?.name}`,
+                  "left uncommitted\n",
+                )
+                .pipe(Effect.mapError((error) => failed(String(error))));
 
             if (probe.mid === "workOn" && probe.work !== null) {
               const claimed = yield* work

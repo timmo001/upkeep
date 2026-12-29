@@ -77,6 +77,8 @@ export const HeldFix = Schema.Struct({
       }),
     ),
   ),
+  /** The files that were uncommitted in the worktree when it was held. */
+  uncommitted: Schema.optionalKey(Schema.Array(Schema.String)),
   talk: Schema.optionalKey(
     Schema.Array(
       Schema.Struct({
