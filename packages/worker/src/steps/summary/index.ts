@@ -37,6 +37,16 @@ const Last = Schema.Struct({
 
 const lastKey = "last";
 
+/** What a run covers, kept from its first check, so a later try of it sends the same. */
+const Window = Schema.Struct({
+  since: Schema.DateTimeUtcFromString,
+  until: Schema.DateTimeUtcFromString,
+  day: Schema.String,
+  run: RunId,
+});
+
+const windowKey = "window";
+
 const longest = Duration.days(7);
 
 const Found = Schema.Struct({
@@ -60,13 +70,32 @@ export const check = Effect.fn("daily-summary.check")(function* (
 
   const now = yield* DateTime.now;
   const last = Option.getOrUndefined(yield* state.get(lastKey, Last));
+  const kept = Option.getOrUndefined(yield* state.get(windowKey, Window));
+  const again = kept?.run === context.run ? kept : undefined;
 
-  const from =
-    (last?.run === context.run ? last?.since : last?.until) ??
-    DateTime.subtract(now, { days: 1 });
+  const since =
+    again?.since ??
+    DateTime.max(
+      last?.until ?? DateTime.subtract(now, { days: 1 }),
+      DateTime.subtractDuration(now, longest),
+    );
 
-  const since = DateTime.max(from, DateTime.subtractDuration(now, longest));
-  const { pushes, ...rest } = yield* summary.since({ since });
+  const found = yield* summary.since({ since });
+  const until = again?.until ?? found.until;
+  const day = again?.day ?? found.day;
+
+  if (again === undefined && !context.hold)
+    yield* state.set(windowKey, Window, {
+      since,
+      until,
+      day,
+      run: context.run,
+    });
+
+  // A later push is the next summary's, which starts where this one ends
+  const pushes = found.pushes.filter(
+    (push) => DateTime.toEpochMillis(push.at) <= DateTime.toEpochMillis(until),
+  );
 
   if (pushes.length === 0) {
     yield* runLog.info("Nothing was pushed since the last summary");
@@ -78,7 +107,13 @@ export const check = Effect.fn("daily-summary.check")(function* (
     key: `${push.repo}@${push.commit}`,
     kind: kindOf(push),
     summary: push.line ?? `${push.repo}@${push.commit.slice(0, 7)}`,
-    data: encodeFound({ ...rest, push, since }),
+    data: encodeFound({
+      push,
+      since,
+      until,
+      day,
+      publicUrl: found.publicUrl,
+    }),
   }));
 });
 

@@ -74,8 +74,7 @@ const commits = [
 ];
 
 const answer = ({ path }: { readonly path: string }) => {
-  const [, digit, pulls] =
-    /\/commits\/(\w)\w{39}(\/pulls)?$/.exec(path) ?? [];
+  const [, digit, pulls] = /\/commits\/(\w)\w{39}(\/pulls)?$/.exec(path) ?? [];
 
   if (pulls !== undefined)
     return {
@@ -100,7 +99,8 @@ const until = DateTime.makeUnsafe("2026-12-30T07:00:00Z");
 const services = (pushes: ReadonlyArray<Push>) => {
   const sends: Array<Send> = [];
   const asked: Array<string> = [];
-  const inbox = { down: false };
+  const inbox = { down: false, restarts: false };
+  const server = { until, pushes: [...pushes] };
 
   const layer = Layer.mergeAll(
     Layer.mock(Summary)({
@@ -108,26 +108,37 @@ const services = (pushes: ReadonlyArray<Push>) => {
         Effect.sync(() => {
           asked.push(DateTime.formatIso(since));
 
-          return { until, day: "2026-12-30", publicUrl: "", pushes };
+          return {
+            until: server.until,
+            day: DateTime.formatIsoDate(server.until),
+            publicUrl: "",
+            pushes: server.pushes.filter(
+              (each) =>
+                DateTime.toEpochMillis(each.at) > DateTime.toEpochMillis(since),
+            ),
+          };
         }),
     }),
     Layer.mock(Inbox)({
       send: (send) =>
         inbox.down
           ? Effect.fail(new InboxUnreachable({ message: "Down" }))
-          : Effect.sync(() => {
+          : Effect.suspend(() => {
               sends.push(send);
 
-              return {
+              // The worker stops after the Inbox took it
+              if (inbox.restarts) return Effect.die("restart");
+
+              return Effect.succeed({
                 thread: InboxThreadId.make("t_1"),
                 message: InboxMessageId.make("m_1"),
-              };
+              });
             }),
     }),
     Layer.mock(GitHubRecords)({}),
   );
 
-  return { layer, sends, asked, inbox };
+  return { layer, sends, asked, inbox, server };
 };
 
 test("merging or rebasing onto the base is never a fix: it says what was brought up to date, with no counts and no code", async () => {
@@ -248,7 +259,7 @@ test("a summary the Inbox doesn't take is tried again, and only a sent one moves
       inbox.down = false;
 
       yield* act(found, input(), context(false));
-      yield* check(input(), later);
+      yield* check(input(), { ...later, run: RunId.make("run_next") });
 
       return failed;
     }).pipe(Effect.provide(layer)),
@@ -258,4 +269,43 @@ test("a summary the Inbox doesn't take is tried again, and only a sent one moves
   expect(sends).toHaveLength(1);
   expect(asked[1]).toBe(asked[0]);
   expect(asked[2]).toBe(DateTime.formatIso(until));
+});
+
+test("a run tried again after its send sends the same summary, and the next has what came in between", async () => {
+  const { layer, sends, inbox, server } = services([
+    push("3", "ci", { at: DateTime.formatIso(until) }),
+  ]);
+  const next = { ...context(false), run: RunId.make("run_next") };
+
+  const run = (current: ReturnType<typeof context>) =>
+    Effect.gen(function* () {
+      const found = yield* check(input(), current);
+
+      yield* act(found, input(), current);
+    });
+
+  await execute(
+    github().fake,
+    "daily-summary",
+    Effect.gen(function* () {
+      inbox.restarts = true;
+      yield* Effect.exit(run(context(false)));
+      inbox.restarts = false;
+
+      server.pushes.push(
+        push("4", "ci", { line: "Tidy", at: "2026-12-30T07:00:00.001Z" }),
+      );
+      server.until = DateTime.makeUnsafe("2026-12-31T07:00:00Z");
+
+      yield* run(context(false));
+      yield* run(next);
+    }).pipe(Effect.provide(layer)),
+  );
+
+  const [first, again, after] = sends;
+
+  expect(sends).toHaveLength(3);
+  expect(again).toEqual(first);
+  expect(after?.body).toContain("- Tidy (");
+  expect(after?.body).not.toContain("Fix the build");
 });
