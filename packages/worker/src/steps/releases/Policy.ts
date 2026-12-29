@@ -4,6 +4,7 @@
  * tooling to a patch for shipped content. Ported from `dot git releases` with
  * the same rules, so its hashes carry over.
  */
+import { dependencyFile } from "../deps/engine/Managers.ts";
 import { evidenceId, highestImpact } from "./evidence.ts";
 import type {
   Fork,
@@ -15,7 +16,7 @@ import type {
 } from "./Schema.ts";
 
 /** Bump when a policy classifies differently, so old comparisons go stale. */
-export const policyVersion = 17;
+export const policyVersion = 18;
 
 export type Policy = NonNullable<ReleaseRepo["policy"]>;
 
@@ -129,6 +130,10 @@ export interface Commit {
   readonly subject: string;
   /** Who its `Co-authored-by` trailers name. */
   readonly coAuthors: ReadonlyArray<string>;
+  /** Whether it carries an `Upkeep-Run` trailer. */
+  readonly upkeepRun: boolean;
+  readonly paths: ReadonlyArray<string>;
+  readonly movesSubmodule: boolean;
 }
 
 const updateBots = /^(renovate|dependabot)\[bot\]$/;
@@ -148,17 +153,23 @@ const updateSubjects = [
   /^(chore|fix|build)\(deps(-dev)?\):/,
 ];
 
+/** Upkeep's grouped updates and its moves of one package to a version. */
+const ownSubjects = /^(Update |Bump \S+ to \S*\d)/;
+
 /**
  * Whether a commit is a dependency update: Renovate's or Dependabot's, or one
  * whose subject says so. A group's commit, such as `Update Effect`, names no
- * version, so it counts when an App's bot is its co-author, as Upkeep's own
- * are.
+ * version, and other work writes such subjects too, so it counts only when
+ * Upkeep or an App's bot made it and it moves a submodule or touches a
+ * dependency file.
  */
 export const dependencyUpdate = (commit: Commit) =>
   updateBots.test(commit.author) ||
   updateSubjects.some((pattern) => pattern.test(commit.subject)) ||
-  (commit.subject.startsWith("Update ") &&
-    commit.coAuthors.some((who) => /^\S+\[bot\] </.test(who)));
+  (ownSubjects.test(commit.subject) &&
+    (commit.upkeepRun ||
+      commit.coAuthors.some((who) => /^\S+\[bot\] </.test(who))) &&
+    (commit.movesSubmodule || commit.paths.some(dependencyFile)));
 
 /**
  * Whether a path is tooling or a product published on its own, which counts

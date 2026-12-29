@@ -677,8 +677,8 @@ const range = Effect.fnUntraced(function* (
 });
 
 /**
- * The paths only dependency updates touched, from `git log -z --name-only`
- * with each commit's author, subject and co-authors in its header. A path
+ * The paths only dependency updates touched, from `git log -z --raw` with each
+ * commit's author, subject, `Upkeep-Run` and co-authors in its header. A path
  * any other commit touched is left out. A merge lists no paths, so its
  * branch's commits decide.
  */
@@ -686,15 +686,27 @@ export const parseUpdatesOnly = (output: string) => {
   const touched = new Map<string, boolean>();
 
   for (const record of output.split("\x1e").slice(1)) {
-    const [header = "", ...paths] = record.split("\0");
-    const [author = "", subject = "", ...coAuthors] = header.split("\x1f");
-    const update = dependencyUpdate({ author, subject, coAuthors });
+    const [header = "", ...entries] = record.split("\0");
 
-    for (const raw of paths) {
-      const path = raw.replace(/^\n/, "");
+    const [author = "", subject = "", run = "", ...coAuthors] =
+      header.split("\x1f");
 
-      if (path !== "") touched.set(path, (touched.get(path) ?? true) && update);
-    }
+    // Each entry is its modes and IDs, then its path
+    const paths = entries.filter((_, at) => at % 2 === 1);
+
+    const update = dependencyUpdate({
+      author,
+      subject,
+      coAuthors,
+      upkeepRun: run.trim() !== "",
+      paths,
+      movesSubmodule: entries.some(
+        (entry, at) => at % 2 === 0 && entry.includes("160000 "),
+      ),
+    });
+
+    for (const path of paths)
+      touched.set(path, (touched.get(path) ?? true) && update);
   }
 
   return new Set(
@@ -716,9 +728,9 @@ const updatesOnly = Effect.fnUntraced(function* (
   const log = yield* git(cwd, [
     "log",
     "-z",
-    "--name-only",
+    "--raw",
     "--no-renames",
-    "--format=%x1e%an%x1f%s%x1f%(trailers:key=Co-authored-by,valueonly,separator=%x1f)",
+    "--format=%x1e%an%x1f%s%x1f%(trailers:key=Upkeep-Run,valueonly,separator=%x2C)%x1f%(trailers:key=Co-authored-by,valueonly,separator=%x1f)",
     base.revisions,
     "--",
   ]);

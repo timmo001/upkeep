@@ -30,40 +30,82 @@ test("a fact's ID matches the one dot made for it", () => {
   );
 });
 
+const bot = "upkeep[bot] <1+upkeep[bot]@users.noreply.github.com>";
+
+// As `git log -z --raw` prints it: a header, NUL and newline, then each
+// path's modes and IDs and the path, all NUL-separated
+const commit = (
+  author: string,
+  subject: string,
+  coAuthor: string,
+  paths: ReadonlyArray<string>,
+  run = "",
+  mode = "100644",
+) => {
+  const entries = paths.map(
+    (path) => `:${mode} ${mode} aaaa bbbb M\0${path}\0`,
+  );
+
+  return `\x1e${author}\x1f${subject}\x1f${run}\x1f${coAuthor}\0\n${entries.join("")}`;
+};
+
+const quietPaths = (...commits: ReadonlyArray<string>) =>
+  [...parseUpdatesOnly(commits.join(""))].toSorted();
+
 test("only paths every touching commit updated a dependency in are quiet", () => {
-  const bot = "upkeep[bot] <1+upkeep[bot]@users.noreply.github.com>";
-
-  // As `git log -z --name-only` prints it: a header, NUL and newline, then
-  // NUL-separated paths
-  const commit = (
-    author: string,
-    subject: string,
-    coAuthor: string,
-    paths: ReadonlyArray<string>,
-  ) => `\x1e${author}\x1f${subject}\x1f${coAuthor}\0\n${paths.join("\0")}\0`;
-
-  const updates = parseUpdatesOnly(
-    [
+  expect(
+    quietPaths(
       commit("Me", "Update Effect", bot, ["dist/index.js", "bun.lock"]),
       commit("Me", "Update oxlint to 1.91.0", "", ["package.json"]),
       commit("Me", "Update checks digest to c0562b3", "", ["ci.yml"]),
       commit("renovate[bot]", "Update github actions (#882)", "", ["a.yml"]),
       commit("Me", "Lock file maintenance (#900)", bot, ["bun.lock"]),
-      commit("Me", "Update OpenCode 2", bot, ["page.ts"]),
-      commit("Me", "Update views", "", ["views.ts"]),
+      commit("Me", "Update views", "", ["views/package.json"]),
       commit("Me", "Update docs to 2 columns", "", ["docs.ts"]),
       commit("Me", "Rebuild action bundles (#899)", bot, ["dist/other.js"]),
       commit("Me", "Run the AUR job when it's skipped", "", ["ci.yml"]),
-    ].join(""),
-  );
+    ),
+  ).toEqual(["a.yml", "bun.lock", "dist/index.js", "package.json"]);
+});
 
-  expect([...updates].toSorted()).toEqual([
-    "a.yml",
-    "bun.lock",
+test("Upkeep's own commit is an update when it touches a dependency file", () => {
+  expect(
+    quietPaths(
+      commit("Me", "Update oxlint", "", ["pnpm-lock.yaml"], "run_1"),
+      commit(
+        "Me",
+        "Bump timmo001/workflows to 20261229.0",
+        "",
+        [".github/workflows/ci.yml", "dist/index.js"],
+        "run_2",
+      ),
+      commit("Me", "Update the retry backoff", "", ["src/retry.ts"], "run_3"),
+      commit("Me", "Update alert spacing", bot, ["src/alerts.ts"]),
+      commit("Me", "Bump the timeout to 30s", "", ["src/time.ts"], "run_4"),
+      commit(
+        "Me",
+        "Update plugins/devices",
+        "",
+        ["devices"],
+        "run_5",
+        "160000",
+      ),
+    ),
+  ).toEqual([
+    ".github/workflows/ci.yml",
+    "devices",
     "dist/index.js",
-    "package.json",
-    "page.ts",
+    "pnpm-lock.yaml",
   ]);
+});
+
+test("a file an ordinary commit also touched is not quiet", () => {
+  expect(
+    quietPaths(
+      commit("Me", "Add a build script", "", ["package.json"], "run_1"),
+      commit("Me", "Update oxlint", "", ["package.json", "bun.lock"], "run_2"),
+    ),
+  ).toEqual(["bun.lock"]);
 });
 
 test("a lockfile's packages resolve past scopes and from workspaces", () => {
