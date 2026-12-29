@@ -156,6 +156,15 @@ test("a fix turn that fails after a restart wakes the coordinator, as without on
   expect(reply.woken[0]).toContain("didn't finish the fix");
 }, 60_000);
 
+test("with the fix pushed, a restart starts no new builder for one that's gone", async () => {
+  const reply = await run({ restart: "second", rework: "large", gone: true });
+
+  expect([reply.outcome, reply.builders]).toEqual(["done", 1]);
+  expect(reply.outputs).toEqual(["Push", "Push"]);
+  expect(reply.woken).toHaveLength(1);
+  expect(reply.woken[0]).toContain("no second round of fixing");
+}, 60_000);
+
 const line = "The list now sorts by name";
 
 test("a change people will notice is passed on once to be shown", async () => {

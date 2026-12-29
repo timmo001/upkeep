@@ -194,8 +194,10 @@ interface RunAct {
   /** `breaks` passes on the change and fails on the fix of its review's points; `hang` never ends. */
   readonly checks?:
     "pass" | "breaks" | "fail" | "fixed" | "rewrites" | "uncommitted" | "hang";
-  /** The worker restarts while the reviewer reads the push, the builder fixes its points, or the builder fixes a failed check. */
-  readonly restart?: "review" | "fix" | "check";
+  /** The worker restarts while the reviewer reads the push, the builder fixes its points, the reviewer reads a large fix, or the builder fixes a failed check. */
+  readonly restart?: "review" | "fix" | "second" | "check";
+  /** The builder's session is gone when the next attempt picks the run up. */
+  readonly gone?: true;
   /** Someone else pushes to the branch while the builder fixes the points. */
   readonly moves?: "clean" | "conflict";
   /** The builder says people will notice its change. */
@@ -710,9 +712,11 @@ const newRuntime = (app: () => App, root: string) => {
           state.stall !== undefined &&
           (state.stall === "review"
             ? found?.role === "reviewer"
-            : found?.role !== "reviewer" &&
-              (state.stall === "fix" ? state.feedback : state.checkFeedback) >
-                0)
+            : state.stall === "second"
+              ? found?.role === "reviewer" && state.feedback > 0
+              : found?.role !== "reviewer" &&
+                (state.stall === "fix" ? state.feedback : state.checkFeedback) >
+                  0)
         ) {
           state.stall = undefined;
 
@@ -1437,6 +1441,10 @@ export const agentHost = host<App, Act, Reply, Snap>({
       while (app.stall !== undefined) await Bun.sleep(1);
 
       await app.runtime.runPromise(Fiber.interrupt(first));
+
+      if (a.gone === true)
+        for (const each of app.sessions)
+          if (each.role !== "reviewer") each.vanished = true;
     }
 
     let handedBack: Reply["handedBack"] = null;

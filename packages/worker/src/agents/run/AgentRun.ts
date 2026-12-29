@@ -2596,14 +2596,8 @@ export const make = Effect.gen(function* () {
   ) {
     const current = yield* CurrentRun;
     const { parsed } = conversation;
-    const ledger = yield* Tracking;
 
-    // After a push, a question from the fix turn an attempt was cut off in is
-    // the review's to pass on, with what was pushed
-    if (
-      parsed.question !== undefined &&
-      ledger?.progress().pushed === undefined
-    ) {
+    if (parsed.question !== undefined) {
       const output = yield* hold(
         request,
         keepOpen,
@@ -2837,15 +2831,10 @@ export const make = Effect.gen(function* () {
 
           const standing = yield* standingFor(request);
 
-          const progress = ledger?.progress() ?? {};
-
-          // With the fix turn still to read, converse would start a new
-          // builder for a session that's gone, and fail the run for a turn
-          // that did, so afterPush reads it instead
-          const built =
-            progress.pointsSentBack && progress.fixed === undefined
-              ? progress.built
-              : undefined;
+          // Once it's pushed, the builder is only read or sent back, never
+          // started again: converse would start a new one for a session that's
+          // gone, in the worktree that holds the fix
+          const built = ledger?.progress().built;
 
           const conversation =
             built !== undefined
