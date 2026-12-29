@@ -499,6 +499,9 @@ export class UpkeepPullRequests extends LitElement {
 
   constructor() {
     super();
+    // The list has the whole width until something is open beside it
+    this.md.listAlone = true;
+    this.md.listFallbackRem = 44;
     new Clock(this);
     this.addEventListener("click", (event) =>
       followGithubLink(event, this.open.value, this.md.selected),
