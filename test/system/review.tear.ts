@@ -42,6 +42,15 @@
  * - `forceMoved`: the same, but the branch moved after the rebase was made:
  *   the lease refuses, nothing is overwritten, and the review is held again
  *   recommending Start fresh.
+ * - `merge`: Approve on a change that merged main into its branch, resolving a
+ *   conflict, pushes the worktree's tip as it is: main's tip is in the branch,
+ *   nothing of it is copied, and the tree is the one he saw.
+ * - `mergeMoved`: the same, but the branch moved since: nothing is pushed, and
+ *   the review is held again recommending Start fresh.
+ * - `mergeRevise`: a builder sent back merges main in: the change held again
+ *   says only its worktree can land it, and Approve does.
+ * - `mergeFresh`: Request changes, starting fresh, on a change held for its
+ *   merge: the new builder's change has none, and may land anywhere again.
  * - `reviseResume`: Request changes with a note, resuming the builder,
  *   prompts the builder's own session once, with the note, and holds what it
  *   revised.
@@ -99,6 +108,10 @@ const scenarios = [
   "rebase",
   "forcePush",
   "forceMoved",
+  "merge",
+  "mergeMoved",
+  "mergeRevise",
+  "mergeFresh",
   "reviseResume",
   "reviseNothing",
   "reviseRebase",
@@ -110,6 +123,12 @@ const scenarios = [
 type Scenario = (typeof scenarios)[number];
 
 type Act = { readonly op: Scenario };
+
+/** A prompt the stand-in OpenCode is given. */
+interface Prompted {
+  readonly session: string;
+  readonly text: string;
+}
 
 interface State {
   readonly done: Array<Scenario>;
@@ -216,6 +235,39 @@ type Reply =
       readonly elsewhere: string;
       readonly again: ReadonlyArray<Again>;
       readonly kept: boolean;
+    }
+  | {
+      readonly op: "merge";
+      readonly result: string | undefined;
+      readonly head: string;
+      readonly follow: string;
+      readonly missing: string;
+      readonly subjects: ReadonlyArray<string>;
+      readonly trees: readonly [seen: string, landed: string];
+      readonly kept: boolean;
+    }
+  | {
+      readonly op: "mergeMoved";
+      readonly result: string | undefined;
+      readonly follow: string;
+      readonly elsewhere: string;
+      readonly again: ReadonlyArray<Again>;
+      readonly kept: boolean;
+    }
+  | {
+      readonly op: "mergeRevise";
+      readonly result: string | undefined;
+      readonly rebased: boolean | undefined;
+      readonly approved: string | undefined;
+      readonly head: string;
+      readonly follow: string;
+      readonly missing: string;
+    }
+  | {
+      readonly op: "mergeFresh";
+      readonly result: string | undefined;
+      readonly rebased: boolean | undefined;
+      readonly moved: boolean;
     }
   | {
       readonly op: "reviseResume";
@@ -397,7 +449,13 @@ const detailOf = async (
   branch: "main",
   base,
   commits: (
-    await git(work, ["log", "--reverse", "--format=%H%x09%s", `${base}..HEAD`])
+    await git(work, [
+      "log",
+      "--reverse",
+      "--topo-order",
+      "--format=%H%x09%s",
+      `${base}..HEAD`,
+    ])
   )
     .split("\n")
     .filter((line) => line !== "")
@@ -1016,6 +1074,120 @@ const forceMoved = async (app: Suite): Promise<Reply> => {
   };
 };
 
+/**
+ * A branch `follow` and main each adding `shared.txt` their own way, with the
+ * builder's worktree kept on `follow`: merging main into it conflicts.
+ */
+const diverged = async (app: Suite, repo: string) => {
+  const { origin, work } = await makeOrigin(app, repo);
+
+  await git(work, ["checkout", "--quiet", "-b", "follow"]);
+  await write(`${work}/shared.txt`, "station\n");
+  await git(work, ["add", "-A"]);
+  await git(work, ["commit", "--quiet", "-m", "Station commit"]);
+  await git(work, ["push", "--quiet", "origin", "HEAD:follow"]);
+
+  await git(work, ["checkout", "--quiet", "main"]);
+  await write(`${work}/shared.txt`, "parent\n");
+  await git(work, ["add", "-A"]);
+  await git(work, ["commit", "--quiet", "-m", "Parent moves"]);
+  await git(work, ["push", "--quiet", "origin", "HEAD:main"]);
+
+  return { origin, tree: await keptWorktree(app, workerA, repo, "follow") };
+};
+
+/** Merges main into the branch checked out at `directory`, resolving the conflict, as an agent would. */
+const mergeMain = (directory: string) => {
+  // Synchronous, as a builder's turn needs it
+  // oxlint-disable-next-line timmo-effect/prefer-platform-services
+  const made = Bun.spawnSync([
+    "sh",
+    "-c",
+    'cd "$1" && git() { command git -c user.name=test -c user.email=test@example.com -c commit.gpgsign=false "$@"; }; git merge --quiet refs/remotes/origin/main >/dev/null 2>&1; printf "both\\n" > shared.txt && git add -A && git commit --quiet -m "Merge main"',
+    "sh",
+    directory,
+  ]);
+
+  if (made.exitCode !== 0)
+    throw new Error(`The builder's merge failed: ${made.stderr.toString()}`);
+};
+
+/** What main has that the branch on the origin doesn't: nothing once main is in it. */
+const missingFromFollow = (origin: string) =>
+  git(origin, ["rev-list", "follow..main"]);
+
+const merge = async (app: Suite): Promise<Reply> => {
+  const repo = "acme/merge";
+  const { origin, tree } = await diverged(app, repo);
+
+  mergeMain(tree.path);
+
+  const head = await git(tree.path, ["rev-parse", "HEAD"]);
+  const seen = await git(tree.path, ["rev-parse", "HEAD^{tree}"]);
+
+  // Held with nothing said about rebasing, as one already on the server is
+  const item = await hold(
+    app,
+    repo,
+    await keptDetail(repo, tree, { branch: "follow" }),
+  );
+
+  const ended = await settled(app, item, "approve");
+
+  return {
+    op: "merge",
+    result: ended?.result,
+    head,
+    follow: await git(origin, ["rev-parse", "follow"]),
+    missing: await missingFromFollow(origin),
+    subjects: (await git(origin, ["log", "--format=%s", "follow"]))
+      .split("\n")
+      .filter((line) => line !== "")
+      .toSorted(),
+    trees: [seen, await git(origin, ["rev-parse", "follow^{tree}"])],
+    kept: await dirExists(tree.path),
+  };
+};
+
+const mergeMoved = async (app: Suite): Promise<Reply> => {
+  const repo = "acme/mergemoved";
+  const { origin, tree } = await diverged(app, repo);
+  const other = `${app.folder}/work/other-merge`;
+
+  mergeMain(tree.path);
+
+  const item = await hold(
+    app,
+    repo,
+    await keptDetail(repo, tree, { branch: "follow" }),
+  );
+
+  await git(app.folder, [
+    "clone",
+    "--quiet",
+    "--branch",
+    "follow",
+    origin,
+    other,
+  ]);
+  await write(`${other}/other.txt`, "other\n");
+  await git(other, ["add", "-A"]);
+  await git(other, ["commit", "--quiet", "-m", "Someone else"]);
+  await git(other, ["push", "--quiet", "origin", "HEAD:follow"]);
+
+  const elsewhere = await git(origin, ["rev-parse", "follow"]);
+  const ended = await settled(app, item, "approve");
+
+  return {
+    op: "mergeMoved",
+    result: ended?.result,
+    follow: await git(origin, ["rev-parse", "follow"]),
+    elsewhere,
+    again: await heldAgain(app, repo),
+    kept: await dirExists(tree.path),
+  };
+};
+
 /** A builder's kept worktree and its session on `worker-a`, with a held review for them. */
 const builder = async (
   app: Suite,
@@ -1081,13 +1253,15 @@ const commitInTurn = (directory: string) => {
 
 /**
  * The stand-in OpenCode answers every prompt at once with an outcome block, as
- * a model that has already finished would. The `revising` session, when
- * named, commits in its worktree first, as a builder that revised its change.
+ * a model that has already finished would. A prompt `revises` picks takes its
+ * turn in its worktree first, as a builder that revised its change: a commit,
+ * unless `turn` says otherwise.
  */
 const answering = (
   fake: FakeOpenCode | undefined,
   summary: string,
-  revising?: string,
+  revises: (prompt: Prompted) => boolean = () => false,
+  turn = commitInTurn,
 ) => {
   if (fake === undefined) return () => undefined;
 
@@ -1097,8 +1271,7 @@ const answering = (
     for (const each of prompted) {
       const directory = fake.sessions.get(each.session)?.directory;
 
-      if (each.session === revising && directory !== undefined)
-        commitInTurn(directory);
+      if (revises(each) && directory !== undefined) turn(directory);
 
       fake.write(each.session, "assistant", outcomeBlock(summary));
     }
@@ -1116,7 +1289,12 @@ const reviseResume = async (app: Suite): Promise<Reply> => {
   const { item, session } = await builder(app, repo);
   const before = await tip(app, repo);
   const fake = app.opencode.get(workerA)?.fake;
-  const stop = answering(fake, "Covered the empty case", session?.id);
+
+  const stop = answering(
+    fake,
+    "Covered the empty case",
+    (prompt) => prompt.session === session?.id,
+  );
 
   const ended = await settled(app, item, "revise-resume", {
     text: note,
@@ -1175,7 +1353,7 @@ const reviseRebase = async (app: Suite): Promise<Reply> => {
   const stop = answering(
     app.opencode.get(workerA)?.fake,
     "Covered the case",
-    session?.id,
+    (prompt) => prompt.session === session?.id,
   );
 
   const ended = await settled(app, item, "revise-resume", {
@@ -1212,13 +1390,121 @@ const reviseRebase = async (app: Suite): Promise<Reply> => {
 };
 
 /** The stand-in OpenCode of every worker, so a fresh builder is answered on whichever one runs it. */
-const answeringEverywhere = (app: Suite, summary: string) => {
+const answeringEverywhere = (
+  app: Suite,
+  summary: string,
+  revises?: (prompt: Prompted) => boolean,
+) => {
   const stops = workers.map((machine) =>
-    answering(app.opencode.get(machine)?.fake, summary),
+    answering(app.opencode.get(machine)?.fake, summary, revises),
   );
 
   return () => {
     for (const stop of stops) stop();
+  };
+};
+
+/** The review held again for `repo`, with its change. */
+const revised = async (app: Suite, repo: string) => {
+  const item = await waitFor("the revised change to be held", async () => {
+    const open = await on(
+      app,
+      Effect.flatMap(Held, (held) =>
+        held.list({ states: ["open"], kinds: ["review"] }),
+      ),
+    );
+
+    return open.find((each) => each.about.repo === repoSlug(repo));
+  });
+
+  const detail = await on(
+    app,
+    Effect.flatMap(Held, (held) => held.detail({ held: item.id })),
+  );
+
+  return { item, detail };
+};
+
+const mergeRevise = async (app: Suite): Promise<Reply> => {
+  const repo = "acme/mergerevise";
+  const { origin, tree } = await diverged(app, repo);
+
+  await write(`${tree.path}/feature.txt`, "feature\n");
+  await git(tree.path, ["add", "-A"]);
+  await git(tree.path, ["commit", "--quiet", "-m", "Add the feature"]);
+
+  const session = app.opencode.get(workerA)?.fake.seed({
+    title: "Builder",
+    directory: tree.path,
+    metadata: {},
+  });
+
+  const item = await hold(
+    app,
+    repo,
+    await keptDetail(repo, tree, {
+      branch: "follow",
+      ...(session !== undefined && { session: sessionId(session.id) }),
+    }),
+  );
+
+  const stop = answering(
+    app.opencode.get(workerA)?.fake,
+    "Merged main",
+    (prompt) => prompt.session === session?.id,
+    mergeMain,
+  );
+
+  const ended = await settled(app, item, "revise-resume", {
+    text: note,
+    within: 120_000,
+  }).finally(stop);
+
+  const again = await revised(app, repo);
+  const head = await git(tree.path, ["rev-parse", "HEAD"]);
+  const approved = await settled(app, again.item, "approve");
+
+  return {
+    op: "mergeRevise",
+    result: ended?.result,
+    rebased: again.detail?.rebased,
+    approved: approved?.result,
+    head,
+    follow: await git(origin, ["rev-parse", "follow"]),
+    missing: await missingFromFollow(origin),
+  };
+};
+
+const mergeFresh = async (app: Suite): Promise<Reply> => {
+  const repo = "acme/mergefresh";
+  const { origin, tree } = await diverged(app, repo);
+
+  mergeMain(tree.path);
+
+  const item = await hold(
+    app,
+    repo,
+    await keptDetail(repo, tree, { branch: "follow", rebased: true }),
+  );
+
+  const before = await git(origin, ["rev-parse", "follow"]);
+
+  const stop = answeringEverywhere(app, "Covered it", (prompt) =>
+    prompt.text.includes("An earlier builder made one"),
+  );
+
+  const ended = await settled(app, item, "revise-fresh", {
+    text: note,
+    within: 120_000,
+  }).finally(stop);
+
+  const again = await revised(app, repo);
+
+  return {
+    op: "mergeFresh",
+    result: ended?.result,
+    rebased: again.detail?.rebased,
+    moved: (await git(origin, ["rev-parse", "follow"])) !== before,
   };
 };
 
@@ -1316,6 +1602,10 @@ const scenario: Record<Scenario, (app: Suite) => Promise<Reply>> = {
   rebase,
   forcePush,
   forceMoved,
+  merge,
+  mergeMoved,
+  mergeRevise,
+  mergeFresh,
   reviseResume,
   reviseNothing,
   reviseRebase,
@@ -1532,13 +1822,65 @@ const judge = (reply: Reply) => {
         reply.again.length === 1 &&
           reply.again.every(
             (each) =>
-              each.error?.includes("moved since the rebase was made") ===
+              each.error?.includes("moved since the change was made") ===
                 true && each.recommendation === "revise-fresh",
           ),
         "force-moved-says-why-and-recommends-start-fresh",
         JSON.stringify(reply.again),
       );
       assert(reply.kept, "force-moved-keeps-the-worktree", "it was removed");
+
+      return;
+    case "merge":
+      expect(reply.result, "merge-lands").toEqual("done");
+      expect(reply.follow, "merge-lands-the-tip-he-saw").toEqual(reply.head);
+      expect(reply.trees[1], "merge-lands-the-tree-he-saw").toEqual(
+        reply.trees[0],
+      );
+      expect(reply.missing, "merge-has-mains-tip").toEqual("");
+      expect(reply.subjects, "merge-copies-nothing").toEqual([
+        "Merge main",
+        "Parent moves",
+        "Start",
+        "Station commit",
+      ]);
+      assert(!reply.kept, "merge-releases-the-kept-worktree", "still there");
+
+      return;
+    case "mergeMoved":
+      expect(reply.result, "moved-merge-holds").toEqual("held");
+      expect(reply.follow, "moved-merge-pushes-nothing").toEqual(
+        reply.elsewhere,
+      );
+      assert(
+        reply.again.length === 1 &&
+          reply.again.every(
+            (each) =>
+              each.error?.includes("moved since the change was made") ===
+                true && each.recommendation === "revise-fresh",
+          ),
+        "moved-merge-says-why-and-recommends-start-fresh",
+        JSON.stringify(reply.again),
+      );
+      assert(reply.kept, "moved-merge-keeps-the-worktree", "it was removed");
+
+      return;
+    case "mergeRevise":
+      expect(reply.result, "revised-merge-is-held-again").toEqual("held");
+      expect(reply.rebased, "held-merge-says-only-its-worktree-lands").toEqual(
+        true,
+      );
+      expect(reply.approved, "revised-merge-lands").toEqual("done");
+      expect(reply.follow, "revised-merge-lands-its-tip").toEqual(reply.head);
+      expect(reply.missing, "revised-merge-has-mains-tip").toEqual("");
+
+      return;
+    case "mergeFresh":
+      expect(reply.result, "fresh-after-merge-is-held").toEqual("held");
+      expect(reply.rebased, "fresh-without-a-merge-lands-anywhere").toEqual(
+        false,
+      );
+      assert(!reply.moved, "fresh-after-merge-lands-nothing", "it moved");
 
       return;
     case "reviseResume":

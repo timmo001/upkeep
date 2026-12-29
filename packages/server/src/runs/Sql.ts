@@ -1945,8 +1945,8 @@ const layerRuns = Layer.effect(
 
       // Approve lands on the builder's machine whenever it kept a worktree: only
       // there can the kept commits be pushed, or rebased over a branch that
-      // moved. A whole patch known not to be a rebase goes anywhere while that
-      // machine is off
+      // moved. A whole patch known to be neither a rebase nor a merge goes
+      // anywhere while that machine is off
       const away =
         detail.rebased === false &&
         detail.partial !== true &&

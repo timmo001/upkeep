@@ -69,6 +69,7 @@ import { Outages } from "./Outages.ts";
 import { type Parsed, type Question, readOutput, slug } from "./Output.ts";
 import {
   diffOf,
+  mergedSince,
   patchOf,
   rewrittenSince,
   savedDiff,
@@ -1750,18 +1751,25 @@ export const make = Effect.gen(function* () {
             ...(yield* semanticOf(git, worktree)),
           };
 
-      // True keeps its meaning, that the run was allowed to force-push. False
-      // only when Git says it's no rebase, which lets it be approved away from
-      // this machine; history rewritten without that permission says neither
+      // True when the run was allowed to force-push, or the change holds a
+      // merge: only a push from this worktree lands it. False only when Git
+      // says it's neither that nor a rebase, which lets it be approved away
+      // from this machine; history rewritten without that permission says
+      // neither
       const rebased =
         request.force === true
           ? Option.some(true)
-          : yield* rewrittenSince(git, worktree.path, worktree.base).pipe(
+          : yield* Effect.all([
+              rewrittenSince(git, worktree.path, worktree.base),
+              mergedSince(git, worktree.path, worktree.base),
+            ]).pipe(
               Effect.option,
               Effect.map(
-                Option.flatMap((found) =>
-                  Result.isSuccess(found) && !found.success
-                    ? Option.some(false)
+                Option.flatMap(([rewritten, merged]) =>
+                  Result.isSuccess(rewritten) &&
+                  !rewritten.success &&
+                  Result.isSuccess(merged)
+                    ? Option.some(merged.success)
                     : Option.none(),
                 ),
               ),

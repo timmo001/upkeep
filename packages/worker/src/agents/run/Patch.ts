@@ -36,6 +36,33 @@ export const rewrittenSince = (git: Git.Git, path: string, base: string) =>
     );
 
 /**
+ * Whether the worktree's own commits after `base`, those the remote didn't
+ * already have, hold a merge: a change that a patch can't carry, as it can't a
+ * rebase. Fails with what Git said when it can't tell.
+ */
+export const mergedSince = (git: Git.Git, path: string, base: string) =>
+  git
+    .attempt(
+      [
+        "rev-list",
+        "--merges",
+        "--max-count=1",
+        "HEAD",
+        "--not",
+        base,
+        "--remotes=origin",
+      ],
+      { cwd: path },
+    )
+    .pipe(
+      Effect.map((found) =>
+        found.exitCode !== 0
+          ? Result.fail(`${found.stdout}\n${found.stderr}`)
+          : Result.succeed(found.stdout.trim() !== ""),
+      ),
+    );
+
+/**
  * The patch as a review item stores it, to spread into the detail: cut by the
  * server's own rule (`capPatch`) here, so a large change doesn't cross the
  * connection whole (Bun closes a WebSocket on a message over 16 MiB), and

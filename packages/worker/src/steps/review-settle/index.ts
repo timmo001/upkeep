@@ -14,12 +14,13 @@
  *   waiting twice as long each time. Anything else that goes wrong holds the
  *   review again, with the error for the sheet to show in its change, so it
  *   never just vanishes.
- * - `approve` of a rebase (the kept worktree's tip no longer holds the commit
- *   the change was made on) applies nothing: once the worktree's commits are
- *   checked to be the ones he was shown, its tip is pushed as it is with
- *   `--force-with-lease` over the tip the rebase started from, so a branch
- *   that moved since is never overwritten. A rebase whose worktree is gone or
- *   has moved, or whose branch moved, is held again recommending Start fresh.
+ * - `approve` of a change a patch can't carry, a rebase (the kept worktree's
+ *   tip no longer holds the commit the change was made on) or one holding a
+ *   merge, applies nothing: once the worktree's commits are checked to be the
+ *   ones he was shown, its tip is pushed as it is, leased on the tip the change
+ *   started from, so a branch that moved since is never overwritten. Only a
+ *   rebase is forced. One whose worktree is gone or has moved, or whose branch
+ *   moved, is held again recommending Start fresh.
  * - `revise-resume` sends the builder's own session in its kept worktree the
  *   note with why the change came back, once per answer; `revise-fresh` starts
  *   a new builder, on any machine, on a fresh checkout with the earlier change
@@ -59,6 +60,7 @@ import { tellLanded } from "../../agents/run/Landed.ts";
 import {
   diffOf,
   patchOf,
+  mergedSince,
   rewrittenSince,
   storedPatch,
 } from "../../agents/run/Patch.ts";
@@ -96,11 +98,11 @@ class Changed extends Schema.TaggedError<Changed>()("Changed", {
 }) {}
 
 /**
- * A rebase that can't land from what's here: its kept worktree is gone or
- * has moved, or the branch moved under the lease. It can't be rebuilt from a
- * patch, so the review is held again recommending Start fresh.
+ * A rebase or a merge that can't land from what's here: its kept worktree is
+ * gone or has moved, or the branch moved under the lease. It can't be rebuilt
+ * from a patch, so the review is held again recommending Start fresh.
  */
-class Rewritten extends Schema.TaggedError<Rewritten>()("Rewritten", {
+class Unpushed extends Schema.TaggedError<Unpushed>()("Unpushed", {
   message: Schema.String,
 }) {}
 
@@ -223,9 +225,9 @@ const recommendAfterFailure = (
   ].find((id) => choices.some((choice) => choice.id === id));
 
 /**
- * The change without its diff, semantic diffs, rebase or the mark that its
- * patch was cut, for a change whose patch is being replaced. That it wasn't a
- * rebase is forgotten too, as the new one may be.
+ * The change without its diff, semantic diffs, rebase view or the mark that
+ * its patch was cut, for a change whose patch is being replaced. That a patch
+ * could carry it is forgotten too, as the new one's may not.
  */
 const omitDiff = (detail: ReviewDetail): ReviewDetail => {
   const {
@@ -243,8 +245,8 @@ const omitDiff = (detail: ReviewDetail): ReviewDetail => {
 /**
  * Holds the review again, with why it didn't go through in its change for the
  * sheet to say, for him to answer once more. `changed` is what the change is
- * now, when it isn't what he saw. A rebase (`fresh`) recommends Start fresh,
- * as resuming its builder can't make the branch land.
+ * now, when it isn't what he saw. A rebase or a merge (`fresh`) recommends
+ * Start fresh, as resuming its builder can't make the branch land.
  */
 const rehold = Effect.fnUntraced(function* (
   answered: Answered,
@@ -440,19 +442,11 @@ const rebased = Effect.fnUntraced(function* (
   }
 });
 
-/**
- * Whether the change rewrites the branch: its kept worktree here has a tip
- * that doesn't hold the commit the change was made on, as after a rebase onto
- * the branch's parent. Only a force push lands that, and a patch can't carry it.
- * Nothing is known of a change whose worktree isn't on this machine.
- */
-const rewrites = Effect.fnUntraced(function* (detail: ReviewDetail) {
+/** Whether the worktree's tip no longer holds the commit the change was made on, as after a rebase onto the branch's parent. */
+const rewritten = Effect.fnUntraced(function* (tree: Worktree, base: string) {
   const git = yield* Git.make;
-  const kept = yield* keptWorktree(detail);
 
-  if (Option.isNone(kept)) return false;
-
-  const found = yield* rewrittenSince(git, kept.value.path, detail.base).pipe(
+  const found = yield* rewrittenSince(git, tree.path, base).pipe(
     Effect.mapError((error) => new Cannot({ message: error.message })),
   );
 
@@ -464,9 +458,41 @@ const rewrites = Effect.fnUntraced(function* (detail: ReviewDetail) {
   return found.success;
 });
 
+/** Whether the worktree's own commits hold a merge, as after merging the base branch in. */
+const merged = Effect.fnUntraced(function* (tree: Worktree, base: string) {
+  const git = yield* Git.make;
+
+  const found = yield* mergedSince(git, tree.path, base).pipe(
+    Effect.mapError((error) => new Cannot({ message: error.message })),
+  );
+
+  if (Result.isFailure(found))
+    return yield* new Cannot({
+      message: `Couldn't tell whether the kept worktree holds a merge: ${lastLines(found.failure)}`,
+    });
+
+  return found.success;
+});
+
+/**
+ * Whether a patch can't carry the change, so only a push of the kept
+ * worktree's own commits lands it: it was rebased, or it holds a merge.
+ * Nothing is known of a change whose worktree isn't on this machine.
+ */
+const unpatchable = Effect.fnUntraced(function* (detail: ReviewDetail) {
+  const kept = yield* keptWorktree(detail);
+
+  if (Option.isNone(kept)) return false;
+
+  return (
+    (yield* rewritten(kept.value, detail.base)) ||
+    (yield* merged(kept.value, detail.base))
+  );
+});
+
 /**
  * Whether some of the shown commits are already on the remote, which a change
- * made on top of the branch never has: its commits were rebased onto history
+ * made on top of the branch never has: it was rebased or merged onto history
  * the remote holds, so applying its patch would repeat that history. Only
  * answerable while this machine still has the commits.
  */
@@ -489,13 +515,14 @@ const publishedAlready = Effect.fnUntraced(function* (
 });
 
 /**
- * Lands a rebase: the kept worktree's tip, checked to be the commit he was
- * shown, is pushed as it is over the branch, leased on the tip the rebase
+ * Lands a rebase or a merge: the kept worktree's tip, checked to be the commit
+ * he was shown, is pushed as it is to the branch, leased on the tip the change
  * started from (`detail.base`), so anything pushed to the branch since is
- * never overwritten. Nothing is applied or validated: what lands is the very
+ * never overwritten. Only a rebase needs force: a merge on that tip is a
+ * fast-forward. Nothing is applied or validated: what lands is the very
  * history he saw.
  */
-const forcePush = Effect.fnUntraced(function* (
+const pushShown = Effect.fnUntraced(function* (
   detail: ReviewDetail,
   context: StepContext,
 ) {
@@ -513,12 +540,14 @@ const forcePush = Effect.fnUntraced(function* (
   const { worktree } = found;
 
   if (worktree.remoteTip !== detail.base)
-    return yield* new Rewritten({
+    return yield* new Unpushed({
       message: `The kept worktree was made from ${worktree.remoteTip ?? "no tip"}, not the ${detail.base} the review was made on`,
     });
 
+  const force = yield* rewritten(worktree, detail.base);
+
   yield* log.info(
-    `Pushing the rebased ${detail.branch}, leased on ${detail.base}`,
+    `Pushing ${force ? `the rebased ${detail.branch}` : `the approved commits to ${detail.branch}`}, leased on ${detail.base}`,
   );
 
   return yield* checkouts
@@ -526,21 +555,21 @@ const forcePush = Effect.fnUntraced(function* (
       branch: detail.branch,
       run: context.run,
       hold: context.hold,
-      force: true,
+      force,
       stamp: "none",
     })
     .pipe(
       Effect.catchTag("PushRejected", (error) =>
         Effect.fail(
           error.reason === "moved"
-            ? new Rewritten({
-                message: `${detail.branch} moved since the rebase was made, so it wasn't overwritten: ${error.message}`,
+            ? new Unpushed({
+                message: `${detail.branch} moved since the change was made, so nothing was pushed over it: ${error.message}`,
               })
             : new Cannot({ message: error.message }),
         ),
       ),
       Effect.mapError((error) =>
-        error instanceof Rewritten || error instanceof Cannot
+        error instanceof Unpushed || error instanceof Cannot
           ? error
           : new Cannot({ message: error.message }),
       ),
@@ -609,8 +638,8 @@ const attempt = Effect.fnUntraced(function* (
       const author = yield* Git.identityEnv(git, tree.path);
 
       if (yield* publishedAlready(detail, tree))
-        return yield* new Rewritten({
-          message: `The change was rebased onto history ${detail.branch} already has, so its patch can't land, and its kept worktree isn't here to push (${detail.worktree ?? "none was kept"}${detail.machine === undefined ? "" : ` on ${detail.machine}`})`,
+        return yield* new Unpushed({
+          message: `The change was rebased or merged onto history ${detail.branch} already has, so its patch can't land, and its kept worktree isn't here to push (${detail.worktree ?? "none was kept"}${detail.machine === undefined ? "" : ` on ${detail.machine}`})`,
         });
 
       const applied = yield* applyPatch(tree, patch, author);
@@ -736,19 +765,19 @@ const approve = Effect.fnUntraced(function* (
 
   yield* log.info(`Landing ${item.title} on ${detail.repo} ${detail.branch}`);
 
-  const rewritten = yield* rewrites(detail).pipe(Effect.result);
+  const needsPush = yield* unpatchable(detail).pipe(Effect.result);
 
-  // A change made as a rebase is pushed from its worktree or not landed: a
-  // machine without the worktree can't tell one apart, so the change says
-  const rebase =
+  // Such a change is pushed from its worktree or not landed: a machine without
+  // the worktree can't tell one apart, so the change says
+  const asItIs =
     detail.rebased === true ||
-    (Result.isSuccess(rewritten) && rewritten.success);
+    (Result.isSuccess(needsPush) && needsPush.success);
 
   const landed = yield* (
-    rebase
-      ? forcePush(detail, context)
-      : Result.isFailure(rewritten)
-        ? Effect.fail(rewritten.failure)
+    asItIs
+      ? pushShown(detail, context)
+      : Result.isFailure(needsPush)
+        ? Effect.fail(needsPush.failure)
         : byPatch(detail, context)
   ).pipe(Effect.result);
 
@@ -793,14 +822,14 @@ const approve = Effect.fnUntraced(function* (
             ...(error.diff !== undefined && { diff: error.diff }),
             ...(error.semantic !== undefined && { semantic: error.semantic }),
           },
-          rebase,
+          asItIs,
         )
       : yield* rehold(
           answered,
           context,
           why,
           {},
-          rebase || error instanceof Rewritten,
+          asItIs || error instanceof Unpushed,
         );
   }
 
@@ -967,6 +996,12 @@ const revise = Effect.fnUntraced(function* (
   const note = item.answer?.text?.trim() ?? "";
   const resume = choice === "revise-resume";
 
+  // A fresh builder has no leave to force-push just because the earlier change
+  // couldn't land as a patch: it may have held a merge, and its own change is
+  // read again when held
+  const forced =
+    detail.rebased === true && (resume || detail.rebase !== undefined);
+
   const base = {
     key: `${context.run}:revise`,
     coordinator: item.coordinator,
@@ -990,7 +1025,7 @@ const revise = Effect.fnUntraced(function* (
     reviewFirst: true,
     // A drift rebase sent back is still a rebase: it keeps its view, and its push over the tip read
     ...(detail.rebase !== undefined && { onto: detail.rebase.parent }),
-    ...(detail.rebased === true && { force: true }),
+    ...(forced && { force: true }),
   } as const;
 
   if (resume) {
