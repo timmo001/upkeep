@@ -16,7 +16,7 @@ import type {
 } from "./Schema.ts";
 
 /** Bump when a policy classifies differently, so old comparisons go stale. */
-export const policyVersion = 18;
+export const policyVersion = 17;
 
 export type Policy = NonNullable<ReleaseRepo["policy"]>;
 
