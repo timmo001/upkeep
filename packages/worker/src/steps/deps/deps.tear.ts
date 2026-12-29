@@ -104,7 +104,7 @@ const newRuntime = (
   recording: Recording,
   pushes: Pushes,
 ) => {
-  const counters: Counters = { requests: 0, refused: new Set() };
+  const counters: Counters = { requests: 0, refused: new Set(), writes: [] };
 
   return ManagedRuntime.make(
     stepLayer(root, newHttp(registry, counters), recording, pushes),

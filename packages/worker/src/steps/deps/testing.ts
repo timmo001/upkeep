@@ -173,6 +173,8 @@ export interface Counters {
   requests: number;
   /** Pull requests GitHub refuses to comment on. */
   refused: Set<number>;
+  /** Every write asked of a pull request, as `METHOD /path`. */
+  writes: Array<string>;
 }
 
 /** GitHub's repository endpoint and npm's registry, in memory. */
@@ -257,6 +259,8 @@ export const newHttp = (
       );
 
     if (pull !== null && request.method !== "GET") {
+      counters.writes.push(`${request.method} ${url.pathname}`);
+
       if (counters.refused.has(Number(pull[1])))
         return json(request, 404, { message: "Not Found" });
 
@@ -373,12 +377,15 @@ export interface Recording {
   readonly parks: Array<Park>;
   /** The steps' config sections, by key. */
   readonly settings: Record<string, Schema.Json>;
+  /** Whether Upkeep's App is installed, so a comment isn't the user's own. */
+  appInstalled: boolean;
 }
 
 export const newRecording = (): Recording => ({
   lines: [],
   checked: [],
   parks: [],
+  appInstalled: true,
   settings: {
     deps: {
       checks: { [repo]: [checkCommand] },
@@ -417,6 +424,7 @@ export const hostLayer = (http: HttpClient.HttpClient, recording: Recording) =>
         log: { info: line("info"), warn: line("warn"), error: line("error") },
         github: () => Effect.succeed(client),
         user: Effect.succeed(client),
+        appInstalled: () => Effect.sync(() => recording.appInstalled),
         failure: failureOf,
         section: (key, schema) =>
           Schema.decodeUnknownEffect(schema)(
@@ -563,7 +571,7 @@ export const openWorld = (
 ) => {
   const root = tempRoot();
   const registry = newRegistry();
-  const counters: Counters = { requests: 0, refused: new Set() };
+  const counters: Counters = { requests: 0, refused: new Set(), writes: [] };
   const recording = newRecording();
   const pushes: Pushes = { landed: 0, asked: 0, races: {}, root };
 

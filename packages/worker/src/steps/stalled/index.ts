@@ -7,10 +7,10 @@
  * the rest. It reads the pull request with a `read` token and its workflow
  * runs with a `ci` one; a token GitHub refuses fails the step, for a heal. `act` squashes each onto a worktree of the default branch,
  * installs against its lockfile, checks it and commits it with the pull
- * request's title, one after another, pushes once, then comments on and
- * closes each that landed, linking the commit. One whose checks fail here too
- * is reset and kept for an agent. Under `hold` nothing is pushed, closed or
- * commented.
+ * request's title, one after another, pushes once, then closes each that
+ * landed, first linking the commit in a comment where Upkeep's App is
+ * installed. One whose checks fail here too is reset and kept for an agent.
+ * Under `hold` nothing is pushed, closed or commented.
  */
 import { Api, GitHub, Search, Workflow } from "@timmo001/effect-gh";
 import type { Service as Held } from "@upkeep/api/held/Service";
@@ -240,7 +240,11 @@ const numberOf = (finding: Finding): number | undefined =>
     Option.map(decodeSubject(finding.data), ({ number }) => number),
   );
 
-/** Comments on a pull request and closes it, saying where its update landed. */
+/**
+ * Closes a bot's pull request, first saying where its update landed. Where
+ * Upkeep's App isn't installed the comment would be the user's own, so it's
+ * closed without one, and there's no output to give.
+ */
 const close = Effect.fnUntraced(function* (
   repo: RepoSlug,
   number: number,
@@ -248,13 +252,15 @@ const close = Effect.fnUntraced(function* (
 ) {
   const host = yield* Host;
   const client = yield* host.github({ repo, use: "comment" });
+  const asApp = yield* host.appInstalled(repo);
 
   yield* Effect.gen(function* () {
-    yield* Api.empty({
-      endpoint: `repos/${repo}/issues/${number}/comments`,
-      method: "POST",
-      body: { body },
-    });
+    if (asApp)
+      yield* Api.empty({
+        endpoint: `repos/${repo}/issues/${number}/comments`,
+        method: "POST",
+        body: { body },
+      });
 
     yield* Api.empty({
       endpoint: `repos/${repo}/pulls/${number}`,
@@ -266,7 +272,14 @@ const close = Effect.fnUntraced(function* (
     Effect.mapError((error) => host.failure(id, error)),
   );
 
-  return Output.cases.Comment.make({ repo, number, body });
+  if (asApp)
+    return Option.some(Output.cases.Comment.make({ repo, number, body }));
+
+  yield* host.log.info(
+    `${repo}#${number}: closed without a comment, as Upkeep's GitHub App isn't installed there`,
+  );
+
+  return Option.none<Output>();
 });
 
 /** One repository's pull requests: squash, check and commit each, push once, then close what landed. */
@@ -424,11 +437,20 @@ const takeOverIn = Effect.fnUntraced(function* (
         yield* holdPush({ step: id, context, repo, would: landed.result }),
       );
 
-      return { repo, outputs, taken: landed.taken, unclosed, held: true };
+      return {
+        repo,
+        outputs,
+        taken: landed.taken,
+        unclosed,
+        closed: 0,
+        held: true,
+      };
     }
 
     outputs.push(Output.cases.Push.make(landed.result));
   }
+
+  let closed = 0;
 
   for (const one of landed.taken) {
     if (one.kind === "Kept") continue;
@@ -436,7 +458,7 @@ const takeOverIn = Effect.fnUntraced(function* (
     if (context.hold) continue;
 
     // The push has landed, so a pull request that can't be closed is reported and the rest go on
-    const closed = yield* close(
+    const said = yield* close(
       repo,
       one.number,
       one.kind === "Landed"
@@ -447,24 +469,34 @@ const takeOverIn = Effect.fnUntraced(function* (
       Effect.catch((error) =>
         host.log
           .error(
-            `${repo}#${one.number}: couldn't comment on and close it: ${error.message}`,
+            `${repo}#${one.number}: couldn't comment on or close it: ${error.message}`,
           )
           .pipe(
             Effect.andThen(
               Effect.sync(() => {
                 unclosed.push({ number: one.number, reason: error.message });
 
-                return Option.none<Output>();
+                return Option.none<Option.Option<Output>>();
               }),
             ),
           ),
       ),
     );
 
-    if (Option.isSome(closed)) outputs.push(closed.value);
+    if (Option.isSome(said)) {
+      closed++;
+      outputs.push(...Option.toArray(said.value));
+    }
   }
 
-  return { repo, outputs, taken: landed.taken, unclosed, held: false };
+  return {
+    repo,
+    outputs,
+    taken: landed.taken,
+    unclosed,
+    closed,
+    held: false,
+  };
 });
 
 export const act = Effect.fn("stalled.act")(function* (
@@ -508,6 +540,7 @@ const summarise = (
     readonly outputs: ReadonlyArray<Output>;
     readonly taken: ReadonlyArray<Taken>;
     readonly unclosed: ReadonlyArray<Unclosed>;
+    readonly closed: number;
     readonly held: boolean;
   }>,
   failed: ReadonlyArray<{
@@ -518,6 +551,7 @@ const summarise = (
   said: ReadonlyArray<Output>,
 ): StepOutcome => {
   const outputs = [...done.flatMap((each) => each.outputs), ...said];
+  const closed = done.reduce((sum, each) => sum + each.closed, 0);
 
   const reasons = new Map(
     done.flatMap((each) => [
@@ -568,6 +602,7 @@ const summarise = (
   if (
     unchecked.length > 0 &&
     left.length === 0 &&
+    closed === 0 &&
     outputs.length === said.length
   )
     return {
@@ -578,7 +613,7 @@ const summarise = (
       agent: false,
     };
 
-  if (outputs.length === 0 && left.length === 0)
+  if (outputs.length === 0 && left.length === 0 && closed === 0)
     return {
       outcome: "nothing",
       summary: "No stalled update to take over",
@@ -587,13 +622,9 @@ const summarise = (
       agent: false,
     };
 
-  const closed = outputs.filter((output) =>
-    Predicate.isTagged(output, "Comment"),
-  );
-
   return {
     outcome: "done",
-    summary: `Took over ${closed.length} stalled updates${left.length > 0 ? `, ${left.length} left for an agent` : ""}`,
+    summary: `Took over ${closed} stalled updates${left.length > 0 ? `, ${left.length} left for an agent` : ""}`,
     findings: left,
     outputs,
     agent: false,

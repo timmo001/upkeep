@@ -110,6 +110,7 @@ const host = Layer.effect(
       log: { info: line, warn: line, error: line },
       github: () => Effect.succeed(client),
       user: Effect.succeed(client),
+      appInstalled: () => Effect.succeed(false),
       failure: githubFailure,
       section: (_key, schema) =>
         Schema.decodeUnknownEffect(schema)({

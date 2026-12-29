@@ -27,6 +27,8 @@ export interface Interface {
   }) => Effect.Effect<GitHub["Service"]>;
   /** The machine's own login, which code search needs. */
   readonly user: Effect.Effect<GitHub["Service"]>;
+  /** Whether a `comment` on `repo` goes out as Upkeep's App, not the machine's login. */
+  readonly appInstalled: (repo: RepoSlug) => Effect.Effect<boolean>;
   /** A rate limit or a 5xx is transient; anything else isn't. */
   readonly failure: (step: string, error: GitHubError) => StepFailed;
   /** A step's section of the worker's config, from its defaults when absent. */

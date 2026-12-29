@@ -19,6 +19,7 @@
  * (`machines/`), `hass-scan` (`hass/`), `kestrel-health` (`kestrel/`) and
  * `heal` (`heal/`).
  */
+import { Service as GitHubService } from "@upkeep/api/github/Service";
 import { Service as Runs } from "@upkeep/api/runs/Service";
 import { StepFailed } from "@upkeep/api/steps";
 import { Effect, Layer, Option, Predicate } from "effect";
@@ -119,6 +120,7 @@ const depsHost = Layer.effect(
   Effect.gen(function* () {
     const runLog = yield* RunLog;
     const access = yield* GitHubAccess;
+    const app = yield* GitHubService;
     const worker = yield* WorkerConfig;
     const tracked = yield* Tracked;
     const runs = yield* Runs;
@@ -131,6 +133,12 @@ const depsHost = Layer.effect(
       },
       github: (input) => access.client(input),
       user: Effect.suspend(() => access.asUser()),
+      // Unknown counts as not installed, so nothing is said as the user
+      appInstalled: (repo) =>
+        app.token({ repo, use: "comment" }).pipe(
+          Effect.as(true),
+          Effect.orElseSucceed(() => false),
+        ),
       failure: githubFailure,
       // A bad section fails the step reading it, which isn't always the key
       // (`stalled-updates` reads `stalled`)

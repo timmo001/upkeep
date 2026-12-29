@@ -114,6 +114,26 @@ test("checks run at the commit that is pushed, and a failing update is rolled ba
   }
 }, 60_000);
 
+test("where Upkeep's App isn't installed, a landed pull request is closed without a comment", async () => {
+  const world = open();
+
+  try {
+    world.recording.appInstalled = false;
+    world.pull(5, { alpha: "1.1.0" });
+
+    const outcome = await world.act([finding(5, "Update alpha")]);
+
+    expect(outcome.outputs.map((output) => output._tag)).toEqual(["Push"]);
+    expect(outcome.summary).toBe("Took over 1 stalled updates");
+    expect(world.recording.lines.join("\n")).toContain(
+      "closed without a comment",
+    );
+    expect(world.counters.writes).toEqual([`PATCH /repos/${repo}/pulls/5`]);
+  } finally {
+    await world.close();
+  }
+}, 60_000);
+
 test("a pull request that can't be closed keeps the push and the other closes", async () => {
   const world = open();
 

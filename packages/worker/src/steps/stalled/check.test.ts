@@ -171,6 +171,7 @@ const run = async (ciToken: boolean, renovate?: Schema.Json) => {
           return Effect.succeed(use === "ci" ? withActions : withoutActions);
         },
         user: Effect.succeed(withoutActions),
+        appInstalled: () => Effect.succeed(false),
         failure: githubFailure,
         section: () => Effect.die("not used by check"),
         tracked: Effect.succeed([repo]),
