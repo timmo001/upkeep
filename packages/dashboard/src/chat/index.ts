@@ -826,9 +826,7 @@ export class Chat extends LitElement {
       event.preventDefault();
       this.selectedConsumer.value?.selectSession(id);
     },
-    menu: new RowMenu((row) =>
-      this.agentEntries(row.getAttribute("data-agent")),
-    ),
+    menu: new RowMenu((row) => this.agentEntries(row)),
     drawn: (id, card) => {
       if (card instanceof HTMLElement && this.freshAgents.delete(id))
         fadeIn(card);
@@ -843,7 +841,9 @@ export class Chat extends LitElement {
   private readonly focuser = createRef<FocusDialog>();
 
   /** The menu of an agent's card: Open and its link, then what its row in the left column offers; an ended agent has only the first and its ID. */
-  private agentEntries(id: string | null) {
+  private agentEntries(card: Element) {
+    const id = card.getAttribute("data-agent");
+
     const session = [...(this.view.family?.values() ?? [])].find(
       (each) => each.id === id,
     );
@@ -883,6 +883,8 @@ export class Chat extends LitElement {
         moving: this.movingConsumer.value,
         renamer: this.renamer.value,
         switcher: this.switcher.value,
+        // The model picker opens beside the card's ⋮, and gives it the focus back
+        anchor: card.querySelector("[data-menu-trigger]") ?? undefined,
         mover: this.mover.value,
         focuser: this.focuser.value,
         source: this,
