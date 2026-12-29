@@ -187,16 +187,15 @@ These choices were answered differently from the report's recommendation, or a D
 
 ## Who a commit names
 
-"This should be using the upkeep bot as coauthor, if possible. When its my
-approval, its not a bot as the coauthor but me, if its automatic, it should be
-the bot as me" (msg_01MB1C54K5N7GHCB24AWC6ABTK, 29 Dec 2026).
+Decided on 29 Dec 2026:
 
-- Automatic, pushed without his approval: he is the author, with the GitHub
-  App's bot in `Co-authored-by`.
-- Approved by him, a held fix or anything else held: him alone, a commit made
-  before the approval included. An agent's own answer isn't his approval.
-- A commit he or anyone else wrote never gains the bot, and pushed commits are
-  never rewritten for it.
+- An automatic commit has the user as its author, with the GitHub App's bot in
+  `Co-authored-by`.
+- One the user approved, a held fix or anything else held, names the user alone,
+  a commit made before the approval included. An agent's own answer isn't the
+  user's approval.
+- A commit the user or anyone else wrote never gains the bot, and pushed commits
+  are never rewritten for it.
 
 ## After a push
 

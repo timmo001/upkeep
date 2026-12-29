@@ -152,8 +152,8 @@ The gate, the schedule and the triggers keep volume down as behaviour:
 
 ## Who a commit names
 
-What Upkeep pushes without your approval has you as the author and the GitHub
-App's bot as co-author (`Co-authored-by`). A change you approve in Decisions or
+An automatic commit has you as the author and the GitHub App's bot as co-author
+(`Co-authored-by`). A change you approve in Decisions or
 the Inbox names only you, while one an agent approves itself counts as
 automatic. A commit anyone else wrote never gains the bot, and a plain rebase
 keeps every commit's names as they were. If the App's name can't be read, the
@@ -377,6 +377,6 @@ happened: where it was pushed, what was resolved and replied to and what became
 of a draft, or that nothing was pushed and why.
 
 Every fix is committed in a checkout Upkeep made, with an `Upkeep-Run` trailer
-on what it pushes. A fix pushed without your approval names the App's bot as
-co-author and a held fix you approve names only you
+on what it pushes. An automatic fix names the App's bot as co-author and a held
+fix you approve names only you
 ([Who a commit names](#who-a-commit-names)), restacked commits included.

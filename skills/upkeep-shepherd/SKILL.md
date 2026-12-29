@@ -104,6 +104,6 @@ what people raised, or that nothing was pushed and why.
 Its pushes carry the run's `Upkeep-Run` trailer, so they never queue more runs
 of their own.
 
-What it pushes without approval names Upkeep's GitHub App bot as co-author; an
-approved held fix names only the user. Commits anyone else wrote never gain the
+An automatic fix names Upkeep's GitHub App bot as co-author; an approved held
+fix names only the user. Commits anyone else wrote never gain the
 bot, restacked ones included.
