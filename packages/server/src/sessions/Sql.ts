@@ -7161,6 +7161,8 @@ export const layerSql = Layer.effectContext(
     ) {
       for (const id of ids) {
         yield* publish(id);
+        // What a saved list owed it while it was away, without holding up the landing
+        yield* moveOwed(id).pipe(Effect.forkIn(scope));
         yield* deliverStored(id);
       }
     });
