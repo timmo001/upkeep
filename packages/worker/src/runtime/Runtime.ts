@@ -57,6 +57,7 @@ import * as Runners from "../agents/runners/Runners.ts";
 import * as Media from "../agents/runners/Media.ts";
 import * as RunnersWatcher from "../agents/runners/Watcher.ts";
 import * as Checkouts from "../checkouts/Checkouts.ts";
+import * as Recorded from "../checkouts/Recorded.ts";
 import { CheckoutsConfig } from "../checkouts/Config.ts";
 import * as InboxDoor from "../door/Door.ts";
 import * as DoorWatcher from "../door/Watcher.ts";
@@ -229,15 +230,20 @@ export const layerOn = <E, EL>(
     GitHub.layer.pipe(Layer.provide(GitHub.layerGh)),
   ).pipe(Layer.provideMerge(ports));
 
-  const checkouts = Layer.unwrap(
-    Effect.gen(function* () {
-      const worker = yield* WorkerConfig;
+  const checkouts = Recorded.layer.pipe(
+    Layer.provide(
+      Layer.unwrap(
+        Effect.gen(function* () {
+          const worker = yield* WorkerConfig;
 
-      return Checkouts.layer(
-        yield* worker.section("checkouts", CheckoutsConfig),
-      );
-    }),
-  ).pipe(Layer.provide(GitHub.layerGitAuth), Layer.provideMerge(services));
+          return Checkouts.layer(
+            yield* worker.section("checkouts", CheckoutsConfig),
+          );
+        }),
+      ).pipe(Layer.provide(GitHub.layerGitAuth)),
+    ),
+    Layer.provideMerge(services),
+  );
 
   // Agent runs need this machine's OpenCode, the same client the runners
   // use; elsewhere the server never places an agent step here.

@@ -33,6 +33,7 @@ import { FetchHttpClient } from "effect/http";
 import * as AutomationHooks from "../automations/Hooks.ts";
 import * as Automations from "../automations/Sql.ts";
 import * as Checks from "../checks/Sql.ts";
+import * as Summary from "../summary/Sql.ts";
 import * as Coordinators from "../coordinators/Sql.ts";
 import * as Enrich from "../coordinators/Enrich.ts";
 import * as Hooks from "../coordinators/Hooks.ts";
@@ -113,6 +114,7 @@ const base = Layer.mergeAll(
     Layer.mergeAll(
       infra,
       Checks.layerSql,
+      Summary.layer,
       Automations.layerSql,
       Machines.layerService,
     ),

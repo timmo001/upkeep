@@ -20,6 +20,7 @@ import { layerRemote as notifier } from "@upkeep/api/notifier/Rpc";
 import { layerRemote as runs } from "@upkeep/api/runs/Rpc";
 import { ServerRpcs } from "@upkeep/api/server";
 import { layerRemote as sessions } from "@upkeep/api/sessions/Rpc";
+import { layerRemote as summary } from "@upkeep/api/summary/Rpc";
 import { layerRemote as wiki } from "@upkeep/api/wiki/Rpc";
 import { layerRemote as work } from "@upkeep/api/work/Rpc";
 import { Context, Layer } from "effect";
@@ -52,6 +53,7 @@ export const layerServerServices = Layer.mergeAll(
   notifier,
   runs,
   sessions,
+  summary,
   wiki,
   work,
 );

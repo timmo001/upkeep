@@ -19,6 +19,7 @@ import { Rpcs as Requests } from "./requests/Rpc.ts";
 import { Rpcs as Runs } from "./runs/Rpc.ts";
 import { ServerRpcs } from "./server.ts";
 import { Rpcs as Sessions } from "./sessions/Rpc.ts";
+import { Rpcs as Summary } from "./summary/Rpc.ts";
 import { Rpcs as Wiki } from "./wiki/Rpc.ts";
 import { Rpcs as Work } from "./work/Rpc.ts";
 
@@ -38,6 +39,7 @@ const groups = {
   requests: Requests,
   runs: Runs,
   sessions: Sessions,
+  summary: Summary,
   wiki: Wiki,
   work: Work,
 };

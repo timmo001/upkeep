@@ -11,6 +11,7 @@
  * six hours removes what a run that died left behind.
  */
 import { Instant, RepoSlug, type RunId, Sha } from "@upkeep/api/ids";
+import { madeByTrailer } from "@upkeep/api/github/Schema";
 import { Output } from "@upkeep/api/steps";
 import { OpenCode } from "@upkeep/opencode-client/Client";
 import {
@@ -1526,6 +1527,87 @@ export const make = (config: CheckoutsConfig) =>
       pushed.get(`${target.path}\0${branch}`) ??
       (branch === target.branch ? target.remoteTip : undefined);
 
+    /**
+     * What a push added of the run's own, for the record: the oldest commit,
+     * and whether there's none, so it only brought a branch up to date by
+     * merging or rebasing onto its base. A commit a rebase carried over keeps
+     * its author, time and subject. A failure to read it is only less to say.
+     */
+    const addedBy = (directory: string, run: RunId, sha: Sha, since: Sha) =>
+      git
+        .attempt(
+          [
+            "log",
+            "--reverse",
+            "--left-right",
+            `--format=%m%x00%H%x00%P%x00%ae %at %s%x00%(trailers:key=${madeByTrailer},valueonly,separator=%x2C)%x1e`,
+            `${since}...${sha}`,
+          ],
+          options(directory),
+        )
+        .pipe(
+          Effect.map((out) => {
+            const commits = out.stdout.split("\x1e").flatMap((each) => {
+              const [side, commit, parents, identity, runs] = each
+                .trim()
+                .split("\0");
+
+              return commit === undefined
+                ? []
+                : [
+                    {
+                      old: side === "<",
+                      commit,
+                      merge: (parents ?? "").includes(" "),
+                      identity,
+                      own: (runs ?? "").split(",").includes(run),
+                    },
+                  ];
+            });
+
+            const old = commits.filter((each) => each.old);
+            const added = commits.filter((each) => !each.old);
+            const carried = new Set(old.map((each) => each.identity));
+            // An amend rewrites a commit too, but brings nothing else with it
+            const moved = added.some((each) => !each.own);
+
+            const own = added.filter(
+              (each) =>
+                each.own &&
+                !each.merge &&
+                !(moved && carried.has(each.identity)),
+            );
+
+            return {
+              first: Option.getOrUndefined(
+                Schema.decodeUnknownOption(Sha)(own[0]?.commit),
+              ),
+              // A rebase that only drops or rewords commits brings nothing in
+              updated:
+                own.length === 0 &&
+                (added.some((each) => each.merge) ||
+                  (old.length > 0 &&
+                    added.some((each) => !carried.has(each.identity)))),
+            };
+          }),
+          Effect.orElseSucceed(() => ({ first: undefined, updated: false })),
+        );
+
+    const landed = (
+      repo: RepoSlug,
+      branch: string,
+      sha: Sha,
+      added: { readonly first: Sha | undefined; readonly updated: boolean },
+    ) =>
+      Output.cases.Push.make({
+        repo,
+        branch,
+        sha,
+        ...(added.first !== undefined &&
+          added.first !== sha && { first: added.first }),
+        ...(added.updated && { updated: true }),
+      });
+
     const push = Effect.fn("Checkouts.push")(function* (
       target: Worktree,
       input: PushInput,
@@ -1610,11 +1692,17 @@ export const make = (config: CheckoutsConfig) =>
 
           pushed.set(`${target.path}\0${input.branch}`, sha);
 
-          return Output.cases.Push.make({
-            repo: destination,
-            branch: input.branch,
+          return landed(
+            destination,
+            input.branch,
             sha,
-          });
+            yield* addedBy(
+              target.path,
+              input.run,
+              sha,
+              expected ?? target.base,
+            ),
+          );
         }),
       );
     });
@@ -1709,17 +1797,26 @@ export const make = (config: CheckoutsConfig) =>
               `${out.stderr}\n${out.stdout}`,
             );
 
-          return moves.map((move, index) => {
-            const sha = heads[index] ?? first.worktree.base;
+          return yield* Effect.forEach(
+            moves,
+            Effect.fnUntraced(function* (move, index) {
+              const sha = heads[index] ?? first.worktree.base;
 
-            pushed.set(`${move.worktree.path}\0${move.branch}`, sha);
+              pushed.set(`${move.worktree.path}\0${move.branch}`, sha);
 
-            return Output.cases.Push.make({
-              repo: destination,
-              branch: move.branch,
-              sha,
-            });
-          });
+              return landed(
+                destination,
+                move.branch,
+                sha,
+                yield* addedBy(
+                  move.worktree.path,
+                  run,
+                  sha,
+                  move.expected ?? move.worktree.base,
+                ),
+              );
+            }),
+          );
         }),
       );
     });

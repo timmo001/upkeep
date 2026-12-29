@@ -245,7 +245,15 @@ export interface Finding extends Schema.Schema.Type<typeof Finding> {}
 
 /** An output a step made. Try it and the trial hold every one. */
 export const Output = Schema.TaggedUnion({
-  Push: { repo: RepoSlug, branch: Schema.NonEmptyString, sha: Sha },
+  Push: {
+    repo: RepoSlug,
+    branch: Schema.NonEmptyString,
+    sha: Sha,
+    /** The first commit of the push, when the run made more than one. */
+    first: Schema.optionalKey(Sha),
+    /** It only brought the branch up to date with its base, by merging or rebasing. */
+    updated: Schema.optionalKey(Schema.Boolean),
+  },
   PullRequest: { repo: RepoSlug, number: Schema.Int },
   Comment: { repo: RepoSlug, number: Schema.Int, body: Schema.String },
   Labels: { repo: RepoSlug, changed: Schema.Array(Schema.String) },

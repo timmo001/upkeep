@@ -74,6 +74,8 @@ export const restricted: Readonly<
   "wiki.stamp": writers,
   "wiki.land": writers,
   "wiki.reindex": writers,
+  "summary.add": writers,
+  "summary.record": ["worker"],
   "inbox.ingest": ["worker"],
   "inbox.markHandled": workerAndCli,
 };

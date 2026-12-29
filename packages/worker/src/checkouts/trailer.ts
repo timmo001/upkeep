@@ -91,6 +91,10 @@ const emailOf = (who: string) => /<([^>]*)>/.exec(who)?.[1]?.toLowerCase();
 const credits = (line: string, who: string) =>
   coAuthorLine.exec(line)?.[1]?.toLowerCase() === emailOf(who);
 
+/** Whether a message has a line crediting `who` as a co-author. */
+export const credited = (message: string, who: string) =>
+  message.split(/\r?\n/).some((each) => credits(each, who));
+
 /**
  * The message with `who`, as `name <address>`, as a co-author in its trailer
  * block, or in one made after it. One that already has them is unchanged.

@@ -64,6 +64,7 @@ export const toolTags = [
   "inbox.send",
   "inbox.withdraw",
   "requests.reply",
+  "summary.add",
 ] as const;
 
 /** Fields a tool always sends, whatever the agent says: a session answers as `session`, and its dismissal is never logged as the user's. */
