@@ -12,7 +12,13 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { Effect, Schema } from "effect";
 import type { Worktree } from "../../checkouts/Checkouts.ts";
 import * as Git from "../../checkouts/Git.ts";
-import { removeRoot, repoSlug, sh, tempRoot } from "../../checkouts/testing.ts";
+import {
+  removeRoot,
+  repoSlug,
+  sh,
+  tempRoot,
+  tryGit,
+} from "../../checkouts/testing.ts";
 import * as Stamp from "./Stamp.ts";
 
 let root = "";
@@ -78,39 +84,62 @@ test("nothing is rewritten when no commit is another run's", async () => {
   expect(sh(root, ["rev-parse", "HEAD"])).toBe(tip);
 });
 
-test("a merge of the base branch stays a merge when what follows it is rewritten", async () => {
+/**
+ * `main` moving on by several commits, one writing `file` as the checked-out
+ * branch did, and merged into it with the conflict resolved. Origin has `main`.
+ */
+const mergeMovedMain = (file: string) => {
+  const branch = sh(root, ["rev-parse", "--abbrev-ref", "HEAD"]);
+
+  sh(root, ["checkout", "--quiet", "main"]);
+  commit("m.txt", "Main moves");
+  commit("n.txt", "Main moves again");
+  writeFileSync(`${root}/${file}`, "main's\n");
+  sh(root, ["add", "-A"]);
+  sh(root, ["commit", "--quiet", "-m", "Main writes it too"]);
+
+  const main = sh(root, ["rev-parse", "HEAD"]);
+
+  sh(root, ["update-ref", "refs/remotes/origin/main", main]);
+  sh(root, ["checkout", "--quiet", branch]);
+  tryGit(root, ["merge", "--no-ff", "--no-commit", main]);
+  writeFileSync(`${root}/${file}`, "both\n");
+  sh(root, ["add", "-A"]);
+  sh(root, ["commit", "--quiet", "-m", "Merge main"]);
+
+  return main;
+};
+
+test("an agent's merge of the base branch is written again with what follows it, and the base is left alone", async () => {
   const base = commit("a.txt", "A");
 
   sh(root, ["checkout", "--quiet", "-b", "fix"]);
   commit("f.txt", "Fix\n\nUpkeep-Run: run_old");
-  sh(root, ["checkout", "--quiet", "main"]);
 
-  const moved = commit("m.txt", "Main moves");
+  const main = mergeMovedMain("f.txt");
 
-  sh(root, ["checkout", "--quiet", "fix"]);
-  sh(root, ["merge", "--quiet", "--no-ff", "-m", "Merge main", moved]);
-  commit("g.txt", "More");
+  commit("g.txt", "More\n\nUpkeep-Run: run_old");
+
+  const tree = sh(root, ["rev-parse", "HEAD^{tree}"]);
 
   expect(await unstamp(base, "run_new")).toBe(true);
 
-  expect(sh(root, ["rev-list", "--merges", "--count", `${base}..HEAD`])).toBe(
-    "1",
-  );
-  expect(sh(root, ["log", "--format=%B", `${base}..HEAD`])).not.toContain(
-    "run_old",
-  );
-  expect(sh(root, ["ls-tree", "--name-only", "HEAD"]).split("\n")).toContain(
-    "m.txt",
-  );
+  expect(messages(main)).toEqual(["More", "Merge main", "Fix"]);
+  expect(sh(root, ["rev-parse", "HEAD~1^2"])).toBe(main);
+  expect(sh(root, ["rev-parse", "HEAD^{tree}"])).toBe(tree);
+  expect(sh(root, ["status", "--porcelain"])).toBe("");
 });
 
-test("a stack's later layer is moved onto the layer below it once that is rewritten", async () => {
+test("a stack's later layer is written again onto a lower layer that holds a merge of the base", async () => {
   const base = commit("a.txt", "A");
 
+  sh(root, ["checkout", "--quiet", "-b", "lower"]);
   commit("l.txt", "Lower\n\nUpkeep-Run: run_old");
-  sh(root, ["branch", "lower"]);
-  commit("u.txt", "Upper");
-  sh(root, ["branch", "upper"]);
+
+  const main = mergeMovedMain("l.txt");
+
+  sh(root, ["checkout", "--quiet", "-b", "upper"]);
+  commit("u.txt", "Upper\n\nUpkeep-Run: run_new");
   sh(root, ["checkout", "--quiet", "lower"]);
 
   const upperPath = `${root}-upper`;
@@ -132,12 +161,16 @@ test("a stack's later layer is moved onto the layer below it once that is rewrit
 
     const lowerTip = sh(root, ["rev-parse", "HEAD"]);
 
-    expect(sh(root, ["log", "-1", "--format=%B"])).toBe("Lower");
+    expect(sh(root, ["log", "-1", "--format=%B"])).toBe("Merge main");
+    expect(messages(main)).toEqual(["Merge main", "Lower"]);
     expect(
-      sh(upperPath, ["log", "--format=%B", `${base}..HEAD`]),
+      sh(upperPath, ["log", "--format=%B", `${main}..HEAD`]),
     ).not.toContain("run_old");
     expect(sh(upperPath, ["rev-parse", "HEAD~1"])).toBe(lowerTip);
-    expect(sh(upperPath, ["log", "-1", "--format=%s"])).toBe("Upper");
+    // This run's own stays, though it sits on what was another run's
+    expect(sh(upperPath, ["log", "-1", "--format=%B"])).toBe(
+      "Upper\n\nUpkeep-Run: run_new",
+    );
   } finally {
     removeRoot(upperPath);
   }

@@ -55,6 +55,7 @@ import {
   start,
   tempRoot,
   tipOn,
+  tryGit,
 } from "./testing.ts";
 
 const run = Schema.decodeUnknownSync(RunId);
@@ -368,6 +369,190 @@ test("a push lands with its trailer, after an agent's plain commits are given it
     "Agent's change\n\nUpkeep-Run: run-one",
     "Seed",
   ]);
+});
+
+/** An origin whose `fix` branch has a commit and whose `main` then moved on by several, one writing `page` as `fix` did when `conflict`. */
+const diverged = (repo: string, conflict: boolean) => {
+  const tip = outsidePush(root, repo, "fix", "page", "fix\n", "Fix");
+
+  for (const each of ["1", "2", "3"])
+    outsidePush(root, repo, "main", `other${each}`, each, `Base ${each}`);
+
+  if (conflict)
+    outsidePush(root, repo, "main", "page", "base\n", "Base edits the page");
+
+  return { tip, main: tipOn(root, repo, "main") ?? "" };
+};
+
+/** An agent merging `main` itself, with no trailer, and resolving the conflict when there is one. */
+const mergeMain = (worktree: Worktree, conflict: boolean) => {
+  tryGit(worktree.path, [
+    "merge",
+    "--no-ff",
+    "--no-commit",
+    "refs/remotes/origin/main",
+  ]);
+
+  if (conflict) write(worktree, "page", "both\n");
+
+  sh(worktree.path, ["add", "-A"]);
+  sh(worktree.path, ["commit", "--quiet", "-m", "Merge main"]);
+};
+
+/** The commits of `range`, children first, with the run each one's trailer names. */
+const stamped = (cwd: string, range: ReadonlyArray<string>) =>
+  sh(cwd, [
+    "log",
+    "--topo-order",
+    "--format=%s|%(trailers:key=Upkeep-Run,valueonly,separator=%x2C)",
+    ...range,
+  ]).split("\n");
+
+for (const conflict of [true, false])
+  test(`an agent's own merge of the base is the one commit a push adds, ${conflict ? "with a conflict it resolved" : "with no conflict"}`, async () => {
+    const repo = seedOrigin(root, "acme/site");
+    const { tip, main } = diverged(repo, conflict);
+
+    const tree = await program(
+      Effect.gen(function* () {
+        const checkouts = yield* Checkouts;
+
+        const made = yield* checkouts.worktree({
+          repo,
+          ref: "fix",
+          name: "agent",
+          run: one,
+        });
+
+        mergeMain(made, conflict);
+
+        const merged = sh(made.path, ["rev-parse", "HEAD^{tree}"]);
+
+        yield* checkouts.push(made, { branch: "fix", run: one, hold: false });
+
+        return merged;
+      }),
+    );
+
+    const bare = remote(repo);
+
+    expect(stamped(bare, ["fix", `^${tip}`, `^${main}`])).toEqual([
+      "Merge main|run-one",
+    ]);
+    expect(sh(bare, ["rev-parse", "fix^1", "fix^2"])).toBe(`${tip}\n${main}`);
+    expect(sh(bare, ["rev-parse", "fix^{tree}"])).toBe(tree);
+  });
+
+test("a push writes an agent's commits around its merge again, signed as git is set to, and leaves the files be", async () => {
+  const repo = seedOrigin(root, "acme/site");
+  const { tip, main } = diverged(repo, true);
+  const key = `${root}/key`;
+
+  Bun.spawnSync(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key]);
+
+  const seen = await program(
+    Effect.gen(function* () {
+      const checkouts = yield* Checkouts;
+
+      const made = yield* checkouts.worktree({
+        repo,
+        ref: "fix",
+        name: "agent",
+        run: one,
+      });
+
+      sh(made.path, ["checkout", "--quiet", "-b", "work"]);
+      write(made, "a.txt", "a");
+      sh(made.path, ["add", "-A"]);
+      sh(made.path, ["commit", "--quiet", "-m", "Before"]);
+      mergeMain(made, true);
+      write(made, "b.txt", "b");
+      sh(made.path, ["add", "-A"]);
+      sh(made.path, ["commit", "--quiet", "-m", "After"]);
+      sh(made.path, ["config", "gpg.format", "ssh"]);
+      sh(made.path, ["config", "user.signingkey", key]);
+      sh(made.path, ["config", "commit.gpgsign", "true"]);
+      write(made, "left.txt", "uncommitted");
+
+      yield* checkouts.push(made, { branch: "fix", run: one, hold: false });
+
+      return {
+        head: sh(made.path, ["rev-parse", "HEAD"]),
+        branch: sh(made.path, ["rev-parse", "work"]),
+        status: sh(made.path, ["status", "--porcelain"]),
+        commit: sh(made.path, ["cat-file", "commit", "HEAD"]),
+      };
+    }),
+  );
+
+  expect(stamped(remote(repo), ["fix", `^${tip}`, `^${main}`])).toEqual([
+    "After|run-one",
+    "Merge main|run-one",
+    "Before|run-one",
+  ]);
+  expect(seen.head).toBe(tipOn(root, repo, "fix") ?? "");
+  expect(seen.branch).toBe(seen.head);
+  expect(seen.status).toBe("?? left.txt");
+  expect(seen.commit).toContain("BEGIN SSH SIGNATURE");
+  expect(seen.commit).toContain("author Agent <agent@example.test>");
+  expect(seen.commit).toContain("committer Upkeep <upkeep@example.test>");
+});
+
+test("pushMany keeps a stack a stack when its lower layer holds an agent's merge of the base", async () => {
+  const repo = seedOrigin(root, "acme/site");
+  const bottom = outsidePush(root, repo, "fix", "page", "fix\n", "Fix");
+  const top = outsidePush(root, repo, "s2", "two", "2", "Layer two", "fix");
+
+  outsidePush(root, repo, "main", "page", "base\n", "Base edits the page");
+
+  const main = outsidePush(root, repo, "main", "trunk", "t", "Trunk moves");
+
+  const tree = await program(
+    Effect.gen(function* () {
+      const checkouts = yield* Checkouts;
+
+      const a = yield* checkouts.worktree({
+        repo,
+        ref: "fix",
+        name: "a",
+        run: one,
+      });
+
+      const b = yield* checkouts.worktree({
+        repo,
+        ref: "s2",
+        name: "b",
+        run: one,
+      });
+
+      mergeMain(a, true);
+      sh(b.path, [
+        "rebase",
+        "--quiet",
+        "--onto",
+        sh(a.path, ["rev-parse", "HEAD"]),
+        bottom,
+      ]);
+
+      const restacked = sh(b.path, ["rev-parse", "HEAD^{tree}"]);
+
+      yield* checkouts.pushMany(one, [
+        { worktree: b, branch: "s2", expected: sha(top) },
+        { worktree: a, branch: "fix", expected: sha(bottom) },
+      ]);
+
+      return restacked;
+    }),
+  );
+
+  const bare = remote(repo);
+
+  expect(stamped(bare, ["fix", `^${bottom}`, `^${main}`])).toEqual([
+    "Merge main|run-one",
+  ]);
+  expect(stamped(bare, ["s2", "^fix"])).toEqual(["Layer two|run-one"]);
+  expect(sh(bare, ["rev-parse", "s2~1"])).toBe(tipOn(root, repo, "fix") ?? "");
+  expect(sh(bare, ["rev-parse", "s2^{tree}"])).toBe(tree);
 });
 
 test("a commit with another run's trailer is refused, never rewritten", async () => {

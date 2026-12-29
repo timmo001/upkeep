@@ -34,6 +34,7 @@ import { GitAuth } from "./GitAuth.ts";
 import * as Git from "./Git.ts";
 import * as Paths from "./paths.ts";
 import * as Porcelain from "./porcelain.ts";
+import * as Rewrite from "./rewrite.ts";
 import * as Sweeping from "./sweep.ts";
 import * as Trailer from "./trailer.ts";
 
@@ -1063,7 +1064,13 @@ export const make = (config: CheckoutsConfig) =>
       range: ReadonlyArray<string>,
     ) {
       const out = yield* git.run(
-        ["log", "--reverse", "--format=%H%x1f%s%x1f%B%x1e", ...range],
+        [
+          "log",
+          "--reverse",
+          "--topo-order",
+          "--format=%H%x1f%s%x1f%B%x1e",
+          ...range,
+        ],
         options(cwd),
       );
 
@@ -1151,6 +1158,7 @@ export const make = (config: CheckoutsConfig) =>
       target: Worktree,
       run: RunId,
       exclude?: ReadonlyArray<string>,
+      moved: Rewrite.Moved = new Map(),
     ) {
       const own = yield* unpublished(target, exclude);
 
@@ -1162,36 +1170,15 @@ export const make = (config: CheckoutsConfig) =>
             run: each.run,
           });
 
-      const first = own.find((each) => each.run !== run);
-
-      if (first === undefined) return;
-
-      const parents = (yield* git.run(
-        ["rev-list", "--parents", "-n", "1", first.sha],
-        options(target.path),
-      ))
-        .trim()
-        .split(" ");
-
-      const line = Trailer.line(run);
-
-      yield* git
-        .run(
-          [
-            "rebase",
-            "--quiet",
-            "--rebase-merges",
-            ...(parents.length > 1 ? [`${first.sha}^`] : ["--root"]),
-            "--exec",
-            `git log -1 --format=%B | grep -qx '${line}' || git commit --quiet --amend --no-edit --trailer '${line}'`,
-          ],
-          options(target.path, undefined, authorEnv),
-        )
-        .pipe(
-          Effect.tapError(() =>
-            git.attempt(["rebase", "--abort"], options(target.path)),
-          ),
-        );
+      yield* Rewrite.rewrite(
+        git,
+        target.path,
+        own.map((each) => each.sha),
+        (message) =>
+          Trailer.runOf(message) === run ? message : Trailer.with(message, run),
+        moved,
+        authorEnv,
+      );
     });
 
     /**
@@ -1233,8 +1220,8 @@ export const make = (config: CheckoutsConfig) =>
 
     /**
      * Stamps every worktree's own unpublished commits, lowest first. Stamping
-     * rewrites them, so a worktree stacked on one that changed is moved onto
-     * its new head first, and a stack stays a stack.
+     * writes them again, so a worktree stacked on one that changed has its
+     * commits written onto the new ones, and a stack stays a stack.
      */
     const stampStack = Effect.fnUntraced(function* (
       moves: ReadonlyArray<PushMove>,
@@ -1250,64 +1237,15 @@ export const make = (config: CheckoutsConfig) =>
         .toSorted((a, b) => a.count - b.count)
         .map((each) => each.move);
 
-      const [first] = order;
+      const moved: Rewrite.Moved = new Map();
 
-      if (first === undefined) return;
-
-      const originals = yield* Effect.forEach(order, (move) =>
-        headOf(move.worktree),
-      );
-
-      const below = yield* Effect.forEach(originals, (low) =>
-        Effect.forEach(originals, (high) =>
-          low === high
-            ? Effect.succeed(false)
-            : git
-                .attempt(
-                  ["merge-base", "--is-ancestor", low, high],
-                  options(first.worktree.path),
-                )
-                .pipe(Effect.map((out) => out.exitCode === 0)),
-        ),
-      );
-
-      /** Whether `high` sits directly on `low`, with no other worktree between them. */
-      const immediate = (low: number, high: number) =>
-        below[low]?.[high] === true &&
-        !originals.some(
-          (_, mid) => below[low]?.[mid] === true && below[mid]?.[high] === true,
-        );
-
-      for (const [index, move] of order.entries()) {
+      for (const move of order)
         yield* stampAll(
           move.worktree,
           run,
           move.expected === undefined ? [] : [move.expected],
+          moved,
         );
-
-        const original = originals[index];
-        const after = yield* headOf(move.worktree);
-
-        if (original === undefined || after === original) continue;
-
-        for (const [later, target] of order.entries()) {
-          if (!immediate(index, later)) continue;
-
-          yield* git
-            .run(
-              ["rebase", "--quiet", "--onto", after, original],
-              options(target.worktree.path, undefined, authorEnv),
-            )
-            .pipe(
-              Effect.tapError(() =>
-                git.attempt(
-                  ["rebase", "--abort"],
-                  options(target.worktree.path),
-                ),
-              ),
-            );
-        }
-      }
     });
 
     const rejected = (

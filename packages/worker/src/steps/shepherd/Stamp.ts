@@ -10,43 +10,39 @@ import { madeByTrailer } from "@upkeep/api/github/Schema";
 import { Effect } from "effect";
 import type { Worktree } from "../../checkouts/Checkouts.ts";
 import type * as Git from "../../checkouts/Git.ts";
+import * as Rewrite from "../../checkouts/rewrite.ts";
 import * as Trailer from "../../checkouts/trailer.ts";
 
-const tip = (git: Git.Git, cwd: string) =>
-  git.run(["rev-parse", "HEAD"], { cwd }).pipe(Effect.map((out) => out.trim()));
+/** The message without its trailer, whatever run it names. */
+const strip = (message: string) => {
+  const lines = message.split("\n");
+  const kept = lines.filter((each) => !each.startsWith(`${madeByTrailer}: `));
 
-/** Whether `ancestor` is in the history of the worktree's HEAD. */
-const within = (git: Git.Git, cwd: string, ancestor: string) =>
-  git
-    .attempt(["merge-base", "--is-ancestor", ancestor, "HEAD"], { cwd })
-    .pipe(Effect.map((out) => out.exitCode === 0));
-
-// Runs after each commit of the rebase: takes the trailer off, whatever run it names
-const strip = [
-  `git log -1 --format=%B | grep -q '^${madeByTrailer}: ' || exit 0`,
-  'file="$(git rev-parse --git-dir)/upkeep-message"',
-  `git log -1 --format=%B | grep -v '^${madeByTrailer}: ' > "$file"`,
-  'git commit --quiet --amend --allow-empty -F "$file"',
-].join("; ");
+  return kept.length === lines.length ? message : kept.join("\n").trimEnd();
+};
 
 /**
  * Take another run's trailer off the commits the worktree would push, the
  * ones in its history that its base, origin and `exclude` (such as a fork
- * branch's tip) don't have, and rewrite them
+ * branch's tip) don't have, and write them again
  * from the first. Commits before the first one another run stamped are left
  * as they are, those from it on lose any trailer (the push stamps its head
- * as this run's). Returns whether anything was rewritten.
+ * as this run's). Commits already in `moved` are done, and a commit on one of
+ * them is written onto its new id. Returns whether another run had stamped
+ * any.
  */
 export const unstamp = Effect.fnUntraced(function* (
   git: Git.Git,
   worktree: Worktree,
   run: string,
   exclude: ReadonlyArray<string> = [],
+  moved: Rewrite.Moved = new Map(),
 ) {
   const out = yield* git.run(
     [
       "log",
       "--reverse",
+      "--topo-order",
       "--format=%H%x1f%B%x1e",
       "HEAD",
       "--not",
@@ -63,83 +59,39 @@ export const unstamp = Effect.fnUntraced(function* (
     return sha === "" ? [] : [{ sha, run: Trailer.runOf(body) }];
   });
 
-  const first = own.find((each) => each.run !== undefined && each.run !== run);
+  const left = own.filter((each) => !moved.has(each.sha));
 
-  if (first === undefined) return false;
+  const first = left.findIndex(
+    (each) => each.run !== undefined && each.run !== run,
+  );
 
-  const parents = (yield* git.run(
-    ["rev-list", "--parents", "-n", "1", first.sha],
-    { cwd: worktree.path },
-  ))
-    .trim()
-    .split(" ");
+  const stripped = new Set(
+    first === -1 ? [] : left.slice(first).map((each) => each.sha),
+  );
 
-  yield* git
-    .run(
-      [
-        "-c",
-        "core.editor=true",
-        "rebase",
-        "--quiet",
-        "--rebase-merges",
-        ...(parents.length > 1 ? [`${first.sha}^`] : ["--root"]),
-        "--exec",
-        strip,
-      ],
-      { cwd: worktree.path },
-    )
-    .pipe(
-      Effect.tapError(() =>
-        git.attempt(["rebase", "--abort"], { cwd: worktree.path }),
-      ),
-    );
+  yield* Rewrite.rewrite(
+    git,
+    worktree.path,
+    own.map((each) => each.sha),
+    (message, sha) => (stripped.has(sha) ? strip(message) : message),
+    moved,
+  );
 
-  return true;
+  return stripped.size > 0;
 });
 
 /**
  * {@link unstamp} for the worktrees of a stack, bottom first, each on the
- * layer before it in the list. Rewriting a layer's commits changes its head,
- * so the next worktree is moved onto it, and the stack stays a stack.
+ * layer before it in the list. A layer's commits on rewritten ones are written
+ * again onto them, and the stack stays a stack.
  */
 export const unstampStack = Effect.fnUntraced(function* (
   git: Git.Git,
   worktrees: ReadonlyArray<Worktree>,
   run: string,
 ) {
-  let below: { readonly from: string; readonly to: string } | undefined;
+  const moved: Rewrite.Moved = new Map();
 
-  for (const worktree of worktrees) {
-    const before = yield* tip(git, worktree.path);
-
-    if (
-      below !== undefined &&
-      below.from !== below.to &&
-      (yield* within(git, worktree.path, below.from))
-    )
-      yield* git
-        .run(
-          [
-            "-c",
-            "core.editor=true",
-            "rebase",
-            "--quiet",
-            "--onto",
-            below.to,
-            below.from,
-          ],
-          {
-            cwd: worktree.path,
-          },
-        )
-        .pipe(
-          Effect.tapError(() =>
-            git.attempt(["rebase", "--abort"], { cwd: worktree.path }),
-          ),
-        );
-
-    yield* unstamp(git, worktree, run);
-
-    below = { from: before, to: yield* tip(git, worktree.path) };
-  }
+  for (const worktree of worktrees)
+    yield* unstamp(git, worktree, run, [], moved);
 });
