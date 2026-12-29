@@ -3,8 +3,8 @@
  * two bare origins on `file://`: seeded, overlapping opens and closes of
  * worktrees on one repository, outside pushes moving branches, commits by the
  * service and plain ones by an agent, pushes and leased pushes of two
- * branches, keeping and releasing, sweeps that move the clock, and
- * interrupted clones and fetches.
+ * branches, an agent's own merges of the base, keeping and releasing, sweeps
+ * that move the clock, and interrupted clones and fetches.
  *
  * In a concurrent round, outside pushes land first, then each worktree's own
  * actions run in order beside the others', then pushes of two branches run
@@ -16,7 +16,7 @@
  * It checks that no two open worktrees share a path; that a push never
  * overwrites a commit it didn't read (no commit once on an origin is ever
  * lost); that every commit reaching an origin through the service carries its
- * run's trailer; that an open or still-kept worktree is on disk and in
+ * run's trailer, and none is one of the base's written again; that an open or still-kept worktree is on disk and in
  * `git worktree list`, and a closed, unkept one is in neither; and that an
  * interrupted clone or fetch leaves the mirror usable.
  */
@@ -75,6 +75,7 @@ type Act =
   | { op: "outside"; repo: Repo; branch: Branch }
   | { op: "commit"; n: number }
   | { op: "plain"; n: number }
+  | { op: "merge"; n: number }
   | { op: "push"; n: number; branch: Target }
   | { op: "pushMany"; n: number; m: number }
   | { op: "keep"; n: number; hours: 1 | 30 }
@@ -110,6 +111,7 @@ interface Snap {
   readonly duplicatePaths: number;
   readonly lost: number;
   readonly untrailered: number;
+  readonly copied: number;
   readonly brokenMirrors: number;
 }
 
@@ -313,6 +315,27 @@ const perform = async (app: App, a: Act): Promise<Reply> => {
         op: a.op,
         result: Exit.isSuccess(exit) ? "committed" : tagOf(exit),
       };
+    }
+
+    // An agent merging the base itself, with no trailer
+    case "merge": {
+      const handle = app.handles[a.n];
+
+      if (handle?.state !== "open" || handle.worktree === undefined)
+        return { op: a.op, result: "skipped" };
+
+      app.counter.n += 1;
+
+      sh(handle.worktree.path, [
+        "merge",
+        "--quiet",
+        "--no-ff",
+        "-m",
+        `merge ${app.counter.n}`,
+        "refs/remotes/origin/main",
+      ]);
+
+      return { op: a.op, result: "merged" };
     }
 
     case "push": {
@@ -660,11 +683,24 @@ const checkoutsHost = host<App, Act, Reply, Snap>({
       ),
     ).length;
 
+    const subject = (entry: Entry) => entry.body.split("\n")[0] ?? "";
+
+    const outside = new Set(
+      everything.flatMap((each) =>
+        app.outside.has(each.sha) ? [subject(each)] : [],
+      ),
+    );
+
+    const copied = everything.filter(
+      (entry) => !app.outside.has(entry.sha) && outside.has(subject(entry)),
+    ).length;
+
     return {
       handles,
       duplicatePaths: openPaths.length - new Set(openPaths).size,
       lost,
       untrailered,
+      copied,
       brokenMirrors: mirrorsBroken(app),
     };
   },
@@ -707,6 +743,7 @@ export default test<Act, State, { checkouts: typeof checkoutsHost }>({
         choice<Act>({ op: "close", n: handle.n }),
         choice<Act>({ op: "commit", n: handle.n }, 2),
         choice<Act>({ op: "plain", n: handle.n }, 2),
+        choice<Act>({ op: "merge", n: handle.n }, 2),
         ...targets.map((branch) =>
           choice<Act>({ op: "push", n: handle.n, branch }, 2),
         ),
@@ -765,6 +802,7 @@ export default test<Act, State, { checkouts: typeof checkoutsHost }>({
       snap.untrailered,
       "every-commit-through-the-service-carries-its-runs-trailer",
     ).toEqual(0);
+    expect(snap.copied, "a-push-writes-nothing-of-the-base-again").toEqual(0);
     expect(
       snap.brokenMirrors,
       "an-interrupted-clone-or-fetch-leaves-the-mirror-usable",
