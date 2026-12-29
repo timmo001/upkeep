@@ -99,6 +99,20 @@ test("Upkeep's own commit is an update when it touches a dependency file", () =>
   ]);
 });
 
+test("an automatic fix that also adds a package is not an update", () => {
+  expect(
+    quietPaths(
+      commit(
+        "Me",
+        "Update auth handler and add zod",
+        "",
+        ["src/auth.ts", "package.json", "bun.lock"],
+        "run_1",
+      ),
+    ),
+  ).toEqual([]);
+});
+
 test("a file an ordinary commit also touched is not quiet", () => {
   expect(
     quietPaths(

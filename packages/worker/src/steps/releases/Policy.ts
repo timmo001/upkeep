@@ -156,12 +156,30 @@ const updateSubjects = [
 /** Upkeep's grouped updates and its moves of one package to a version. */
 const ownSubjects = /^(Update |Bump \S+ to \S*\d)/;
 
+const code =
+  /\.([cm]?[jt]sx?|py|go|rs|sh|c|h|cc|cpp|hpp|java|kt|swift|qml|svelte|vue|astro|s?css|html|rb|php|lua)$/;
+
+const built =
+  /(^|\/)(dist|generated|__generated__|vendor)\/|\.generated\.|\.min\./;
+
+/** Whether a path is code someone wrote for what's shipped. */
+const sourceFile = (path: string) =>
+  code.test(path) &&
+  !built.test(path) &&
+  !dependencyFile(path) &&
+  ![
+    ...quietPaths,
+    ...omarchyPluginPaths,
+    ...opencodePluginPaths,
+    ...testPaths,
+  ].some((pattern) => glob(pattern, path));
+
 /**
  * Whether a commit is a dependency update: Renovate's or Dependabot's, or one
  * whose subject says so. A group's commit, such as `Update Effect`, names no
  * version, and other work writes such subjects too, so it counts only when
- * Upkeep or an App's bot made it and it moves a submodule or touches a
- * dependency file.
+ * Upkeep or an App's bot made it, it moves a submodule or touches a
+ * dependency file, and it changes no source.
  */
 export const dependencyUpdate = (commit: Commit) =>
   updateBots.test(commit.author) ||
@@ -169,7 +187,8 @@ export const dependencyUpdate = (commit: Commit) =>
   (ownSubjects.test(commit.subject) &&
     (commit.upkeepRun ||
       commit.coAuthors.some((who) => /^\S+\[bot\] </.test(who))) &&
-    (commit.movesSubmodule || commit.paths.some(dependencyFile)));
+    (commit.movesSubmodule || commit.paths.some(dependencyFile)) &&
+    !commit.paths.some(sourceFile));
 
 /**
  * Whether a path is tooling or a product published on its own, which counts
@@ -181,16 +200,18 @@ export const separatelyPublished = (path: string, policy: Policy) =>
   ) ||
   (policy === "system-bridge" && (path === "docs" || path.startsWith("docs/")));
 
+const testPaths = [
+  "**/*.test.*",
+  "**/*.spec.*",
+  "**/*_test.go",
+  "**/test/**",
+  "**/tests/**",
+  "**/__tests__/**",
+  "**/testdata/**",
+];
+
 const tests: ReleaseRule = {
-  paths: [
-    "**/*.test.*",
-    "**/*.spec.*",
-    "**/*_test.go",
-    "**/test/**",
-    "**/tests/**",
-    "**/__tests__/**",
-    "**/testdata/**",
-  ],
+  paths: testPaths,
   impact: "none",
   reason: "Tests are not shipped",
 };
