@@ -3351,7 +3351,7 @@ export class Chat extends LitElement {
         ${this.foldButton()}
         <upkeep-about
           .coordinator=${coordinator}
-          .profile=${session?.profile}
+          .own=${session}
           .inMenu=${this.narrow}
           ${ref(this.aboutRef)}
         ></upkeep-about>

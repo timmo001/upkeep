@@ -27,6 +27,7 @@ import { Effect } from "effect";
 import { css, html, nothing } from "lit";
 import { createRef, ref } from "lit/directives/ref.js";
 import { phInfo } from "../icons.ts";
+import { modelOf, watchModels } from "../models/picked.ts";
 import { Sheet } from "../search/sheet.ts";
 import { movingContext } from "../shell/moves.ts";
 import { namesOf, savedFacts } from "../sessions/moves.ts";
@@ -54,7 +55,7 @@ export class About extends Sheet {
     coordinator: { attribute: false },
     session: { attribute: false },
     work: { attribute: false },
-    profile: {},
+    own: { attribute: false },
     inMenu: { type: Boolean, reflect: true },
     messages: { state: true },
     brief: { state: true },
@@ -95,8 +96,8 @@ export class About extends Sheet {
   declare coordinator: Coordinator | undefined;
   declare session: Session | undefined;
   declare work: Work | undefined;
-  /** The model the coordinator's session runs on, once it has one. */
-  declare profile: string | undefined;
+  /** The coordinator's own session, once it has one, for the model it runs on. */
+  declare own: Session | undefined;
   /** Whether About is an item of the chat's menu, so its own button isn't drawn. */
   declare inMenu: boolean;
   declare private messages: ReadonlyArray<Message>;
@@ -116,6 +117,13 @@ export class About extends Sheet {
   }
 
   protected override opened() {}
+
+  private unwatch: (() => void) | undefined;
+
+  override connectedCallback() {
+    super.connectedCallback();
+    this.unwatch = watchModels(() => this.requestUpdate());
+  }
 
   private load(coordinator: CoordinatorId) {
     const remote = this.remote.value;
@@ -155,6 +163,7 @@ export class About extends Sheet {
 
   override disconnectedCallback() {
     super.disconnectedCallback();
+    this.unwatch?.();
     this.stopTicking();
   }
 
@@ -196,7 +205,7 @@ export class About extends Sheet {
                 )?.name ?? session.machine,
             },
           ]),
-      { label: "Model", value: session.profile },
+      { label: "Model", value: modelOf(session) },
       ...(session.moved === undefined
         ? []
         : [{ label: "Moved", value: movedText(session.moved) }]),
@@ -233,9 +242,9 @@ export class About extends Sheet {
       <gw-facts
         .items=${[
           ...facts,
-          ...(this.profile === undefined
+          ...(this.own === undefined
             ? []
-            : [{ label: "Model", value: this.profile }]),
+            : [{ label: "Model", value: modelOf(this.own) }]),
           {
             label: "Messages",
             value:
