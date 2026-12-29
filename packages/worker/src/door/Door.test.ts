@@ -1051,6 +1051,30 @@ test("a reply already waiting is held for its three minutes though a later one m
   await runtime.dispose();
 });
 
+test("a reply one session's listing calls read and another's unread goes to the one that says unread, after the Inbox's wake has had its three minutes", async () => {
+  server.sessions = [coordinator(), builder()];
+  inbox.live.add("ses_build");
+
+  const runtime = open();
+  const thread = inbox.postAs("ses_coord", "/repo/a", "Asking");
+
+  // From its own folder, so both sessions list the thread
+  const asked = inbox.postIn(thread, "ses_build", "Mine", "/repo/b");
+  const reply = inbox.person(thread, "yes", {}, { replyTo: asked.id });
+
+  if (reply !== undefined) reply.to = "ses_build";
+
+  for (let n = 0; n < 6; n++) await passes(runtime);
+
+  expect(heard()).toEqual([]);
+
+  for (let n = 0; n < 4; n++) await passes(runtime);
+
+  expect(heard()).toEqual([[reply?.id ?? "", "ses_build", "Coordinator"]]);
+
+  await runtime.dispose();
+});
+
 test("a coordinator's scratch folder is listed for anyone, and an agent run's isn't", async () => {
   const theirs = "/home/me/.cache/upkeep/scratch/abc";
   const runs = "/home/me/.cache/upkeep/scratch/def";

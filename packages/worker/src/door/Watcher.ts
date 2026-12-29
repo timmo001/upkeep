@@ -1261,10 +1261,24 @@ export const make = Effect.gen(function* () {
             ),
           );
 
-    for (const { session, id, person, young, elsewhere } of unread) {
-      if (found.has(id) || (young && woken.has(session))) continue;
+    // Threads the listing of the highest rank calls read, though a lower one
+    // may call them unread
+    const readFirst = new Map(
+      unread.toReversed().map((one) => [one.id, one.elsewhere]),
+    );
 
-      found.set(id, { session, person, elsewhere });
+    // Unread wins over read, and rank decides within each. The session that
+    // says unread after a higher one said read is looked at as if the thread
+    // were read elsewhere: what another agent had or answered stays theirs,
+    // and the Inbox's wake still gets its three minutes
+    for (const { session, id, person, young, elsewhere } of unread.toSorted(
+      (a, b) => Number(a.elsewhere) - Number(b.elsewhere),
+    )) {
+      const shared = !elsewhere && readFirst.get(id) === true;
+
+      if (found.has(id) || (!shared && young && woken.has(session))) continue;
+
+      found.set(id, { session, person, elsewhere: elsewhere || shared });
     }
 
     return found;
