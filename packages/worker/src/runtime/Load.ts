@@ -300,6 +300,7 @@ export const read = Effect.fnUntraced(function* (
   const disk = yield* diskOf(worktrees);
   const power = yield* pluggedIn;
   const user = yield* presence;
+
   const opencode = yield* Registration.read.pipe(
     Effect.map((found) => `${found.id ?? ""}/${found.pid ?? ""}`),
     Effect.orElseSucceed(() => undefined),

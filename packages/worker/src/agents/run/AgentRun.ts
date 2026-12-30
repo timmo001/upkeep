@@ -253,8 +253,10 @@ const checkMinutes = 30;
 
 /** How long one look for an open permission has, subagents and all. */
 const lookWithin = Duration.seconds(10);
+
 /** How long a failed turn's session has to reply again, a compaction included. */
 const carriesOnWithin = Duration.minutes(3);
+
 const lookForCarryOnEvery = Duration.seconds(2);
 
 /** How many dropouts one turn carries its session through. */
@@ -612,6 +614,7 @@ export const make = Effect.gen(function* () {
     );
 
     const since = yield* Clock.currentTimeMillis;
+
     const waited = Effect.map(Clock.currentTimeMillis, (now) =>
       Duration.millis(now - since),
     );

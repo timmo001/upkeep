@@ -874,10 +874,9 @@ export const standIns = Layer.effectContext(
             if (known !== undefined)
               next.set(machine, {
                 ...known,
-                machine: {
-                  ...known.machine,
+                machine: Object.assign({}, known.machine, {
                   load: {
-                    state: "calm",
+                    state: "calm" as const,
                     since: now,
                     reading: {
                       at: now,
@@ -888,7 +887,7 @@ export const standIns = Layer.effectContext(
                       opencode: registration,
                     },
                   },
-                },
+                }),
               });
 
             return next;

@@ -2531,9 +2531,11 @@ export const layerSql = Layer.effectContext(
 
       const cooled = yield* cooledNow();
       const row = yield* rowOf(id);
+
       const unsigned =
         row !== undefined &&
         (yield* signedOut.skipped(row.machine)).has(providerOf(first));
+
       const why =
         refused ??
         (cooled.has(modelOf(first)) ? "limit" : unsigned ? "auth" : "context");
@@ -3052,6 +3054,7 @@ export const layerSql = Layer.effectContext(
       const models = yield* profileFor(input.role, subagentOwner(owner));
 
       const cooled = yield* cooledNow();
+
       const unsigned =
         parent === undefined
           ? new Set<string>()

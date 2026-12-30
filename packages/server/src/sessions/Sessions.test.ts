@@ -4859,11 +4859,13 @@ test("a model not signed in moves to another provider at once, only on that comp
       const there = yield* begin({ title: "There", machine: alpha });
       const elsewhere = yield* begin({ title: "Elsewhere", machine: beta });
       const [card] = yield* openCards;
+
       const restarted = yield* afterRestart(
         begin({ title: "Restarted", machine: alpha }),
       );
 
-      yield* held.withdraw({ held: card!.id, by: "him" });
+      if (card !== undefined)
+        yield* held.withdraw({ held: card.id, by: "him" });
       yield* TestClock.adjust("5 hours");
       yield* fixture.connect("alpha");
       yield* fixture.runsOpenCode("alpha", "a/1");
@@ -4910,9 +4912,12 @@ test("a model not signed in moves to another provider at once, only on that comp
   expect<string>(result.moved.profile).toBe(copilot);
   expect(result.moved.moved).toMatchObject({ signedOut: true });
   // Back after the few hours, not the hour a limit with no reset waits
+  const { at, backAt } = result.moved.moved ?? {};
+
   expect(
-    DateTime.toEpochMillis(result.moved.moved!.backAt!) -
-      DateTime.toEpochMillis(result.moved.moved!.at),
+    at !== undefined &&
+      backAt !== undefined &&
+      DateTime.toEpochMillis(backAt) - DateTime.toEpochMillis(at),
   ).toBe(4 * 60 * 60 * 1000);
   expect(result.told).toHaveLength(1);
   expect(result.told[0]).toContain(`You're now on ${copilot}`);
@@ -4951,6 +4956,7 @@ test("a card for a provider that answers again is withdrawn, and with nothing on
       const stopped = yield* sessions.get({ session: worker.id });
       const carded = yield* openCards;
       const refused = yield* Effect.flip(begin({ title: "Next" }));
+
       const woken = (yield* fixture.delivered).filter(
         (each) => each.session === own.id,
       );

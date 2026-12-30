@@ -25,12 +25,12 @@ interface Row {
   readonly opencode: string | null;
 }
 
-const names: Readonly<Record<string, string>> = {
-  "claude-agent": "Claude",
-  "github-copilot": "GitHub Copilot",
-};
+const names: ReadonlyMap<string, string> = new Map([
+  ["claude-agent", "Claude"],
+  ["github-copilot", "GitHub Copilot"],
+]);
 
-const nameOf = (provider: string) => names[provider] ?? provider;
+const nameOf = (provider: string) => names.get(provider) ?? provider;
 
 const signIn = (provider: string, machine: string) =>
   provider === "claude-agent"
