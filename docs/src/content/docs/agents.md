@@ -127,10 +127,12 @@ call that's still running, such as a CI watch or a subagent, is left to its own
 limit, and so is a session waiting on a permission or a question.
 
 - **The first time**, the script is interrupted and the session is told what was
-  seen, and to find out why before running it again. That message is the line in
-  its chat, and the Log has a row. Nothing is pushed to you.
+  seen, and to find out why before running it again. Its chat shows that as a
+  notice from Upkeep, not as a message of yours, and the Log has a row. A message
+  you sent while the script ran is read along with it. Nothing is pushed to you.
 - **A second time within 15 minutes**, or when the first didn't stop it, it's
-  interrupted with no message and held as an urgent decision. An automation's
+  interrupted, left a notice that doesn't wake it, and held as an urgent
+  decision. It only carries on if a message of yours is waiting. An automation's
   run reports its own failure instead.
 
 A session that's starting for 5 minutes, running for 30 with no new message or

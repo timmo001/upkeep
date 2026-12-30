@@ -17,6 +17,7 @@ import {
   HttpClientResponse,
 } from "effect/http";
 import { OpenCode } from "./Client.ts";
+import { noticeLabel } from "./Schema.ts";
 
 /** Writes the registration the service would, under `<root>/state`. */
 export const register = (
@@ -65,7 +66,7 @@ export interface FakePermission {
 
 export interface FakeMessage {
   readonly id: string;
-  readonly type: "user" | "assistant" | "system";
+  readonly type: "user" | "assistant" | "system" | "synthetic";
   readonly created: number;
   completed: number | undefined;
   readonly text?: string;
@@ -92,7 +93,12 @@ export interface FakeSession {
   /** What the usage read says of the context window; a limit of 0 is one the service doesn't know. */
   context: { measured: number; limit: number };
   /** What was admitted while the service was holding. */
-  inbox: Array<{ readonly id: string; readonly type: string }>;
+  inbox: Array<{
+    readonly id: string;
+    readonly type: string;
+    readonly time?: { readonly created: number };
+    readonly payload?: { readonly text: string; readonly description: string };
+  }>;
 }
 
 export interface FakeReply {
@@ -209,6 +215,7 @@ const decodeImported = Schema.decodeUnknownOption(Imported);
 const Handoff = Schema.Struct({
   text: Schema.String,
   resume: Schema.optionalKey(Schema.Boolean),
+  description: Schema.optionalKey(Schema.String),
 });
 
 const decodeHandoff = Schema.decodeUnknownOption(Handoff);
@@ -1091,6 +1098,27 @@ export class FakeOpenCode {
         resume: input.value.resume === true,
       });
       this.trail.push(`handoff ${session.id}`);
+
+      // A notice that wakes nothing waits in the inbox, as OpenCode keeps it
+      if (input.value.description === noticeLabel) {
+        if (input.value.resume === true) {
+          this.write(session.id, "synthetic", input.value.text);
+          session.busy = true;
+        } else {
+          const n = this.next();
+
+          session.inbox.push({
+            id: `msg_${String(n).padStart(8, "0")}`,
+            type: "synthetic",
+            time: { created: n },
+            payload: { text: input.value.text, description: noticeLabel },
+          });
+          this.emit(session.id, "session.inbox.enqueued");
+        }
+
+        return this.json(request, 200, { data: {} });
+      }
+
       this.write(session.id, "user", input.value.text);
       session.busy = input.value.resume === true;
 

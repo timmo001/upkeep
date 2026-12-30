@@ -702,14 +702,14 @@ test("a stuck script is stopped and told why only while it's the one running, wi
     Effect.flatMap(SessionRunner, (runner) => runner.start(run("k"))),
   );
 
-  const stop = (script: string) =>
+  const stop = (script: string, again = false) =>
     runtime.runPromise(
       Effect.flatMap(SessionRunner, (runner) =>
         runner.stopScript({
           session: decodeSession(started.id),
           script,
           seen: "5,000 calls",
-          again: false,
+          again,
           message: "Stopped a script that was stuck",
         }),
       ),
@@ -729,7 +729,48 @@ test("a stuck script is stopped and told why only while it's the one running, wi
   expect(left).toEqual([false, false, false]);
   expect(fake.trail).toEqual([]);
   expect(await stop(`${running}:0`)).toBe(true);
-  expect(fake.trail[0]).toBe(`interrupt ${started.id}`);
+  expect(fake.trail).toEqual([
+    `interrupt ${started.id}`,
+    `handoff ${started.id}`,
+  ]);
+
+  const waiting = () => fake.sessions.get(started.id)!.inbox;
+  const reader = (before?: string) =>
+    runtime.runPromise(
+      Effect.flatMap(SessionRunner, (runner) =>
+        runner.transcript({
+          session: decodeSession(started.id),
+          limit: 10,
+          ...(before !== undefined && { before }),
+        }),
+      ),
+    );
+
+  // The first time it's woken with the reason, which is never the person's
+  expect(fake.handoffs.at(-1)?.resume).toBe(true);
+  expect((await reader()).messages[0]).toMatchObject({
+    role: "system",
+    text: "Stopped a script that was stuck",
+  });
+
+  // The second time nothing wakes it, and the line shows while it waits
+  const second = fake.tool(started.id, "execute", "running");
+
+  expect(await stop(`${second}:0`, true)).toBe(true);
+  expect(fake.handoffs.at(-1)?.resume).toBe(false);
+  expect(waiting()).toHaveLength(1);
+  expect((await reader()).messages[0]).toMatchObject({
+    id: waiting()[0]!.id,
+    role: "system",
+  });
+
+  // With a message of the person's queued behind the script, it reads both
+  const third = fake.tool(started.id, "execute", "running");
+
+  waiting().push({ id: "msg_queued", type: "user" });
+
+  expect(await stop(`${third}:0`, true)).toBe(true);
+  expect(fake.handoffs.at(-1)?.resume).toBe(true);
 
   await runtime.dispose();
 });

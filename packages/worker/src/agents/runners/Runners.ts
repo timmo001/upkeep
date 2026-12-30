@@ -540,31 +540,34 @@ export const layer = Layer.effect(
         oc.interrupt(session).pipe(onSession(session)),
       // Looked at and stopped under the lock, so a script that ended on its own
       // isn't stopped, and no message lands between the interrupt and the reason
+      // A second time it's told too, but nothing wakes it to read that,
+      // unless a message of the person's own is waiting for it
       stopScript: ({ session, script, again, message }) =>
         Effect.andThen(
           settled,
           oneAtATime(session)(
             Effect.gen(function* () {
-              const prompt = yield* attachments.prompt(message, []);
+              const asking =
+                (yield* oc.permissions(session)).length +
+                (yield* oc.forms(session)).length;
 
-              return yield* Effect.gen(function* () {
-                const asking =
-                  (yield* oc.permissions(session)).length +
-                  (yield* oc.forms(session)).length;
+              if (asking > 0) return false;
 
-                if (asking > 0) return false;
+              const found = yield* oc.message(session, messageOf(script));
 
-                const found = yield* oc.message(session, messageOf(script));
+              if (Option.isNone(stillRunning(found, script))) return false;
 
-                if (Option.isNone(stillRunning(found, script))) return false;
+              yield* oc.interrupt(session);
 
-                yield* oc.interrupt(session);
+              // An interrupt leaves what was queued waiting for a turn
+              const wake =
+                !again ||
+                (yield* oc.inbox(session)).some((item) => item.type === "user");
 
-                if (!again) yield* send(session, prompt, {});
+              yield* oc.notice(session, message, wake);
 
-                return true;
-              }).pipe(onSession(session), inTime);
-            }),
+              return true;
+            }).pipe(onSession(session), inTime),
           ),
         ),
       // A marked session's marking keeps the title the relay puts back, so

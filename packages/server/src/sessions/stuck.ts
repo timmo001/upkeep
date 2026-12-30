@@ -24,9 +24,13 @@ export const checkStuckEvery = Duration.minutes(1);
 /** A session whose script is stuck again within this is only stopped, and the user told. */
 export const scriptAgainWithin = Duration.minutes(15);
 
-/** What a session is told as its stuck script is stopped. */
-export const scriptStuckText = (seen: string) =>
-  `Stopped a script that was stuck: ${seen}.\n\nUpkeep interrupted your turn to stop it. Find out why it got stuck before running it again, and never run it unchanged.`;
+/** What a session is told as its stuck script is stopped; `again` for the second time. */
+export const scriptStuckText = (seen: string, again: boolean) =>
+  `Stopped a script that was stuck: ${seen}.\n\n${
+    again
+      ? `That's the second time in ${Duration.toMinutes(scriptAgainWithin)} minutes, so Upkeep didn't ask you to carry on. Never run it unchanged.`
+      : "Upkeep interrupted your turn to stop it. Find out why it got stuck before running it again, and never run it unchanged."
+  }`;
 
 /**
  * How long a background shell or subagent counts as out. One lost in an

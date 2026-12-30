@@ -161,10 +161,7 @@ export class OpenCode extends Context.Service<
     /** What waits in the session's inbox, not yet delivered to its agent, oldest first. */
     readonly inbox: (
       session: string,
-    ) => Effect.Effect<
-      ReadonlyArray<{ readonly id: string; readonly type: string }>,
-      SessionError
-    >;
+    ) => Effect.Effect<(typeof Wire.Inbox.Type)["data"], SessionError>;
     /** The slash commands a folder offers. A folder OpenCode hasn't booted yet can answer none. */
     readonly commands: (
       directory: string,
@@ -252,6 +249,15 @@ export class OpenCode extends Context.Service<
     ) => Effect.Effect<"imported" | "exists", CallError>;
     /** A message the agent reads as the person's, starting a turn when `resume`. */
     readonly handoff: (
+      session: string,
+      text: string,
+      resume: boolean,
+    ) => Effect.Effect<void, SessionError>;
+    /**
+     * A notice from Upkeep, which the chat shows as one and never as the
+     * person's. Without `resume` it waits in the inbox for the next turn.
+     */
+    readonly notice: (
       session: string,
       text: string,
       resume: boolean,
@@ -840,6 +846,13 @@ export class OpenCode extends Context.Service<
               body: { text, description: "Moved by Upkeep", resume },
             }),
           ),
+        notice: (session, text, resume) =>
+          done(
+            send("POST", sessionPath(session, "synthetic"), {
+              session,
+              body: { text, description: Wire.noticeLabel, resume },
+            }),
+          ),
         remove: (session) =>
           done(send("DELETE", sessionPath(session), { session })),
         events,
@@ -891,6 +904,7 @@ export class OpenCode extends Context.Service<
       exportSession: () => none,
       importSession: () => none,
       handoff: () => none,
+      notice: () => none,
       remove: () => none,
       models: () => none,
       catalog: () => none,

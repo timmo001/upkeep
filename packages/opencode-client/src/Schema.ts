@@ -312,9 +312,24 @@ export const References = Schema.Struct({
 
 export interface References extends Schema.Schema.Type<typeof References> {}
 
+/** How a notice from Upkeep to a session is labelled, as against the person's own message. */
+export const noticeLabel = "Stopped by Upkeep";
+
 /** What waits in a session's inbox, not yet delivered to its agent. */
 export const Inbox = Schema.Struct({
-  data: Schema.Array(Schema.Struct({ id: Schema.String, type: Schema.String })),
+  data: Schema.Array(
+    Schema.Struct({
+      id: Schema.String,
+      type: Schema.String,
+      time: Schema.optionalKey(Schema.Struct({ created: Schema.Finite })),
+      payload: Schema.optionalKey(
+        Schema.Struct({
+          text: Schema.optionalKey(Schema.String),
+          description: Schema.optionalKey(Schema.NullOr(Schema.String)),
+        }),
+      ),
+    }),
+  ),
 });
 
 /** One event off the service's stream. */

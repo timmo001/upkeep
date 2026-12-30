@@ -21,6 +21,7 @@ import {
   type SessionError,
   textOfParts,
 } from "@upkeep/opencode-client/Client";
+import { noticeLabel } from "@upkeep/opencode-client/Schema";
 import type * as Wire from "@upkeep/opencode-client/Schema";
 import {
   DateTime,
@@ -212,10 +213,15 @@ export const read = Effect.fn("Transcript.read")(function* (
 
   const shown = found.slice(0, limit);
   const oldest = shown[shown.length - 1];
+  // Ahead of the newest page only, and outside what it pages by
+  const waiting =
+    input.before === undefined
+      ? (yield* waitingNotices(oc, input.session)).reverse()
+      : [];
 
   return {
     session: input.session,
-    messages: shown,
+    messages: [...waiting, ...shown],
     ...(found.length > limit && oldest !== undefined && { next: oldest.id }),
   };
 });
@@ -231,6 +237,7 @@ const since = Effect.fnUntraced(function* (
   oc: OpenCode["Service"],
   session: string,
   last: string | undefined,
+  told: ReadonlySet<string>,
 ): Effect.fn.Return<
   {
     readonly emit: ReadonlyArray<TranscriptMessage>;
@@ -274,14 +281,44 @@ const since = Effect.fnUntraced(function* (
       : ordered;
 
   return {
-    emit: settled.flatMap((message) => Option.toArray(toTranscript(message))),
+    emit: [
+      ...settled.flatMap((message) => Option.toArray(toTranscript(message))),
+      ...(yield* waitingNotices(oc, session)).filter(
+        (notice) => !told.has(notice.id),
+      ),
+    ],
     last: settled[settled.length - 1]?.id ?? last,
   };
 });
 
+/**
+ * Upkeep's notices still in the session's inbox, oldest first: one posted to
+ * a stopped session without waking it shows before its agent reads it.
+ */
+const waitingNotices = (oc: OpenCode["Service"], session: string) =>
+  oc.inbox(session).pipe(
+    Effect.map((items) =>
+      items.flatMap((item) =>
+        item.type === "synthetic" &&
+        item.payload?.description === noticeLabel &&
+        item.time !== undefined
+          ? Option.toArray(
+              toTranscript({
+                id: item.id,
+                type: "synthetic",
+                text: item.payload.text ?? "",
+                time: item.time,
+              }),
+            )
+          : [],
+      ),
+    ),
+  );
+
 /** The events that end a turn or land a message; the token deltas between them aren't worth a look. */
 export const boundaryEvents = [
   "session.inbox.delivered",
+  "session.inbox.enqueued",
   "session.step.ended",
   "session.execution.succeeded",
   "session.execution.failed",
@@ -309,12 +346,21 @@ const landed = (
   oc: OpenCode["Service"],
   session: string,
   last: Ref.Ref<string | undefined>,
-): Stream.Stream<TranscriptMessage, SessionError> =>
-  triggers(oc, session).pipe(
+): Stream.Stream<TranscriptMessage, SessionError> => {
+  // Notices sent while still waiting, so each goes out once
+  const told = new Set<string>();
+
+  return triggers(oc, session).pipe(
     Stream.mapEffect(() =>
       Ref.get(last).pipe(
-        Effect.flatMap((was) => since(oc, session, was)),
+        Effect.flatMap((was) => since(oc, session, was, told)),
         Effect.tap((seen) => Ref.set(last, seen.last)),
+        Effect.tap((seen) =>
+          Effect.sync(() => {
+            for (const message of seen.emit)
+              if (message.role === "system") told.add(message.id);
+          }),
+        ),
         Effect.map((seen) => seen.emit),
         Effect.catchTags({
           OpenCodeUnavailable: () =>
@@ -327,6 +373,7 @@ const landed = (
     Stream.flattenIterable,
     Stream.mapError((error): SessionError => error),
   );
+};
 
 /** How often a reply being written is sent again, at most. */
 export const rewriteEvery = "200 millis";

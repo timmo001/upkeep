@@ -6834,7 +6834,7 @@ export const layerSql = Layer.effectContext(
           script: input.script,
           seen: input.seen,
           again,
-          message: scriptStuckText(input.seen),
+          message: scriptStuckText(input.seen, again),
         }),
       ).pipe(
         Effect.timeoutOrElse({
@@ -6867,7 +6867,7 @@ export const layerSql = Layer.effectContext(
       yield* holdStopped(
         row,
         `${row.title}'s script got stuck again`,
-        `${what}, for the second time in ${Duration.toMinutes(scriptAgainWithin)} minutes: ${input.seen}. ${row.title} was sent nothing this time. Send it a message, or Start fresh.`,
+        `${what}, for the second time in ${Duration.toMinutes(scriptAgainWithin)} minutes: ${input.seen}. ${row.title} wasn't asked to carry on this time. Send it a message, or Start fresh.`,
       );
     });
 
