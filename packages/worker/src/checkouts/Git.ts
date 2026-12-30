@@ -331,6 +331,7 @@ export const make = Effect.gen(function* () {
             },
           ),
         );
+
         const handle = yield* block ? Block.known(spawn) : spawn;
 
         return yield* Effect.all(

@@ -303,6 +303,7 @@ export const miseTasks = Effect.fnUntraced(function* (path: string) {
   const paths = yield* Path.Path;
 
   const tasks = paths.join(path, "mise-tasks");
+
   const entries = yield* fs
     .readDirectory(tasks)
     .pipe(Effect.orElseSucceed((): Array<string> => []));

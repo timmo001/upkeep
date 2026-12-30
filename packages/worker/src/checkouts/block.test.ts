@@ -225,7 +225,6 @@ test.skipIf(!starts)(
   },
 );
 
-
 test.skipIf(!starts)("a run can't mark a folder clean", async () => {
   // Outside the home, where what's beside a folder can be written
   const own = worktree("forged");

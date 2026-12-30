@@ -193,6 +193,7 @@ export const markClean = (folder: string, why: Outside) => {
   const marks = sealedMarks([path]);
 
   dropBeside(path);
+
   if (marks) writeFileSync(`${marks}/${markName(path)}`, why);
 };
 
