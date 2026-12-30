@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   CoordinatorId,
   HeldId,
+  MachineId,
   RepoSlug,
   SessionId,
   WorkId,
@@ -15,6 +16,7 @@ import {
   chipOf,
   movesOf,
   saidOf,
+  searchText,
   summaryOf,
 } from "./queue.ts";
 
@@ -131,6 +133,28 @@ describe("moves", () => {
       "b:done",
       "e:done",
     ]);
+  });
+  test("search reads who's on a row, its coordinator, kind and repository", () => {
+    const found = row(
+      "a",
+      "working",
+      {
+        on: [
+          {
+            session: SessionId.make("s"),
+            role: "builder",
+            state: "running",
+            title: "Machines",
+            machine: MachineId.make("station"),
+            since: at(1),
+          },
+        ],
+      },
+      { repos: [RepoSlug.make("acme/upkeep")] },
+    );
+
+    for (const word of ["builder", "Machines", "General", "task", "upkeep"])
+      expect(searchText(found, "General")).toContain(word);
   });
 });
 

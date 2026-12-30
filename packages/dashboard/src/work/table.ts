@@ -34,11 +34,14 @@ export interface Cells {
   readonly nameOf: (id: CoordinatorId) => string;
 }
 
-export const rowsOf = (rows: ReadonlyArray<Row>): ReadonlyArray<TableRow> =>
+export const rowsOf = (
+  rows: ReadonlyArray<Row>,
+  nameOf: (id: CoordinatorId) => string,
+): ReadonlyArray<TableRow> =>
   rows.map((row) => ({
     id: row.work.id,
     group: row.group,
-    search: searchText(row),
+    search: searchText(row, nameOf(row.work.coordinator)),
     coordinator: row.work.coordinator,
     title: row.work.title,
   }));

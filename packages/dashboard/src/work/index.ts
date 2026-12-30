@@ -194,7 +194,11 @@ const narrowing = (filters: Filters) =>
   filters.query.trim() !== "" || filters.groups.length > 0;
 
 /** The rows the table shows, for Previous and Next to walk. */
-const matching = (rows: ReadonlyArray<Row>, filters: Filters) => {
+const matching = (
+  rows: ReadonlyArray<Row>,
+  filters: Filters,
+  nameOf: (id: CoordinatorId) => string,
+) => {
   const query = filters.query.toLowerCase();
 
   return rows.filter(
@@ -202,7 +206,9 @@ const matching = (rows: ReadonlyArray<Row>, filters: Filters) => {
       (filters.coordinator === undefined ||
         row.work.coordinator === filters.coordinator) &&
       (filters.groups.length === 0 || filters.groups.includes(row.group)) &&
-      searchText(row).toLowerCase().includes(query),
+      searchText(row, nameOf(row.work.coordinator))
+        .toLowerCase()
+        .includes(query),
   );
 };
 
@@ -396,10 +402,14 @@ export class WorkSheet extends Sheet {
       ),
   );
 
-  /** The table's rows, again when the queue changes or the time they say does. */
+  /** The table's rows, again when the queue changes, the time they say does or a coordinator is named. */
   private readonly tabled = memoised(
-    (rows: ReadonlyArray<Row>, _tick: number) => ({
-      rows: rowsOf(rows),
+    (
+      rows: ReadonlyArray<Row>,
+      _tick: number,
+      _coordinators: ReadonlyArray<Coordinator>,
+    ) => ({
+      rows: rowsOf(rows, (id) => this.nameOf(id)),
       entries: new Map(rows.map((row) => [String(row.work.id), row])),
     }),
   );
@@ -1396,7 +1406,7 @@ export class WorkSheet extends Sheet {
 
   /** Close or Back, where the piece is in its group, and the ones either side. */
   private head(row: Row, rows: ReadonlyArray<Row>) {
-    const shown = matching(rows, this.filters);
+    const shown = matching(rows, this.filters, (id) => this.nameOf(id));
     const at = shown.findIndex((each) => each.work.id === row.work.id);
     const group = shown.filter((each) => each.group === row.group);
 
@@ -1821,7 +1831,11 @@ export class WorkSheet extends Sheet {
         >Work the coordinators start shows here.</gw-empty-state
       >`;
 
-    const table = this.tabled(rows, Math.floor(now / 15_000));
+    const table = this.tabled(
+      rows,
+      Math.floor(now / 15_000),
+      this.coordinators,
+    );
 
     this.entries = table.entries;
 
@@ -1835,7 +1849,7 @@ export class WorkSheet extends Sheet {
       pressable-rows
       current-row=${this.md.selected ?? ""}
       search="always"
-      search-label="Search title, agent or id"
+      search-label="Title, who, kind, repo or id"
       filters-label="Work filters"
       count-label="{count} pieces"
       clear-label="Clear filters"

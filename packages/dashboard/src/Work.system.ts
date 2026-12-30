@@ -151,7 +151,7 @@ type DriveAct =
   | { readonly kind: "fail-move"; readonly work: string }
   | { readonly kind: "refuse" };
 
-const queries = ["", "build", "docs", "zzz"];
+const queries = ["", "build", "docs", "home assistant", "zzz"];
 
 const buttons = [
   '[data-action="close"]',
@@ -472,6 +472,11 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
 
     for (const row of view.rows) {
       const held = stored.get(WorkId.make(row.id));
+
+      if (needle === "home assistant")
+        expect(held?.coordinator, "a-coordinators-name-finds-its-work").toEqual(
+          homeAssistant,
+        );
 
       expect(held?.title, "a-row-shows-the-servers-title").toEqual(row.title);
       expect(

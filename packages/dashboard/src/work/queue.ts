@@ -208,13 +208,15 @@ export const saidOf = (
 export const onIt = (row: Row) =>
   [...new Set(row.on.map((agent) => agent.role))].join(", ");
 
-export const searchText = (row: Row) =>
+/** What search reads: what a row shows of its work and who's on it, and its id, kind and repositories. */
+export const searchText = (row: Row, coordinator: string) =>
   [
     row.work.title,
     row.work.id,
     row.work.kind,
+    coordinator,
     ...row.work.repos,
-    ...row.on.map((agent) => agent.title),
+    ...row.on.flatMap((agent) => [agent.role, agent.title]),
   ].join(" ");
 
 /** Only work still to do has a place in the queue: the server ignores a move of anything else. */

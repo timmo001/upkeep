@@ -413,7 +413,8 @@ stands, from the same rules Upkeep uses everywhere. In order, the groups are
 **Waiting on you**, **Working**, **Waiting**, **In progress, nobody on it**,
 **Queued**, **Backlog** and **Done in the last day**. The last three start
 folded; search, the coordinator filter and the group buttons above the table
-open what they match. Each row shows what Upkeep sees (an Inbox question, your
+open what they match. Search reads a row's title, coordinator, workers, kind,
+repositories and id. Each row shows what Upkeep sees (an Inbox question, your
 review, a running agent, a wait for a machine) as a chip and a few words, the
 coordinator and who is on it, and how long it has been there. What the agent or
 you last wrote about it sits under the title, faded after a day.
