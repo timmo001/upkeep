@@ -13,7 +13,11 @@ import { dirname, join } from "node:path";
 import { BunServices } from "@effect/platform-bun";
 import { afterAll, expect, test } from "bun:test";
 import { Effect, Exit } from "effect";
-import { cover, isHeld, settingsNames, uncover } from "./RunSettings.ts";
+import * as Git from "../../checkouts/Git.ts";
+import { isHeld, settingsNames } from "../../checkouts/settingsFiles.ts";
+import { cover, uncover } from "./RunSettings.ts";
+
+process.env["GIT_CONFIG_GLOBAL"] = "/dev/null";
 
 const root = mkdtempSync(join(tmpdir(), "upkeep-run-settings-"));
 
@@ -114,7 +118,25 @@ test("a covered worktree stays covered through git, and commits none of it", asy
   expect(git(folder, "diff", "--name-only", base, "HEAD")).toBe("code.txt");
 });
 
-test("git can't write a conflicted settings file over its placeholder", async () => {
+const workerGit = (cwd: string, ...args: ReadonlyArray<string>) =>
+  Effect.runPromise(
+    Git.make.pipe(
+      Effect.flatMap((runner) =>
+        runner.attempt(args, {
+          cwd,
+          env: {
+            GIT_AUTHOR_NAME: "T",
+            GIT_AUTHOR_EMAIL: "t@nohost.invalid",
+            GIT_COMMITTER_NAME: "T",
+            GIT_COMMITTER_EMAIL: "t@nohost.invalid",
+          },
+        }),
+      ),
+      Effect.provide(BunServices.layer),
+    ),
+  );
+
+test("the worker's git can't write a conflicted settings file over its placeholder", async () => {
   const { folder } = made("conflict");
 
   await covering(folder);
@@ -131,10 +153,15 @@ test("git can't write a conflicted settings file over its placeholder", async ()
   git(folder, "update-index", "--skip-worktree", "opencode.json");
   git(folder, "commit", "--quiet", "--message=ours");
 
-  expect(tried(folder, "merge", "--no-edit", "theirs").exitCode).not.toBe(0);
-  expect(held(folder)).toBe(true);
-  expect(tried(folder, "rebase", "theirs").exitCode).not.toBe(0);
-  expect(held(folder)).toBe(true);
+  for (const args of [
+    ["merge", "--no-edit", "theirs"],
+    ["rebase", "theirs"],
+  ]) {
+    expect((await workerGit(folder, ...args)).exitCode).not.toBe(0);
+    expect(held(folder)).toBe(true);
+    await workerGit(folder, args[0] ?? "", "--abort");
+    expect(status(folder)).toBe("");
+  }
 });
 
 test("a kept folder with what a tool left in it is covered", async () => {
@@ -164,7 +191,7 @@ test("a folder that can't be covered is refused and left as it is", async () => 
 
   const scratch = join(root, "scratch");
 
-  write(scratch, "opencode.json", "{}\n");
+  write(scratch, "opencode.json", '{"a":1}\n');
   expect(Exit.isFailure(await covering(scratch))).toBe(true);
 });
 
@@ -181,7 +208,7 @@ test("uncovering leaves a folder that can be removed, and no one's files", async
 
   const own = join(root, "own");
 
-  write(own, "opencode.json", "{}\n");
+  write(own, "opencode.json", '{"a":1}\n');
   write(own, ".opencode/plugins/one.ts", "");
   chmodSync(join(own, ".opencode"), 0o755);
   await Effect.runPromise(uncover(own));

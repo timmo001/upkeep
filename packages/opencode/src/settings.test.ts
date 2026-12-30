@@ -5,6 +5,7 @@ import {
   mkdtempSync,
   rmSync,
   symlinkSync,
+  writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
 import { afterAll, expect, test } from "bun:test";
@@ -31,12 +32,18 @@ const folder = (name: string, hold: boolean) => {
 
   mkdirSync(path, { recursive: true });
 
-  if (hold)
-    for (const each of settingsNames) {
-      mkdirSync(join(path, each, "held"), { recursive: true });
-      chmodSync(join(path, each, "held"), 0o555);
-      chmodSync(join(path, each), 0o555);
+  if (!hold) return path;
+
+  for (const each of settingsNames) {
+    if (each !== ".opencode") {
+      writeFileSync(join(path, each), "{}\n", { mode: 0o444 });
+      continue;
     }
+
+    mkdirSync(join(path, each, "held"), { recursive: true });
+    chmodSync(join(path, each, "held"), 0o555);
+    chmodSync(join(path, each), 0o555);
+  }
 
   return path;
 };

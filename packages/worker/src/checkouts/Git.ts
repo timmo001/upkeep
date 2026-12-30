@@ -275,8 +275,18 @@ export const make = Effect.gen(function* () {
 
     const [stdout, stderr, exitCode] = yield* Effect.scoped(
       Effect.gen(function* () {
+        const under =
+          git && options.cwd !== undefined
+            ? shielded(options.cwd)
+            : undefined;
+
+        const argv = git ? [...flagged(args)] : [...args];
+
         const handle = yield* spawner.spawn(
-          ChildProcess.make(command, git ? [...flagged(args)] : [...args], {
+          ChildProcess.make(
+            under?.command ?? command,
+            under === undefined ? argv : [...under.args, command, ...argv],
+            {
             ...(options.cwd !== undefined && { cwd: options.cwd }),
             stdin:
               options.stdin === undefined
@@ -298,7 +308,8 @@ export const make = Effect.gen(function* () {
                   options.token,
                 )),
             },
-          }),
+            },
+          ),
         );
 
         return yield* Effect.all(
@@ -397,3 +408,4 @@ export const identityEnv = Effect.fnUntraced(function* (git: Git, cwd: string) {
         GIT_COMMITTER_EMAIL: "upkeep@users.noreply.github.com",
       };
 });
+import { shielded } from "./settingsFiles.ts";

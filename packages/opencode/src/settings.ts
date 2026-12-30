@@ -1,9 +1,9 @@
 /**
  * A run gets no OpenCode settings from its folder. The worker leaves them out
- * and puts a locked folder at each name; this mounts those read-only in the
- * shell and refuses the file tools them.
+ * and puts a placeholder at each name, an empty config or a locked folder; this
+ * mounts those read-only in the shell and refuses the file tools them.
  */
-import { lstatSync, readdirSync, realpathSync } from "node:fs";
+import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { resolve, sep } from "node:path";
 
 export const settingsNames = [
@@ -17,17 +17,21 @@ const inside = "held";
 export const settingsRefusal =
   "Refused: a run can't change opencode.json, opencode.jsonc or .opencode. If the task needs one changed, say that you can't.";
 
-const lockedFolder = (path: string) => {
+const locked = (path: string) => {
   const stat = lstatSync(path, { throwIfNoEntry: false });
 
-  return stat !== undefined && stat.isDirectory() && (stat.mode & 0o222) === 0;
+  return stat !== undefined && (stat.mode & 0o222) === 0 ? stat : undefined;
 };
 
+const lockedFolder = (path: string) => locked(path)?.isDirectory() === true;
+
 const isHeld = (path: string) =>
-  lockedFolder(path) &&
-  readdirSync(path).join() === inside &&
-  lockedFolder(`${path}/${inside}`) &&
-  readdirSync(`${path}/${inside}`).length === 0;
+  path.endsWith("/.opencode")
+    ? lockedFolder(path) &&
+      readdirSync(path).join() === inside &&
+      lockedFolder(`${path}/${inside}`) &&
+      readdirSync(`${path}/${inside}`).length === 0
+    : locked(path)?.isFile() === true && readFileSync(path, "utf8") === "{}\n";
 
 const real = (directory: string) => {
   try {

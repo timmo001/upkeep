@@ -1,86 +1,61 @@
 /**
  * OpenCode reads the settings in a session's folder, plugins and all, as soon as
  * they're there. So a run's folder never has them: git is told to leave them
- * out, and a locked folder takes each name, which git can't write over and the
- * shell's block mounts read-only.
+ * out, and a placeholder takes each name, which the shell's block mounts
+ * read-only.
  */
 /* oxlint-disable timmo-effect/prefer-platform-services -- `FileSystem` has no `lstat`, and a link must not pass for a placeholder */
 import {
-  chmodSync,
   existsSync,
   lstatSync,
   mkdirSync,
-  readdirSync,
-  rmdirSync,
+  readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { OpenCode } from "@upkeep/opencode-client/Client";
 import { OpenCodeRejected } from "@upkeep/opencode-client/Errors";
 import { Effect, Layer, Option, Schema, Semaphore } from "effect";
 import * as Git from "../../checkouts/Git.ts";
-
-export const settingsNames = [
-  "opencode.json",
-  "opencode.jsonc",
-  ".opencode",
-] as const;
-
-/** The one empty folder in a placeholder, which nothing can remove while it's locked. */
-const inside = "held";
+import {
+  fileNames,
+  hold,
+  isHeld,
+  settingsNames,
+  take,
+} from "../../checkouts/settingsFiles.ts";
 
 export class NotCovered extends Schema.TaggedError<NotCovered>()("NotCovered", {
   message: Schema.String,
 }) {}
 
-const found = (path: string) => lstatSync(path, { throwIfNoEntry: false });
-
-const lockedFolder = (path: string) => {
-  const stat = found(path);
-
-  return stat !== undefined && stat.isDirectory() && (stat.mode & 0o222) === 0;
-};
-
-export const isHeld = (path: string) =>
-  lockedFolder(path) &&
-  readdirSync(path).join() === inside &&
-  lockedFolder(join(path, inside)) &&
-  readdirSync(join(path, inside)).length === 0;
-
-/** A placeholder, whole or half made or half taken away. */
-const placeholder = (path: string) =>
-  found(path)?.isDirectory() === true &&
-  ["", inside].includes(readdirSync(path).join()) &&
-  (!existsSync(join(path, inside)) ||
-    (found(join(path, inside))?.isDirectory() === true &&
-      readdirSync(join(path, inside)).length === 0));
-
-const open = (path: string) => {
-  chmodSync(path, 0o755);
-
-  if (existsSync(join(path, inside))) {
-    chmodSync(join(path, inside), 0o755);
-    rmdirSync(join(path, inside));
-  }
-};
-
 /** Takes the placeholders away, so the folder can be removed. */
 export const uncover = (directory: string) =>
   Effect.try(() => {
-    for (const name of settingsNames) {
-      const path = join(directory, name);
-
-      if (!placeholder(path)) continue;
-
-      open(path);
-      rmdirSync(path);
-    }
+    for (const name of settingsNames) take(join(directory, name));
   }).pipe(
     Effect.catch((error) =>
       Effect.logWarning(`Couldn't uncover ${directory}`, error),
     ),
   );
+
+/** The worktree's own ignore list: the user's, which it takes the place of, and the placeholders. */
+const ignoring = (own: string, theirs: string) => {
+  const path = theirs.trim().replace(/^~(?=\/|$)/, homedir());
+  const config = process.env["XDG_CONFIG_HOME"] ?? `${homedir()}/.config`;
+  const file = path === "" ? `${config}/git/ignore` : path;
+  const kept = existsSync(file) ? readFileSync(file, "utf8") : "";
+
+  mkdirSync(join(own, "info"), { recursive: true });
+  writeFileSync(
+    join(own, "info", "upkeep-ignore"),
+    [kept, ...fileNames.map((name) => `/${name}`), ""].join("\n"),
+  );
+
+  return join(own, "info", "upkeep-ignore");
+};
 
 const configuring = Semaphore.makeUnsafe(1);
 
@@ -134,7 +109,15 @@ const leaveOut = Effect.fnUntraced(function* (directory: string) {
     }),
   );
 
+  const theirs = yield* git.attempt(
+    ["config", "--global", "--get", "core.excludesFile"],
+    at,
+  );
+
+  const ignored = yield* Effect.sync(() => ignoring(own, theirs.stdout));
+
   for (const [key, value] of [
+    ["core.excludesFile", ignored],
     ["core.sparseCheckout", "true"],
     ["core.sparseCheckoutCone", "false"],
     // Or git takes a placeholder for the file, and shows it as deleted
@@ -180,19 +163,21 @@ export const cover = Effect.fn("RunSettings.cover")(function* (
       for (const path of paths) {
         if (isHeld(path)) continue;
 
-        if (placeholder(path)) open(path);
-        // Only what git ignores is left of one in a checkout
-        else if (existsSync(join(directory, ".git")))
-          rmSync(path, { recursive: true, force: true });
-        else if (found(path) !== undefined)
-          throw new Error(`${basename(path)} is in it already`);
+        take(path);
 
-        mkdirSync(join(path, inside), { recursive: true });
-        chmodSync(join(path, inside), 0o555);
-        chmodSync(path, 0o555);
+        if (lstatSync(path, { throwIfNoEntry: false }) !== undefined) {
+          // Only what git ignores is left of one in a checkout
+          if (!existsSync(join(directory, ".git")))
+            throw new Error(`${basename(path)} is in it already`);
+
+          rmSync(path, { recursive: true, force: true });
+        }
+
+        hold(path);
       }
 
-      if (!paths.every(isHeld)) throw new Error("the placeholders didn't hold");
+      if (!paths.every(isHeld))
+        throw new Error("the placeholders didn't hold");
     },
     catch: (cause) =>
       refused({
