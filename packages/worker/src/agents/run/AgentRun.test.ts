@@ -12,7 +12,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { BunServices } from "@effect/platform-bun";
-import { CoordinatorNotFound } from "@upkeep/api/coordinators/Schema";
+import { Coordinator } from "@upkeep/api/coordinators/Schema";
 import { Service as Coordinators } from "@upkeep/api/coordinators/Service";
 import { Service as Held } from "@upkeep/api/held/Service";
 import { RepoSlug, SessionId, Sha } from "@upkeep/api/ids";
@@ -189,7 +189,21 @@ const stuckRun = async (again: boolean) => {
     Layer.mock(CheckRunner, {}),
     Layer.mock(Coordinators, {
       get: ({ coordinator }) =>
-        Effect.fail(new CoordinatorNotFound({ coordinator })),
+        Effect.succeed(
+          Coordinator.make({
+            id: coordinator,
+            name: "General",
+            description: "",
+            remit: {
+              repos: [],
+              ownerGlobs: [],
+              paths: [],
+              machines: [],
+              topics: [],
+            },
+            state: "active",
+          }),
+        ),
     }),
     Layer.mock(Held, {}),
     Layer.mock(Inbox, {}),
