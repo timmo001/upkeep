@@ -156,7 +156,10 @@ const start = () => {
 
   const type = async (text: string) => {
     if (title() === undefined)
-      await press("new work button", () => inArea("upkeep-work", "[data-new]"));
+      // The Work sheet draws it in the sheet's own header
+      await press("new work button", () =>
+        one(app?.shadowRoot, 'gw-sheet[data-name="sheet"] [data-new]'),
+      );
 
     await until("title field", () => title() !== undefined);
 
