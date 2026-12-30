@@ -1,0 +1,227 @@
+/**
+ * What the card for a pull request says, worked out from the card the server
+ * keeps: its text cut into the pieces drawn one by one (so a box can be ticked
+ * and a piece commented on), what a drawn page hides, and what became of an
+ * approval. Pure, so it's tested without a page.
+ */
+import type { PullBox, PullCard } from "@upkeep/api/held/Schema";
+
+/** A pull request's number Upkeep fills in, standing in the text as `{{upkeep:NAME}}`. */
+export interface Blank {
+  readonly name: string;
+  readonly repo: string;
+  readonly headRepo: string;
+  readonly branch: string;
+  readonly number?: number;
+}
+
+export type Card = PullCard & { readonly blanks?: ReadonlyArray<Blank> };
+
+/** A piece of the text from line `line`: one of the user's boxes, or the lines between blank ones. */
+export type Block =
+  | { readonly kind: "box"; readonly line: number; readonly label: string }
+  | { readonly kind: "text"; readonly line: number; readonly text: string };
+
+/**
+ * The text as GitHub draws it, in pieces: HTML comments outside code are left
+ * out, and each of the user's boxes is a piece of its own.
+ */
+export const blocksOf = (
+  body: string,
+  boxes: ReadonlyArray<PullBox>,
+): ReadonlyArray<Block> => {
+  const blocks: Array<Block> = [];
+  let lines: Array<string> = [];
+  let start = 1;
+  let fence: string | undefined;
+  let comment = false;
+
+  const end = () => {
+    if (lines.some((line) => line.trim() !== ""))
+      blocks.push({ kind: "text", line: start, text: lines.join("\n") });
+
+    lines = [];
+  };
+
+  const add = (line: number, text: string) => {
+    if (lines.length === 0) start = line;
+
+    lines.push(text);
+  };
+
+  for (const [index, raw] of body.split("\n").entries()) {
+    const number = index + 1;
+    let text = raw.replace(/\r$/, "");
+
+    if (fence !== undefined) {
+      if (text.trim().startsWith(fence)) fence = undefined;
+
+      add(number, text);
+      continue;
+    }
+
+    const commented = comment || text.includes("<!--");
+
+    if (comment) {
+      const close = text.indexOf("-->");
+
+      if (close < 0) continue;
+
+      comment = false;
+      text = text.slice(close + 3);
+    }
+
+    text = text.replace(/<!--[\s\S]*?-->/g, "");
+
+    const open = text.indexOf("<!--");
+
+    if (open >= 0) {
+      comment = true;
+      text = text.slice(0, open);
+    }
+
+    // A line that held only a comment doesn't part what's around it
+    if (commented && text.trim() === "") continue;
+
+    const box = boxes.find((each) => each.line === number);
+
+    if (box !== undefined) {
+      end();
+      blocks.push({ kind: "box", line: number, label: box.label });
+      continue;
+    }
+
+    if (text.trim() === "") {
+      end();
+      continue;
+    }
+
+    fence = /^\s*(```+|~~~+)/.exec(text)?.[1];
+    add(number, text);
+  }
+
+  end();
+
+  return blocks;
+};
+
+/** `owner/repo#123` for a blank whose number is known. */
+export const filled = (blank: Blank) =>
+  blank.number === undefined ? undefined : `${blank.repo}#${blank.number}`;
+
+const linked = (repo: string, number: string | number, label: string) =>
+  `[${label}](https://github.com/${repo}/pull/${number})`;
+
+/**
+ * Markdown as GitHub would show it here: its blanks drawn by name, and `#123`
+ * and `owner/repo#123` as links. Code is left as it is.
+ */
+export const githubText = (
+  markdown: string,
+  repo: string,
+  blanks: ReadonlyArray<Blank> = [],
+) =>
+  markdown
+    .split(/(```[\s\S]*?```|`[^`\n]*`|\]\([^)]*\))/)
+    .map((part, index) => {
+      if (index % 2 === 1) return part;
+
+      return part
+        .replace(
+          /(?<![\w/[])((?:[\w.-]+\/[\w.-]+)?)#(\d+)\b/g,
+          (match, other: string, number: string) =>
+            linked(other === "" ? repo : other, number, match),
+        )
+        .replace(/\{\{upkeep:([a-z0-9-]+)\}\}/g, (match, name: string) => {
+          const blank = blanks.find((each) => each.name === name);
+
+          if (blank === undefined) return `\`blank: ${name}\``;
+
+          return blank.number === undefined
+            ? `\`blank: ${name}, filled in once it's opened\``
+            : linked(blank.repo, blank.number, `${blank.repo}#${blank.number}`);
+        });
+    })
+    .join("");
+
+/** A line of the exact source, cut where something in it has to be shown as what it is. */
+export type Piece =
+  | { readonly kind: "text"; readonly text: string }
+  | { readonly kind: "unseen"; readonly code: string }
+  | { readonly kind: "blank"; readonly name: string };
+
+const unseen =
+  /(\{\{upkeep:[a-z0-9-]+\}\}|(?![\t\r])[\p{Cc}\p{Default_Ignorable_Code_Point}\p{Bidi_Control}\p{Cf}])/u;
+
+export const piecesOf = (line: string): ReadonlyArray<Piece> =>
+  line
+    .replace(/\r$/, "")
+    .split(unseen)
+    .flatMap((part, index): ReadonlyArray<Piece> => {
+      if (index % 2 === 0)
+        return part === "" ? [] : [{ kind: "text", text: part }];
+
+      return part.startsWith("{{")
+        ? [{ kind: "blank", name: part.slice(9, -2) }]
+        : [
+            {
+              kind: "unseen",
+              code: `U+${(part.codePointAt(0) ?? 0).toString(16).toUpperCase().padStart(4, "0")}`,
+            },
+          ];
+    });
+
+const counted = (count: number, one: string) =>
+  `${count} ${one}${count === 1 ? "" : "s"}`;
+
+/** What the drawn text doesn't show, or shows without saying it does something. */
+export const hiddenLine = ({ hidden }: PullCard) => {
+  const comments =
+    hidden.comments.length === 0
+      ? "No hidden comments."
+      : `GitHub hides ${counted(hidden.comments.length, "comment")} here${hidden.template ? ", all from the repository's template" : ""}.`;
+
+  const invisible =
+    hidden.invisible.length === 0
+      ? "No invisible characters"
+      : `${counted(hidden.invisible.length, "invisible or direction-changing character")} (${[...new Set(hidden.invisible.map((each) => each.char))].join(", ")}), marked in Source`;
+
+  const mentions =
+    hidden.mentions.length === 0
+      ? "no mentions of people or teams"
+      : `it mentions ${[...new Set(hidden.mentions.map((each) => `@${each.name}`))].join(", ")}`;
+
+  return `${comments} ${invisible}, ${mentions}.`;
+};
+
+/** Whether that line is only the usual: nothing hidden but the template's own comments. */
+export const hiddenPlain = ({ hidden }: PullCard) =>
+  (hidden.comments.length === 0 || hidden.template) &&
+  hidden.invisible.length === 0 &&
+  hidden.mentions.length === 0;
+
+/** The words on Approve: how many of the user's boxes are still empty. */
+export const approveLabel = (boxes: number, ticked: number) =>
+  boxes === ticked
+    ? "Approve"
+    : `Approve, ${boxes - ticked} ${boxes - ticked === 1 ? "box" : "boxes"} empty`;
+
+/** Each thing Approve does, with when it was done. */
+export const stepsOf = (card: PullCard) => {
+  const edit = card.number !== undefined;
+
+  return [
+    ...(edit || card.from === card.commit
+      ? []
+      : [{ id: "pushed", label: "Pushed the commit", at: card.steps?.pushed }]),
+    {
+      id: "opened",
+      label: edit ? "Changed the pull request" : "Opened the pull request",
+      at: card.steps?.opened,
+    },
+    ...(card.shepherd
+      ? [{ id: "shepherd", label: "Handed to Shepherd", at: card.steps?.shepherd }]
+      : []),
+    { id: "told", label: "Told the agent", at: card.steps?.told },
+  ];
+};
