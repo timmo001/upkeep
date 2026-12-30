@@ -1,5 +1,11 @@
 import { expect, test } from "bun:test";
-import { blankProblem, misleadingLinks, refill } from "./pull.ts";
+import {
+  blankProblem,
+  boxesOf,
+  localFiles,
+  misleadingLinks,
+  refill,
+} from "./pull.ts";
 
 test("a link whose words name another place is found, however it's written", () => {
   const found = (body: string) =>
@@ -30,6 +36,56 @@ test("a link whose words name another place is found, however it's written", () 
     "acme.io > https://evil.example/c",
     "docs.acme.com > https://evil.example/",
   ]);
+});
+
+test("a link written to be read one way is read as it's drawn", () => {
+  const evil = "https://evil.example/x";
+
+  for (const body of [
+    `[https&#58;//github.com/a](${evil})`,
+    `[https&colon;//github.com/a](${evil})`,
+    `[https:&#47;&#47;github.com/a](${evil})`,
+    `[g&#105;thub.com](${evil})`,
+    `[https://g&#x69;thub.com/a](${evil})`,
+    `[github\uff0ecom](${evil})`,
+    `[github\u3002com](${evil})`,
+    `[github&#99999999;.com github.com](${evil})`,
+    "[github.com](&#104;ttps://evil.example/x)",
+    "[github.com](https://github.com&#64;evil.example)",
+    `<a/href="${evil}">github.com</a>`,
+    `<a title="<b>" data-x='>' href="${evil}">github.com</a>`,
+    `<a title="<a " href="${evil}">github.com</a>`,
+    `<a title=it's href="${evil}">github.com</a>`,
+    `<a title="href=https://github.com" href="${evil}">github.com</a>`,
+    `<a href="${evil}"><img alt="<a href=https://github.com>">github.com</a>`,
+    `<a href="x <a href="${evil}">github.com</a>`,
+    `\`<b x="\` <a href="${evil}">github.com</a>`,
+  ])
+    expect(`${body} ${misleadingLinks(body).length > 0}`).toBe(`${body} true`);
+});
+
+test("no text is slow to read", () => {
+  const full = (unit: string, head = "", tail = "") =>
+    head + unit.repeat(Math.floor(65_536 / unit.length)) + tail;
+
+  for (const [name, body] of Object.entries({
+    links: full("<a href=x "),
+    words: full("<b ", "<a href=x>"),
+    escapes: full("\\["),
+    spaces: full(" ", "[a](", "x"),
+    marks: full(".", "[", "a](x)"),
+    pictures: full("!["),
+    images: full("<img "),
+    boxes: full(" ", "- [ ]", "x\u2028y"),
+  })) {
+    const from = performance.now();
+
+    misleadingLinks(body);
+    localFiles(body);
+    boxesOf(body, [1]);
+    // Each takes tens of milliseconds at worst, and seconds if it backtracks
+    expect(`${name} ${performance.now() - from < 1000}`).toBe(`${name} true`);
+  }
 });
 
 test("a link with ordinary words, or words naming where it goes, isn't", () => {

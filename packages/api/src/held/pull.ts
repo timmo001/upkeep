@@ -13,7 +13,7 @@ import type {
   ReviewExplanation,
 } from "./Schema.ts";
 
-const boxLine = /^\s*(?:>\s*)*(?:[-*+]|\d{1,9}[.)])\s+\[([ xX])\]\s+(.*)$/;
+const boxLine = /^\s*(?:>\s*)*(?:[-*+]|\d{1,9}[.)])\s+\[([ xX])\]\s(.*)$/;
 
 /** Each line GitHub draws as a checkbox, from 1: not one in a code block or a comment. */
 const drawn = (body: string) => {
@@ -161,6 +161,128 @@ export const saidOf = (detail: {
 const address =
   /^(?:(https?:\/\/)\S+|((?:[\p{L}\p{N}-]+\.)+(?:com|org|net|io|dev|app|ai|co|uk|de|fr|nl|eu|us|info|biz|me|xyz|ru|cn|jp|in|ca|au|ch|se|no|es|it|pl|br|tv|cc|gg|ly|to|site|online|tech|cloud|page|link|top|shop|gov|edu|example|test|local))(?::\d+)?([/?#]\S*)?)$/iu;
 
+/** The named entities that draw ASCII punctuation, a space or nothing. */
+const entities = new Map(
+  Object.entries({
+    Tab: "\t",
+    NewLine: "\n",
+    excl: "!",
+    quot: '"',
+    QUOT: '"',
+    num: "#",
+    dollar: "$",
+    percnt: "%",
+    amp: "&",
+    AMP: "&",
+    apos: "'",
+    lpar: "(",
+    rpar: ")",
+    ast: "*",
+    midast: "*",
+    plus: "+",
+    comma: ",",
+    period: ".",
+    sol: "/",
+    colon: ":",
+    semi: ";",
+    lt: "<",
+    LT: "<",
+    equals: "=",
+    gt: ">",
+    GT: ">",
+    quest: "?",
+    commat: "@",
+    lsqb: "[",
+    lbrack: "[",
+    bsol: "\\",
+    rsqb: "]",
+    rbrack: "]",
+    Hat: "^",
+    lowbar: "_",
+    grave: "`",
+    lcub: "{",
+    lbrace: "{",
+    verbar: "|",
+    vert: "|",
+    rcub: "}",
+    rbrace: "}",
+    nbsp: "\u00a0",
+    shy: "\u00ad",
+    zwj: "\u200d",
+    zwnj: "\u200c",
+  }),
+);
+
+const decoded = (text: string) =>
+  text.replace(
+    /&(?:#0*(\d{1,8});?|#x0*([\da-f]{1,8});?|([a-z]{2,8});)/gi,
+    (whole, decimal?: string, hex?: string, name?: string) => {
+      if (name !== undefined) return entities.get(name) ?? whole;
+
+      const code =
+        decimal === undefined
+          ? Number.parseInt(hex ?? "", 16)
+          : Number(decimal);
+
+      return code <= 0x10ffff ? String.fromCodePoint(code) : whole;
+    },
+  );
+
+// The rest of an HTML tag, its quoted values whole. It never runs on into
+// what `next` opens, and every part is capped, so no text can make it slow
+const tagRest = (next: string) =>
+  String.raw`[^<>=]{0,8000}(?:(?:=\s{0,2000}(?:"[^"]{0,8000}"|'[^']{0,8000}'|(?![\s"']))|<(?!${next}))[^<>=]{0,8000}){0,200}>`;
+
+const attribute =
+  /([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g;
+
+/** Each `<a href>`: the words up to the next link tag, and where it goes. */
+const anchorsOf = (body: string) => {
+  const opening = new RegExp(
+    String.raw`<a(?=[\s/])(${tagRest(String.raw`a[\s/]`)})`,
+    "iy",
+  );
+
+  // Any tag, so a quoted value in the words can't end them early
+  const tag = new RegExp(
+    String.raw`</?([a-z][^\s<>/=]{0,40})(?=[\s/>])${tagRest("[a-z/]")}`,
+    "gi",
+  );
+
+  return Array.from(body.matchAll(/<a(?=[\s/])/gi), ({ index }) => {
+    opening.lastIndex = index;
+    const found = opening.exec(body);
+
+    if (found === null) return undefined;
+
+    const href = Array.from(found[1]?.matchAll(attribute) ?? []).find(
+      ([, name]) => name?.toLowerCase() === "href",
+    );
+
+    const to = href?.[2] ?? href?.[3] ?? href?.[4];
+
+    if (to === undefined) return undefined;
+
+    let at = opening.lastIndex;
+    let text = "";
+    tag.lastIndex = at;
+
+    for (let next = tag.exec(body); ; next = tag.exec(body)) {
+      text += body.slice(at, next?.index);
+
+      if (next === null || next[1]?.toLowerCase() === "a") break;
+
+      at = tag.lastIndex;
+    }
+
+    return { text, to: decoded(to) };
+  }).filter((link) => link !== undefined);
+};
+
+/** A markdown link's target as it's followed: escapes and entities read. */
+const destination = (to: string) =>
+  decoded(to.replace(/\\(?=[!-/:-@[-`{-~])/g, ""));
+
 /** Each link's words and where it goes, however it's written: not a picture. */
 const linksOf = (body: string) => {
   const words = String.raw`((?:\\.|[^\[\]\\]|\[(?:\\.|[^\[\]\\])*\])*)`;
@@ -172,35 +294,32 @@ const linksOf = (body: string) => {
   ))
     if (!defined.has(key(id))) defined.set(key(id), to);
 
+  // A `[` that isn't escaped: one that is opens no link
+  const open = String.raw`\[(?<!(?<!\\)(?:\\\\)*\\\[)`;
+
+  // The first `(?!\s)` keeps the runs of space from being tried every way
   const inline = new RegExp(
-    String.raw`(?<!!)\[${words}\]\(\s*(<[^>\n]*>|(?:[^()\s]|\([^()\s]*\))*)(?:\s+(?:"[^"]*"|'[^']*'|\([^()]*\)))?\s*\)`,
+    String.raw`(?<!!)${open}${words}\]\(\s*(?!\s)(<[^>\n]*>|(?:[^()\s]|\([^()\s]*\))*)(?:\s+(?:"[^"]*"|'[^']*'|\([^()]*\)))?\s*\)`,
     "g",
   );
 
   const named = new RegExp(
-    String.raw`(?<![!\]])\[${words}\](?:\[([^\]]*)\])?(?![(:\[])`,
+    String.raw`(?<![!\]])${open}${words}\](?:\[([^\]]*)\])?(?![(:\[])`,
     "g",
   );
-
-  const html =
-    /<a\b[^>]*?\shref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))[^>]*>([\s\S]*?)(?:<\/a\s*>|$)/gi;
 
   return [
     ...Array.from(body.matchAll(inline), ([, text = "", to = ""]) => ({
       text,
-      to,
+      to: destination(to),
     })),
     ...Array.from(body.matchAll(named), ([, text = "", id]) => ({
       text,
-      to: defined.get(key(id === undefined || id === "" ? text : id)) ?? "",
+      to: destination(
+        defined.get(key(id === undefined || id === "" ? text : id)) ?? "",
+      ),
     })),
-    ...Array.from(
-      body.matchAll(html),
-      ([, double, single, bare, text = ""]) => ({
-        text,
-        to: double ?? single ?? bare ?? "",
-      }),
-    ),
+    ...anchorsOf(body),
   ].filter(({ to }) => to !== "");
 };
 
@@ -224,14 +343,19 @@ export const misleadingLinks = (
   for (const { text, to } of linksOf(body)) {
     const goes = parsed(to);
 
-    const read = text
-      .replace(/<[^>]*>/g, "")
-      .replace(/&(?:period|#0*46|#x0*2e);/gi, ".")
+    // As it's drawn, with the dots a browser takes for dots
+    const read = decoded(text.replace(/<[^<>]*>/g, ""))
+      .normalize("NFKC")
+      .replaceAll("\u3002", ".")
       .replace(/\\(?=\p{P})|[`*~]/gu, "")
       .replace(unseen, "");
 
     for (const word of read.split(/\s+/)) {
-      const words = word.replace(/^[_("'<[{]+|[_)"'>\]}.,;:!?]+$/g, "");
+      // The lookbehind has the end tried once for each run, not at every mark
+      const words = word.replace(
+        /^[_("'<[{]+|(?<![_)"'>\]}.,;:!?])[_)"'>\]}.,;:!?]+$/g,
+        "",
+      );
       const match = address.exec(words);
 
       if (match === null) continue;
@@ -258,8 +382,11 @@ export const misleadingLinks = (
 /** The pictures and files the text names on this machine, which would need uploading. */
 export const localFiles = (body: string): ReadonlyArray<string> =>
   [
-    ...body.matchAll(/!\[[^\]]*\]\(\s*<?([^)\s>]+)/g),
-    ...body.matchAll(/<(?:img|video|source)\b[^>]*?\bsrc=["']([^"']+)/gi),
+    // Each stops at the next one's start, so a run of them stays quick
+    ...body.matchAll(/!\[(?:(?!!\[)[^\]])*\]\(\s*<?([^)\s>]+)/g),
+    ...body.matchAll(
+      /<(?:img|video|source)\b(?:(?!<(?:img|video|source)\b)[^>])*?\bsrc=["']([^"']+)/gi,
+    ),
     ...body.matchAll(/\]\(\s*<?((?:file:|\/|\.\.?\/)[^)\s>]+)/g),
   ].flatMap((match) => {
     const target = match[1] ?? "";
