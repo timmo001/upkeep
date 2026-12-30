@@ -216,6 +216,7 @@ test("once none counts, the choice opens again, once, from any dashboard sign-in
       yield* as(phone)(infra.revokeToken({ id: phone.token.id }));
 
       const open = yield* standing(browser);
+
       const picked = yield* as(browser)(
         infra.claimTokens({ ids: [browser.token.id] }),
       );

@@ -45,7 +45,7 @@ export const known = (
     const outcome = latest(cards, blank)?.pull.outcome;
 
     return blank.number === undefined && outcome?._tag === "Done"
-      ? { ...blank, number: outcome.number }
+      ? Object.assign({}, blank, { number: outcome.number })
       : blank;
   });
 

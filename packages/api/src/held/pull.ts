@@ -191,11 +191,7 @@ export const seenOf = (card: PullCard) =>
         card.base,
         card.title,
         card.body,
-        card.before && [
-          card.before.title,
-          card.before.body,
-          card.before.base,
-        ],
+        card.before && [card.before.title, card.before.body, card.before.base],
         card.draft,
         card.boxes.map((box) => box.line),
         card.shepherd,

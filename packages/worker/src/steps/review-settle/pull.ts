@@ -406,7 +406,9 @@ export const settlePull = Effect.fn("review-settle.pull")(function* (
               })
               .pipe(
                 Effect.catchCause((cause) =>
-                  runLog.warn(`Couldn't say so in the thread: ${String(cause)}`),
+                  runLog.warn(
+                    `Couldn't say so in the thread: ${String(cause)}`,
+                  ),
                 ),
               );
 

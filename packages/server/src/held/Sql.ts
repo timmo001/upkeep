@@ -333,7 +333,9 @@ export const layerSql = Layer.effect(
 
       const pull = { ...card, blanks: known(yield* pullCards, card.blanks) };
 
-      return { ...input, ...pullFace(pull), detail: { ...detail, pull } };
+      return Object.assign({}, input, pullFace(pull), {
+        detail: { ...detail, pull },
+      });
     });
 
     const hold = Effect.fn("Held.hold")(function* (handed: NewHeld) {
@@ -849,10 +851,9 @@ export const layerSql = Layer.effect(
       ) =>
         known(cards, pull.blanks ?? []).map((blank, index) =>
           filled.some(
-            (each) =>
-              each.name === blank.name && each.number === blank.number,
+            (each) => each.name === blank.name && each.number === blank.number,
           )
-            ? { ...blank, filled: true }
+            ? Object.assign({}, blank, { filled: true })
             : (pull.blanks?.[index] ?? blank),
         );
 

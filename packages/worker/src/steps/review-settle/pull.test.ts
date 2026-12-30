@@ -484,6 +484,7 @@ test("two pull requests that name each other get each other's numbers", async ()
 
   // Ticked on GitHub meanwhile: it stays ticked
   const [first] = world.github.pulls;
+
   if (first !== undefined) first.body = "- [x] Docs\nDocs: ";
 
   await world.answer(docs.id);
@@ -518,6 +519,7 @@ test("a blank stays empty when the other is dropped, or the text was edited", as
   );
 
   const [first] = world.github.pulls;
+
   if (first !== undefined) first.body = "Rewritten";
 
   const again = await world.hand({
