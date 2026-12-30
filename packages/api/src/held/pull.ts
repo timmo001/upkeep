@@ -166,7 +166,93 @@ export const approveLine = (card: PullCard) => {
 
   const line = `${push}open a ${card.draft ? "draft " : ""}pull request on ${card.repo} into ${card.base}${card.shepherd ? ", and hand it to Shepherd" : ""}`;
 
-  return card.boxes.length === 0
-    ? line
-    : `${line}. Boxes you don't tick stay empty`;
+  const blanks = (card.blanks ?? []).map((blank) =>
+    blank.number === undefined
+      ? `. The blank ${blank.name} is sent empty, and filled in with the number of the pull request from ${blank.headRepo}:${blank.branch} on ${blank.repo} once Upkeep opens it`
+      : `. The blank ${blank.name} is filled in with ${blank.repo}#${blank.number}`,
+  );
+
+  return `${line}${blanks.join("")}${card.boxes.length === 0 ? "" : ". Boxes you don't tick stay empty"}`;
+};
+
+/** How a blank is written in a pull request's text. */
+export const blankMark = (name: string) => `{{upkeep:${name}}}`;
+
+/** Why the text and the named blanks don't go together, when they don't. */
+export const blankProblem = (
+  title: string,
+  body: string,
+  names: ReadonlyArray<string>,
+): string | undefined => {
+  let rest = body;
+
+  for (const [index, name] of names.entries()) {
+    if (!/^[a-z0-9-]+$/.test(name))
+      return `A blank's name is small letters, digits and dashes: “${name}” isn't`;
+
+    if (names.indexOf(name) !== index)
+      return `The blank ${name} is named twice`;
+
+    if (!body.includes(blankMark(name)))
+      return `The text has no ${blankMark(name)}`;
+
+    rest = rest.replaceAll(blankMark(name), "");
+  }
+
+  if (title.includes("{{upkeep:")) return "A title can't have a blank";
+
+  return rest.includes("{{upkeep:")
+    ? "The text writes {{upkeep:…}} for a blank that isn't named in `blanks`"
+    : undefined;
+};
+
+/** The text with each blank's pull request written in, or nothing where there's none yet. */
+export const fillBlanks = (
+  body: string,
+  blanks: ReadonlyArray<{
+    readonly name: string;
+    readonly repo: string;
+    readonly number?: number;
+  }>,
+) =>
+  blanks.reduce(
+    (text, blank) =>
+      text.replaceAll(
+        blankMark(blank.name),
+        blank.number === undefined ? "" : `${blank.repo}#${blank.number}`,
+      ),
+    body,
+  );
+
+/**
+ * What to write where `sent` was and blanks are now known (`next`): the boxes
+ * stay as GitHub has them. None when anything else was changed since it was
+ * sent.
+ */
+export const refill = (current: string, sent: string, next: string) => {
+  const plain = (line: string) =>
+    line.replace(/\r$/, "").replace(/\[[xX]\]/, "[ ]");
+
+  const now = current.split("\n");
+  const was = sent.split("\n");
+  const will = next.split("\n");
+
+  if (now.length !== was.length) return undefined;
+
+  // Written already, by a run that was cut off or by the other side's
+  if (now.every((line, index) => plain(line) === plain(will[index] ?? "")))
+    return current;
+
+  if (now.some((line, index) => plain(line) !== plain(was[index] ?? "")))
+    return undefined;
+
+  return now
+    .map((line, index) => {
+      const to = will[index] ?? "";
+
+      if (was[index] === to) return line;
+
+      return /\[[xX]\]/.test(line) ? to.replace("[ ]", "[x]") : to;
+    })
+    .join("\n");
 };

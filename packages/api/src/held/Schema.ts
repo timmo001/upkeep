@@ -300,6 +300,67 @@ export interface ReviewExplanation extends Schema.Schema.Type<
 > {}
 
 /**
+ * A blank an agent asks to have filled in a pull request's text, written there
+ * as `{{upkeep:name}}`: the number of the pull request Upkeep opens from
+ * `headRepo`:`branch` into `repo`, from a card of its own.
+ */
+export const PullBlankAsk = Schema.Struct({
+  name: Schema.NonEmptyString,
+  repo: RepoSlug,
+  /** `repo` when left out. */
+  headRepo: Schema.optionalKey(RepoSlug),
+  branch: Schema.NonEmptyString,
+});
+
+export interface PullBlankAsk extends Schema.Schema.Type<typeof PullBlankAsk> {}
+
+/** A blank on a card: what goes in, and once known or written, its number. */
+export const PullBlank = Schema.Struct({
+  name: Schema.String,
+  repo: RepoSlug,
+  headRepo: RepoSlug,
+  branch: Schema.String,
+  /** The pull request that goes in; left out while Upkeep hasn't opened it. */
+  number: Schema.optionalKey(Schema.Int),
+  /** `number` is written in the pull request on GitHub. */
+  filled: Schema.optionalKey(Schema.Boolean),
+});
+
+export interface PullBlank extends Schema.Schema.Type<typeof PullBlank> {}
+
+export const FilledBlank = Schema.Struct({
+  name: Schema.String,
+  number: Schema.Int,
+});
+
+/** An open pull request with blanks that can be written now, or never will be. */
+export const PullFill = Schema.Struct({
+  held: HeldId,
+  repo: RepoSlug,
+  number: Schema.Int,
+  /** The text as it was last written, and as it reads with what's known now. */
+  sent: Schema.String,
+  text: Schema.String,
+  filled: Schema.Array(FilledBlank),
+  /** The blanks that stay empty, as their pull request was dropped. */
+  dropped: Schema.Array(Schema.String),
+  thread: Schema.optionalKey(Schema.String),
+  coordinator: CoordinatorId,
+});
+
+export interface PullFill extends Schema.Schema.Type<typeof PullFill> {}
+
+/** What a worker needs about blanks as it settles one card. */
+export const PullFills = Schema.Struct({
+  /** The card's own blanks, with each number known now. */
+  blanks: Schema.Array(PullBlank),
+  /** Open pull requests to write, its own and those that name it. */
+  fills: Schema.Array(PullFill),
+});
+
+export interface PullFills extends Schema.Schema.Type<typeof PullFills> {}
+
+/**
  * A pull request an agent hands in for the user to approve, before anything is
  * pushed: with `number`, an edit of that one's title, text or base; without
  * it, one to open, which needs `folder`, `base`, `branch`, `title` and the
@@ -328,6 +389,8 @@ export const PullAsk = Schema.Struct({
   /** Hand it to Shepherd once it's open. */
   shepherd: Schema.optionalKey(Schema.Boolean),
   explained: Schema.optionalKey(ReviewExplanation),
+  /** Blanks in the text that Upkeep fills with another pull request it opens: only when opening one. */
+  blanks: Schema.optionalKey(Schema.Array(PullBlankAsk)),
   /** Not supported yet: a pull request with pictures goes by `gh.pr_create`. */
   attachments: Schema.optionalKey(Schema.Array(Schema.Unknown)),
 });
@@ -425,6 +488,8 @@ export const PullCard = Schema.Struct({
   draft: Schema.Boolean,
   boxes: Schema.Array(PullBox),
   shepherd: Schema.Boolean,
+  /** The named blanks of `body` and what goes in each. */
+  blanks: Schema.optionalKey(Schema.Array(PullBlank)),
   hidden: PullHidden,
   /** The commit to push. */
   commit: Schema.optionalKey(Schema.String),
@@ -484,8 +549,12 @@ export const SettlePull = Schema.Struct({
       number: Schema.Int,
       url: Schema.String,
       note: Schema.optionalKey(Schema.String),
+      /** The blanks written as it opened. */
+      filled: Schema.optionalKey(Schema.Array(FilledBlank)),
     }),
   ),
+  /** Blanks written into it since it opened. */
+  filled: Schema.optionalKey(Schema.Array(FilledBlank)),
   again: Schema.optionalKey(
     Schema.Struct({
       why: Schema.String,
