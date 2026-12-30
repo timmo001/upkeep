@@ -207,7 +207,7 @@ export const WaitingItem = Schema.Struct({
   ...WaitingThread.fields,
   /** How many it counts as: one for each question, or one for the thread. */
   count,
-  /** How many of those are cards Upkeep posted for items still open in Decisions. */
+  /** How many of those are cards Upkeep posted: Decisions counts what they ask, or did when the list was made. */
   decisions: count,
   work: Schema.optionalKey(WorkId),
 });

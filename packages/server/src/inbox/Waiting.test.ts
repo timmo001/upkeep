@@ -166,12 +166,22 @@ test("a card Decisions counts is marked, a thread with no question counts once, 
       const open = yield* inbox.waiting();
 
       yield* held.withdraw({ held: item.id, reason: "Not needed" });
-
-      const repeatOpen = yield* inbox.waiting();
-
       yield* held.withdraw({ held: repeat.id, reason: "Not needed" });
+      yield* inbox.withdraw({
+        thread: card.thread,
+        message: card.message,
+        reason: "Not needed",
+      });
 
-      return { open, repeatOpen, closed: yield* inbox.waiting() };
+      // The list in hand was made before the card left the Inbox
+      const stale = yield* inbox.waiting();
+
+      yield* inbox.report({
+        door: machineId("a"),
+        threads: [listed(card.thread, 1)],
+      });
+
+      return { open, stale, next: yield* inbox.waiting() };
     }),
   );
 
@@ -182,10 +192,64 @@ test("a card Decisions counts is marked, a thread with no question counts once, 
       { count: 3, decisions: 0, computer: "laptop" },
     ],
   });
-  expect(result.repeatOpen).toMatchObject({
+  expect(result.stale).toMatchObject({
     threads: [{ count: 2, decisions: 1 }, {}, {}],
   });
-  expect(result.closed).toMatchObject({
-    threads: [{ count: 2, decisions: 0 }, {}, {}],
+  expect(result.next).toMatchObject({
+    threads: [{ count: 1, decisions: 0 }],
+  });
+});
+
+test("a card answered in Decisions isn't an Inbox question while the list in hand holds it, and one answered in the Inbox is never taken off a later list", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const inbox = yield* Inbox;
+      const held = yield* Held.Service;
+
+      yield* attachDoor(machineId("a"));
+
+      const ask = (title: string) =>
+        held.hold({
+          kind: "decision",
+          coordinator: CoordinatorId.make("general"),
+          title,
+          summary: "About it",
+          choices: [{ id: "yes", label: "Yes" }],
+          about: {},
+        });
+
+      const here = yield* ask("Ship it");
+      const there = yield* ask("Name it");
+      const dashboard = yield* inbox.sendHeld({ held: here.id });
+      const box = yield* inbox.sendHeld({ held: there.id });
+
+      const report = inbox.report({
+        door: machineId("a"),
+        threads: [listed(dashboard.thread, 1), listed(box.thread, 1)],
+      });
+
+      yield* report;
+      yield* held.answer({ held: here.id, choice: "yes", from: "dashboard" });
+      yield* held.answer({ held: there.id, choice: "yes", from: "inbox" });
+
+      const answered = yield* inbox.waiting();
+
+      // A later list counting one question in each holds neither card
+      yield* inbox.withdraw({
+        thread: dashboard.thread,
+        message: dashboard.message,
+        reason: "Answered",
+      });
+      yield* report;
+
+      return { answered, later: yield* inbox.waiting() };
+    }),
+  );
+
+  expect(result.answered).toMatchObject({
+    threads: [{ decisions: 1 }, { decisions: 1 }],
+  });
+  expect(result.later).toMatchObject({
+    threads: [{ decisions: 0 }, { decisions: 0 }],
   });
 });

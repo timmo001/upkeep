@@ -27,6 +27,8 @@ export const freshFor = Duration.minutes(2);
 interface Listed {
   readonly at: number;
   readonly threads: ReadonlyArray<WaitingThread>;
+  /** By thread, how many of Upkeep's cards the list can hold. */
+  readonly cards: ReadonlyMap<string, number>;
 }
 
 export const make = (sql: SqlClient.SqlClient, held: Held.Interface) =>
@@ -35,11 +37,52 @@ export const make = (sql: SqlClient.SqlClient, held: Held.Interface) =>
 
     const lists = new Map<ReportWaiting["door"], Listed>();
 
+    /**
+     * By thread, the cards Upkeep posted that a list arriving now can hold:
+     * those not withdrawn, whatever their item's state, and not answered in the
+     * Inbox, which never has one withdrawn. Kept with the list, so one
+     * withdrawn after it still counts in it.
+     */
+    const cards = Effect.fnUntraced(function* (
+      threads: ReadonlyArray<InboxThreadId>,
+    ) {
+      const found = new Map<string, number>();
+
+      if (threads.length === 0) return found;
+
+      const rows = yield* sql<{
+        readonly thread: string;
+        readonly message: string;
+      }>`SELECT thread, message FROM inbox_sent
+          WHERE withdrawn = 0 AND held IS NOT NULL
+            AND ${sql.in("thread", threads)}`.pipe(Effect.orDie);
+
+      if (rows.length === 0) return found;
+
+      const answered = new Set<string>(
+        (yield* held.list({ states: ["answered"] })).flatMap((item) =>
+          item.sent === undefined || item.answer?.from !== "inbox"
+            ? []
+            : [item.sent.message],
+        ),
+      );
+
+      for (const row of rows)
+        if (!answered.has(row.message))
+          found.set(row.thread, (found.get(row.thread) ?? 0) + 1);
+
+      return found;
+    });
+
     const report = Effect.fnUntraced(function* ({
       door,
       threads,
     }: ReportWaiting) {
-      lists.set(door, { at: yield* Clock.currentTimeMillis, threads });
+      lists.set(door, {
+        at: yield* Clock.currentTimeMillis,
+        threads,
+        cards: yield* cards(threads.map((each) => each.thread)),
+      });
     });
 
     const latest = Effect.gen(function* () {
@@ -65,29 +108,6 @@ export const make = (sql: SqlClient.SqlClient, held: Held.Interface) =>
             Effect.orDie,
           );
 
-    /** By thread, the cards in it for items still open in Decisions; items a repeat joined to one card count it once. */
-    const cards = Effect.gen(function* () {
-      const open = (yield* held.list({ states: ["open"] })).flatMap((item) =>
-        item.sent === undefined ? [] : [item.sent.message],
-      );
-
-      const found = new Map<string, number>();
-
-      if (open.length === 0) return found;
-
-      const rows = yield* sql<{
-        readonly thread: string;
-      }>`SELECT thread FROM inbox_sent
-          WHERE withdrawn = 0 AND ${sql.in("message", open)}`.pipe(
-        Effect.orDie,
-      );
-
-      for (const row of rows)
-        found.set(row.thread, (found.get(row.thread) ?? 0) + 1);
-
-      return found;
-    });
-
     const waiting = Effect.fnUntraced(function* () {
       const chosen = yield* latest;
 
@@ -96,8 +116,6 @@ export const make = (sql: SqlClient.SqlClient, held: Held.Interface) =>
       const [door, list] = chosen;
 
       const work = yield* linked(list.threads.map((each) => each.thread));
-
-      const posted = yield* cards;
 
       return Waiting.cases.Known.make({
         door,
@@ -115,7 +133,7 @@ export const make = (sql: SqlClient.SqlClient, held: Held.Interface) =>
             stopped: each.stopped,
             since: each.since,
             count,
-            decisions: Math.min(count, posted.get(each.thread) ?? 0),
+            decisions: Math.min(count, list.cards.get(each.thread) ?? 0),
             ...(found !== undefined && { work: found }),
           };
         }),
