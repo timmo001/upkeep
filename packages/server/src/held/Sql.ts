@@ -40,6 +40,7 @@ import type {
   WithdrawHeld,
 } from "@upkeep/api/held/Schema";
 import { pullFace } from "./pull-face.ts";
+import { seenOf } from "@upkeep/api/held/pull";
 import { ServerConfig } from "../store/Config.ts";
 import { workCoordinator } from "@upkeep/api/coordinators/Schema";
 import type { NewEntry } from "@upkeep/api/log/Schema";
@@ -592,6 +593,14 @@ export const layerSql = Layer.effect(
               )
             )
               return yield* invalid("A ticked line isn't one of the boxes");
+
+            if (
+              input.choice === "approve" &&
+              (input.seen !== seenOf(card) || input.ticked === undefined)
+            )
+              return yield* invalid(
+                `Open the card to approve this: an approval carries what the card showed and the boxes ticked on it${link}`,
+              );
           }
 
           const at = yield* DateTime.now;

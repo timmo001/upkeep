@@ -80,6 +80,8 @@ export const Answer = Schema.Struct({
   decidedBy: Schema.optionalKey(Recorder),
   /** The boxes of a pull request's text the user ticked, by their lines. */
   ticked: Schema.optionalKey(Schema.Array(Schema.Int)),
+  /** What the pull request's card showed, `seenOf` it: an approval needs it and `ticked`. */
+  seen: Schema.optionalKey(Schema.String),
   /** The user's comments on a pull request's text and diff, sent back with it. */
   notes: Schema.optionalKey(Schema.Array(PullNote)),
   /** The name of the dashboard's token the user answered with, such as a phone's. */
@@ -884,6 +886,7 @@ export const AnswerHeld = Schema.Struct({
   /** Set by the server from `session`, whatever the caller says. */
   decidedBy: Schema.optionalKey(Recorder),
   ticked: Answer.fields.ticked,
+  seen: Answer.fields.seen,
   notes: Answer.fields.notes,
   /** Set by the server from the caller's token, whatever the caller says. */
   device: Answer.fields.device,

@@ -119,6 +119,7 @@ import { catchUpPath, commitsPath } from "@upkeep/api/sidebar";
 import { backupsPath } from "../backups/Http.ts";
 import * as GitHubConfig from "../github/config.ts";
 import { pullFace } from "../held/pull-face.ts";
+import { seenOf } from "@upkeep/api/held/pull";
 import { requestEventsPath, requestsPath } from "../requests/Http.ts";
 import * as Config from "../store/Config.ts";
 import * as Store from "../store/Store.ts";
@@ -2178,8 +2179,25 @@ test("a pull request is approved only by a sign-in that counts, and no agent's t
       );
 
       const approve = Effect.flatMap(HeldService, (held) =>
-        held.answer({ held: item.id, from: "dashboard", choice: "approve" }),
+        held.answer({
+          held: item.id,
+          from: "dashboard",
+          choice: "approve",
+          seen: seenOf(card),
+          ticked: [],
+        }),
       );
+
+      // As a list or an older dashboard would, without opening the card
+      const unseen = (given: { seen?: string; ticked?: Array<number> }) =>
+        Effect.flatMap(HeldService, (held) =>
+          held.answer({
+            held: item.id,
+            from: "dashboard",
+            choice: "approve",
+            ...given,
+          }),
+        );
 
       const claim = Effect.flatMap(InfraService, (infra) =>
         Effect.forEach(mine, (token) => infra.claimTokens({ ids: [token.id] })),
@@ -2194,10 +2212,21 @@ test("a pull request is approved only by a sign-in that counts, and no agent's t
         pluginClaims: yield* outcome(claim, scoped.plugin),
         cliCounts: yield* outcome(count, scoped.cli),
         claim: yield* outcome(claim, scoped.dashboard),
+        bare: yield* outcome(unseen({}), scoped.dashboard),
+        noBoxes: yield* outcome(
+          unseen({ seen: seenOf(card) }),
+          scoped.dashboard,
+        ),
+        another: yield* outcome(
+          unseen({ seen: seenOf({ ...card, title: "Other" }), ticked: [] }),
+          scoped.dashboard,
+        ),
         after: yield* outcome(approve, scoped.dashboard),
       };
     }),
   );
+
+  const open = expect.stringContaining("Open the card to approve this");
 
   expect(result).toEqual({
     before:
@@ -2205,6 +2234,9 @@ test("a pull request is approved only by a sign-in that counts, and no agent's t
     pluginClaims: "Unauthorized: A plugin token can't do this",
     cliCounts: "Unauthorized: A cli token can't do this",
     claim: "ok",
+    bare: open,
+    noBoxes: open,
+    another: open,
     after: "ok",
   });
 });

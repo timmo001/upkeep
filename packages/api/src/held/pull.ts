@@ -4,7 +4,7 @@
  * that names everything Approve does. Pure, so the server, the worker and the
  * dashboard read them the same way.
  */
-import { Result } from "effect";
+import { Hash, Result } from "effect";
 import type { PullBox, PullCard, PullHidden, PullText } from "./Schema.ts";
 
 const boxLine = /^\s*(?:>\s*)*(?:[-*+]|\d{1,9}[.)])\s+\[([ xX])\]\s+(.*)$/;
@@ -174,6 +174,44 @@ export const approveLine = (card: PullCard) => {
 
   return `${line}${blanks.join("")}${card.boxes.length === 0 ? "" : ". Boxes you don't tick stay empty"}`;
 };
+
+/**
+ * What a card showed, as its approval sends it back in `seen`: the title, the
+ * text, the commit and every setting of what Approve does. An answer without
+ * it, or with another card's, comes from somewhere that didn't show this one.
+ */
+export const seenOf = (card: PullCard) =>
+  (
+    Hash.string(
+      JSON.stringify([
+        card.repo,
+        card.number,
+        card.headRepo,
+        card.branch,
+        card.base,
+        card.title,
+        card.body,
+        card.before && [
+          card.before.title,
+          card.before.body,
+          card.before.base,
+        ],
+        card.draft,
+        card.boxes.map((box) => box.line),
+        card.shepherd,
+        card.commit,
+        card.from,
+        card.mergeBase,
+        card.blanks?.map((blank) => [
+          blank.name,
+          blank.repo,
+          blank.headRepo,
+          blank.branch,
+          blank.number,
+        ]),
+      ]),
+    ) >>> 0
+  ).toString(16);
 
 /** How a blank is written in a pull request's text. */
 export const blankMark = (name: string) => `{{upkeep:${name}}}`;
