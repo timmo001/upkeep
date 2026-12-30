@@ -223,6 +223,7 @@ const open = async () => {
   const github = newGitHub(root);
   const told: Array<string> = [];
   const said: Array<string> = [];
+  const logged: Parameters<typeof heldLayer>[0] = [];
   const shepherded: Array<number> = [];
 
   const access = Layer.effect(
@@ -247,7 +248,7 @@ const open = async () => {
 
   const runtime = ManagedRuntime.make(
     Layer.mergeAll(
-      heldLayer([], { publicUrl: "https://upkeep.example" }),
+      heldLayer(logged, { publicUrl: "https://upkeep.example" }),
       access,
       runLogLayer,
       Layer.succeed(CurrentRun, current(false)),
@@ -371,6 +372,7 @@ const open = async () => {
     github,
     told,
     said,
+    logged,
     shepherded,
     runtime,
     hand,
@@ -436,6 +438,10 @@ test("Approve pushes the card's commit and sends its text with only the ticks ch
   expect(world.shepherded).toEqual([1]);
   expect(world.told[0]).toContain("Left unticked: I tried it");
   expect(world.said).toEqual([world.told[0] ?? ""]);
+  // The Log names the sign-in that approved it
+  expect(world.logged.map((entry) => entry.text)).toContain(
+    "Opened acme/widgets#1, approved with the sign-in “Phone”: https://github.com/acme/widgets/pull/1",
+  );
   expect((await world.card(item.id))?.pull?.outcome).toHaveProperty(
     "_tag",
     "Done",

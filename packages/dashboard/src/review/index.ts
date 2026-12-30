@@ -1890,9 +1890,11 @@ export class Review extends Sheet implements AnswerHost {
     const item = this.item();
     const wanted = this.wanted();
 
-    // Signed out there's nothing to wait for, whichever kind of review it is
+    // Signed out there's nothing to wait for, whichever kind of review it is. A
+    // comment already typed stays
     if (
       item === undefined &&
+      !this.holdsText &&
       (this.needing.connection === "refused" ||
         storedToken(localStorage.getItem(tokenKey)) === undefined)
     )
