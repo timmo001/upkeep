@@ -862,6 +862,28 @@ test("a script that makes no new call for two minutes is reported, and once more
   await found.base.dispose();
 });
 
+test("a report that doesn't get through isn't one of the two, and the script is found however much waits behind it", async () => {
+  const found = await scripted("completed");
+
+  await found.base.runPromise(found.pass);
+
+  for (let waiting = 0; waiting < 7; waiting++)
+    fake.write(found.session.id, "synthetic", `waiting ${waiting}`);
+
+  found.recording.unheard = 1;
+  await later(found, "2 minutes");
+
+  expect(found.recording.stuck).toEqual([]);
+
+  await later(found, "15 seconds");
+  await later(found, "15 seconds");
+  await later(found, "15 seconds");
+
+  expect(found.recording.stuck).toHaveLength(2);
+
+  await found.base.dispose();
+});
+
 test("a script with a call running, one asking permission and a session that isn't running are left alone", async () => {
   const calling = await scripted("running");
 

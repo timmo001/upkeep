@@ -62,6 +62,8 @@ export interface Recording {
   readonly failed: Array<Failed>;
   /** Every stuck script reported, in order. */
   readonly stuck: Array<ScriptStuck>;
+  /** How many of the next reports of one don't reach the server. */
+  unheard: number;
   /** Every failed nudge reported, in order. */
   readonly unnudged: Array<NudgeFailed>;
   /** What `sessions.list` has, before its filter. */
@@ -76,6 +78,7 @@ export const newRecording = (): Recording => ({
   woken: [],
   failed: [],
   stuck: [],
+  unheard: 0,
   unnudged: [],
   listed: [],
 });
@@ -216,7 +219,15 @@ export const sessionsLayer = (recording: Recording) =>
         return Effect.void;
       },
       scriptStuck: (input) =>
-        Effect.sync(() => void recording.stuck.push(input)),
+        Effect.suspend(() => {
+          if (recording.unheard > 0) {
+            recording.unheard--;
+
+            return Effect.die("The server didn't answer");
+          }
+
+          return Effect.sync(() => void recording.stuck.push(input));
+        }),
       nudgeFailed: (input) =>
         Effect.sync(() => void recording.unnudged.push(input)),
       recordMedia: () => Effect.void,

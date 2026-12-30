@@ -189,6 +189,31 @@ export const make = Effect.gen(function* () {
     Effect.orElseSucceed((): string | undefined => undefined),
   );
 
+  /**
+   * The newest messages, back to the reply being written: any number can wait
+   * behind it while its script runs.
+   */
+  const recent = Effect.fnUntraced(function* (session: string) {
+    const messages: Array<Wire.MessageInfo> = [];
+    let cursor: string | undefined;
+
+    do {
+      const page = yield* oc.messages(session, {
+        order: "desc",
+        limit: 3,
+        cursor,
+      });
+
+      messages.push(...page.messages);
+      cursor = page.messages.length === 0 ? undefined : page.next;
+    } while (
+      cursor !== undefined &&
+      !messages.some((message) => message.type === "assistant")
+    );
+
+    return messages;
+  });
+
   /** Reports a script that's stuck, after a second look: it may have ended, or be asking now. */
   const lookForStuck = Effect.fnUntraced(function* (
     session: string,
@@ -207,8 +232,8 @@ export const make = Effect.gen(function* () {
       (yield* oc.permissions(session)).length +
       (yield* oc.forms(session)).length;
 
-    const newest = yield* oc.messages(session, { order: "desc", limit: 3 });
-    const again = look(before, newest.messages, yield* Clock.currentTimeMillis);
+    const newest = yield* recent(session);
+    const again = look(before, newest, yield* Clock.currentTimeMillis);
 
     if (asking > 0) {
       scripts.delete(session);
@@ -231,7 +256,30 @@ export const make = Effect.gen(function* () {
       .pipe(
         Effect.timeout("1 minute"),
         Effect.catchCause((cause) =>
-          Effect.logWarning(`Couldn't report ${session}'s stuck script`, cause),
+          Effect.logWarning(
+            `Couldn't report ${session}'s stuck script`,
+            cause,
+          ).pipe(
+            // It wasn't heard, so it's still to be reported
+            Effect.andThen(
+              Effect.sync(() => {
+                const script = again.scripts.get(found.script);
+
+                if (script === undefined) return;
+
+                const { reported: _, ...rest } = script;
+                const was = before.get(found.script)?.reported;
+
+                scripts.set(
+                  session,
+                  new Map(again.scripts).set(found.script, {
+                    ...rest,
+                    ...(was !== undefined && { reported: was }),
+                  }),
+                );
+              }),
+            ),
+          ),
         ),
       );
   });
@@ -344,8 +392,7 @@ export const make = Effect.gen(function* () {
     const stamp = found.time.updated ?? found.time.created;
 
     const messages = working
-      ? ((yield* quiet(oc.messages(session, { order: "desc", limit: 3 })))
-          ?.messages ?? [])
+      ? ((yield* quiet(recent(session))) ?? [])
       : [];
 
     const activity = working ? activityOf(messages) : undefined;
