@@ -241,7 +241,10 @@ export const AccessToken = Schema.Struct({
 
 export interface AccessToken extends Schema.Schema.Type<typeof AccessToken> {}
 
-/** The older tokens the user says are theirs, the one time they're asked. */
+/**
+ * The sign-ins the user says are theirs: the older ones the first time, any
+ * dashboard sign-in once none that counts is left.
+ */
 export const ClaimTokens = Schema.Struct({
   ids: Schema.NonEmptyArray(Schema.NonEmptyString),
 });
@@ -304,7 +307,7 @@ export const Whoami = Schema.Struct({
   person: Schema.optionalKey(Person),
   /** Whether this sign-in can approve what's opened in the user's name. */
   approves: Schema.optionalKey(Schema.Boolean),
-  /** Whether the user can still say from here which older sign-ins are theirs. */
+  /** Whether the user can say from here which sign-ins are theirs. */
   claims: Schema.optionalKey(Schema.Boolean),
 });
 

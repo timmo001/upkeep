@@ -15,7 +15,7 @@ export const statements: ReadonlyArray<string> = [
     created_at TEXT NOT NULL,
     last_used TEXT
   ) STRICT`,
-  // The one time older sign-ins were asked about: its one row closes it
+  // The last time the user said which sign-ins are theirs: closed while one counts
   `CREATE TABLE IF NOT EXISTS token_claim (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     by_token TEXT NOT NULL,

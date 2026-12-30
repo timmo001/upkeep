@@ -108,6 +108,39 @@ export const make = Effect.gen(function* () {
     orDieSql,
   );
 
+  const anyCounts =
+    sql`SELECT 1 FROM tokens WHERE scope = 'dashboard' AND approves = 1 LIMIT 1`.pipe(
+      Effect.map((rows) => rows.length > 0),
+      orDieSql,
+    );
+
+  /**
+   * Whether that sign-in may say which are the user's: once, from an older one,
+   * and again from any dashboard sign-in once none that counts is left.
+   */
+  const mayClaim = (row: Pick<Row, "scope" | "approves"> | undefined) =>
+    Effect.gen(function* () {
+      if (row?.scope !== "dashboard") return false;
+
+      if (!(yield* claimed)) return row.approves === null;
+
+      return !(yield* anyCounts);
+    });
+
+  // Why nothing was revoked or lowered: the row is there, so it counts
+  const kept = (id: string) =>
+    Effect.gen(function* () {
+      const row = yield* standing(id);
+
+      if (row?.scope === "dashboard" && row.approves === 1)
+        return yield* new Unauthorized({
+          message:
+            "That sign-in can approve what's opened in the user's name: only one that can may revoke it or make it light",
+        });
+
+      return yield* new TokenNotFound({ id });
+    });
+
   // One made with a sign-in counts only if that one does. One made with none,
   // as on the server's own host, can only be claimed when it's the first
   // dashboard token there is: otherwise any session there could make its own
@@ -156,11 +189,15 @@ export const make = Effect.gen(function* () {
   const revokeToken = Effect.fn("Tokens.revokeToken")(function* (
     input: TokenRef,
   ) {
+    const counting = (yield* counts(yield* calling)) ? 1 : 0;
+
     const deleted = yield* sql<{
       readonly id: string;
-    }>`DELETE FROM tokens WHERE id = ${input.id} RETURNING id`.pipe(orDieSql);
+    }>`DELETE FROM tokens WHERE id = ${input.id}
+      AND (${counting} = 1 OR scope <> 'dashboard' OR approves IS NOT 1)
+      RETURNING id`.pipe(orDieSql);
 
-    if (deleted.length === 0) return yield* new TokenNotFound({ id: input.id });
+    if (deleted.length === 0) return yield* kept(input.id);
   });
 
   const setTokenScope = Effect.fn("Tokens.setTokenScope")(function* (
@@ -175,13 +212,14 @@ export const make = Effect.gen(function* () {
         ELSE approves
       END
       WHERE id = ${input.id} AND scope IN ('light', 'dashboard')
+      AND (${counting ? 1 : 0} = 1 OR ${input.scope} <> 'light' OR scope <> 'dashboard' OR approves IS NOT 1)
       RETURNING id, name, scope, machine, person, created_at, last_used, made_by, approves`.pipe(
       orDieSql,
     );
 
     const row = rows[0];
 
-    if (row === undefined) return yield* new TokenNotFound({ id: input.id });
+    if (row === undefined) return yield* kept(input.id);
 
     return yield* tokenOf(row);
   });
@@ -218,35 +256,30 @@ export const make = Effect.gen(function* () {
         Effect.gen(function* () {
           const mine = yield* standing(caller);
 
-          if (
-            caller === undefined ||
-            mine?.scope !== "dashboard" ||
-            mine.approves !== null
-          )
+          if (caller === undefined || !(yield* mayClaim(mine)))
             return yield* new Unauthorized({
-              message:
-                "Only a sign-in from before this was recorded can say which are yours, and only once",
+              message: (yield* claimed)
+                ? "Which sign-ins are yours has been said already, once. Make another one count from one that does"
+                : "Only a sign-in from before this was recorded can say which are yours, and only once",
             });
 
-          const first =
-            yield* sql`INSERT INTO token_claim (id, by_token, at) VALUES (1, ${caller}, ${at})
-            ON CONFLICT (id) DO NOTHING RETURNING id`;
-
-          if (first.length === 0)
-            return yield* new Unauthorized({
-              message:
-                "Which sign-ins are yours has been said already, once. Make another one count from one that does",
-            });
+          // The first time only the older ones are unknown. Once none counts,
+          // any dashboard sign-in can be the user's
+          const older = (yield* claimed) ? 0 : 1;
 
           const picked = yield* sql<Row>`UPDATE tokens SET approves = 1
-            WHERE id IN ${sql.in(input.ids)} AND approves IS NULL AND scope = 'dashboard'
+            WHERE id IN ${sql.in(input.ids)} AND scope = 'dashboard'
+            AND (${older} = 0 OR approves IS NULL)
             RETURNING id, name, scope, machine, person, created_at, last_used, made_by, approves`;
 
           // Refused inside the transaction, so it isn't used up
           if (picked.length === 0)
             return yield* new Unauthorized({
-              message: "None of those is an older sign-in that could count",
+              message: "None of those is a sign-in that could count",
             });
+
+          yield* sql`INSERT INTO token_claim (id, by_token, at) VALUES (1, ${caller}, ${at})
+            ON CONFLICT (id) DO UPDATE SET by_token = excluded.by_token, at = excluded.at`;
 
           return picked;
         }),
@@ -272,7 +305,7 @@ export const make = Effect.gen(function* () {
       return yield* Effect.die("The caller's token is gone");
 
     const token = yield* tokenOf(row);
-    const claims = row.approves === null && !(yield* claimed);
+    const claims = yield* mayClaim(row);
 
     return {
       token: token.id,

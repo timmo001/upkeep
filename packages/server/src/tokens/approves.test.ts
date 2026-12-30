@@ -61,7 +61,7 @@ test("a new server's first sign-in is claimed once, and only it", async () => {
   expect(outcome.picked).toEqual(["desktop"]);
   expect(outcome.after).toMatchObject({ approves: true, claims: false });
   expect(outcome.later).toMatchObject({ approves: false, claims: false });
-  expect(outcome.again.message).toContain("only once");
+  expect(outcome.again.message).toContain("said already");
 });
 
 test("what an agent's token makes, raises or starts a pairing for never counts", async () => {
@@ -108,7 +108,7 @@ test("what an agent's token makes, raises or starts a pairing for never counts",
   expect(outcome.paired).toMatchObject({ approves: false });
   expect(outcome.raised.approves).toBe(false);
   expect(outcome.counted.message).toContain("Only a sign-in that counts");
-  expect(outcome.claimed.message).toContain("from before this was recorded");
+  expect(outcome.claimed.message).toContain("said already");
 });
 
 test("a sign-in that counts makes others that do, and can make one count", async () => {
@@ -151,4 +151,92 @@ test("a sign-in that counts makes others that do, and can make one count", async
   expect(outcome.laptop).toMatchObject({ approves: false, claims: false });
   expect(outcome.before.approves).toBe(false);
   expect(outcome.tablet.approves).toBe(true);
+});
+
+test("only a sign-in that counts takes one that counts away", async () => {
+  const outcome = await run(
+    Effect.gen(function* () {
+      const infra = yield* Infra.Service;
+      const phone = yield* issue("phone", "dashboard");
+      yield* as(phone)(infra.claimTokens({ ids: [phone.token.id] }));
+      const laptop = yield* as(phone)(issue("laptop", "dashboard"));
+      const forged = yield* issue("forged", "dashboard");
+      const plugin = yield* as(phone)(issue("plugin", "plugin"));
+
+      const refused = [];
+
+      for (const agent of [forged, plugin]) {
+        refused.push(
+          yield* as(agent)(infra.revokeToken({ id: phone.token.id })).pipe(
+            Effect.flip,
+          ),
+          yield* as(agent)(
+            infra.setTokenScope({ id: phone.token.id, scope: "light" }),
+          ).pipe(Effect.flip),
+        );
+      }
+
+      // With no caller at all, as from inside the server
+      refused.push(
+        yield* infra.revokeToken({ id: phone.token.id }).pipe(Effect.flip),
+      );
+
+      const kept = yield* standing(phone);
+      // Everything else goes as before
+      yield* as(plugin)(infra.revokeToken({ id: forged.token.id }));
+      yield* as(phone)(
+        infra.setTokenScope({ id: laptop.token.id, scope: "light" }),
+      );
+      yield* as(phone)(infra.revokeToken({ id: laptop.token.id }));
+
+      return {
+        refused: refused.map((error) => error._tag),
+        kept,
+        left: (yield* infra.tokens()).map((token) => token.name).sort(),
+      };
+    }),
+  );
+
+  expect(outcome.refused).toEqual(Array(5).fill("Unauthorized"));
+  expect(outcome.kept).toMatchObject({ scope: "dashboard", approves: true });
+  expect(outcome.left).toEqual(["phone", "plugin"]);
+});
+
+test("once none counts, the choice opens again, once, from any dashboard sign-in", async () => {
+  const outcome = await run(
+    Effect.gen(function* () {
+      const infra = yield* Infra.Service;
+      const phone = yield* issue("phone", "dashboard");
+      yield* as(phone)(infra.claimTokens({ ids: [phone.token.id] }));
+      const browser = yield* issue("browser", "dashboard");
+      const other = yield* issue("other", "dashboard");
+      const closed = yield* standing(browser);
+
+      // Signing out of the only one that counts
+      yield* as(phone)(infra.revokeToken({ id: phone.token.id }));
+
+      const open = yield* standing(browser);
+      const picked = yield* as(browser)(
+        infra.claimTokens({ ids: [browser.token.id] }),
+      );
+
+      return {
+        closed,
+        open,
+        picked: picked.map((token) => token.name),
+        after: yield* standing(browser),
+        again: yield* as(other)(
+          infra.claimTokens({ ids: [other.token.id] }),
+        ).pipe(Effect.flip),
+        other: yield* standing(other),
+      };
+    }),
+  );
+
+  expect(outcome.closed).toMatchObject({ approves: false, claims: false });
+  expect(outcome.open).toMatchObject({ approves: false, claims: true });
+  expect(outcome.picked).toEqual(["browser"]);
+  expect(outcome.after).toMatchObject({ approves: true, claims: false });
+  expect(outcome.again.message).toContain("already");
+  expect(outcome.other).toMatchObject({ approves: false, claims: false });
 });

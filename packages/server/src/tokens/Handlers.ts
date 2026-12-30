@@ -99,7 +99,7 @@ export const layer = Layer.mergeAll(
 
         const picked = yield* infra.claimTokens(input);
         const { name } = yield* infra.whoami();
-        const text = `These sign-ins were said to be yours, from “${name}”, and can now approve what's opened in your name: ${picked.map((each) => `“${each.name}”`).join(", ")}. That can't be asked again.`;
+        const text = `These sign-ins were said to be yours, from “${name}”, and can now approve what's opened in your name: ${picked.map((each) => `“${each.name}”`).join(", ")}. It isn't asked again while one of them can.`;
 
         yield* log.append({
           kind: "system",
