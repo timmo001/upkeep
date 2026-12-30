@@ -5,7 +5,13 @@
  */
 import { expect, test } from "bun:test";
 /* oxlint-disable timmo-effect/prefer-platform-services -- the test lays out a home on disk for the plugin to look at */
-import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { Effect } from "effect";
 import {
@@ -294,6 +300,174 @@ test("a run's file tools can't search above a login, and the NAS skips only bwra
   expect(await open({ ...env, UPKEEP_NO_BWRAP: "1" }).shell("fix")).toEqual(
     unhidden(),
   );
+});
+
+test("a chain of links, or `..` after one, is followed as Linux does", async () => {
+  const { login } = open();
+  const chains = join(work, "chains");
+
+  rmSync(chains, { recursive: true, force: true });
+  mkdirSync(chains, { recursive: true });
+  mkdirSync(join(home, ".local", "bin"), { recursive: true });
+  symlinkSync(join(home, ".local", "bin"), join(chains, "up"));
+
+  // Each ends at a file the home hasn't got yet
+  for (const length of [21, 41])
+    for (let at = 0; at < length; at++)
+      symlinkSync(
+        at === length - 1
+          ? join(home, ".local", "bin", `planted-${length}`)
+          : join(chains, `${length}-${at + 1}`),
+        join(chains, `${length}-${at}`),
+      );
+
+  symlinkSync("up/../planted", join(chains, "dots"));
+
+  const tried = (tool: string, input: Record<string, string>) =>
+    Effect.runPromise(
+      login.beforeTool({ tool, sessionID: "fix", input }).pipe(
+        Effect.as("ran"),
+        Effect.catch((error) => Effect.succeed(error.message)),
+      ),
+    );
+
+  for (const path of [
+    join(chains, "21-0"),
+    join(chains, "41-0"),
+    join(chains, "dots"),
+    `${chains}/up/../planted`,
+    "/proc/self/root/etc/x",
+  ]) {
+    expect([path, await tried("write", { path })]).toEqual([
+      path,
+      writeRefusal,
+    ]);
+    expect([
+      path,
+      await tried("gh_run_download", { directory: path }),
+    ]).not.toEqual([path, "ran"]);
+  }
+
+  expect(await tried("read", { path: "/proc/self/environ" })).toBe(readRefusal);
+});
+
+test("what a run leaves in its repository opens nothing and stops nothing", () => {
+  const repo = join(home, "left");
+  const trees = join(repo, ".git", "worktrees");
+
+  rmSync(repo, { recursive: true, force: true });
+  mkdirSync(join(repo, ".git"), { recursive: true });
+  mkdirSync(join(home, ".config"), { recursive: true });
+
+  const options = () => bwrapOptions(folder, env, repo).join(" ");
+
+  symlinkSync(join(home, ".config"), trees);
+  expect(options()).not.toContain(`--bind ${join(home, ".config")}`);
+
+  rmSync(trees);
+  mkdirSync(join(trees, "real"), { recursive: true });
+  symlinkSync(join(home, "nowhere"), join(trees, "broken"));
+  symlinkSync("/", join(trees, "root"));
+  symlinkSync("/dev", join(repo, ".git", "modules"));
+
+  const left = options();
+
+  expect(left).toContain(`--ro-bind ${join(trees, "real")} `);
+  expect(left).not.toContain(join(trees, "broken"));
+  expect(left).not.toContain("--ro-bind / /");
+  expect(left).not.toContain("--ro-bind /dev ");
+
+  rmSync(join(repo, ".git", "hooks"), { recursive: true, force: true });
+  symlinkSync(join(home, "nowhere"), join(repo, ".git", "hooks"));
+  expect(options()).toContain(
+    `--ro-bind ${join(repo, ".git")} ${join(repo, ".git")}`,
+  );
+
+  // A shut folder is sealed whole, as a command could open it again
+  rmSync(join(repo, ".git", "hooks"));
+  chmodSync(join(repo, ".git"), 0o000);
+
+  const shut = options();
+
+  chmodSync(join(repo, ".git"), 0o755);
+  expect(shut).toContain(
+    `--ro-bind ${join(repo, ".git")} ${join(repo, ".git")}`,
+  );
+
+  for (let at = 0; at < 1001; at++) mkdirSync(join(trees, `many-${at}`));
+
+  const many = options();
+
+  expect(many).toContain(`--ro-bind ${trees} ${trees}`);
+  expect(many).not.toContain(join(trees, "many-"));
+});
+
+test("browsers, the Inbox and the relay are hidden, and mise's folders are made", async () => {
+  const folders = [
+    ".plannotator",
+    ".config/plannotator",
+    ".config/browse",
+    ".config/mozilla",
+    ".config/1Password",
+    ".config/vivaldi",
+    ".local/state/plannotator",
+    ".local/state/plannotator-inbox",
+    ".local/state/browse",
+    ".local/share/browse",
+    ".local/share/station-browser",
+  ].map((path) => join(home, path));
+
+  for (const made of [...folders, join(home, ".local", "bin")])
+    mkdirSync(made, { recursive: true });
+
+  for (const program of ["plannotator", "browse"])
+    writeFileSync(join(home, ".local", "bin", program), "");
+
+  rmSync(join(home, ".local", "state", "mise"), {
+    recursive: true,
+    force: true,
+  });
+  hiding(folder, env);
+
+  const options = bwrapOptions(folder, env, work).join(" ");
+
+  for (const hidden of folders) expect(options).toContain(`--tmpfs ${hidden}`);
+
+  for (const program of ["plannotator", "browse"])
+    expect(options).toContain(
+      `/dev/null ${join(home, ".local", "bin", program)}`,
+    );
+
+  for (const made of ["task-sources", "task-auto-outputs"]) {
+    const path = join(home, ".local", "state", "mise", made);
+
+    expect(options).toContain(`--bind ${path} ${path}`);
+  }
+});
+
+test("an agent's socket swapped for a link brings back no hidden one", () => {
+  const runtime = join(home, "runtime");
+  const real = join(runtime, "systemd");
+  const link = join(work, "agent.sock");
+
+  rmSync(runtime, { recursive: true, force: true });
+  rmSync(link, { force: true });
+  mkdirSync(real, { recursive: true });
+  mkdirSync(work, { recursive: true });
+
+  const socket = Bun.listen({
+    unix: join(real, "private"),
+    socket: { data: () => {} },
+  });
+
+  symlinkSync(join(real, "private"), link);
+
+  const given = { ...env, XDG_RUNTIME_DIR: runtime, SSH_AUTH_SOCK: link };
+
+  expect(bwrapOptions(folder, given, work).join(" ")).not.toContain(
+    join(real, "private"),
+  );
+  socket.stop(true);
 });
 
 test("another session's command is left as it was", async () => {

@@ -27,6 +27,7 @@ import {
   readFileSync,
   readlinkSync,
   realpathSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
@@ -82,9 +83,21 @@ const within = (path: string, folders: ReadonlyArray<string>) =>
       path.startsWith(folder === "/" ? folder : `${folder}/`),
   );
 
+/** Whether a path is itself a folder, not a link to one. */
+const isFolder = (path: string) => {
+  try {
+    return lstatSync(path).isDirectory();
+  } catch {
+    return false;
+  }
+};
+
+/** Programs that reach the Inbox's agents or the user's browser. */
+const programs = ["plannotator", "browse"];
+
 /**
- * Where a login is kept, for a run to see none of it, and the folders of the
- * sockets that start a process outside.
+ * Where a login is kept, for a run to see none of it, the folders of the
+ * sockets that start a process outside, and the programs it can't run.
  */
 const secrets = (env: Environment) => {
   const { home, configs } = places(env);
@@ -97,35 +110,92 @@ const secrets = (env: Environment) => {
     ...under(configs, [
       "gh",
       "github-bot",
+      "github-copilot",
       "kopia",
+      "1Password",
+      // Browsers, signed in to GitHub or not
       "chromium",
+      "chromium-headless",
       "google-chrome",
+      "google-chrome-beta",
+      "google-chrome-for-testing",
+      "google-chrome-unstable",
       "BraveSoftware",
+      "vivaldi",
+      "vivaldi-snapshot",
+      "microsoft-edge",
+      "microsoft-edge-beta",
+      "microsoft-edge-dev",
+      "mozilla",
+      "librewolf",
+      "zen",
+      "opera",
+      "thorium",
+      "net.imput.helium",
+      // The Inbox, which starts and messages agents, and the browser relay
+      "plannotator",
+      "browse",
       // Upkeep's tokens, the server's GitHub token and App key among them
       "upkeep",
     ]),
     // OpenCode's server password, and what's left over from writing it
-    ...under(states, ["opencode"]),
-    `${home}/.mozilla`,
-    ...under(shares, ["keyrings", "kwalletd"]),
+    ...under(states, [
+      "opencode",
+      "plannotator",
+      "plannotator-inbox",
+      "browse",
+    ]),
+    ...under(
+      [home],
+      [
+        ".mozilla",
+        ".librewolf",
+        ".zen",
+        ".var/app",
+        ".plannotator",
+        ".copilot",
+      ],
+    ),
+    // `browse` has the relay's token, `klipper` what was on the clipboard
+    ...under(shares, [
+      "keyrings",
+      "kwalletd",
+      "klipper",
+      "browse",
+      "station-browser",
+    ]),
     // The session bus (keyring, systemd) and what else is running keeps there
     env["XDG_RUNTIME_DIR"],
     `/run/user/${user}`,
   ]);
 
-  // Of podman, Herdr, pitchfork and tmux: nothing in them to read
-  const sockets = existing([
-    ...under(states, ["pitchfork/sock"]),
-    `/tmp/tmux-${user}`,
-    `/tmp/opencode-pty-${user}`,
-  ]);
+  // Of podman, Herdr, pitchfork and tmux: nothing in them to read. A run can
+  // write /tmp, and a file or link put there would stop bwrap starting
+  const sockets = existing(
+    [
+      ...under(states, ["pitchfork/sock"]),
+      `/tmp/tmux-${user}`,
+      `/tmp/opencode-pty-${user}`,
+    ].filter(isFolder),
+  );
 
-  const files = existing([
-    `${home}/.git-credentials`,
-    `${home}/.netrc`,
-    ...under(configs, ["git/credentials", "hub", "opencode/service.json"]),
-    ...under(shares, ["opencode/auth.json"]),
-  ]).filter((file) => !within(file, folders));
+  const files = [
+    ...existing([
+      `${home}/.git-credentials`,
+      `${home}/.netrc`,
+      `${home}/.npmrc`,
+      `${home}/.claude.json`,
+      `${home}/.claude/.credentials.json`,
+      `${home}/.cursor/mcp.json`,
+      `${home}/.pi/agent/auth.json`,
+      ...under(configs, ["git/credentials", "hub", "opencode/service.json"]),
+      ...under(shares, ["opencode/auth.json"]),
+    ]),
+    // A shim's link ends at mise itself, which a run needs
+    ...existing(under([`${home}/.local/bin`], programs)).filter(
+      (file) => basename(file) !== "mise",
+    ),
+  ].filter((file) => !within(file, folders));
 
   return { folders, sockets, files };
 };
@@ -160,6 +230,17 @@ const pointed = (file: string, base: string, prefix = "") => {
       : undefined;
   } catch {
     return undefined;
+  }
+};
+
+/** Whether a folder can be looked through, which its owner can take away. */
+const open = (folder: string) => {
+  try {
+    accessSync(folder, constants.R_OK | constants.X_OK);
+
+    return true;
+  } catch {
+    return false;
   }
 };
 
@@ -211,9 +292,7 @@ const taskState = (env: Environment) => {
     env["MISE_STATE_DIR"] ||
     `${env["XDG_STATE_HOME"] || `${env["HOME"] ?? "/"}/.local/state`}/mise`;
 
-  return existsSync(state)
-    ? [`${state}/task-sources`, `${state}/task-auto-outputs`]
-    : [];
+  return [`${state}/task-sources`, `${state}/task-auto-outputs`];
 };
 
 /**
@@ -238,12 +317,24 @@ const reached = (env: Environment, roots: ReadonlyArray<string>) =>
       canWrite(path),
   );
 
+/** More worktrees than this and bwrap has too many options to start. */
+const mostWorktrees = 1000;
+
+/** Whether a sealed path that's a link leads somewhere bwrap can bind again. */
+const bindable = (path: string, roots: ReadonlyArray<string>) =>
+  !roots.some((root) => within(root, [path])) &&
+  path !== "/tmp" &&
+  !within(path, ["/dev", "/proc", "/sys", "/run"]);
+
 /**
  * Where a run whose session is in `directory` may write. The `roots`, the home
  * and any XDG folder kept outside it, are read-only but for the `writable`
  * places, and the `sealed` ones are read-only again: what git reads to choose
  * a program, which the worker's and the user's own git would then run. Each
  * writable place is a mount, so it can't be moved aside and made again.
+ *
+ * A run can leave anything in the writable places, so a link or a shut folder
+ * there is skipped or sealed, never followed to open something.
  */
 const reach = (env: Environment, directory: string | undefined) => {
   const home = existing([env["HOME"]])[0] ?? "/";
@@ -264,26 +355,63 @@ const reach = (env: Environment, directory: string | undefined) => {
     ),
   ];
 
+  // A link from somewhere like /tmp into the home is one a run could have made
+  const homes = [
+    ...roots,
+    ...["HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME"].flatMap(
+      (name) => env[name] ?? [],
+    ),
+  ];
+
   const [own] = existing([directory]).filter(
-    (folder) => !broad.some((path) => within(path, [folder])),
+    (folder) =>
+      !broad.some((path) => within(path, [folder])) &&
+      (within(resolve(directory ?? "/"), homes) || !within(folder, roots)),
   );
 
   const git = own === undefined ? undefined : repository(own, home);
-  const worktrees = git && existing([`${git.common}/worktrees`]);
+  const hooks = git && `${git.common}/hooks`;
+  let stuck: string | undefined;
 
   // The hooks folder, where a run could otherwise make one
-  if (git && !existsSync(`${git.common}/hooks`) && canWrite(git.common))
-    mkdirSync(`${git.common}/hooks`);
+  if (git && hooks && !existsSync(hooks) && canWrite(git.common))
+    try {
+      mkdirSync(hooks);
+    } catch {
+      stuck = git.common;
+    }
+
+  // Not a link, which could open anywhere
+  const listed = git && `${git.common}/worktrees`;
+  const worktrees = listed && isFolder(listed) ? listed : undefined;
+
+  const others = worktrees
+    ? entriesOf(worktrees)
+        .filter((entry) => entry.isDirectory())
+        .map((entry) => `${worktrees}/${entry.name}`)
+        .filter((path) => path !== git?.own)
+    : [];
+
+  const crowded = others.length > mostWorktrees ? worktrees : undefined;
 
   const writable = [
-    ...new Set([
-      ...existing([own, git?.common]),
-      ...(worktrees ?? []),
-      ...existing([git?.own, runCache(env), ...taskState(env)]),
-    ]),
+    ...new Set(
+      existing([
+        own,
+        git?.common,
+        worktrees,
+        git?.own,
+        runCache(env),
+        ...taskState(env),
+      ]),
+    ),
   ];
 
   const sealed = [
+    // A folder a run has shut could be opened again inside, with what's in it
+    // never sealed
+    ...existing([own, git?.common, worktrees]).filter((path) => !open(path)),
+    ...existing([stuck]),
     ...existing(
       git
         ? [
@@ -296,17 +424,13 @@ const reach = (env: Environment, directory: string | undefined) => {
             ),
           ]
         : [],
-    ),
+    ).filter((path) => bindable(path, roots)),
     // Other worktrees of the repository, whose own git reads these
-    ...(worktrees ?? []).flatMap((folder) =>
-      entriesOf(folder)
-        .map((entry) => `${folder}/${entry.name}`)
-        .filter((path) => path !== git?.own),
-    ),
+    ...(crowded ? [] : existing(others)),
     ...reached(env, roots),
   ];
 
-  return { roots, writable, sealed };
+  return { roots, writable, sealed, crowded, gitDir: git?.own };
 };
 
 /** An environment variable that holds Upkeep's or OpenCode's login. */
@@ -342,11 +466,23 @@ export const bwrapOptions = (
   directory?: string,
 ) => {
   const { folders, sockets, files } = secrets(env);
-  const { roots, writable, sealed } = reach(env, directory);
+  const { roots, writable, sealed, crowded, gitDir } = reach(env, directory);
   const cache = runCache(env);
 
-  // git over SSH and signed commits
-  const agent = existing([env["SSH_AUTH_SOCK"]]);
+  // git over SSH and signed commits. It's bound last, so a link put in its
+  // place mustn't bring back a hidden socket, such as systemd's
+  const named = env["SSH_AUTH_SOCK"] ?? "";
+  const hidden = [...folders, ...sockets];
+
+  const replaceable =
+    !within(named, hidden) &&
+    (!within(named, roots) || within(named, writable));
+
+  const agent = existing([named]).filter(
+    (path) =>
+      statSync(path).isSocket() &&
+      (path === named || !replaceable || !within(path, hidden)),
+  );
 
   const unset = [
     "DBUS_SESSION_BUS_ADDRESS",
@@ -380,6 +516,9 @@ export const bwrapOptions = (
     // Ahead of the hidden places, some of which are inside these
     ...roots.map((path) => ["--ro-bind", path, path]),
     ...writable.map((path) => ["--bind", path, path]),
+    // All of them at once, but the session's own
+    ...(crowded ? [["--ro-bind", crowded, crowded]] : []),
+    ...(crowded && gitDir ? [["--bind", gitDir, gitDir]] : []),
     ...sealed.map((path) => ["--ro-bind", path, path]),
     ["--tmpfs", marker],
     ...sshDropIns(marker),
@@ -391,20 +530,42 @@ export const bwrapOptions = (
   ].flat();
 };
 
-/** Where writing a path lands, through any link, when it may not exist yet. */
-const landing = (path: string, links = 0): string => {
-  try {
-    if (links < 20 && lstatSync(path).isSymbolicLink())
-      return landing(resolve(dirname(path), readlinkSync(path)), links + 1);
+/** Linux follows this many links in one path, and no more. */
+const mostLinks = 40;
 
-    return realpathSync(path);
-  } catch {
-    const holder = dirname(path);
+/**
+ * Where writing a path lands, when it may not exist yet, walked a name at a
+ * time as Linux does, so `..` goes up from where a link leads. What it can't
+ * follow is thrown, and so is /proc, whose links lead where this can't see.
+ */
+const landing = (path: string) => {
+  const names = path.split("/");
+  let at = "/";
+  let links = 0;
 
-    return holder === path
-      ? path
-      : join(landing(holder, links), basename(path));
+  for (let name = names.shift(); name !== undefined; name = names.shift()) {
+    if (name === "" || name === ".") continue;
+
+    const next = name === ".." ? dirname(at) : join(at, name);
+
+    if (within(next, ["/proc"])) throw new Error("A path into /proc");
+
+    if (!lstatSync(next, { throwIfNoEntry: false })?.isSymbolicLink()) {
+      at = next;
+
+      continue;
+    }
+
+    if (++links > mostLinks) throw new Error("Too many links");
+
+    const target = readlinkSync(next);
+
+    if (target.startsWith("/")) at = "/";
+
+    names.unshift(...target.split("/"));
   }
+
+  return at;
 };
 
 export const readRefusal = "Refused: a run can't read where a login is kept.";
@@ -443,9 +604,15 @@ const fileRefusal = (
   const kept = [...folders, ...files];
   const { home } = places(env);
 
-  const targets = named.map((path) =>
-    landing(resolve(directory, path.replace(/^~(?=\/|$)/, home))),
-  );
+  // A tool may drop `..` from the text first, or leave it to Linux
+  const targets = named.flatMap((path) => {
+    const full = path.replace(/^~(?=\/|$)/, home);
+
+    return [
+      landing(resolve(directory, full)),
+      landing(full.startsWith("/") ? full : `${directory}/${full}`),
+    ];
+  });
 
   if (!writes) {
     if (targets.some((target) => within(target, kept))) return readRefusal;
@@ -457,11 +624,14 @@ const fileRefusal = (
       : undefined;
   }
 
-  const { roots, writable, sealed } = reach(env, directory);
+  const { roots, writable, sealed, crowded, gitDir } = reach(env, directory);
 
   const refused = targets.some(
     (target) =>
       within(target, [...kept, ...sealed]) ||
+      (crowded !== undefined &&
+        within(target, [crowded]) &&
+        !within(target, gitDir ? [gitDir] : [])) ||
       (within(target, roots) && !within(target, writable)),
   );
 
