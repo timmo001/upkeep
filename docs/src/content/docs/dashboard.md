@@ -389,6 +389,24 @@ Each computer that can show pop-ups is listed under
 [**Settings > Notifications**](#settings), beside your phones and browsers, where
 you turn its pop-ups off or pick their groups. A new computer starts on.
 
+#### Pull requests
+
+An agent can hand Upkeep a pull request to open, or an edit of one, before
+anything is pushed. Its card shows the change, the text and everything
+**Approve** does, and Upkeep then pushes that commit and opens or edits it. It's
+only approved from that card, by a [sign-in that
+counts](/running#sign-ins-that-can-approve), with the boxes as you ticked them:
+never from the Inbox, a shell or another list. The work's thread says a card is
+waiting and links to it, and later what was done. The Log names each pull
+request and the sign-in that approved it.
+
+Two pull requests that link to each other use named blanks. The text writes
+`{{upkeep:name}}`, and the card says which branch's pull request goes there.
+Upkeep writes its `owner/repo#number` once it has opened that one from an
+approved card, and changes nothing else. Until then the place is empty. It stays
+empty if the other is dropped or taken back, or if the text was edited on GitHub
+in the meantime, and the thread says so.
+
 **Send to Inbox** shows the message the server made for an item, without an
 agent, and sends it only when you press **Send**. Replies to it route back and
 answer the item. Urgent items that break others may reach the Inbox on their

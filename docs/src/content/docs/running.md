@@ -102,6 +102,25 @@ forgets machines, prunes the Log, sets the primary Inbox, switches a session's
 model, types into a session, answers permissions and approves or rejects wiki
 changes. A token or pairing code an agent makes ends up in its transcript.
 
+### Sign-ins that can approve
+
+Approving a [pull request](/dashboard#pull-requests) opens it in your name, so
+only a sign-in that counts can do it. A sign-in counts when you said it was
+yours, or when one that counts made it, paired it or made it count. One an
+agent's token made, raised from `light` or started a pairing for never counts.
+Only a sign-in that counts can revoke another that does, or make it `light`.
+
+Sign-ins from before this was recorded are asked about once, from any of them:
+pick the ones that are yours. If none that counts is left, the same choice opens
+again, once, from any `dashboard` sign-in, including one an agent made, so check
+the Log and the Inbox: each time says which were picked and from where. Upkeep
+can't tell that a device is lost, so a lost one that counts keeps counting until
+another that counts revokes it. If it was your only one, the choice doesn't open
+again.
+
+This makes a faked approval harder, not impossible: a session can read a saved
+sign-in from disk.
+
 An agent's words and answers never read as yours:
 
 - What it types into a session (`upkeep sessions say`) starts with a line naming

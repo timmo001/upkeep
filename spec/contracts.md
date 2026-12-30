@@ -136,6 +136,24 @@ protocol in `machines.hello`; the server refuses another protocol with
 
 Raising it means a release in the same rollout, as `AGENTS.md` says.
 
+### Approved pull requests
+
+`held.hold` with `pull` (a `PullAsk`) makes a `review` item whose
+`detail.pull` is the `PullCard`. It's approved only from the dashboard, by a
+token with `approves`, with `seen` (`seenOf` the card) and `ticked`. The
+`review-settle` step on the folder's machine does it and reports with
+`held.settlePull`.
+
+A `blanks` entry names a `{{upkeep:name}}` in the text and the pull request
+(`repo`, `headRepo`, `branch`) whose number goes there. A number only comes from
+one Upkeep opened from an approved card, the last handed in for that branch.
+`held.pullFills` (worker) gives a step its card's numbers and the open pull
+requests to write.
+
+`infra.revokeToken` and `infra.setTokenScope` refuse to revoke, or make light,
+a token that approves unless the caller does. `infra.claimTokens` works once
+from an older token, and again from any dashboard token once none approves.
+
 ### Routes and the token
 
 `src/protocol.ts` names them:
