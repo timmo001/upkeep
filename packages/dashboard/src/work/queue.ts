@@ -237,10 +237,10 @@ export const movesOf = (rows: ReadonlyArray<Row>, id: WorkId): Moves => {
   const before = group.slice(0, group.indexOf(row));
   const above = before.findLast(movable);
 
-  return {
-    ...(above !== undefined && { up: { before: above.work.id } }),
-    ...(before.length > 0 && { top: { to: "top" } }),
-  };
+  // Without a row to move up past, the top is no further either
+  return above === undefined
+    ? {}
+    : { up: { before: above.work.id }, top: { to: "top" } };
 };
 
 export type Change =
@@ -287,9 +287,16 @@ export const applyChange = (
   if (change.kind === "move") {
     const { move } = change;
 
+    // The top of what can be moved: a row never jumps one that can't
+    const top = rest.findIndex(
+      (found) => found.group === row.group && movable(found),
+    );
+
     const at =
       "to" in move
-        ? firstOf(row.group)
+        ? top === -1
+          ? firstOf(row.group)
+          : top
         : rest.findIndex(
             (found) =>
               found.work.id === ("before" in move ? move.before : move.after),

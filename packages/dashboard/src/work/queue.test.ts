@@ -87,8 +87,27 @@ describe("moves", () => {
       row("h", "queued", {}, { state: "review" }),
     ];
 
-    expect(movesOf(mixed, WorkId.make("g"))).toEqual({ top: { to: "top" } });
+    expect(movesOf(mixed, WorkId.make("g"))).toEqual({});
     expect(movesOf(mixed, WorkId.make("h"))).toEqual({});
+  });
+
+  test("the top is above the other work still to do, never above what can't move", () => {
+    const mixed = [
+      row("f", "waiting-on-you", {}, { state: "in-progress" }),
+      row("g", "waiting-on-you"),
+      row("h", "waiting-on-you"),
+    ];
+
+    expect(movesOf(mixed, WorkId.make("h")).top).toEqual({ to: "top" });
+    expect(
+      order(
+        applyChange(mixed, {
+          kind: "move",
+          work: WorkId.make("h"),
+          move: { to: "top" },
+        }),
+      ),
+    ).toEqual(["f:waiting-on-you", "h:waiting-on-you", "g:waiting-on-you"]);
   });
 
   test("a move shows at once, within its group", () => {
