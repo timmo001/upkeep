@@ -322,6 +322,13 @@ export class AutomationsSheet extends LitElement {
         flex: none;
       }
 
+      /* Left out of a pane too short for it and two whole rows: a narrow one needs more, its rows being folded */
+      @container (height < 25rem) or ((width < 34rem) and (height < 28rem)) {
+        .parks {
+          display: none;
+        }
+      }
+
       .parks ul {
         display: grid;
         gap: var(--gw-space-2);
