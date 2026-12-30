@@ -4,6 +4,10 @@
  * opens to their cards, the same cards the transcript draws. One agent is just
  * its card. Escape or a press outside closes it, and while the pointer or
  * focus is in the open line its rows stay where they are.
+ *
+ * The open panel lies over the chat and grows upwards from the heading, which
+ * stays put: `gw-expansion` only opens downwards, so its `<details>` is
+ * turned bottom up and lifted out of the flow here.
  */
 import "@timmo001/groundwork-ui/define/gw-chip.ts";
 import "@timmo001/groundwork-ui/define/gw-expansion.ts";
@@ -21,6 +25,26 @@ import { createRef, ref } from "lit/directives/ref.js";
 import { type AgentsView, cardList } from "./agent-card.ts";
 import { type Card, lineOrder, summaryOf } from "./agents.ts";
 import { keyboardUp } from "./lane.ts";
+
+/**
+ * Whether focus is on a wrapper round the line, the body or a `main` that
+ * takes focus, as after a press on nothing, rather than on a control.
+ */
+const tookFocusFrom = (line: Element) => {
+  let focused = document.activeElement;
+
+  while (focused?.shadowRoot?.activeElement != null)
+    focused = focused.shadowRoot.activeElement;
+
+  for (
+    let node: Node | null = line;
+    node !== null;
+    node = node instanceof ShadowRoot ? node.host : node.parentNode
+  )
+    if (node === focused) return true;
+
+  return focused === null;
+};
 
 export class AgentLine implements ReactiveController {
   private readonly host: ReactiveControllerHost;
@@ -70,11 +94,12 @@ export class AgentLine implements ReactiveController {
     const line = this.element.value;
 
     if (open && line !== undefined) {
-      this.resizing.observe(line);
+      const root = line.getRootNode();
 
-      const frame = this.frame(line);
-
-      if (frame !== null) this.resizing.observe(frame);
+      // The chat and everything in it: any of them can move the line
+      if (root instanceof ShadowRoot)
+        for (const each of [root.host, ...root.children])
+          this.resizing.observe(each);
 
       // At once too: the observer's own pass waits for a frame
       this.fit();
@@ -83,57 +108,58 @@ export class AgentLine implements ReactiveController {
     this.host.requestUpdate();
   }
 
-  /** The thread's box, which the open cards take their room from. */
-  private frame(line: HTMLElement) {
-    const found = line.parentNode?.querySelector(".frame");
-
-    return found instanceof HTMLElement ? found : null;
-  }
-
-  /**
-   * Keeps the open cards to the room there is, so a permission card or a long
-   * message in the box leaves a few lines of the thread over them.
-   */
+  /** Lets the open cards reach the top of the chat, and no further. */
   private fit() {
     const line = this.element.value;
     const stack = line?.querySelector(".stack");
+    const root = line?.getRootNode();
 
-    if (line === undefined || !(stack instanceof HTMLElement)) return;
-
-    const frame = this.frame(line);
-    const root = line.getRootNode();
-
-    if (frame === null || !(root instanceof ShadowRoot)) return;
+    if (
+      line === undefined ||
+      !(stack instanceof HTMLElement) ||
+      !(root instanceof ShadowRoot)
+    )
+      return;
 
     const rem = Number.parseFloat(
       getComputedStyle(document.documentElement).fontSize,
     );
 
-    // The same whatever the cards take now: what one gives up the other has,
-    // less what already reaches past the chat's foot
+    // Less the open panel's own padding and borders around the cards
     const room =
-      frame.clientHeight +
-      line.offsetHeight -
-      (root.host.scrollHeight - root.host.clientHeight);
+      line.getBoundingClientRect().top -
+      root.host.getBoundingClientRect().top -
+      2.25 * rem;
 
-    // What the cards can take before the box is pushed: the room less the
-    // closed line and the open panel's padding
-    const spare = room - 7 * rem;
+    stack.style.maxHeight = `${Math.max(0, room)}px`;
+  }
 
-    // Some thread stays over them, until that leaves the cards too little
-    const most = Math.max(
-      spare - 6 * rem,
-      Math.min(6 * rem, Math.max(0, spare)),
-    );
-
-    stack.style.maxHeight = `min(34rem, 45dvh, ${most}px)`;
+  private heading() {
+    return this.element.value
+      ?.querySelector("gw-expansion")
+      ?.shadowRoot?.querySelector("summary");
   }
 
   private readonly onPress = (event: Event) => {
     const line = this.element.value;
 
-    if (line !== undefined && !event.composedPath().includes(line))
-      this.set(false);
+    if (line === undefined || event.composedPath().includes(line)) return;
+
+    const held = line.matches(":focus-within");
+
+    this.set(false);
+
+    // A press on nothing takes focus from the cards: it goes back to the
+    // heading, once the press has moved it
+    if (held)
+      window.addEventListener(
+        "mouseup",
+        () => {
+          if (tookFocusFrom(line))
+            this.heading()?.focus({ preventScroll: true });
+        },
+        { capture: true, once: true },
+      );
   };
 
   private readonly onKey = (event: Event) => {
@@ -149,11 +175,7 @@ export class AgentLine implements ReactiveController {
     event.preventDefault();
     event.stopPropagation();
 
-    if (line.matches(":focus-within"))
-      line
-        .querySelector("gw-expansion")
-        ?.shadowRoot?.querySelector("summary")
-        ?.focus();
+    if (line.matches(":focus-within")) this.heading()?.focus();
 
     this.set(false);
   };
@@ -250,8 +272,49 @@ export const lineStyles = css`
     margin: 0;
   }
 
+  /* The line keeps its closed height, open or not, and the panel grows up
+     from it over the chat and the permission cards */
+  .running:has(> gw-expansion) {
+    position: relative;
+    z-index: 3;
+    height: calc(
+      3.75rem + 2 * var(--gw-border-width, 1px) + var(--gw-space-1, 0.25rem)
+    );
+  }
+
   .running gw-expansion {
-    --gw-expansion-summary-height: 3rem;
+    /* Above what its two lines of words need, so the height is this */
+    --gw-expansion-summary-height: 3.75rem;
+    position: absolute;
+    inset-inline: var(--gw-space-3, 0.75rem);
+    inset-block-end: var(--gw-space-1, 0.25rem);
+  }
+
+  .running gw-expansion::part(details) {
+    display: flex;
+    flex-direction: column-reverse;
+  }
+
+  .running gw-expansion[open]::part(details) {
+    box-shadow: var(--gw-shadow-l, 0 0.5rem 2rem rgb(0 0 0 / 25%));
+  }
+
+  /* Turned with it: the heading's corners, the rule under the cards and the
+     chip, which sits over the heading */
+  .running gw-expansion[open]::part(summary) {
+    border-radius: 0 0
+      calc(var(--gw-radius-panel, 1rem) - var(--gw-border-width, 1px))
+      calc(var(--gw-radius-panel, 1rem) - var(--gw-border-width, 1px));
+  }
+
+  .running gw-expansion::part(content) {
+    border-block-start: none;
+    border-block-end: var(--gw-border-width, 1px) solid
+      var(--gw-color-border-quiet, GrayText);
+  }
+
+  .running gw-expansion::part(actions) {
+    inset-block: auto var(--gw-border-width, 1px);
   }
 
   .running gw-expansion::part(heading),
@@ -270,7 +333,6 @@ export const lineStyles = css`
   }
 
   .running .stack {
-    max-height: min(34rem, 45dvh);
     overflow-y: auto;
     overscroll-behavior: contain;
   }

@@ -64,9 +64,10 @@ export type ChatAction =
   /**
    * The running line: pressed open or shut, driven by the keys, or opened and
    * then shut by a press outside or by Escape from the box. Each holds the
-   * transcript's place and says so by throwing.
+   * transcript's place and says so by throwing. `full` fills the box with
+   * words and files at a phone's size, to see it stays whole.
    */
-  | { kind: "line"; how: "press" | "keyboard" | "outside" | "escape" }
+  | { kind: "line"; how: "press" | "keyboard" | "outside" | "escape" | "full" }
   | { kind: "foot-answer"; held: string; answer: string }
   | { kind: "attach"; name: string; content: string; image: boolean }
   | { kind: "paste"; name: string }
@@ -584,8 +585,51 @@ const lineNow = async (page: Page) => {
       ?.querySelector("upkeep-composer")
       ?.shadowRoot?.querySelector("textarea[data-composer]");
 
+    const composer = root?.querySelector("upkeep-composer");
+    const stack = line?.querySelector(".stack")?.getBoundingClientRect();
+
+    /** The line's cards whole inside it, with nothing drawn over them. */
+    const seen = [...(line?.querySelectorAll(".agent") ?? [])].filter(
+      (card) => {
+        const rect = card.getBoundingClientRect();
+
+        const hit = root?.elementFromPoint(
+          rect.left + rect.width / 2,
+          rect.top + rect.height / 2,
+        );
+
+        return (
+          stack !== undefined &&
+          rect.top >= stack.top - 1 &&
+          rect.bottom <= stack.bottom + 1 &&
+          hit != null &&
+          card.contains(hit)
+        );
+      },
+    ).length;
+
     return {
       open: expansion?.hasAttribute("open") === true,
+      cards: line?.querySelectorAll(".agent").length ?? 0,
+      seen,
+      /** The permission cards at the chat's foot. */
+      asked:
+        root
+          ?.querySelector("upkeep-permissions")
+          ?.shadowRoot?.querySelectorAll("li").length ?? 0,
+      /** Where everything round the line is, to hold still as it opens. */
+      above: [
+        scroller,
+        root?.querySelector("upkeep-permissions"),
+        line,
+        composer,
+      ]
+        .map((each) => {
+          const rect = each?.getBoundingClientRect();
+
+          return `${Math.round(rect?.top ?? 0)}+${Math.round(rect?.height ?? 0)}`;
+        })
+        .join(" "),
       away: root?.querySelector("[data-jump]") != null,
       gap: scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight,
       first: `${first?.getAttribute("data-key")}@${Math.round((first?.getBoundingClientRect().top ?? 0) - edge)}`,
@@ -593,11 +637,70 @@ const lineNow = async (page: Page) => {
       onCard: focused?.closest(".running .agent") != null,
       /** How far the message box reaches past the bottom of the window. */
       under:
-        (root?.querySelector("upkeep-composer")?.getBoundingClientRect()
-          .bottom ?? 0) - window.innerHeight,
+        (composer?.getBoundingClientRect().bottom ?? 0) - window.innerHeight,
       draft: box instanceof HTMLTextAreaElement ? box.value : "",
     };
   });
+};
+
+/**
+ * Six lines and four files in the box at a phone's size, with the permission
+ * cards under the chat: the box stays whole. Put back as it was after.
+ */
+const fillBox = async (page: Page) => {
+  const box = page.locator("upkeep-chat textarea[data-composer]");
+  const viewport = page.viewportSize();
+
+  if (viewport === null || (await box.count()) === 0) return;
+
+  if (!(await box.isEnabled())) return;
+
+  const draft = await box.inputValue();
+  const names = ["full-1.txt", "full-2.txt", "full-3.txt", "full-4.txt"];
+  const cdp = await page.context().newCDPSession(page);
+
+  // The browser's own size override: Playwright's waits on a frame Tear holds
+  // when it replays a failure
+  const size = (width: number, height: number) =>
+    cdp.send("Emulation.setDeviceMetricsOverride", {
+      width,
+      height,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
+
+  await size(390, 844);
+  await box.fill("one\ntwo\nthree\nfour\nfive\nsix");
+
+  for (const name of names)
+    await page
+      .locator("upkeep-chat input[type=file]")
+      .first()
+      .setInputFiles({
+        name,
+        mimeType: "text/plain",
+        buffer: Buffer.from("a"),
+      });
+
+  const now = await lineNow(page);
+
+  for (const name of names) {
+    const remove = page.locator(
+      `upkeep-chat gw-button[data-remove][label="Remove ${name}"]`,
+    );
+
+    if ((await remove.count()) > 0)
+      await remove.first().evaluate((element) => {
+        if (element instanceof HTMLElement) element.click();
+      });
+  }
+
+  await box.fill(draft);
+  await size(viewport.width, viewport.height);
+  await cdp.detach();
+
+  if (now !== undefined && now.under > 1)
+    throw new Error("the-message-box-is-whole-on-a-phone");
 };
 
 /** Opens or shuts the running line, and holds that the transcript keeps its place. */
@@ -605,6 +708,8 @@ const doLine = async (
   page: Page,
   how: Extract<ChatAction, { kind: "line" }>["how"],
 ) => {
+  if (how === "full") return fillBox(page);
+
   const summary = page.locator("upkeep-chat .running summary");
 
   if ((await summary.count()) === 0 || !(await summary.isVisible())) return;
@@ -621,6 +726,12 @@ const doLine = async (
     if (now === undefined) return undefined;
 
     if (now.open !== open) throw new Error(name);
+
+    if (open && before?.open === false && now.above !== before.above)
+      throw new Error("opening-the-line-moves-nothing-round-it");
+
+    if (open && now.seen < Math.min(3, now.cards))
+      throw new Error("the-open-line-shows-its-cards-over-the-chat");
 
     if (before !== undefined && before.away && now.first !== before.first)
       throw new Error("the-line-keeps-the-place-being-read");
@@ -684,8 +795,15 @@ const doLine = async (
 
     if (corner === null) return;
 
+    await summary.focus();
+    await page.keyboard.press("Tab");
     await page.mouse.click(corner.x + 2, corner.y + 2);
-    await settled(false, "a-press-outside-closes-the-line");
+
+    if (
+      (await settled(false, "a-press-outside-closes-the-line"))?.onSummary !==
+      true
+    )
+      throw new Error("a-press-outside-gives-focus-back-to-the-line");
 
     return;
   }

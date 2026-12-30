@@ -676,11 +676,12 @@ export default areaTest<Server>({
       chat.line === null
         ? []
         : [
-            ...(["press", "keyboard", "outside", "escape"] as const).map(
-              (how) =>
-                choice<Action<ChatAction, Server>>({
-                  page: { kind: "line", how },
-                }),
+            ...(
+              ["press", "keyboard", "outside", "escape", "full"] as const
+            ).map((how) =>
+              choice<Action<ChatAction, Server>>({
+                page: { kind: "line", how },
+              }),
             ),
             ...chat.line.cards.flatMap((card) =>
               (["right", "key", "hold"] as const).map((via) =>
