@@ -1445,7 +1445,7 @@ export const make = Effect.gen(function* () {
   }).pipe(
     Effect.matchCauseEffect({
       onFailure: (cause) => {
-        if (Cause.hasInterruptsOnly(cause)) return Effect.failCause(cause);
+        if (Cause.hasInterruptsOnly(cause)) return Effect.interrupt;
 
         if (unreported) return Effect.void;
 

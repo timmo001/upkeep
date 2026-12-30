@@ -45,6 +45,7 @@ const noted: Array<string> = [];
 
 const warnings = Logger.make<unknown, void>(({ logLevel, message }) => {
   if (logLevel === "Warn") warned.push(String(message));
+
   if (logLevel === "Info") noted.push(String(message));
 });
 
@@ -1709,18 +1710,13 @@ test("one row of the Inbox's list that doesn't fit doesn't lose the others, and 
   });
 
   inbox.sections.push({
-    threads: [
-      listed("msg_good", { name: "upkeep" }),
-      listed("msg_odd", null),
-    ],
+    threads: [listed("msg_good", { name: "upkeep" }), listed("msg_odd", null)],
   });
 
   const runtime = open();
 
   const report = () =>
-    runtime.runPromise(
-      Effect.flatMap(Watch, (watch) => watch.reportWaiting),
-    );
+    runtime.runPromise(Effect.flatMap(Watch, (watch) => watch.reportWaiting));
 
   const about = (words: string) =>
     warned.filter((line) => line.includes(words));

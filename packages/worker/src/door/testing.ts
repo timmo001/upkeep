@@ -1229,9 +1229,7 @@ export class FakeInbox {
       );
 
     const isRoute =
-      opened !== undefined ||
-      target === "/api/inbox/projects" ||
-      listed;
+      opened !== undefined || target === "/api/inbox/projects" || listed;
 
     if (isRoute && this.routes === "malformed")
       return { status: 200, type: "application/json", text: "{not json" };

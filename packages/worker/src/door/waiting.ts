@@ -9,7 +9,7 @@
  */
 import type { WaitingThread } from "@upkeep/api/inbox/Schema";
 import { InboxThreadId, Instant } from "@upkeep/api/ids";
-import { Option, Schema } from "effect";
+import { Option, Predicate, Schema } from "effect";
 
 const Row = Schema.Struct({
   thread_id: InboxThreadId,
@@ -89,7 +89,8 @@ export const waitingIn = (
         unread.push(
           Option.match(place, {
             onNone: () => "unnamed",
-            onSome: ({ thread_id }) => String(thread_id ?? "unnamed"),
+            onSome: ({ thread_id }) =>
+              Predicate.isString(thread_id) ? thread_id : "unnamed",
           }),
         );
 
