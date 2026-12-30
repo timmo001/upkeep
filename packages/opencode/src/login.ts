@@ -163,6 +163,7 @@ const secrets = (env: Environment) => {
       "klipper",
       "browse",
       "station-browser",
+      "atuin",
     ]),
     // The session bus (keyring, systemd) and what else is running keeps there
     env["XDG_RUNTIME_DIR"],
@@ -188,8 +189,22 @@ const secrets = (env: Environment) => {
       `${home}/.claude/.credentials.json`,
       `${home}/.cursor/mcp.json`,
       `${home}/.pi/agent/auth.json`,
-      ...under(configs, ["git/credentials", "hub", "opencode/service.json"]),
-      ...under(shares, ["opencode/auth.json"]),
+      // Where a token may have been typed or pasted. A run's shell reads none
+      // of them, as it isn't interactive
+      `${home}/.zshrc-private`,
+      `${home}/.zshrc-private.zwc`,
+      `${home}/.zsh_history`,
+      `${home}/.bash_history`,
+      ...under(shares, ["opencode/auth.json", "fish/fish_history"]),
+      ...under(configs, [
+        "git/credentials",
+        "hub",
+        "opencode/service.json",
+        // What OpenCode's launcher loads for its MCP servers
+        "music-assistant/mcp.env",
+        "figma/mcp.env",
+        "triage/admin.env",
+      ]),
     ]),
     // A shim's link ends at mise itself, which a run needs
     ...existing(under([`${home}/.local/bin`], programs)).filter(
