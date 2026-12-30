@@ -93,6 +93,8 @@ export const MachineLoad = Schema.Struct({
   inUse: Schema.optionalKey(Schema.Boolean),
   /** A game or full-screen app is showing on a real display. Left out with `inUse`. */
   fullscreen: Schema.optionalKey(Schema.Boolean),
+  /** What the OpenCode service here is registered as, which a restart changes. */
+  opencode: Schema.optionalKey(Schema.String),
 });
 
 export interface MachineLoad extends Schema.Schema.Type<typeof MachineLoad> {}

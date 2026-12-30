@@ -7,6 +7,7 @@
  * server too old to take reports is asked once on each link.
  */
 import type { MachineLoad } from "@upkeep/api/machines/Schema";
+import * as Registration from "@upkeep/opencode-client/Registration";
 import {
   Cause,
   Config,
@@ -299,6 +300,10 @@ export const read = Effect.fnUntraced(function* (
   const disk = yield* diskOf(worktrees);
   const power = yield* pluggedIn;
   const user = yield* presence;
+  const opencode = yield* Registration.read.pipe(
+    Effect.map((found) => `${found.id ?? ""}/${found.pid ?? ""}`),
+    Effect.orElseSucceed(() => undefined),
+  );
 
   const elapsed = before === undefined ? 0 : times.total - before.total;
 
@@ -320,6 +325,7 @@ export const read = Effect.fnUntraced(function* (
     ...(disk !== undefined && { disk }),
     ...(power !== undefined && { pluggedIn: power }),
     ...user,
+    ...(opencode !== undefined && { opencode }),
   };
 
   return { reading, times };
