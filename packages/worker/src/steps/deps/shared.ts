@@ -302,12 +302,25 @@ export const miseTasks = Effect.fnUntraced(function* (path: string) {
   const fs = yield* FileSystem.FileSystem;
   const paths = yield* Path.Path;
 
-  // As mise names them, without the extension
-  const files = (yield* fs
-    .readDirectory(paths.join(path, "mise-tasks"))
-    .pipe(Effect.orElseSucceed((): Array<string> => []))).map(
-    (file) => paths.parse(file).name,
+  const tasks = paths.join(path, "mise-tasks");
+  const entries = yield* fs
+    .readDirectory(tasks)
+    .pipe(Effect.orElseSucceed((): Array<string> => []));
+
+  // A folder groups tasks, and is one only with a `_default` of its own
+  const found = yield* Effect.filter(entries, (entry) =>
+    fs.stat(paths.join(tasks, entry)).pipe(
+      Effect.flatMap((info) =>
+        info.type === "Directory"
+          ? fs.exists(paths.join(tasks, entry, "_default"))
+          : Effect.succeed(true),
+      ),
+      Effect.orElseSucceed(() => false),
+    ),
   );
+
+  // As mise names them, without the extension
+  const files = found.map((file) => paths.parse(file).name);
 
   for (const name of ["mise.toml", ".mise.toml"]) {
     const file = paths.join(path, name);
