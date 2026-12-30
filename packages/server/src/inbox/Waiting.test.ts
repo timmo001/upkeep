@@ -131,6 +131,22 @@ test("a card Decisions counts is marked, a thread with no question counts once, 
 
       const card = yield* inbox.sendHeld({ held: item.id });
 
+      // A repeat of it joined the card: two items in Decisions, one in the Inbox
+      const repeat = yield* held.hold({
+        kind: "decision",
+        coordinator: CoordinatorId.make("general"),
+        title: "Ship it too",
+        summary: "About it",
+        choices: [{ id: "yes", label: "Yes" }],
+        about: {},
+      });
+
+      yield* held.markSent({
+        held: repeat.id,
+        thread: card.thread,
+        message: card.message,
+      });
+
       const work = yield* inbox.send({
         subject: "The sheet",
         body: "A plan",
@@ -151,7 +167,11 @@ test("a card Decisions counts is marked, a thread with no question counts once, 
 
       yield* held.withdraw({ held: item.id, reason: "Not needed" });
 
-      return { open, closed: yield* inbox.waiting() };
+      const repeatOpen = yield* inbox.waiting();
+
+      yield* held.withdraw({ held: repeat.id, reason: "Not needed" });
+
+      return { open, repeatOpen, closed: yield* inbox.waiting() };
     }),
   );
 
@@ -161,6 +181,9 @@ test("a card Decisions counts is marked, a thread with no question counts once, 
       { count: 1, decisions: 0, work: "work_sheet" },
       { count: 3, decisions: 0, computer: "laptop" },
     ],
+  });
+  expect(result.repeatOpen).toMatchObject({
+    threads: [{ count: 2, decisions: 1 }, {}, {}],
   });
   expect(result.closed).toMatchObject({
     threads: [{ count: 2, decisions: 0 }, {}, {}],

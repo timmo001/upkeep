@@ -65,23 +65,23 @@ export const make = (sql: SqlClient.SqlClient, held: Held.Interface) =>
             Effect.orDie,
           );
 
-    /** By thread, the cards in it for items still open in Decisions. */
+    /** By thread, the cards in it for items still open in Decisions; items a repeat joined to one card count it once. */
     const cards = Effect.gen(function* () {
-      const open = new Set<string>(
-        (yield* held.list({ states: ["open"] })).map((item) => item.id),
+      const open = (yield* held.list({ states: ["open"] })).flatMap((item) =>
+        item.sent === undefined ? [] : [item.sent.message],
       );
-
-      const rows = yield* sql<{
-        readonly thread: string;
-        readonly held: string;
-      }>`SELECT DISTINCT thread, held FROM inbox_sent
-          WHERE held IS NOT NULL AND withdrawn = 0`.pipe(Effect.orDie);
 
       const found = new Map<string, number>();
 
+      if (open.length === 0) return found;
+
+      const rows = yield* sql<{
+        readonly thread: string;
+      }>`SELECT thread FROM inbox_sent
+          WHERE withdrawn = 0 AND ${sql.in("message", open)}`.pipe(Effect.orDie);
+
       for (const row of rows)
-        if (open.has(row.held))
-          found.set(row.thread, (found.get(row.thread) ?? 0) + 1);
+        found.set(row.thread, (found.get(row.thread) ?? 0) + 1);
 
       return found;
     });
