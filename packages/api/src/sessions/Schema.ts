@@ -673,6 +673,22 @@ export const Failed = Schema.Struct({
 
 export interface Failed extends Schema.Schema.Type<typeof Failed> {}
 
+/** A worker found a session's running script stuck, and what it saw. */
+export const ScriptStuck = Schema.Struct({
+  session: SessionId,
+  seen: Schema.NonEmptyString,
+});
+
+export interface ScriptStuck extends Schema.Schema.Type<typeof ScriptStuck> {}
+
+/** A worker couldn't tell a session to carry on after OpenCode restarted. */
+export const NudgeFailed = Schema.Struct({
+  session: SessionId,
+  error: Schema.String,
+});
+
+export interface NudgeFailed extends Schema.Schema.Type<typeof NudgeFailed> {}
+
 export const Fresh = Schema.Struct({
   session: SessionId,
   handover: Schema.NonEmptyString,

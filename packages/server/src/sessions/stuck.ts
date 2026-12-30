@@ -212,6 +212,7 @@ export const lastDoing = (message: TranscriptMessage | undefined): string => {
       : "reading a system message";
 
   const tools = partsOf(message).filter((part) => part.type === "tool");
+
   // One still running is what it's on, whatever finished beside it
   const tool =
     tools.findLast((part) => part.state?.status === "running") ?? tools.at(-1);

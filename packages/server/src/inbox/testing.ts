@@ -120,6 +120,8 @@ export const sessionsLayer = Layer.effect(
       setModel: unused("setModel"),
       observe: unused("observe"),
       failed: unused("failed"),
+      scriptStuck: unused("scriptStuck"),
+      nudgeFailed: unused("nudgeFailed"),
       recordMedia: unused("recordMedia"),
       transcript: unused("transcript"),
       follow: () =>

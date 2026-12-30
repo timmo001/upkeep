@@ -1723,6 +1723,8 @@ export class Server {
         setModel: unused,
         observe: unused,
         failed: unused,
+        scriptStuck: unused,
+        nudgeFailed: unused,
         recordMedia: unused,
         transcript: unused,
         follow: () => Stream.die("not used"),

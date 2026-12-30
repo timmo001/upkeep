@@ -117,6 +117,28 @@ fails.
 The plugin's TUI part adds a block to the session sidebar showing its
 coordinator, work and owner chain. It only reads.
 
+## When a session is stuck
+
+OpenCode gives a Code Mode script no time limit, so the worker watches each one
+a running session is in. A script is stuck when none of its calls is running and
+it has made no new one for 2 minutes, or when it makes the same call with the
+same input 1,000 times (500 once it's 5 minutes old), or 5,000 calls in all. A
+call that's still running, such as a CI watch or a subagent, is left to its own
+limit, and so is a session waiting on a permission or a question.
+
+- **The first time**, the script is interrupted and the session is told what was
+  seen, and to find out why before running it again. That message is the line in
+  its chat, and the Log has a row. Nothing is pushed to you.
+- **A second time within 15 minutes**, or when the first didn't stop it, it's
+  interrupted with no message and held as an urgent decision. An automation's
+  run reports its own failure instead.
+
+A session that's starting for 5 minutes, running for 30 with no new message or
+tool activity, or waiting on a permission for 10 is flagged to its coordinator.
+Where that coordinator is the session itself, as for General, you're told in
+Decisions instead. So are a command it never got and a turn it couldn't be told
+to carry on with after OpenCode restarted.
+
 ## When a session ends
 
 A session ends when nothing needs it any more, so finished ones don't pile up

@@ -969,6 +969,8 @@ const newRuntime = (app: () => App, root: string) => {
     fresh: nope,
     observe: nope,
     failed: nope,
+    scriptStuck: nope,
+    nudgeFailed: nope,
     recordMedia: nope,
     transcript: nope,
     follow: () => Stream.die("not used by AgentRun"),

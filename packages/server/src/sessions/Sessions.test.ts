@@ -7522,3 +7522,348 @@ test("a turn that fails while its session is being switched isn't moved again, a
   expect(result.cooled).toEqual([{ model: "claude-agent/opus" }]);
   expect(result.told).toContain(`You're now on ${copilot}`);
 });
+
+const cards = Effect.map(
+  Held.Service.use((held) =>
+    held.list({ kinds: ["failure"], states: ["open"] }),
+  ),
+  (items) =>
+    items.map((item) => ({
+      title: item.title,
+      summary: item.summary,
+      urgent: item.urgent,
+      session: item.about.session,
+    })),
+);
+
+/** What a session was sent about a stuck script, and whether each interrupted it first. */
+const scriptSent = (session: string) =>
+  Effect.map(
+    Fixture.use((fixture) => fixture.delivered),
+    (all) =>
+      toSession(all, session)
+        .filter((each) => each.message.includes("script"))
+        .map((each) => ({ message: each.message, steer: each.steer })),
+  );
+
+test("a stuck script is stopped and told why; a second within 15 minutes is only stopped and held, and one 16 minutes on is a first again", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const sessions = yield* Service;
+      const log = yield* Log.Service;
+      const worker = yield* begin({ work: (yield* newWork(upkeep)).id });
+
+      const report = sessions.scriptStuck({
+        session: worker.id,
+        seen: "the same gh.api call 1,000 times",
+      });
+
+      const stopped = Effect.all({
+        sent: scriptSent(worker.id),
+        interrupts: fixture.interrupts,
+        cards,
+      });
+
+      yield* sessions.observe({ session: worker.id, state: "running" });
+      yield* report;
+
+      const first = yield* stopped;
+
+      yield* TestClock.adjust("14 minutes");
+      yield* report;
+
+      const second = yield* stopped;
+
+      yield* TestClock.adjust("16 minutes");
+      yield* report;
+
+      return {
+        worker,
+        first,
+        second,
+        third: yield* stopped,
+        log: (yield* log.read({ kinds: ["session"], limit: 50 })).entries
+          .map((entry) => entry.text)
+          .filter((text) => text.includes("script")),
+      };
+    }),
+  );
+
+  expect(result.first.sent).toHaveLength(1);
+  expect(result.first.sent[0]?.steer).toBe(true);
+  expect(result.first.sent[0]?.message).toStartWith(
+    "Stopped a script that was stuck: the same gh.api call 1,000 times.",
+  );
+  expect(result.first.sent[0]?.message).toContain("never run it unchanged");
+  expect([result.first.interrupts, result.first.cards]).toEqual([[], []]);
+  expect(result.second.sent).toHaveLength(1);
+  expect(result.second.interrupts).toEqual([result.worker.id]);
+  expect(result.second.cards).toMatchObject([
+    {
+      title: "Worker's script got stuck again",
+      urgent: true,
+      session: result.worker.id,
+    },
+  ]);
+  expect(result.third.sent).toHaveLength(2);
+  expect(result.third.interrupts).toEqual([result.worker.id]);
+  expect(result.log).toEqual(
+    Array(3).fill(
+      "Stopped a script that was stuck in Worker: the same gh.api call 1,000 times",
+    ),
+  );
+});
+
+test("a stuck script that can't be stopped is held the second time, saying so", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const sessions = yield* Service;
+      const worker = yield* begin({ machine: MachineId.make("alpha") });
+
+      const report = Effect.gen(function* () {
+        const fiber = yield* Effect.forkChild(
+          sessions.scriptStuck({ session: worker.id, seen: "5,000 calls" }),
+        );
+
+        yield* TestClock.adjust("1 minute");
+        yield* Fiber.join(fiber);
+      });
+
+      yield* sessions.observe({ session: worker.id, state: "running" });
+      yield* fixture.disconnect(MachineId.make("alpha"));
+      yield* report;
+
+      const first = yield* cards;
+
+      yield* report;
+
+      return { first, second: yield* cards };
+    }),
+  );
+
+  expect(result.first).toEqual([]);
+  expect(result.second[0]?.summary).toStartWith(
+    "Couldn't stop a script that's stuck, for the second time",
+  );
+});
+
+test("a run's session is stopped the same way, and gets no card of its own", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const sessions = yield* Service;
+      const worker = yield* begin({ run: (yield* queuedRun).id });
+
+      const report = sessions.scriptStuck({
+        session: worker.id,
+        seen: "5,000 calls",
+      });
+
+      yield* sessions.observe({ session: worker.id, state: "running" });
+      yield* report;
+      yield* report;
+
+      return {
+        worker,
+        sent: yield* scriptSent(worker.id),
+        interrupts: yield* fixture.interrupts,
+        cards: yield* cards,
+      };
+    }),
+  );
+
+  expect(result.sent).toHaveLength(1);
+  expect(result.interrupts).toEqual([result.worker.id]);
+  expect(result.cards).toEqual([]);
+});
+
+/** What a coordinator was woken with about `session`. */
+const toldAbout = (coordinator: string, session: string, saying = "") =>
+  Effect.map(
+    Fixture.use((fixture) => fixture.delivered),
+    (all) =>
+      toSession(all, coordinator).filter(
+        (each) =>
+          each.message.includes(session) && each.message.includes(saying),
+      ).length,
+  );
+
+test("a notice about a stuck or stopped session never goes only to that session: General's is held in Decisions, another coordinator's goes to General", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      yield* ready;
+
+      const sessions = yield* Service;
+      const own = yield* coordinatorOf(upkeep);
+      const chief = yield* coordinatorOf(general);
+
+      const failed = (session: SessionId) =>
+        sessions.nudgeFailed({ session, error: "OpenCodeRejected" });
+
+      yield* failed(own.id);
+
+      const another = yield* cards;
+
+      yield* failed(chief.id);
+
+      const nudge = yield* cards;
+
+      return {
+        own,
+        chief,
+        another,
+        nudge,
+        toChief: yield* toldAbout(chief.id, own.id),
+        toItself: yield* toldAbout(chief.id, chief.id),
+      };
+    }),
+  );
+
+  expect(result.another).toEqual([]);
+  expect([result.toChief, result.toItself]).toEqual([1, 0]);
+  expect(result.nudge).toMatchObject([
+    { urgent: true, session: result.chief.id },
+  ]);
+  expect(result.nudge[0]?.title).toContain("didn't carry on after a restart");
+});
+
+test("a stall of General's own is held in Decisions, not sent to General", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      yield* ready;
+
+      const sessions = yield* Service;
+      const chief = yield* coordinatorOf(general);
+
+      yield* sessions.observe({ session: chief.id, state: "starting" });
+      yield* minutes(6);
+
+      return {
+        chief,
+        heard: yield* stuckHeard(chief.id),
+        cards: yield* cards,
+      };
+    }),
+  );
+
+  expect(result.heard).toEqual([]);
+  expect(result.cards).toMatchObject([
+    { urgent: true, session: result.chief.id },
+  ]);
+  expect(result.cards[0]?.title).toContain("looks stuck");
+});
+
+const byText = (a: string | undefined, b: string | undefined) =>
+  String(a).localeCompare(String(b));
+
+test("a dropped command of a coordinator's own is held, and a worker's wakes its coordinator", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      yield* ready;
+
+      const sessions = yield* Service;
+      const sql = yield* SqlClient.SqlClient;
+      const own = yield* coordinatorOf(upkeep);
+      const chief = yield* coordinatorOf(general);
+      const worker = yield* begin({ work: (yield* newWork(upkeep)).id });
+
+      for (const session of [own.id, chief.id, worker.id]) {
+        const command = {
+          key: `cmd-${session}`,
+          session,
+          name: "nope",
+          text: "",
+        };
+
+        yield* sql`INSERT INTO session_wakes (id, session, reason, message, at, sent)
+          VALUES (${command.key}, ${session}, 'said', '', '2026-03-10T12:00:00.000Z', ${JSON.stringify({ command })})`;
+        yield* sessions.observe({ session, state: "idle" });
+        yield* TestClock.adjust("1 minute");
+      }
+
+      return {
+        own,
+        chief,
+        worker,
+        cards: yield* cards,
+        toOwn: yield* toldAbout(own.id, worker.id, "/nope"),
+        toChief: yield* toldAbout(chief.id, own.id),
+      };
+    }),
+  );
+
+  expect(result.cards.map((card) => card.session).toSorted(byText)).toEqual(
+    [result.own.id, result.chief.id].toSorted(byText),
+  );
+  expect([result.toOwn, result.toChief]).toEqual([1, 0]);
+});
+
+test("Start fresh on a worker's stuck script card starts that worker afresh, and a finished turn withdraws the card", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const sessions = yield* Service;
+      const held = yield* Held.Service;
+
+      const stuck = Effect.fnUntraced(function* (title: string) {
+        const worker = yield* begin({ title });
+
+        const report = sessions.scriptStuck({
+          session: worker.id,
+          seen: "5,000 calls",
+        });
+
+        yield* sessions.observe({ session: worker.id, state: "running" });
+        yield* report;
+        yield* report;
+
+        return worker;
+      });
+
+      const answered = yield* stuck("Answered");
+      const [item] = yield* held.list({ kinds: ["failure"], states: ["open"] });
+
+      if (item === undefined) throw new Error("nothing was held");
+
+      yield* held.answer({ held: item.id, choice: "fresh", from: "cli" });
+      yield* TestClock.adjust("1 minute");
+
+      const successors = (yield* sessions.list({})).filter(
+        (session) => session.replaces === answered.id,
+      );
+
+      yield* stuck("Carried on");
+
+      const before = (yield* cards).map((card) => card.title);
+
+      const carried = (yield* sessions.list({})).find(
+        (session) => session.title === "Carried on",
+      );
+
+      if (carried === undefined) throw new Error("no session");
+
+      yield* TestClock.adjust("1 minute");
+      yield* Ref.set(fixture.transcript, [
+        {
+          id: "msg_later",
+          role: "assistant" as const,
+          text: "Done.",
+          at: yield* DateTime.now,
+        },
+      ]);
+      yield* sessions.observe({ session: carried.id, state: "idle" });
+
+      return {
+        successors: successors.length,
+        before,
+        after: (yield* cards).map((card) => card.title),
+      };
+    }),
+  );
+
+  expect(result.successors).toBe(1);
+  expect(result.before).toContain("Carried on's script got stuck again");
+  expect(result.after).not.toContain("Carried on's script got stuck again");
+});

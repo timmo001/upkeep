@@ -73,6 +73,8 @@ export const restricted: Readonly<
   "notifier.setComputer": ["dashboard"],
   "sessions.observe": ["worker"],
   "sessions.failed": ["worker"],
+  "sessions.scriptStuck": ["worker"],
+  "sessions.nudgeFailed": ["worker"],
   "sessions.recordMedia": ["worker"],
   "sessions.command": ["dashboard", "cli", "worker"],
   "wiki.propose": writers,

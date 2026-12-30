@@ -20,6 +20,8 @@ import type {
   CommandFailed,
   Commanded,
   Failed,
+  NudgeFailed,
+  ScriptStuck,
   Fresh,
   FocusFailed,
   Focus,
@@ -111,6 +113,17 @@ export interface Interface {
   ) => Effect.Effect<Session, SessionNotFound>;
   /** A worker's report of a turn that failed on its model's provider; the server moves the session or retries it. */
   readonly failed: (input: Failed) => Effect.Effect<void, SessionNotFound>;
+  /**
+   * A worker's report of a stuck script. The first stops it and says why; a
+   * second within 15 minutes only stops it, and tells the user.
+   */
+  readonly scriptStuck: (
+    input: ScriptStuck,
+  ) => Effect.Effect<void, SessionNotFound>;
+  /** A worker's report that telling a session to carry on after OpenCode restarted failed. */
+  readonly nudgeFailed: (
+    input: NudgeFailed,
+  ) => Effect.Effect<void, SessionNotFound>;
   /**
    * A worker's account of one reply's pictures and videos. `uploader` is the
    * token its uploads are kept under, which only the server has to give.

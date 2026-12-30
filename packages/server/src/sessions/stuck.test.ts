@@ -439,9 +439,9 @@ test("a tool still running is named before one that finished beside it", () => {
       at: DateTime.makeUnsafe(start),
     });
 
-  expect(
-    doing([part("execute", "running"), part("shell", "completed")]),
-  ).toBe("a execute call (running)");
+  expect(doing([part("execute", "running"), part("shell", "completed")])).toBe(
+    "a execute call (running)",
+  );
   expect(doing([part("execute", "completed"), part("shell", "error")])).toBe(
     "a shell call (error)",
   );

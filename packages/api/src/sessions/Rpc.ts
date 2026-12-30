@@ -16,6 +16,8 @@ import {
   CommandFailed,
   Commanded,
   Failed,
+  NudgeFailed,
+  ScriptStuck,
   Fresh,
   FocusFailed,
   Focus,
@@ -126,6 +128,14 @@ export class Rpcs extends RpcGroup.make(
    * down its model list or retries it.
    */
   Rpc.make("sessions.failed", { payload: Failed, error: SessionNotFound }),
+  Rpc.make("sessions.scriptStuck", {
+    payload: ScriptStuck,
+    error: SessionNotFound,
+  }),
+  Rpc.make("sessions.nudgeFailed", {
+    payload: NudgeFailed,
+    error: SessionNotFound,
+  }),
   /** What a worker did with the pictures and videos one of its session's replies points at. */
   Rpc.make("sessions.recordMedia", {
     payload: RecordMedia,
@@ -238,6 +248,8 @@ export const layerRemote = Layer.effect(
       focus: (input) => call(client["sessions.focus"](input)),
       observe: (input) => call(client["sessions.observe"](input)),
       failed: (input) => call(client["sessions.failed"](input)),
+      scriptStuck: (input) => call(client["sessions.scriptStuck"](input)),
+      nudgeFailed: (input) => call(client["sessions.nudgeFailed"](input)),
       recordMedia: (input) => call(client["sessions.recordMedia"](input)),
       transcript: (input) => call(client["sessions.transcript"](input)),
       follow: (input) => stream(client["sessions.follow"](input)),

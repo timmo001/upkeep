@@ -23,17 +23,17 @@
  * the end of the pass, so one whose server has gone ends; a server that can't
  * list them is warned about and asked again five minutes later. When OpenCode
  * restarts (its registration changes) or is lost and found again, a session that was running and isn't now was cut
- * off mid-turn: it's told once to carry on, and when that fails its owner's
- * coordinator (General's, for a coordinator's own session) is woken with
- * what happened. His answers arrive through `held.changes`: allow once
+ * off mid-turn: it's told once to carry on, and when that fails the server is
+ * told, which says so to its coordinator or the user. A working session's
+ * running scripts are looked at too, and a stuck one (`script.ts`) is
+ * reported, after a second look, for the server to stop. His answers arrive through `held.changes`: allow once
  * replies `once`, allow always and allow for reply `always` (the coordinator
  * makes the scope's change when Sessions wakes it), deny replies `reject`;
  * a reply to a prompt that's gone is ignored, and one that couldn't reach
  * OpenCode is tried again on the next pass.
  */
 import type { HeldId } from "@upkeep/api/ids";
-import { CoordinatorId, SessionId } from "@upkeep/api/ids";
-import { Service as CoordinatorsService } from "@upkeep/api/coordinators/Service";
+import { SessionId } from "@upkeep/api/ids";
 import type { Held } from "@upkeep/api/held/Schema";
 import {
   permissionContext,
@@ -66,6 +66,7 @@ import { archiveHere, whoseOf } from "../../cutoff/whose.ts";
 import { Identity } from "../../runtime/Hello.ts";
 import { markingOfSession } from "./meta.ts";
 import { failureOf } from "./failure.ts";
+import { look, type Scripts } from "./script.ts";
 import {
   activityOf,
   decide,
@@ -119,8 +120,6 @@ export const liveWithin = Duration.minutes(30);
 
 const decodeSession = Schema.decodeUnknownSync(SessionId);
 
-const general = CoordinatorId.make("general");
-
 /** What a turn that OpenCode's restart cut off is told, once. */
 export const nudgeText =
   "OpenCode restarted while you were working, and the turn you were in was cut off. Carry on from where you were.";
@@ -163,7 +162,6 @@ export const make = Effect.gen(function* () {
   const guard = yield* Guard;
   const sessions = yield* SessionsService;
   const held = yield* HeldService;
-  const coordinators = yield* CoordinatorsService;
   const identity = yield* Identity;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -180,6 +178,8 @@ export const make = Effect.gen(function* () {
   let lost = false;
   // Sessions nudged after a restart and not seen running since
   const nudged = new Set<string>();
+  // What each session's running scripts were last seen doing
+  const scripts = new Map<string, Scripts>();
   let rebuilt = false;
 
   const serviceNow = Registration.read.pipe(
@@ -189,31 +189,48 @@ export const make = Effect.gen(function* () {
     Effect.orElseSucceed((): string | undefined => undefined),
   );
 
-  /** Wakes the coordinator that owns the session, or General's when it's a coordinator's own. */
-  const tellCoordinator = (session: string, text: (title: string) => string) =>
-    Effect.gen(function* () {
-      const found = yield* sessions.get({ session: decodeSession(session) });
+  /** Reports a script that's stuck, after a second look: it may have ended, or be asking now. */
+  const lookForStuck = Effect.fnUntraced(function* (
+    session: string,
+    messages: ReadonlyArray<Wire.MessageInfo>,
+  ) {
+    const before: Scripts = scripts.get(session) ?? new Map();
+    const first = look(before, messages, yield* Clock.currentTimeMillis);
 
-      const coordinator = yield* coordinators.get({
-        coordinator:
-          found.role === "coordinator" ? general : found.owner.coordinator,
-      });
+    if (first.stuck.length === 0) {
+      scripts.set(session, first.scripts);
 
-      if (coordinator.session === undefined) return;
+      return;
+    }
 
-      yield* sessions.wake({
-        session: coordinator.session,
-        reason: "worker",
-        message: text(found.title),
-      });
-    }).pipe(
-      Effect.catchCause((cause) =>
-        Effect.logWarning(
-          `Couldn't wake a coordinator about ${session}`,
-          cause,
+    const asking =
+      (yield* oc.permissions(session)).length +
+      (yield* oc.forms(session)).length;
+
+    const newest = yield* oc.messages(session, { order: "desc", limit: 3 });
+    const again = look(before, newest.messages, yield* Clock.currentTimeMillis);
+
+    if (asking > 0) {
+      scripts.delete(session);
+
+      return;
+    }
+
+    scripts.set(session, again.scripts);
+
+    const found = again.stuck[0];
+
+    if (found === undefined) return;
+
+    yield* sessions
+      .scriptStuck({ session: decodeSession(session), seen: found.seen })
+      .pipe(
+        Effect.timeout("1 minute"),
+        Effect.catchCause((cause) =>
+          Effect.logWarning(`Couldn't report ${session}'s stuck script`, cause),
         ),
-      ),
-    );
+      );
+  });
 
   const heldIdOf = (session: string, permission: string) => {
     for (const [id, hold] of holds)
@@ -328,6 +345,13 @@ export const make = Effect.gen(function* () {
       : [];
 
     const activity = working ? activityOf(messages) : undefined;
+
+    // A session that's stopped or asking starts its scripts' clocks again
+    if (working)
+      yield* lookForStuck(session, messages).pipe(
+        Effect.catchTag("SessionGone", () => Effect.void),
+      );
+    else scripts.delete(session);
 
     // OpenCode works the share out from the last finished step, so while it
     // works there's nothing new to read until another one finishes. A
@@ -542,13 +566,16 @@ export const make = Effect.gen(function* () {
         observing = undefined;
         next = { ...next, observed: before.observed };
       } else {
-        const label = seen.wanted ?? (seen.title || session);
-
-        yield* tellCoordinator(
-          session,
-          (title) =>
-            `${title || label} (${session}) was mid-turn when OpenCode restarted, and nudging it to carry on failed (${failed}). It is idle now; sessions.transcript reads its output.`,
-        );
+        yield* sessions
+          .nudgeFailed({ session: decodeSession(session), error: failed })
+          .pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning(
+                `Couldn't report ${session}'s failed nudge`,
+                cause,
+              ),
+            ),
+          );
       }
     }
 

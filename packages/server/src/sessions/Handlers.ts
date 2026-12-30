@@ -244,6 +244,28 @@ export const layer = Layer.unwrap(
           return yield* sessions.failed(input);
         }),
       ),
+      ServerRpcs.toLayerHandler("sessions.scriptStuck", (input) =>
+        Effect.gen(function* () {
+          yield* requireScope("worker");
+
+          const session = yield* sessions.get({ session: input.session });
+
+          yield* requireMachine(session.machine);
+
+          return yield* sessions.scriptStuck(input);
+        }),
+      ),
+      ServerRpcs.toLayerHandler("sessions.nudgeFailed", (input) =>
+        Effect.gen(function* () {
+          yield* requireScope("worker");
+
+          const session = yield* sessions.get({ session: input.session });
+
+          yield* requireMachine(session.machine);
+
+          return yield* sessions.nudgeFailed(input);
+        }),
+      ),
       ServerRpcs.toLayerHandler("sessions.recordMedia", (input) =>
         Effect.gen(function* () {
           const caller = yield* requireScope("worker");

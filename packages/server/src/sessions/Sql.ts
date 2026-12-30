@@ -74,6 +74,8 @@ import {
   type CatalogSource,
   CommandFailed,
   type Failed,
+  type NudgeFailed,
+  type ScriptStuck,
   type Fresh,
   type FollowSession,
   type Link,
@@ -191,6 +193,8 @@ import {
   endingOf,
   idleText,
   runningStuckAfter,
+  scriptAgainWithin,
+  scriptStuckText,
   stallOf,
   stuckText,
   isBackgroundResult,
@@ -749,6 +753,8 @@ export const layerSql = Layer.effectContext(
 
     // Workers' idles in a row that stopped partway, without a report between
     const partway = new Map<string, number>();
+    // When a stuck script of each session's was last stopped, in ms
+    const scriptsStopped = new Map<string, number>();
 
     // The last provider error each session was retried on, and when
     const retried = new Map<string, { model: string; at: number }>();
@@ -1221,6 +1227,57 @@ export const layerSql = Layer.effectContext(
         yield* held.withdraw({ held: item.id }).pipe(Effect.ignore);
     });
 
+    /** Holds a stuck or stopped session's `failure` card, which goes once a later turn finishes. */
+    const holdStopped = Effect.fnUntraced(function* (
+      row: Row,
+      title: string,
+      summary: string,
+    ) {
+      const stopped: Stopped = { message: title, at: yield* DateTime.now };
+
+      yield* sql`UPDATE sessions SET stopped = ${encodeStopped(stopped)} WHERE id = ${row.id}`.pipe(
+        Effect.orDie,
+      );
+      yield* publish(row.id);
+
+      if ((yield* heldStopped(row.id)).length > 0) return;
+
+      yield* held.hold({
+        key: `${stoppedSubject(row.id)}:${DateTime.formatIso(stopped.at)}`,
+        kind: "failure",
+        coordinator: decodeCoordinatorId(row.owner_coordinator),
+        title,
+        summary,
+        choices: freshOrLeave,
+        urgent: true,
+        about: {
+          session: decodeSessionId(row.id),
+          subject: stoppedSubject(row.id),
+        },
+      });
+    });
+
+    /**
+     * A notice about a stuck or stopped session wakes `coordinator`, unless
+     * that's the session itself, which couldn't act on it: the user is told
+     * in Decisions instead.
+     */
+    const tellAbout = Effect.fnUntraced(function* (
+      row: Row,
+      coordinator: CoordinatorId,
+      title: string,
+      text: string,
+    ) {
+      if ((yield* currentSessionOf(coordinator)) !== row.id)
+        return yield* wakeCoordinator(coordinator, "worker", text);
+
+      yield* holdStopped(
+        row,
+        title,
+        text.replace(" sessions.transcript reads its output.", ""),
+      );
+    });
+
     // ---- profiles -------------------------------------------------------
 
     /**
@@ -1665,9 +1722,10 @@ export const layerSql = Layer.effectContext(
         }
 
         if (dropped !== undefined)
-          yield* wakeCoordinator(
+          yield* tellAbout(
+            row,
             decodeCoordinatorId(row.owner_coordinator),
-            "worker",
+            `A command for ${row.title} didn't go through`,
             dropped,
           );
 
@@ -6365,10 +6423,17 @@ export const layerSql = Layer.effectContext(
         if (item.answer.choice === "leave") return;
 
         if (item.answer.choice === "fresh") {
-          yield* coordinators.freshSession({
-            coordinator: item.coordinator,
-            reason: "by-hand",
-          });
+          // A worker's own card starts it afresh, not the coordinator it works for
+          if ((yield* rowOf(session))?.role === "coordinator")
+            yield* coordinators.freshSession({
+              coordinator: item.coordinator,
+              reason: "by-hand",
+            });
+          else
+            yield* fresh({
+              session,
+              handover: `The session before you was stopped: ${item.title}. Read what it was doing and carry on. Find out why a script of its got stuck before running it again, and never unchanged.`,
+            });
 
           return;
         }
@@ -6723,12 +6788,83 @@ export const layerSql = Layer.effectContext(
       });
 
       yield* note(text, row, "warn");
-      yield* wakeCoordinator(
+      yield* tellAbout(
+        row,
         row.role === "coordinator"
           ? general
           : decodeCoordinatorId(row.owner_coordinator),
-        "worker",
+        `${row.title} looks stuck`,
         text,
+      );
+    });
+
+    const nudgeFailed = Effect.fn("Sessions.nudgeFailed")(function* (
+      input: NudgeFailed,
+    ) {
+      const row = yield* requireRow(input.session);
+
+      yield* tellAbout(
+        row,
+        row.role === "coordinator"
+          ? general
+          : decodeCoordinatorId(row.owner_coordinator),
+        `${row.title} didn't carry on after a restart`,
+        `${row.title} (${row.id}) was mid-turn when OpenCode restarted, and nudging it to carry on failed (${input.error}). It is idle now; sessions.transcript reads its output.`,
+      );
+    });
+
+    const scriptStuck = Effect.fn("Sessions.scriptStuck")(function* (
+      input: ScriptStuck,
+    ) {
+      const row = yield* requireRow(input.session);
+
+      if (row.state === "ended") return;
+
+      const now = DateTime.toEpochMillis(yield* DateTime.now);
+      const last = scriptsStopped.get(row.id);
+
+      const again =
+        last !== undefined && now - last < Duration.toMillis(scriptAgainWithin);
+
+      scriptsStopped.set(row.id, now);
+
+      // The first time it's told why in the same step that stops it; a second
+      // time it's only stopped, so it can't go straight back to it
+      const stopped = yield* viaWorker(row.machine, (worker) =>
+        again
+          ? worker["worker.interruptSession"]({ session: input.session })
+          : worker["worker.message"]({
+              key: `script:${row.id}:${now}`,
+              session: input.session,
+              message: scriptStuckText(input.seen),
+              steer: true,
+            }),
+      ).pipe(
+        Effect.timeoutOrElse({
+          duration: "30 seconds",
+          orElse: () => Effect.fail(new MachineGone({ machine: row.machine })),
+        }),
+        Effect.as(true),
+        Effect.catch((error) =>
+          Effect.logWarning(
+            `Couldn't stop ${row.id}'s stuck script: ${error._tag}`,
+          ).pipe(Effect.as(false)),
+        ),
+      );
+
+      const what = stopped
+        ? "Stopped a script that was stuck"
+        : "Couldn't stop a script that's stuck";
+
+      yield* note(`${what} in ${row.title}: ${input.seen}`, row, "warn");
+
+      // A run's agent step fails as it does now, and the run says so
+      if (!again || row.owner_run !== null) return;
+
+      yield* holdStopped(
+        row,
+        `${row.title}'s script got stuck again`,
+        `${what}, for the second time in ${Duration.toMinutes(scriptAgainWithin)} minutes: ${input.seen}. ${row.title} was sent nothing this time. Send it a message, or Start fresh.`,
       );
     });
 
@@ -7366,6 +7502,8 @@ export const layerSql = Layer.effectContext(
         setModel,
         observe,
         failed,
+        scriptStuck,
+        nudgeFailed,
         recordMedia,
         transcript,
         follow,

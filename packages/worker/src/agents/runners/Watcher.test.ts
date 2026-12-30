@@ -32,7 +32,6 @@ import {
 import { Duration, Effect, ManagedRuntime, Schema } from "effect";
 import { TestClock } from "effect/testing";
 import {
-  coordinatorSession,
   layer,
   machine,
   newRecording,
@@ -803,7 +802,7 @@ test("a session seen running isn't idle while a tool in its transcript still run
   await base.dispose();
 });
 
-test("a nudge that fails wakes the owning coordinator once, with what happened", async () => {
+test("a nudge that fails is reported to the server once, with what happened", async () => {
   const { base, pass, session, recording } = await running();
 
   fake.down();
@@ -817,13 +816,126 @@ test("a nudge that fails wakes the owning coordinator once, with what happened",
   await base.runPromise(pass);
 
   expect(fake.count(promptRoute)).toBe(1);
-  expect(recording.woken).toHaveLength(1);
-  expect(recording.woken[0]?.session).toBe(coordinatorSession);
-  expect(recording.woken[0]?.reason).toBe("worker");
-  expect(recording.woken[0]?.message).toContain(session.id);
-  expect(recording.woken[0]?.message).toContain("OpenCodeRejected");
+  expect(recording.unnudged).toHaveLength(1);
+  expect(recording.unnudged[0]?.session).toBe(SessionId.make(session.id));
+  expect(recording.unnudged[0]?.error).toContain("OpenCodeRejected");
 
   await base.dispose();
+});
+
+/** A running session whose script has made one call and is making no more. */
+const scripted = async (status: "completed" | "running") => {
+  const found = await running();
+
+  fake.tool(found.session.id, "execute", "running", {
+    toolCalls: [{ tool: "gh.api", status, input: {} }],
+  });
+
+  return found;
+};
+
+const later = (
+  found: Awaited<ReturnType<typeof running>>,
+  time: Duration.Input,
+) =>
+  found.base.runPromise(
+    TestClock.adjust(time).pipe(Effect.andThen(found.pass)),
+  );
+
+test("a script that makes no new call for two minutes is reported, and once more if it stays", async () => {
+  const found = await scripted("completed");
+
+  await found.base.runPromise(found.pass);
+  await later(found, "105 seconds");
+
+  expect(found.recording.stuck).toEqual([]);
+
+  await later(found, "15 seconds");
+  await later(found, "15 seconds");
+  await later(found, "15 seconds");
+
+  expect(found.recording.stuck.map((each) => each.seen)).toEqual([
+    "no new call for 2 minutes (the last was gh.api)",
+    "no new call for 2 minutes (the last was gh.api)",
+  ]);
+
+  await found.base.dispose();
+});
+
+test("a script with a call running, one asking permission and a session that isn't running are left alone", async () => {
+  const calling = await scripted("running");
+
+  await calling.base.runPromise(calling.pass);
+  await later(calling, "5 minutes");
+
+  const asking = await scripted("completed");
+
+  await asking.base.runPromise(asking.pass);
+  fake.ask(asking.session.id);
+  await later(asking, "5 minutes");
+
+  const idle = await scripted("completed");
+
+  await idle.base.runPromise(idle.pass);
+  idle.session.busy = false;
+  await later(idle, "5 minutes");
+
+  expect(
+    [calling, asking, idle].map((each) => each.recording.stuck.length),
+  ).toEqual([0, 0, 0]);
+
+  await calling.base.dispose();
+  await asking.base.dispose();
+  await idle.base.dispose();
+});
+
+test("a script that ends, or asks, between being noticed and being stopped is left alone", async () => {
+  for (const meanwhile of ["ends", "asks"] as const) {
+    const recording = newRecording();
+    const base = ManagedRuntime.make(layer(fake, root, recording));
+    const session = fake.seed({ title: "t", directory: "/d", metadata: {} });
+    // Set before the pass that finds it stuck, which reads permissions once,
+    // and again just before reporting
+    let reads = Number.NEGATIVE_INFINITY;
+
+    const change = () => {
+      if (meanwhile === "asks") return void fake.ask(session.id);
+
+      fake.sessions.get(session.id)?.messages.pop();
+    };
+
+    const { pass } = await base.runPromise(
+      Effect.gen(function* () {
+        const real = yield* OpenCode;
+
+        return yield* make.pipe(
+          Effect.provideService(
+            OpenCode,
+            OpenCode.of({
+              ...real,
+              permissions: (id) =>
+                Effect.suspend(() => {
+                  if (id === session.id && ++reads === 2) change();
+
+                  return real.permissions(id);
+                }),
+            }),
+          ),
+        );
+      }),
+    );
+
+    recording.known.add(session.id);
+    session.busy = true;
+    fake.tool(session.id, "execute", "running", { toolCalls: [] });
+    await base.runPromise(pass);
+    reads = 0;
+    await later({ base, pass, session, recording }, "2 minutes");
+
+    expect([reads, recording.stuck]).toEqual([2, []]);
+
+    await base.dispose();
+  }
 });
 
 test("the tool it's running and the share of its window used reach the server on the pass that sees them, and clear when it idles", async () => {

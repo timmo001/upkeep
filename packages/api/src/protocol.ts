@@ -28,6 +28,9 @@
  * three and doesn't answer the one, and only newer callers ask.
  * `notifier.computers` and `notifier.setComputer` didn't: only the dashboard,
  * which the server itself serves, calls them.
+ * `sessions.scriptStuck` and `sessions.nudgeFailed` didn't either: an older
+ * worker never calls them, and a newer one logs that an older server refused
+ * its report.
  * 32: attached files upload over plain HTTP, and messages carry them by id.
  */
 export const protocol = 32;

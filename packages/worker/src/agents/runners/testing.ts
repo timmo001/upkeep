@@ -17,6 +17,8 @@ import {
 import { Service as CoordinatorsService } from "@upkeep/api/coordinators/Service";
 import {
   type Failed,
+  type NudgeFailed,
+  type ScriptStuck,
   type Observed,
   Session,
   SessionNotFound,
@@ -58,6 +60,10 @@ export interface Recording {
   readonly woken: Array<Wake>;
   /** Every failed turn reported, in order. */
   readonly failed: Array<Failed>;
+  /** Every stuck script reported, in order. */
+  readonly stuck: Array<ScriptStuck>;
+  /** Every failed nudge reported, in order. */
+  readonly unnudged: Array<NudgeFailed>;
   /** What `sessions.list` has, before its filter. */
   readonly listed: Array<Session>;
 }
@@ -69,6 +75,8 @@ export const newRecording = (): Recording => ({
   coordinators: new Set(),
   woken: [],
   failed: [],
+  stuck: [],
+  unnudged: [],
   listed: [],
 });
 
@@ -207,6 +215,10 @@ export const sessionsLayer = (recording: Recording) =>
 
         return Effect.void;
       },
+      scriptStuck: (input) =>
+        Effect.sync(() => void recording.stuck.push(input)),
+      nudgeFailed: (input) =>
+        Effect.sync(() => void recording.unnudged.push(input)),
       recordMedia: () => Effect.void,
       transcript: unused,
       follow: () => Stream.empty,
