@@ -175,6 +175,17 @@ const line =
 const cut =
   "min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap";
 
+const wrapped = "min-width:0;white-space:normal;overflow-wrap:break-word";
+
+// One line cut off, or on as many as it needs once the table folds, where
+// there's no tooltip to read it by: only the table's `display` says which
+const named = (name: string) =>
+  html`<span style="display:var(--gw-table-if-unfolded, contents)"
+      ><span style=${cut}>${name}</span></span
+    ><span style="display:var(--gw-table-if-folded, none)"
+      ><span style=${wrapped}>${name}</span></span
+    >`;
+
 /** What marks an automation apart from its name. */
 const marks = (item: Item) =>
   html`${
@@ -194,10 +205,10 @@ const marks = (item: Item) =>
 const nameCell = (entry: Entry) => {
   if ("park" in entry)
     return html`<span
+      style=${line}
       data-row=${parkKey(entry.park)}
       data-group=${parksGroup}
-      style=${cut}
-      >${entry.park.repo}</span
+      >${named(entry.park.repo)}</span
     >`;
 
   const { item, busy } = entry;
@@ -217,8 +228,8 @@ const nameCell = (entry: Entry) => {
     data-outcome=${item.outcome ?? ""}
     data-next=${nextRun === undefined ? "" : DateTime.formatIso(nextRun)}
     data-last=${lastRun === undefined ? "" : DateTime.formatIso(lastRun)}
-    ><span style=${cut}>${nameOf(item)}</span
-    ><span style="display:var(--gw-table-if-unfolded, contents)"
+    >${named(nameOf(item))}<span
+      style="display:var(--gw-table-if-unfolded, contents)"
       >${marks(item)}</span
     ></span
   >`;
