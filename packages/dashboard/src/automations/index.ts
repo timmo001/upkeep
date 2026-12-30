@@ -13,7 +13,8 @@
  * anything filters every group with a match is open. The repositories parked
  * as a whole are a group of their own, folded at the start. A row's last
  * outcome comes from the run ends the Log holds, and from every run that ends
- * while the sheet is open (`runs.changes`). Pressing a row opens it.
+ * while the sheet is open (`runs.changes`). Pressing a row opens it, and the
+ * arrow keys move between rows.
  *
  * The picked automation's side has its switch, a run by hand and Try it, its
  * triggers in words, `when`, coalescing, live state, source (imports land
@@ -1717,9 +1718,12 @@ export class AutomationsSheet extends LitElement {
     this.open.value?.open({ area: "log", params: { automation: id } });
   }
 
-  /** The row's button, which the table draws once the row is in view. */
+  /** The row's button, which the table draws once the row is in view: else the row Tab reaches, so the focus stays in the list. */
   private focusRow(id: string) {
-    this.inTable(`tr[data-key="row:${CSS.escape(id)}"] > td > .press`)?.focus();
+    (
+      this.inTable(`tr[data-key="row:${CSS.escape(id)}"] > td > .press`) ??
+      this.inTable(`td > .press[tabindex="0"]`)
+    )?.focus();
   }
 
   /** An element the table draws in its own shadow root. */

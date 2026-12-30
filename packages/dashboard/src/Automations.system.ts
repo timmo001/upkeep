@@ -368,6 +368,9 @@ export default rightTest<never, Act>({
             }),
           ]
         : []),
+      ...["ArrowDown", "ArrowUp", "Home", "End"].map((key) =>
+        choice<Action<never, Act>>({ page: { kind: "key", key } }),
+      ),
       ...(host["page"] === "detail"
         ? [
             choice<Action<never, Act>>({
