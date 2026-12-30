@@ -23,7 +23,7 @@ import { type BranchClaim, Link, type Work } from "@upkeep/api/work/Schema";
 import { Service as Works } from "@upkeep/api/work/Service";
 import { DateTime, Effect, Option, Schema } from "effect";
 import { SqlClient } from "effect/sql";
-import { inboxAddress, talkThread, threadDoor } from "../inbox/address.ts";
+import { talkThread, threadAddresses } from "../inbox/address.ts";
 import { ServerConfig } from "../store/Config.ts";
 
 const unsure = "Not certain which piece of work this session is on";
@@ -171,11 +171,9 @@ export const place = Effect.gen(function* () {
   /** The full address of the Inbox that holds a thread, or the primary one's for a thread Upkeep doesn't know. */
   const inboxOf = (thread: string) =>
     Effect.gen(function* () {
-      const door =
-        (yield* threadDoor(thread)) ??
-        (yield* inbox.doors()).find((each) => each.primary)?.machine;
+      const primary = (yield* inbox.doors()).find((each) => each.primary);
 
-      return door === undefined ? undefined : yield* inboxAddress(door);
+      return (yield* threadAddresses([thread], primary?.machine)).get(thread);
     }).pipe(Effect.provideService(SqlClient.SqlClient, sql));
 
   /** The server's own address and the Inbox's, each when another device can open it. */

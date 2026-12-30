@@ -118,6 +118,8 @@ export const Row = Schema.Struct({
   since: Instant,
   /** The Inbox thread, pull request and session to open. */
   thread: Schema.optionalKey(InboxThreadId),
+  /** The full address of the Inbox that holds `thread`, when another device can open it. */
+  inboxUrl: Schema.optionalKey(Schema.String),
   pull: Schema.optionalKey(
     Schema.Struct({ repo: RepoSlug, number: Schema.Int }),
   ),

@@ -52,16 +52,40 @@ export const inboxAddress = (door: string) =>
     return row?.url;
   });
 
-/** The door whose Inbox holds a thread, when Upkeep knows the thread. */
-export const threadDoor = (thread: string) =>
+/**
+ * The address to open each thread at, for those with one: its door's Inbox, or
+ * the primary one's for a thread Upkeep didn't send in.
+ */
+export const threadAddresses = <Thread extends string>(
+  threads: ReadonlyArray<Thread>,
+  primary: string | undefined,
+) =>
   Effect.gen(function* () {
+    if (threads.length === 0) return new Map<Thread, string>();
+
     const sql = yield* SqlClient.SqlClient;
 
-    const [row] = yield* sql<{
+    const sent = yield* sql<{
+      readonly id: string;
       readonly door: string;
-    }>`SELECT door FROM inbox_threads WHERE id = ${thread}`;
+    }>`SELECT id, door FROM inbox_threads WHERE ${sql.in("id", threads)}`;
 
-    return row?.door;
+    const known = yield* sql<{
+      readonly door: string;
+      readonly url: string;
+    }>`SELECT door, url FROM inbox_addresses`;
+
+    const doors = new Map(sent.map((row) => [row.id, row.door]));
+    const urls = new Map(known.map((row) => [row.door, row.url]));
+
+    return new Map(
+      threads.flatMap((thread) => {
+        const door = doors.get(thread) ?? primary;
+        const url = door === undefined ? undefined : urls.get(door);
+
+        return url === undefined ? [] : [[thread, url] as const];
+      }),
+    );
   });
 
 /** The newest thread of a piece of work made for a permission. */

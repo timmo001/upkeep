@@ -34,7 +34,9 @@ import {
 } from "@upkeep/api/work/Queue";
 import { Link, Speaker, type State, type Work } from "@upkeep/api/work/Schema";
 import * as WorkService from "@upkeep/api/work/Service";
-import { DateTime, Duration, Effect, Option, Order } from "effect";
+import { DateTime, Duration, Effect, Option, Order, Struct } from "effect";
+import { SqlClient } from "effect/sql";
+import { threadAddresses } from "../inbox/address.ts";
 import { Finished } from "../inbox/waiting.ts";
 import { PullRequests } from "../pull-requests/PullRequests.ts";
 import { blockers, inQueue } from "./order.ts";
@@ -498,6 +500,7 @@ export const reader = Effect.gen(function* () {
   const inbox = yield* Inbox.Service;
   const finished = yield* Finished;
   const machines = yield* Machines.Service;
+  const sql = yield* SqlClient.SqlClient;
 
   return Effect.gen(function* () {
     const found = new Map<SessionId, Option.Option<Session>>();
@@ -544,7 +547,7 @@ export const reader = Effect.gen(function* () {
         speakers.set(by.value.id, by.value.owner.coordinator);
     }
 
-    return queueOf({
+    const queue = queueOf({
       work: all,
       held: yield* held.list({ states: ["open"] }),
       sessions: open,
@@ -558,6 +561,22 @@ export const reader = Effect.gen(function* () {
       machines: yield* machines.list(),
       speakers,
       now: yield* DateTime.now,
+    });
+
+    const primary = (yield* inbox.doors()).find((each) => each.primary);
+
+    const addresses = yield* threadAddresses(
+      queue.rows.flatMap((row) => row.thread ?? []),
+      primary?.machine,
+    ).pipe(Effect.provideService(SqlClient.SqlClient, sql), Effect.orDie);
+
+    return Struct.assign(queue, {
+      rows: queue.rows.map((row) => {
+        const inboxUrl =
+          row.thread === undefined ? undefined : addresses.get(row.thread);
+
+        return inboxUrl === undefined ? row : Struct.assign(row, { inboxUrl });
+      }),
     });
   });
 });
