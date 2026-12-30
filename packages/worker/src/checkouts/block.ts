@@ -124,31 +124,47 @@ export const holding = (
   if (process.platform !== "linux") return [];
 
   const ours = namespaceOf("self");
+  // Processes of one mount namespace see the same mounts, so each is read once
+  const seen = new Map<string, boolean>();
 
-  return readdirSync("/proc").flatMap((pid) => {
-    if (!/^\d+$/.test(pid) || namespaceOf(pid) === ours) return [];
+  const reaches = (pid: string) => {
+    const mounts = readFileSync(`/proc/${pid}/mountinfo`, "utf8")
+      .split("\n")
+      .map((line) => {
+        const fields = line.split(" ");
 
-    try {
-      const mounts = readFileSync(`/proc/${pid}/mountinfo`, "utf8")
-        .split("\n")
-        .map((line) => {
-          const fields = line.split(" ");
+        return {
+          at: unescaped(fields[4] ?? ""),
+          writable: fields[5]?.split(",").includes("rw") === true,
+        };
+      });
 
-          return {
-            at: unescaped(fields[4] ?? ""),
-            writable: fields[5]?.split(",").includes("rw") === true,
-          };
-        });
-
-      if (mounts.some((each) => each.at === own)) return [];
-
-      return mounts.some(
+    return (
+      !mounts.some((each) => each.at === own) &&
+      mounts.some(
         (each) =>
           each.writable &&
           folders.some(
             (folder) => each.at === folder || each.at.startsWith(`${folder}/`),
           ),
       )
+    );
+  };
+
+  return readdirSync("/proc").flatMap((pid) => {
+    if (!/^\d+$/.test(pid)) return [];
+
+    const namespace = namespaceOf(pid);
+
+    if (namespace !== undefined && namespace === ours) return [];
+
+    try {
+      const known = namespace === undefined ? undefined : seen.get(namespace);
+      const found = known ?? reaches(pid);
+
+      if (namespace !== undefined) seen.set(namespace, found);
+
+      return found
         ? [
             {
               pid: Number(pid),
