@@ -580,6 +580,8 @@ export class Review extends Sheet implements AnswerHost {
   >();
   private sheet: GwSheet | null = null;
   private placing = true;
+  /** The pull request whose card was shown last. */
+  private pulled: string | undefined;
   private opening = false;
 
   private readonly picked = new Picked(this, {
@@ -1892,8 +1894,14 @@ export class Review extends Sheet implements AnswerHost {
       (item !== undefined && isPull(item)) ||
       (this.code.kind === "ready" && this.code.detail.pull !== undefined);
 
-    if (wanted !== undefined && (pull || item === undefined))
-      return keyed(wanted, html`<upkeep-pull .held=${wanted}></upkeep-pull>`);
+    const id = wanted ?? item?.id ?? this.pulled;
+
+    if (id !== undefined && (pull || item === undefined)) {
+      // Opened without naming it, it's still this one once it's answered
+      this.pulled = id;
+
+      return keyed(id, html`<upkeep-pull .held=${id}></upkeep-pull>`);
+    }
 
     if (item === undefined)
       return this.needing.connection === "connected"
