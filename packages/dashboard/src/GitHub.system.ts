@@ -13,9 +13,13 @@
  *
  * Invariants: the sheet lists exactly the kept items its scope, search,
  * repository and kind let through, with an item hidden for good shown
- * whatever the scope, and the Shepherd tab the watched pull requests its
- * search and repository let through; the address names the repository the
- * filter shows, however the address got there;
+ * whatever the scope, and an issue shown as its pull request's line only where
+ * it needs no more than the pull request; what needs the person comes first,
+ * then each repository's items together, the most pressing first; a row says
+ * what it is, names its repository where no heading does, and what it closes
+ * or what fixes it, as its page does; and the Shepherd tab the watched pull
+ * requests its search and repository let through; the address names the
+ * repository the filter shows, however the address got there;
  * what is hidden is what the store says is hidden; the page is the list, the
  * detail or both by its width; a picked item has its detail and "N of M"
  * among its group; an approval waiting shows its Undo; and nothing reads the
@@ -25,7 +29,11 @@
  */
 import { RepoSlug } from "@upkeep/api/ids";
 import * as Infra from "@upkeep/api/infra/Service";
-import { PullRequestFound, type SignalKind } from "@upkeep/api/pull-requests";
+import {
+  PullRequestFound,
+  sections,
+  type SignalKind,
+} from "@upkeep/api/pull-requests";
 import { DateTime, Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import {
@@ -39,7 +47,8 @@ import { serverView } from "./system-harness.ts";
 
 const area = "upkeep-pull-requests";
 
-const queries = ["fix", "kestrel", "zzz", ""];
+// "playback" lists an issue with the pull request closing it that Shepherd is on, and not the other one
+const queries = ["fix", "kestrel", "playback", "zzz", ""];
 
 /** The repositories a link can open the sheet on: two with items, one with only a watched pull request, one with nothing. */
 const repos = ["acme/thing", "timmo001/kestrel", "acme/watched", "acme/empty"];
@@ -49,11 +58,19 @@ const View = Schema.Struct({
     Schema.Struct({
       url: Schema.String,
       title: Schema.String,
-      kind: Schema.String,
+      kind: Schema.Literals(["pull", "issue", "notification"]),
       repo: Schema.String,
       number: Schema.NullOr(Schema.Number),
       author: Schema.NullOr(Schema.String),
       labels: Schema.Array(Schema.String),
+      links: Schema.Array(
+        Schema.Struct({
+          url: Schema.String,
+          repo: Schema.String,
+          number: Schema.Number,
+          title: Schema.String,
+        }),
+      ),
       work: Schema.Boolean,
       crossover: Schema.Boolean,
       hiding: Schema.Literals(["none", "until-changed", "forever"]),
@@ -77,6 +94,8 @@ interface Seeded {
   readonly signals: ReadonlyArray<SignalKind>;
   readonly labels?: ReadonlyArray<string>;
   readonly forever?: boolean;
+  /** The numbers of the issues a pull request closes. */
+  readonly closes?: ReadonlyArray<number>;
 }
 
 const seeded: ReadonlyArray<Seeded> = [
@@ -90,6 +109,7 @@ const seeded: ReadonlyArray<Seeded> = [
     work: true,
     signals: ["review-requested"],
     labels: ["bug"],
+    closes: [6],
   },
   {
     number: 2,
@@ -101,6 +121,7 @@ const seeded: ReadonlyArray<Seeded> = [
     work: true,
     signals: ["approvable"],
     labels: ["enhancement", "priority: 1"],
+    closes: [6],
   },
   {
     number: 3,
@@ -111,6 +132,7 @@ const seeded: ReadonlyArray<Seeded> = [
     yours: false,
     work: true,
     signals: ["reviewable"],
+    closes: [10],
   },
   {
     number: 4,
@@ -175,6 +197,16 @@ const seeded: ReadonlyArray<Seeded> = [
     signals: [],
     forever: true,
   },
+  {
+    number: 10,
+    repo: "acme/thing",
+    kind: "issue",
+    title: "The sensor drops out",
+    author: "someone",
+    yours: false,
+    work: true,
+    signals: ["mentioned"],
+  },
 ];
 
 /** The pull requests Shepherd looks after: two of a repository with items (one of them on the sheet), one of another, and one of a repository the sheet has nothing in. */
@@ -190,6 +222,41 @@ const urlOf = (item: Seeded) =>
 
 const encode = Schema.encodeSync(PullRequestFound);
 
+/** What the item closes, or what closes it, as a collection reads them. */
+const linksOf = (item: Seeded) =>
+  seeded.flatMap((other) =>
+    (item.closes?.includes(other.number) ?? false) ||
+    (other.closes?.includes(item.number) ?? false)
+      ? [
+          {
+            url: urlOf(other),
+            repo: RepoSlug.make(other.repo),
+            number: other.number,
+            title: other.title,
+            state: "OPEN" as const,
+          },
+        ]
+      : [],
+  );
+
+/** The issue that needs more than the pull request closing it, so it keeps its own row. */
+const pressing = "https://github.com/acme/thing/issues/10";
+
+/** Lifted above the repositories, in this order. */
+const lifted: ReadonlyArray<string> = ["needs-you", "approve", "decide"];
+
+const kinds = {
+  pull: ["Pull request", "PR"],
+  issue: ["Issue", "Issue"],
+  notification: ["Notification", "Notification"],
+} as const;
+
+/** The words as they read, however the page breaks its lines. */
+const spaced = (text: string) => text.replace(/\s+/g, " ");
+
+const ascending = (numbers: ReadonlyArray<number>) =>
+  numbers.toSorted((a, b) => a - b);
+
 const seed = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const infra = yield* Infra.Service;
@@ -202,6 +269,7 @@ const seed = Effect.gen(function* () {
   for (const item of seeded) {
     const url = urlOf(item);
     const labels = item.labels ?? [];
+    const links = linksOf(item);
 
     const data = encode({
       url,
@@ -237,6 +305,7 @@ const seed = Effect.gen(function* () {
       updatedAt: now - item.number * 60_000,
       signals: item.signals.map((kind) => ({ kind, detail: null })),
       labels,
+      ...(links.length > 0 && { links }),
       notification:
         item.kind === "notification"
           ? {
@@ -305,6 +374,7 @@ const observe = Effect.gen(function* () {
         number: found.number,
         author: found.author,
         labels: found.labels,
+        links: found.links ?? [],
         work: found.work,
         crossover: found.crossover,
         hiding:
@@ -405,6 +475,16 @@ export default rightTest({
         }),
       ),
       choice<Action>({ page: { kind: "forward" } }),
+      ...(selected !== ""
+        ? [
+            choice<Action>({
+              page: {
+                kind: "tap",
+                selector: `${area} [data-part="links"] [data-item-link]`,
+              },
+            }),
+          ]
+        : []),
       ...(selected !== ""
         ? [
             choice<Action>({ page: { kind: "key", key: "j" } }),
@@ -528,10 +608,84 @@ export default rightTest({
         );
       });
 
+      // What needs nothing done elsewhere: not hidden, and not set aside
+      const live = (item: (typeof view.items)[number]) =>
+        item.hiding === "none" &&
+        !(scope === "work" && item.crossover && !item.work);
+
+      // An issue listed with a pull request that closes it, and needs no more
+      // than it, is that pull request's line rather than a row of its own
+      const folded = (item: (typeof view.items)[number]) =>
+        item.kind === "issue" &&
+        item.url !== pressing &&
+        live(item) &&
+        expected.some(
+          (pull) =>
+            pull.kind === "pull" &&
+            live(pull) &&
+            // What Shepherd is on sits below the repositories, so takes none
+            !view.watched.some(
+              (found) =>
+                found.repo === pull.repo && found.number === pull.number,
+            ) &&
+            pull.links.some((link) => link.url === item.url),
+        );
+
+      const rows = expected.filter((item) => !folded(item));
+
       expect(
         shown.map((row) => row.row).toSorted(),
         "the-sheet-lists-the-items-its-scope-search-and-repository-let-through",
-      ).toEqual(expected.map((item) => item.url).toSorted());
+      ).toEqual(rows.map((item) => item.url).toSorted());
+
+      // The live rows as drawn, top to bottom, without what Shepherd is on
+      const drawn = shown.flatMap((row) => {
+        const item = rows.find((each) => each.url === row.row);
+        const section = row.data["section"] ?? "";
+
+        return item !== undefined && live(item) && section !== "shepherd"
+          ? [{ item, section }]
+          : [];
+      });
+
+      const above = drawn.map(({ section }) =>
+        lifted.includes(section) ? lifted.indexOf(section) : lifted.length,
+      );
+
+      expect(above, "what-needs-you-comes-first-across-repositories").toEqual(
+        ascending(above),
+      );
+
+      const blocks: Array<typeof drawn> = [];
+
+      for (const row of drawn.filter(
+        (each) => !lifted.includes(each.section),
+      )) {
+        const block = blocks.at(-1);
+
+        if (block?.[0]?.item.repo === row.item.repo) block.push(row);
+        else blocks.push([row]);
+      }
+
+      expect(
+        new Set(blocks.map((block) => block[0]?.item.repo)).size,
+        "a-repository-has-its-items-together",
+      ).toEqual(blocks.length);
+
+      // A single quiet item may share the group at the end instead
+      const headed = blocks.filter((block) => block.length > 1);
+
+      const first = headed.map((block) =>
+        Math.min(
+          ...block.map(({ section }) =>
+            sections.findIndex((each) => each === section),
+          ),
+        ),
+      );
+
+      expect(first, "repositories-come-by-their-most-pressing-item").toEqual(
+        ascending(first),
+      );
 
       // A repository with nothing to show says so, and nothing says it otherwise
       const said = all.find((row) => row.row === "empty");
@@ -546,13 +700,52 @@ export default rightTest({
           "a-repository-with-nothing-says-so-plainly",
         ).toEqual(`No open issues or PRs in ${repo}`);
 
-      for (const item of expected) {
+      const lines = (item: (typeof view.items)[number]) =>
+        item.links.map(
+          (link) =>
+            `${item.kind === "pull" ? "Closes" : "Fixed by"} ${link.repo}#${link.number} ${link.title}`,
+        );
+
+      for (const item of rows) {
         const row = shown.find((each) => each.row === item.url);
+        const text = spaced(row?.text ?? "");
 
         expect(
           [row?.data["kind"], row?.data["title"]],
           "a-row-says-what-it-is",
         ).toEqual([item.kind, item.title]);
+
+        for (const line of lines(item))
+          expect(
+            [line, text.includes(line)],
+            "a-row-says-what-its-linked-to",
+          ).toEqual([line, true]);
+
+        const [across, under] = kinds[item.kind];
+        const number = item.number === null ? "" : ` #${item.number}`;
+        const named = `${across} · ${item.repo.split("/")[1]}${item.repo}${number}`;
+        const short = `${under}${number}`;
+
+        const block = blocks.find((each) =>
+          each.some((drawnRow) => drawnRow.item.url === item.url),
+        );
+
+        // Under its repository's heading a row leaves the repository out
+        if (block === undefined)
+          expect(
+            [named, text.includes(named)],
+            "a-row-across-repositories-names-its-own",
+          ).toEqual([named, true]);
+        else if (block.length > 1) {
+          expect(
+            [short, text.includes(short)],
+            "a-row-under-its-repository-says-what-it-is",
+          ).toEqual([short, true]);
+          expect(
+            [named, text.includes(named)],
+            "a-row-under-its-repository-leaves-it-out",
+          ).toEqual([named, false]);
+        }
       }
 
       const selected = host["selected"] ?? "";
@@ -568,6 +761,13 @@ export default rightTest({
       else expect(detail, "nothing-picked-has-no-detail").toEqual(undefined);
 
       if (detail !== undefined) {
+        if (picked !== undefined)
+          for (const line of lines(picked))
+            expect(
+              [line, spaced(detail.text).includes(line)],
+              "the-open-item-says-what-its-linked-to",
+            ).toEqual([line, true]);
+
         const place = /(\d+) of (\d+)/.exec(detail.text);
 
         if (place !== null) {
