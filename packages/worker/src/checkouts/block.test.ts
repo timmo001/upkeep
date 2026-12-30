@@ -187,11 +187,15 @@ test.skipIf(!starts)(
     ]);
     await Bun.sleep(200);
 
-    expect(running("64.5")).toHaveLength(1);
+    try {
+      expect(running("64.5")).toHaveLength(1);
 
-    await Effect.runPromise(endLeftovers([own]));
+      await Effect.runPromise(endLeftovers([own]));
 
-    expect(running("64.5")).toEqual([]);
+      expect(running("64.5")).toEqual([]);
+    } finally {
+      for (const pid of running("64.5")) process.kill(Number(pid), "SIGKILL");
+    }
   },
 );
 
