@@ -19,6 +19,7 @@ import {
   Path,
   Schema,
 } from "effect";
+import { isMachineCare } from "./care.ts";
 import { markingFor, markingOfSession, type Marking } from "./meta.ts";
 import { noPosting } from "./posting.ts";
 import { join, split } from "./profile.ts";
@@ -98,7 +99,12 @@ export const create = (
     directory,
     model: { providerID: parts.providerID, modelID: parts.modelID },
     variant: parts.variant,
-    metadata: markingFor(input.key, input.spec, runner),
+    metadata: markingFor(
+      input.key,
+      input.spec,
+      runner,
+      isMachineCare(input.spec.run),
+    ),
     ...(input.spec.run !== undefined && { permission: noPosting }),
   });
 };

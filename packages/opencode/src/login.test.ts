@@ -4,15 +4,36 @@
  * worker's shell lock is lifted only here.
  */
 import { expect, test } from "bun:test";
+/* oxlint-disable timmo-effect/prefer-platform-services -- the test lays out a home on disk for the plugin to look at */
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { Effect } from "effect";
-import { make, refusal, shellLock, withoutLogin, type Session } from "./login";
+import {
+  bwrapOptions,
+  hiding,
+  make,
+  refusal,
+  shellLock,
+  withoutLogin,
+  type Session,
+} from "./login";
+
+const home = join(import.meta.dir, "..", "node_modules", ".cache", "login");
+const folder = join(home, "no-github-login");
+const env = { HOME: home };
+
+mkdirSync(home, { recursive: true });
 
 const run = { upkeep: { run: "run_1" } };
+const care = { upkeep: { run: "run_2", machineCare: true } };
 const other = { action: "shell", resource: "gh *", effect: "deny" } as const;
 
 const sessions = {
   fix: { metadata: run, permissions: [other, shellLock] },
   subagent: { parentID: "fix" },
+  care: { metadata: care },
+  helper: { parentID: "care" },
+  unclear: { metadata: { upkeep: { run: "run_3", machineCare: "yes" } } },
   coordinated: {
     metadata: { upkeep: { coordinator: "upkeep" } },
     permissions: [shellLock],
@@ -39,14 +60,15 @@ const open = () => {
           allowed.push([id, permissions]);
         }),
     },
-    "/tmp/none",
+    folder,
+    env,
   );
 
-  const shell = async (sessionID: string) => {
+  const shell = async (sessionID: string, command = "gh api user") => {
     const event = {
       tool: "shell",
       sessionID,
-      input: { command: "gh api user", workdir: "/" },
+      input: { command, workdir: "/" },
     };
 
     await Effect.runPromise(login.beforeTool(event));
@@ -57,20 +79,59 @@ const open = () => {
   return { login, shell, allowed };
 };
 
-const locked = {
-  command: withoutLogin("/tmp/none", "gh api user"),
+const unhidden = () => ({
+  command: withoutLogin(folder, "gh api user"),
   workdir: "/",
-};
-
-test("a run's commands, and its subagents', start with no login", async () => {
-  const { shell } = open();
-
-  expect(await shell("fix")).toEqual(locked);
-  expect(await shell("subagent")).toEqual(locked);
 });
 
-test("a session that can't be read counts as a run's", async () => {
-  expect(await open().shell("gone")).toEqual(locked);
+const locked = () => ({
+  command: `${hiding(folder, env)}${withoutLogin(folder, "gh api user")}`,
+  workdir: "/",
+});
+
+test("a run's commands, and its subagents', start with no login and it hidden", async () => {
+  const { shell } = open();
+
+  expect(await shell("fix")).toEqual(locked());
+  expect(await shell("subagent")).toEqual(locked());
+});
+
+test("a session that can't be read, or whose mark can't, is hidden from", async () => {
+  expect(await open().shell("gone")).toEqual(locked());
+  expect(await open().shell("unclear")).toEqual(locked());
+});
+
+test("a machine care run, and its subagents, get no bwrap", async () => {
+  const { shell } = open();
+
+  expect(await shell("care")).toEqual(unhidden());
+  expect(await shell("helper")).toEqual(unhidden());
+});
+
+test("a command copied from an earlier one is wrapped once", async () => {
+  const { shell } = open();
+  const copied = locked().command;
+
+  expect(await shell("fix", copied)).toEqual(locked());
+  expect(await shell("care", copied)).toEqual(unhidden());
+});
+
+test("what holds a login is hidden where it exists, and tokens are unset", () => {
+  mkdirSync(join(home, ".config", "gh"), { recursive: true });
+  mkdirSync(join(home, ".config", "upkeep"), { recursive: true });
+  writeFileSync(join(home, ".config", "upkeep", "server.env.old"), "");
+  writeFileSync(join(home, ".config", "upkeep", "client.json"), "");
+
+  const options = bwrapOptions(folder, {
+    ...env,
+    SOME_BEARER: `gho_${"a".repeat(36)}`,
+  }).join(" ");
+
+  expect(options).toContain(`--tmpfs ${join(home, ".config", "gh")}`);
+  expect(options).toContain("server.env.old");
+  expect(options).not.toContain("client.json");
+  expect(options).not.toContain("github-bot");
+  expect(options).toContain("--unsetenv SOME_BEARER");
 });
 
 test("another session's command is left as it was", async () => {
@@ -115,7 +176,7 @@ test("a run's command that names the login or clears the environment is refused"
     "env grep -i x",
     "docker run --env -i",
     "git commit -m 'Use gh-dash in .config/gh-dash'",
-    withoutLogin("/tmp/none", "mise run check"),
+    withoutLogin(folder, "mise run check"),
   ])
     expect([command, await tried(command)]).toEqual([command, "ran"]);
 });

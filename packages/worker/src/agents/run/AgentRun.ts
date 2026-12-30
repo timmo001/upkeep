@@ -69,6 +69,7 @@ import { DepsConfig, sectionKey } from "../../steps/deps/config.ts";
 import { commandsFor, sameRepo } from "../../steps/deps/shared.ts";
 import { sizeIn } from "../../steps/shepherd/rows.ts";
 import { branchMoved } from "../../steps/drift/Problem.ts";
+import { noteRun } from "../runners/care.ts";
 import * as Handoffs from "./Handoff.ts";
 import { tellLanded, tellNoticeable } from "./Landed.ts";
 import * as Moved from "./Moved.ts";
@@ -798,6 +799,8 @@ export const make = Effect.gen(function* () {
         /** A new session, told whether another worked in the workspace before it. */
         const start = Effect.fnUntraced(function* (earlier: boolean) {
           yield* runLog.info(`Starting ${spec.role} session: ${spec.title}`);
+
+          noteRun(current.run);
 
           // Not cut off between the session's start and the record of it, or a
           // hand-back there would leave a session no later attempt knows of,

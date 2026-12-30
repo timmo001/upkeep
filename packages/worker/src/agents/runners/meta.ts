@@ -53,6 +53,7 @@ export const markingFor = (
   key: string,
   spec: StartSpec,
   runner: "headless" | "herdr",
+  machineCare = false,
 ) => ({
   upkeep: {
     key,
@@ -60,6 +61,7 @@ export const markingFor = (
     title: spec.title,
     why: spec.why,
     runner,
+    ...(machineCare && { machineCare: true }),
     ...(spec.run !== undefined && { run: spec.run }),
     ...(spec.work !== undefined && { work: spec.work }),
     ...(spec.parent !== undefined && { parent: spec.parent }),
