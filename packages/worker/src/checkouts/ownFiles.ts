@@ -13,7 +13,7 @@ import {
   open,
   readdir,
   rename,
-  rm,
+  unlink,
 } from "node:fs/promises";
 import { Effect, Schema } from "effect";
 
@@ -121,7 +121,8 @@ const own = async (folder: FileHandle, name: Buffer, between: Between) => {
       )
         await rename(copy, within(folder, name));
     } finally {
-      await rm(copy, { force: true });
+      // A folder put in the copy's place stays: nothing here removes one whole
+      await unlessMoved(unlink(copy));
     }
   } finally {
     await file.close();

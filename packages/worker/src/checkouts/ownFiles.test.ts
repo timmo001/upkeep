@@ -239,6 +239,25 @@ test("a copy swapped for a link to its file leaves no link", async () => {
   expect(readdirSync(`${root}/folder/deep`)).toEqual(["file"]);
 });
 
+test("a folder put in a copy's place is left, and the file is still copied", async () => {
+  linked();
+
+  await Effect.runPromise(
+    ownFiles(`${root}/folder`, {
+      renaming: at(1, () => {
+        const deep = `${root}/folder/deep`;
+        const copy = readdirSync(deep).find((name) => name !== "file");
+
+        rmSync(`${deep}/${copy}`);
+        mkdirSync(`${deep}/${copy}`);
+      }),
+    }),
+  );
+
+  expect(statSync(`${root}/folder/deep/file`).nlink).toBe(1);
+  expect(readdirSync(`${root}/folder/deep`)).toHaveLength(2);
+});
+
 test("a name that isn't text is copied too", async () => {
   mkdirSync(`${root}/folder`);
   writeFileSync(`${root}/cached`, "cached");
