@@ -422,14 +422,17 @@ Pick a row and its detail opens beside the table, or as a page of its own on a
 phone. It has everything about the piece: its stages, flow options, links and
 branch claims, its title and body, **Mark done**, **Park**, **Pull request**,
 **Open agent** and **Ask coordinator**, and steps to the previous and next
-piece. **New work** is at the top of the sheet. Starting work is the
-coordinator's, never the dashboard's.
+piece. Work with an Inbox thread has **Inbox thread** too, which opens it where
+you answer, once the server knows that Inbox's address. Work under **Done in the
+last day** has **Put back**, which returns it to **To do** and the queue. **New
+work** is at the top of the sheet. Starting work is the coordinator's, never the
+dashboard's.
 
-A row's menu (⋮, a right-click or a long press) has **Move up**, **Move to the
-top**, **Park (to the backlog)**, **Mark done**, **Next stage**, **Move to
-stage**, **State**, **Open in Activity** and **Copy ID**. Moves show at once and
-are put back, with a word, if they fail. Only work still **To do** can be
-moved.
+A row's menu (⋮, a right-click or a long press) has **Open Inbox thread**,
+**Move up**, **Move to the top**, **Park (to the backlog)**, **Mark done**,
+**Next stage**, **Move to stage**, **State**, **Open in Activity** and **Copy
+ID**, and **Put back** on done work. Moves show at once and are put back, with a
+word, if they fail. Only work still **To do** can be moved.
 
 The right column shows one line for the coordinator, such as "2 waiting,
 5 working, 19 queued", which opens the sheet filtered to it. A server too old to

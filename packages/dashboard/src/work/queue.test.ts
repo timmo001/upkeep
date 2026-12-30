@@ -107,7 +107,17 @@ describe("moves", () => {
     ]);
   });
 
-  test("park and done move the row to their group", () => {
+  test("park, done and put back move the row to their group", () => {
+    expect(
+      order(applyChange(rows, { kind: "put-back", work: WorkId.make("e") })),
+    ).toEqual([
+      "a:waiting-on-you",
+      "e:queued",
+      "b:queued",
+      "c:queued",
+      "d:backlog",
+    ]);
+
     expect(
       order(applyChange(rows, { kind: "park", work: WorkId.make("a") })),
     ).toEqual(["b:queued", "c:queued", "a:backlog", "d:backlog", "e:done"]);

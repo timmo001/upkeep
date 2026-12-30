@@ -79,6 +79,7 @@ import "@timmo001/groundwork-ui/define/gw-expansion.ts";
 import "@timmo001/groundwork-ui/define/gw-input.ts";
 import "@timmo001/groundwork-ui/define/gw-select.ts";
 import "@timmo001/groundwork-ui/define/gw-skeleton.ts";
+import { openOutside } from "../android-app.ts";
 import { applyChange as applyLive, keyOf } from "../live/apply.ts";
 import {
   follow,
@@ -118,6 +119,8 @@ import {
   reasonWords,
   saidOf,
   searchText,
+  leaves,
+  threadUrl,
 } from "./queue.ts";
 import { columnsOf, filtersOf, rowsOf, saidIcon } from "./table.ts";
 
@@ -801,7 +804,7 @@ export class WorkSheet extends Sheet {
           patch:
             change.kind === "move"
               ? { place: change.move }
-              : { state: change.kind === "park" ? "backlog" : "done" },
+              : { state: leaves[change.kind].state },
         }),
       from,
       () => {
@@ -853,6 +856,8 @@ export class WorkSheet extends Sheet {
         { kind: state === "done" ? "done" : "park", work: work.id },
         from,
       );
+    else if (state === "todo" && work.state === "done")
+      this.shift(work, { kind: "put-back", work: work.id }, from);
     else
       this.change(
         work,
@@ -957,6 +962,8 @@ export class WorkSheet extends Sheet {
       this.rows().find((row) => row.work.id === work.id)?.work ?? work;
 
     const moves = movesOf(this.rows(), work.id);
+    const row = this.rows().find((found) => found.work.id === work.id);
+    const thread = row && threadUrl(row);
 
     const move = (
       value: "up" | "top",
@@ -981,6 +988,16 @@ export class WorkSheet extends Sheet {
     };
 
     return [
+      // First, so it shows without scrolling: it's how a waiting row is answered
+      ...(thread === undefined
+        ? []
+        : [
+            {
+              value: "thread",
+              label: "Open Inbox thread",
+              run: () => openOutside(thread),
+            },
+          ]),
       ...(this.busy.has(work.id)
         ? []
         : [
@@ -1004,6 +1021,15 @@ export class WorkSheet extends Sheet {
                     run: () => this.setState(latest(), "done", "menu"),
                   },
                 ]),
+            ...(row?.group === "done"
+              ? [
+                  {
+                    value: "put-back",
+                    label: "Put back",
+                    run: () => this.setState(latest(), "todo", "menu"),
+                  },
+                ]
+              : []),
             {
               value: "advance",
               label: "Next stage",
@@ -1444,6 +1470,8 @@ export class WorkSheet extends Sheet {
         >${label}</gw-button
       >`;
 
+    const inbox = threadUrl(row);
+
     return html`<div
       class="details"
       data-detail=${work.id}
@@ -1483,9 +1511,24 @@ export class WorkSheet extends Sheet {
               >`
         }
         ${
+          row.group === "done"
+            ? action(
+                "Put back",
+                "put-back",
+                () => this.setState(work, "todo"),
+                busy,
+              )
+            : nothing
+        }
+        ${
           work.state === "done" || work.state === "backlog"
             ? nothing
             : action("Park", "park", () => this.setState(work, "backlog"), busy)
+        }
+        ${
+          inbox === undefined
+            ? nothing
+            : action("Inbox thread", "thread", () => openOutside(inbox))
         }
         ${
           pull === undefined
@@ -1642,11 +1685,11 @@ export class WorkSheet extends Sheet {
       </gw-card>
       <gw-card heading="Inbox thread" level="3" data-thread>
         ${
-          work.thread === undefined
+          (row.thread ?? work.thread) === undefined
             ? html`<p class="quiet">No Inbox thread for this work.</p>`
             : html`<gw-copy
                 label="Inbox thread"
-                value=${work.thread}
+                value=${row.thread ?? work.thread ?? ""}
                 data-thread-id
               ></gw-copy>`
         }

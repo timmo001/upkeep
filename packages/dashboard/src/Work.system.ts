@@ -8,34 +8,47 @@
  * narrow sheet shows the list or that piece, that every row shows the server's
  * title and only backlog and done work sits in those groups, that the list
  * with nothing searched holds every piece outside a folded group, that a
- * search shows only what it matches, and that backlog and done work can't be
- * parked.
+ * search shows only what it matches, that the group buttons and coordinator
+ * choices count the server's work, that backlog and done work can't be parked
+ * and only done work is put back, that a known Inbox thread has its button,
+ * that a move the server never gets goes back with a word, and that a stage a
+ * piece hasn't got is refused with the ones it has.
  *
  * Under tear-browser 0.4.0 an open stream stops reaching the page after a
  * real press, so the checks against the server's store hold while `inputs` is
  * 0; the checks on what the page shows hold in every regime.
  */
 import { expect } from "@anomaly/tear/mbt";
-import { CoordinatorId, WorkId } from "@upkeep/api/ids";
-import { Work as WorkSchema } from "@upkeep/api/work/Schema";
+import { CoordinatorId, InboxThreadId, WorkId } from "@upkeep/api/ids";
+import { Link, Work as WorkSchema } from "@upkeep/api/work/Schema";
 import * as Work from "@upkeep/api/work/Service";
 import { Effect, Schema } from "effect";
+import { SqlClient } from "effect/sql";
 import { drive, sheetTest, step } from "./search/suite.ts";
-import { serverView } from "./system-harness.ts";
+import { chooseInRowMenu, openRowMenu, serverView } from "./system-harness.ts";
 
 const general = CoordinatorId.make("general");
 const homeAssistant = CoordinatorId.make("home-assistant");
+const thread = InboxThreadId.make("thr_seeded");
+
+/** The one seeded with an Inbox thread whose address the server knows. */
+const threaded = "Build the sheets";
 
 const seeded = [
-  ["Build the sheets", general, "todo"],
+  [threaded, general, "todo"],
   ["Plan and build search", general, "backlog"],
   ["Fix the docs build", general, "in-progress"],
   ["Wire the porch light", homeAssistant, "todo"],
+  ["Tidy the changelog", general, "todo"],
   ["Write the changelog", general, "done"],
 ] as const;
 
 const seed = Effect.gen(function* () {
   const work = yield* Work.Service;
+  const sql = yield* SqlClient.SqlClient;
+
+  yield* sql`INSERT INTO inbox_threads (id, subject, door) VALUES (${thread}, 'Sheets', 'station')`;
+  yield* sql`INSERT INTO inbox_addresses (door, url) VALUES ('station', 'https://inbox.example/')`;
 
   for (const [title, coordinator, state] of seeded) {
     const created = yield* work.create({
@@ -46,6 +59,12 @@ const seed = Effect.gen(function* () {
     });
 
     yield* work.update({ work: created.id, patch: { state } });
+
+    if (title === threaded)
+      yield* work.link({
+        work: created.id,
+        link: Link.cases.Thread.make({ thread }),
+      });
   }
 }).pipe(Effect.orDie);
 
@@ -112,16 +131,25 @@ const ViewSchema = Schema.Struct({
   details: Schema.Array(
     Schema.Struct({
       id: Schema.String,
+      title: Schema.String,
       park: Schema.Boolean,
       done: Schema.Boolean,
+      putBack: Schema.Boolean,
+      thread: Schema.Boolean,
     }),
   ),
+  /** Each group button's count, by its label. */
+  counts: Schema.Record(Schema.String, Schema.Number),
+  /** Each coordinator choice's count, by its label. */
+  coordinators: Schema.Record(Schema.String, Schema.Number),
 });
 
 type DriveAct =
   | { readonly kind: "pick"; readonly work: string }
   | { readonly kind: "press"; readonly button: string }
-  | { readonly kind: "search"; readonly query: string };
+  | { readonly kind: "search"; readonly query: string }
+  | { readonly kind: "fail-move"; readonly work: string }
+  | { readonly kind: "refuse" };
 
 const queries = ["", "build", "docs", "zzz"];
 
@@ -129,9 +157,117 @@ const buttons = [
   '[data-action="close"]',
   '[data-action="done"]',
   '[data-action="park"]',
+  '[data-action="put-back"]',
   '[data-step="next"]',
   '[data-step="previous"]',
 ];
+
+type Page = Parameters<
+  Parameters<typeof sheetTest<DriveAct, Act, unknown>>[0]["drive"]
+>[0];
+
+/** Each row's group, in the order the table draws them. */
+const drawn = (page: Page) =>
+  page.evaluate(() =>
+    [
+      ...(document
+        .querySelector("upkeep-app")
+        ?.shadowRoot?.querySelector("upkeep-work")
+        ?.shadowRoot?.querySelector("gw-table")
+        ?.shadowRoot?.querySelectorAll("[data-title]") ?? []),
+    ]
+      .map(
+        (row) =>
+          `${row.getAttribute("data-work")}:${row.getAttribute("data-group")}`,
+      )
+      .join(" "),
+  );
+
+/** Whether `words` show anywhere on the page, a toast's or the detail's. */
+const says = (page: Page, words: string) =>
+  page.evaluate((words) => {
+    const within = (node: Node): boolean =>
+      (node instanceof Element &&
+        node.shadowRoot !== null &&
+        within(node.shadowRoot)) ||
+      (node.nodeType === Node.TEXT_NODE &&
+        node.textContent?.includes(words) === true) ||
+      [...node.childNodes].some(within);
+
+    return within(document.body);
+  }, words);
+
+/** Asks again until `holds`, for what follows the server's answer. */
+const eventually = async (holds: () => Promise<boolean>, name: string) => {
+  for (let turn = 0; turn < 100; turn += 1) if (await holds()) return;
+
+  throw new Error(name);
+};
+
+/** Moves a row with the call to the server cut off: it must go back, with a word. */
+const failMove = async (page: Page, work: string) => {
+  const row = page.locator(`upkeep-work tr[data-key="row:${work}"]`);
+
+  if (!(await row.isVisible())) return;
+
+  const before = await drawn(page);
+  const calls = "**/api/rpc**";
+  let cut = 0;
+
+  await page.route(calls, async (route) => {
+    if (!route.request().postData()?.includes('"work.update"'))
+      return route.fallback();
+
+    cut += 1;
+    await route.abort();
+  });
+
+  await openRowMenu(row, "right");
+
+  if (
+    (await chooseInRowMenu(row, "top")) ||
+    (await chooseInRowMenu(row, "park"))
+  ) {
+    await eventually(async () => cut > 0, "a-move-asks-the-server");
+    await eventually(
+      () => says(page, "The server didn't answer. Try again."),
+      "a-failed-move-says-so",
+    );
+    await eventually(
+      async () => (await drawn(page)) === before,
+      "a-failed-move-goes-back",
+    );
+  }
+
+  await page.unroute(calls);
+};
+
+/** Asks the open piece for a stage it hasn't got: the refusal names the ones it has. */
+const refuse = async (page: Page) => {
+  const asked = await page.evaluate(() => {
+    const field = document
+      .querySelector("upkeep-app")
+      ?.shadowRoot?.querySelector("upkeep-work")
+      ?.shadowRoot?.querySelector('[data-detail] [data-field="stage"]');
+
+    if (!(field instanceof HTMLElement)) return false;
+
+    Object.assign(field, { value: "review" });
+    field.dispatchEvent(new Event("change", { bubbles: true, composed: true }));
+
+    return true;
+  });
+
+  if (asked)
+    await eventually(
+      () =>
+        says(
+          page,
+          "review isn't a stage this work can move to. It has: build.",
+        ),
+      "a-refused-stage-says-which-it-has",
+    );
+};
 
 export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
   id: "work",
@@ -154,8 +290,31 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
         element instanceof HTMLElement ? (element.dataset[name] ?? "") : "";
 
       const table = root?.querySelector("gw-table")?.shadowRoot;
+      const counts: Record<string, number> = {};
+
+      for (const button of table
+        ?.querySelector("gw-filter-bar")
+        ?.shadowRoot?.querySelectorAll("[data-value]") ?? []) {
+        const [label, count] = button.children;
+
+        if (label !== undefined && count !== undefined)
+          counts[label.textContent?.trim() ?? ""] = Number(count.textContent);
+      }
+
+      const coordinators: Record<string, number> = {};
+
+      for (const set of root?.querySelector("gw-table")?.filters ?? [])
+        if (set.id === "coordinator")
+          for (const choice of set.choices ?? []) {
+            const found = String(choice.label).match(/^(.*) \((\d+)\)$/);
+
+            if (found?.[1] !== undefined)
+              coordinators[found[1]] = Number(found[2]);
+          }
 
       return {
+        counts,
+        coordinators,
         present: root != null,
         width: window.innerWidth,
         loaded: dataset("load") === "ready",
@@ -177,13 +336,20 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
         details: [...(root?.querySelectorAll("[data-detail]") ?? [])].map(
           (detail) => ({
             id: detail.getAttribute("data-detail") ?? "",
+            title: detail.querySelector("h2")?.textContent?.trim() ?? "",
             park: detail.querySelector('[data-action="park"]') !== null,
             done: detail.querySelector('[data-action="done"]') !== null,
+            putBack: detail.querySelector('[data-action="put-back"]') !== null,
+            thread: detail.querySelector('[data-action="thread"]') !== null,
           }),
         ),
       };
     }),
   drive: async (page, action) => {
+    if (action.kind === "fail-move") return failMove(page, action.work);
+
+    if (action.kind === "refuse") return refuse(page);
+
     await page.evaluate((action) => {
       const root = document
         .querySelector("upkeep-app")
@@ -251,14 +417,22 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
             ...view.rows.map((row) =>
               step(drive<DriveAct, Act>({ kind: "pick", work: row.id })),
             ),
+            ...view.rows
+              .filter((row) => row.group !== "backlog" && row.group !== "done")
+              .map((row) =>
+                step(drive<DriveAct, Act>({ kind: "fail-move", work: row.id })),
+              ),
             ...queries.map((query) =>
               step(drive<DriveAct, Act>({ kind: "search", query })),
             ),
             ...(view.details.length === 0
               ? []
-              : buttons.map((button) =>
-                  step(drive<DriveAct, Act>({ kind: "press", button })),
-                )),
+              : [
+                  step(drive<DriveAct, Act>({ kind: "refuse" })),
+                  ...buttons.map((button) =>
+                    step(drive<DriveAct, Act>({ kind: "press", button })),
+                  ),
+                ]),
           ]
         : []),
     ];
@@ -313,9 +487,45 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
       expect(detail.park, "backlog-and-done-work-cant-be-parked").toEqual(
         state !== "done" && state !== "backlog",
       );
+      expect(detail.putBack, "only-done-work-is-put-back").toEqual(
+        state === "done",
+      );
+      expect(detail.thread, "a-known-inbox-thread-has-its-button").toEqual(
+        detail.title.startsWith(threaded),
+      );
     }
 
     if (needle !== "" || view.coordinator !== "" || view.groups !== "") return;
+
+    if (view.loaded && view.rows.length > 0) {
+      const works = [...stored.values()];
+      const open = works.filter((each) => each.state !== "done");
+
+      const inState = (...states: ReadonlyArray<string>) =>
+        works.filter((each) => states.includes(each.state)).length;
+
+      for (const [label, count] of [
+        ["On you", 0],
+        ["Working", 0],
+        ["Waiting", 0],
+        ["Nobody on it", inState("in-progress", "review")],
+        ["Queued", inState("todo")],
+        ["Backlog", inState("backlog")],
+      ] as const)
+        expect(
+          view.counts[label] ?? 0,
+          "a-group-button-counts-its-work",
+        ).toEqual(count);
+
+      expect(
+        view.coordinators["General"] ?? 0,
+        "a-coordinator-counts-its-open-work",
+      ).toEqual(open.filter((each) => each.coordinator === general).length);
+      expect(
+        Object.values(view.coordinators).reduce((sum, count) => sum + count, 0),
+        "the-coordinators-count-the-open-work",
+      ).toEqual(open.length);
+    }
 
     const shown = new Set(view.rows.map((row) => row.id));
 

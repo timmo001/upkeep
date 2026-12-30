@@ -3,6 +3,7 @@
  * park or a done does to them before the server answers. The server picks each
  * row's group and order: nothing here moves a row between groups on its own.
  */
+import { remoteThread } from "@upkeep/api/held/links";
 import type { CoordinatorId, WorkId } from "@upkeep/api/ids";
 import { type Group, groups, Reason, type Row } from "@upkeep/api/work/Queue";
 import { type Move, Speaker } from "@upkeep/api/work/Schema";
@@ -243,7 +244,24 @@ export const movesOf = (rows: ReadonlyArray<Row>, id: WorkId): Moves => {
 export type Change =
   | { readonly kind: "move"; readonly work: WorkId; readonly move: Move }
   | { readonly kind: "park"; readonly work: WorkId }
-  | { readonly kind: "done"; readonly work: WorkId };
+  | { readonly kind: "done"; readonly work: WorkId }
+  | { readonly kind: "put-back"; readonly work: WorkId };
+
+/** The state each change leaves work in, and the group it reads in until the next read. */
+export const leaves: Record<
+  Exclude<Change["kind"], "move">,
+  { readonly state: Row["work"]["state"]; readonly group: Group }
+> = {
+  park: { state: "backlog", group: "backlog" },
+  done: { state: "done", group: "done" },
+  "put-back": { state: "todo", group: "queued" },
+};
+
+/** Where a row's Inbox thread opens, when it has one and the server knows its Inbox's address. */
+export const threadUrl = (row: Row) =>
+  row.thread === undefined || row.inboxUrl === undefined
+    ? undefined
+    : remoteThread(row.inboxUrl, row.thread);
 
 /** The rows as they will read once the server has the change. */
 export const applyChange = (
@@ -278,17 +296,16 @@ export const applyChange = (
     return at < 0 ? rows : rest.toSpliced(at, 0, row);
   }
 
-  const state = change.kind === "park" ? "backlog" : "done";
-
+  const { state, group } = leaves[change.kind];
   const patch: Pick<Row["work"], "state"> = { state };
 
   const placed: Pick<Row, "group" | "reasons" | "work"> = {
-    group: state,
+    group,
     reasons: [],
     work: Struct.assign(row.work, patch),
   };
 
-  return rest.toSpliced(firstOf(state), 0, Struct.assign(row, placed));
+  return rest.toSpliced(firstOf(group), 0, Struct.assign(row, placed));
 };
 
 /** `2 waiting, 5 working, 19 queued` for one coordinator, or for all of them. */
