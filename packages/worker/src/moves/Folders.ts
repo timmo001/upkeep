@@ -364,14 +364,8 @@ export const make = (config: CheckoutsConfig) =>
         const left = yield* secretsOf(root);
 
         yield* git.run(["read-tree", "HEAD"], { cwd: root, env: index });
-        yield* git.run(
-          [
-            "add",
-            "--all",
-            "--",
-            ".",
-            ...left.map((each) => `:(exclude,literal)${each}`),
-          ],
+        yield* git.stage(
+          [".", ...left.map((each) => `:(exclude,literal)${each}`)],
           { cwd: root, env: index },
         );
 

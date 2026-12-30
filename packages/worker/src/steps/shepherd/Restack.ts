@@ -17,6 +17,7 @@ import {
   type PushMove,
   type Whose,
 } from "../../checkouts/Checkouts.ts";
+import { gitEnv } from "../../checkouts/Git.ts";
 import type * as Git from "../../checkouts/Git.ts";
 import * as SemanticDiff from "./SemanticDiff.ts";
 import * as Stamp from "./Stamp.ts";
@@ -384,13 +385,13 @@ const patchId = (ctx: Ctx, from: string, to: string, path: string | null) =>
       "sh",
       [
         "-c",
-        'git diff --no-color --no-ext-diff -U0 "$1" "$2" -- ${3:+"$3"} | git patch-id --stable',
+        'git diff --no-color --no-ext-diff --no-textconv --ignore-submodules=dirty -U0 "$1" "$2" -- ${3:+"$3"} | git patch-id --stable',
         "patch-id",
         from,
         to,
         path ?? "",
       ],
-      { cwd: ctx.cwd },
+      { cwd: ctx.cwd, env: gitEnv() },
     )
     .pipe(Effect.map((out) => out.stdout.trim().split(" ")[0] ?? ""));
 

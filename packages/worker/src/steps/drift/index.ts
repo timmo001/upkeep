@@ -21,7 +21,7 @@ import {
   type StepInput,
   type StepOutcome,
 } from "@upkeep/api/steps";
-import { Clock, Effect, FileSystem, Option, Predicate } from "effect";
+import { Clock, Effect, FileSystem, Option, Path, Predicate } from "effect";
 import type { HttpClient } from "effect/http";
 import type { ChildProcessSpawner } from "effect/process";
 import { Checkouts } from "../../checkouts/Checkouts.ts";
@@ -773,6 +773,7 @@ export const step = defineStep<
   | Held
   | HttpClient.HttpClient
   | Log
+  | Path.Path
   | Runs
   | RunLog
   | StepState

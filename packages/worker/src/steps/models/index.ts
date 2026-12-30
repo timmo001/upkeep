@@ -46,6 +46,8 @@ import {
   Clock,
   DateTime,
   Effect,
+  FileSystem,
+  Path,
   Option,
   Predicate,
   Result,
@@ -717,10 +719,12 @@ export const step = defineStep<
   | Checkouts
   | ChildProcessSpawner.ChildProcessSpawner
   | CurrentRun
+  | FileSystem.FileSystem
   | HttpClient.HttpClient
   | Held
   | Infra
   | OpenCode
+  | Path.Path
   | RunLog
   | StepState
   | Wiki

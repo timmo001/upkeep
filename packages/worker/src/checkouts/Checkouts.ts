@@ -1156,12 +1156,7 @@ export const make = (config: CheckoutsConfig) =>
 
       const cwd = options(target.path);
 
-      yield* git.run(
-        input.paths === undefined
-          ? ["add", "-A"]
-          : ["add", "-A", "--", ...input.paths],
-        cwd,
-      );
+      yield* git.stage(input.paths ?? [], cwd);
 
       const staged = yield* git.attempt(
         ["diff", "--cached", "--quiet", "--ignore-submodules=none"],

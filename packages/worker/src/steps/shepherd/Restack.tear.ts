@@ -33,9 +33,11 @@ import { RunId } from "@upkeep/api/ids";
 import {
   Effect,
   Exit,
+  FileSystem,
   Layer,
   ManagedRuntime,
   Option,
+  Path,
   Predicate,
   Random,
   Schema,
@@ -123,7 +125,10 @@ const on = <A, E>(
   effect: Effect.Effect<
     A,
     E,
-    Checkouts | ChildProcessSpawner.ChildProcessSpawner
+    | Checkouts
+    | ChildProcessSpawner.ChildProcessSpawner
+    | FileSystem.FileSystem
+    | Path.Path
   >,
 ) =>
   app.runtime.runPromiseExit(

@@ -27,6 +27,7 @@ import {
   Stream,
 } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import { gitEnv } from "../../checkouts/Git.ts";
 import { GitHubAccess, tokenFailure } from "../../runtime/GitHub.ts";
 import { RunLog } from "../../runtime/RunLog.ts";
 import type { CurrentRun } from "../../runtime/Steps.ts";
@@ -92,7 +93,7 @@ const gitReaches = Effect.scoped(
           detached: true,
           forceKillAfter: "2 seconds",
           extendEnv: true,
-          env: { GIT_TERMINAL_PROMPT: "0" },
+          env: { ...gitEnv(), GIT_TERMINAL_PROMPT: "0" },
         },
       ),
     );

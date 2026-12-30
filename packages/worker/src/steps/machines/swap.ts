@@ -35,6 +35,7 @@ import {
 import { takeSwapLock } from "@upkeep/api/swap-lock";
 import { Effect, FileSystem, Stream } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import { gitEnv } from "../../checkouts/Git.ts";
 
 /** What the catch-up runs, so a test can stand in for systemd and the package. */
 export interface Commands {
@@ -79,7 +80,11 @@ const exec = Effect.fnUntraced(function* (
           stdin: "ignore",
           cwd: cwd ?? process.cwd(),
           extendEnv: true,
-          env: { GIT_TERMINAL_PROMPT: "0", NO_COLOR: "1" },
+          env: {
+            ...gitEnv(),
+            GIT_TERMINAL_PROMPT: "0",
+            NO_COLOR: "1",
+          },
         }),
       );
 

@@ -16,7 +16,7 @@ import {
   type StepInput,
   type StepOutcome,
 } from "@upkeep/api/steps";
-import { Effect, Option, Predicate, Schema } from "effect";
+import { Effect, FileSystem, Option, Path, Predicate, Schema } from "effect";
 import type { ChildProcessSpawner } from "effect/process";
 import { Checkouts } from "../../checkouts/Checkouts.ts";
 import * as Git from "../../checkouts/Git.ts";
@@ -255,6 +255,8 @@ export const step = defineStep<
   | ChildProcessSpawner.ChildProcessSpawner
   | Checkouts
   | CurrentRun
+  | FileSystem.FileSystem
+  | Path.Path
   | RunLog
   | StepState
   | Tracked

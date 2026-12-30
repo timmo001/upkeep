@@ -33,6 +33,7 @@ import type { CurrentRun } from "../../runtime/Steps.ts";
 import { holdUnchecked, land, noCheck } from "../deps/apply.ts";
 import { Host } from "../deps/Host.ts";
 import * as Lock from "../deps/lock.ts";
+import * as Git from "../../checkouts/Git.ts";
 import { leftToRenovate } from "../deps/plan.ts";
 import * as Regression from "../deps/regression.ts";
 import {
@@ -531,7 +532,7 @@ const bumpOne = Effect.fnUntraced(function* (
         const mise = yield* Lock.usesMise(path);
 
         yield* Lock.install(path, manifests, mise);
-        yield* git(path, ["add", "-A"]);
+        yield* (yield* Git.make).stage([], { cwd: path });
 
         const changed = (yield* git(path, ["diff", "--cached", "--name-only"]))
           .split("\n")

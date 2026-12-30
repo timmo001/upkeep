@@ -30,6 +30,7 @@ import {
   Duration,
   Effect,
   FileSystem,
+  Path,
   Option,
   Predicate,
   Result,
@@ -643,6 +644,7 @@ export const step = defineStep<
   | CurrentRun
   | FileSystem.FileSystem
   | Held
+  | Path.Path
   | RunLog
   | Runs
   | StepState
