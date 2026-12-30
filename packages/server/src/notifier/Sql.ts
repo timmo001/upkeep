@@ -282,7 +282,11 @@ const heldNotification = (item: HeldItem, now: DateTime.Utc): Notification => {
     coordinator: item.coordinator,
     held: item.id,
     key: `held:${item.id}`,
-    url: "./?sheet=decisions",
+    // A pull request is only answered on its card
+    url:
+      item.kind === "review" && item.about.subject?.startsWith("pull:") === true
+        ? `./?sheet=review&held=${item.id}`
+        : "./?sheet=decisions",
     urgent: true,
     active: false,
     category,
