@@ -20,6 +20,7 @@ import { OpenCodeRejected } from "@upkeep/opencode-client/Errors";
 import { Effect, Layer, Option, Schema, Semaphore } from "effect";
 import * as Git from "../../checkouts/Git.ts";
 import {
+  above,
   fileNames,
   folderName,
   hold,
@@ -157,6 +158,15 @@ export const cover = Effect.fn("RunSettings.cover")(function* (
 
   // Nothing to load. The plugin looks again before it lets the run at a shell
   if (!existsSync(directory)) return;
+
+  // Asked every time, as one can appear after the folder was covered
+  const blocking = yield* Effect.try({
+    try: () => above(directory),
+    catch: (cause) => refused({ message: String(cause) }),
+  });
+
+  if (blocking !== undefined)
+    return yield* refused({ message: `${blocking} is in the way, above it` });
 
   const paths = settingsNames.map((name) => join(directory, name));
 

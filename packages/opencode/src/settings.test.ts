@@ -74,6 +74,12 @@ test("a run is unlocked only in a folder that's covered", async () => {
   expect((await prompted(folder("covered", true))).allowed).toEqual([[]]);
   expect((await prompted(folder("bare", false))).allowed).toEqual([]);
   expect(covered("/tmp")).toBe(false);
+
+  const under = folder("above/run", true);
+
+  writeFileSync(join(home, "above", "opencode.json"), "{}\n");
+  expect(covered(under)).toBe(false);
+  expect((await prompted(under)).allowed).toEqual([]);
 });
 
 test("a run's file tools can't write its folder's settings, however they're named", async () => {

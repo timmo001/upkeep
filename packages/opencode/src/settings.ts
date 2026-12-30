@@ -4,7 +4,7 @@
  * mounts those read-only in the shell and refuses the file tools them.
  */
 import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
-import { resolve, sep } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 
 export const settingsNames = [
   "opencode.json",
@@ -57,6 +57,26 @@ export const heldSettings = (directory: string | undefined) => {
 /** What any run can write, so settings could be put above a folder in there. */
 const shared = ["/tmp", "/var/tmp", "/dev/shm"];
 
+/**
+ * The first settings name in a folder above, as far up as OpenCode looks. It
+ * can be the user's own, so it's only ever named.
+ */
+export const above = (directory: string | undefined) => {
+  let folder = directory === undefined ? undefined : real(directory);
+
+  while (folder !== undefined && folder !== dirname(folder)) {
+    folder = dirname(folder);
+
+    for (const name of settingsNames) {
+      const path = join(folder, name);
+
+      if (lstatSync(path, { throwIfNoEntry: false }) !== undefined) return path;
+    }
+  }
+
+  return undefined;
+};
+
 /** Whether no settings can be loaded from the folder, or be put where they would be. */
 export const covered = (directory: string | undefined) => {
   const folder = directory === undefined ? undefined : real(directory);
@@ -64,7 +84,8 @@ export const covered = (directory: string | undefined) => {
   return (
     folder !== undefined &&
     !shared.some((each) => `${folder}${sep}`.startsWith(`${each}${sep}`)) &&
-    heldSettings(folder).length === settingsNames.length
+    heldSettings(folder).length === settingsNames.length &&
+    above(folder) === undefined
   );
 };
 

@@ -11,6 +11,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmdirSync,
   rmSync,
   writeFileSync,
@@ -88,6 +89,26 @@ export const hold = (path: string) => {
   } else writeFileSync(path, placeholderText, { flag: "wx" });
 
   chmodSync(path, path.endsWith(folderName) ? 0o555 : 0o444);
+};
+
+/**
+ * The first settings name in a folder above, as far up as OpenCode looks. It's
+ * never moved or covered, as it can be the user's own.
+ */
+export const above = (directory: string) => {
+  let folder = realpathSync(directory);
+
+  while (folder !== dirname(folder)) {
+    folder = dirname(folder);
+
+    for (const name of settingsNames) {
+      const path = join(folder, name);
+
+      if (found(path) !== undefined) return path;
+    }
+  }
+
+  return undefined;
 };
 
 const bwrap = "/usr/bin/bwrap";

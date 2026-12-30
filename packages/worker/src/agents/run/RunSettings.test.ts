@@ -204,6 +204,20 @@ test("a folder that can't be covered is refused and left as it is", async () => 
   expect(Exit.isFailure(await covering(scratch))).toBe(true);
 });
 
+test("a run doesn't start under a folder with settings, which is named and left", async () => {
+  const parent = join(root, "under");
+  const folder = join(parent, "run");
+
+  mkdirSync(folder, { recursive: true });
+  expect(Exit.isSuccess(await covering(folder))).toBe(true);
+  write(parent, ".opencode/mine.txt", "mine");
+
+  const refused = await covering(folder);
+
+  expect(JSON.stringify(refused)).toContain(join(parent, ".opencode"));
+  expect(existsSync(join(parent, ".opencode/mine.txt"))).toBe(true);
+});
+
 test("uncovering leaves a folder that can be removed, and no one's files", async () => {
   const scratch = join(root, "removed");
 

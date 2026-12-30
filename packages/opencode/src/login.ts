@@ -37,7 +37,7 @@ import {
   unlisted,
   within,
 } from "./block";
-import { covered, namesSettings, settingsRefusal } from "./settings";
+import { above, covered, namesSettings, settingsRefusal } from "./settings";
 
 /** The rule the worker adds to a run's session, as `posting.ts` has it. */
 export const shellLock = {
@@ -476,7 +476,7 @@ export const make = <Id, E>(
         // Both stay where the folder isn't covered, and the worker stops the run
         if (cover && !covered(session.location?.directory))
           return yield* Effect.logError(
-            `upkeep: a run's folder could still give it OpenCode settings: ${session.location?.directory}`,
+            `upkeep: a run's folder could still give it OpenCode settings: ${session.location?.directory}, above it: ${above(session.location?.directory) ?? "nothing"}`,
           );
 
         yield* sessions.allow(
