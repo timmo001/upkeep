@@ -7,6 +7,7 @@
  */
 import { Effect, FileSystem, Path, Redacted, Schema, Stream } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import { copyingInstalls } from "./ownFiles.ts";
 
 export class GitFailed extends Schema.TaggedError<GitFailed>()("GitFailed", {
   command: Schema.String,
@@ -286,6 +287,10 @@ export const make = Effect.gen(function* () {
             extendEnv: true,
             env: {
               ...options.env,
+              // Every command, as a check or a task can start an install
+              ...copyingInstalls(
+                options.env?.["BUN_OPTIONS"] ?? process.env["BUN_OPTIONS"],
+              ),
               ...(git && gitEnv()),
               ...own,
               ...(options.token !== undefined &&

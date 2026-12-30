@@ -14,7 +14,14 @@ import {
   setDefaultTimeout,
   test,
 } from "bun:test";
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  linkSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname } from "node:path";
 import { RunId, Sha } from "@upkeep/api/ids";
 import {
@@ -1915,4 +1922,24 @@ test("a commit finished with `git commit` on a rebase's conflict is still not th
   expect(messagesOn(root, repo, "feature")[0]).toBe(
     "Theirs\n\nUpkeep-Run: run-one",
   );
+});
+
+test("an install leaves the folder no file shared with another", async () => {
+  const repo = seedOrigin(root, "acme/site");
+  const outside = `${root}/outside-file`;
+
+  writeFileSync(outside, "clean");
+
+  await program(
+    Effect.gen(function* () {
+      const checkouts = yield* Checkouts;
+      const made = yield* checkouts.worktree({ repo, name: "own" });
+
+      linkSync(outside, `${made.path}/linked`);
+      yield* checkouts.install(made);
+      writeFileSync(`${made.path}/linked`, "changed");
+    }),
+  );
+
+  expect(readFileSync(outside, "utf8")).toBe("clean");
 });

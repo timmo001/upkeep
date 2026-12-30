@@ -35,6 +35,7 @@ import type { CheckoutsConfig } from "./Config.ts";
 import { resolve } from "./Config.ts";
 import { GitAuth } from "./GitAuth.ts";
 import * as Git from "./Git.ts";
+import { ownFiles } from "./ownFiles.ts";
 import * as Paths from "./paths.ts";
 import * as Porcelain from "./porcelain.ts";
 import * as Rewrite from "./rewrite.ts";
@@ -885,8 +886,19 @@ export const make = (config: CheckoutsConfig) =>
         if (mise) yield* step("mise", ["exec", "--", program, ...rest]);
         else yield* step(program, rest);
 
-        return;
+        break;
       }
+
+      yield* ownFiles(target.path).pipe(
+        Effect.mapError(
+          (error) =>
+            new InstallFailed({
+              repo: target.repo,
+              command: "copy the files an install linked",
+              message: error.message,
+            }),
+        ),
+      );
     });
 
     /** The read token for the repository a submodule's URL names, when it's on GitHub. */

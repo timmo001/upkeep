@@ -60,6 +60,7 @@ import {
 } from "../../checkouts/Checkouts.ts";
 import { applyPatch, whileMoved } from "../../checkouts/landing.ts";
 import * as Git from "../../checkouts/Git.ts";
+import { ownFiles } from "../../checkouts/ownFiles.ts";
 import { WorkerConfig } from "../../runtime/Config.ts";
 import { HandBack } from "../../runtime/HandBack.ts";
 import * as Recorded from "../../checkouts/Recorded.ts";
@@ -2804,8 +2805,13 @@ export const make = Effect.gen(function* () {
                   run: current.run.id,
                 });
 
-      if (workspace.worktree !== undefined)
+      if (workspace.worktree !== undefined) {
         yield* settleMise(workspace.path, request.foreign === true);
+        // A kept folder may hold links made before installs copied
+        yield* ownFiles(workspace.path).pipe(
+          Effect.mapError((error) => failed(error.message)),
+        );
+      }
 
       const ledger = pickable
         ? yield* handoffs.ledger(
