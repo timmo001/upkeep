@@ -15,9 +15,11 @@
  * Inbox no longer has is success. A thread he archived by hand gets no line
  * (it is read first), and one he archives between that read and the line is
  * archived again, as the line brings it back. When the withdraw closes its
- * thread's last card the thread is archived after the line
- * (`resolve_message`). The command missing, failing or the Inbox
- * not running is `InboxUnreachable`.
+ * thread's last card the thread is marked read and archived after the line
+ * (`plannotator inbox threads read` and `archive`; `resolve_message` in an
+ * Inbox without them), and only an answer of `archived` counts: anything else
+ * is logged and tried again, without a second line. The command missing,
+ * failing or the Inbox not running is `InboxUnreachable`.
  *
  * A send for a held review item that has a saved diff goes as a guided
  * review (`submit_guide`, `review: true`) of that diff instead, under the same
@@ -110,7 +112,7 @@ const Done = Schema.Json;
 
 const decodeSent = Schema.decodeUnknownEffect(InboxSentSchema);
 
-/** A thread as a read of it with `limit: 1` shows it: when he archived it, and its newest message. */
+/** A thread as a read of its newest messages shows it: when he archived it, and those messages. */
 const Thread = Schema.Struct({
   thread: Schema.Struct({
     resolved_at: Schema.optionalKey(Schema.NullOr(Schema.String)),
@@ -118,22 +120,56 @@ const Thread = Schema.Struct({
       Schema.Struct({
         id: Schema.String,
         created_at: Schema.optionalKey(Schema.NullOr(Schema.String)),
+        author: Schema.optionalKey(Schema.Struct({ kind: Schema.String })),
+        reply_to: Schema.optionalKey(Schema.NullOr(Schema.String)),
+        body: Schema.optionalKey(Schema.NullOr(Schema.String)),
       }),
     ),
   }),
 });
 
+/** How many of a thread's newest messages are read, enough to find a closing line written on an earlier try. */
+const recent = 20;
+
 interface ThreadState {
   /** When it was archived, if it has been. */
   readonly resolvedAt: number | undefined;
-  /** When its newest message was written, and that message's id. */
-  readonly lastAt: number;
-  readonly newest: string | undefined;
+  /** Its newest messages, oldest first. */
+  readonly messages: ReadonlyArray<{
+    readonly id: string;
+    readonly at: number;
+    readonly person: boolean;
+    readonly replyTo: string | undefined;
+    readonly body: string | undefined;
+  }>;
 }
 
-/** Whether it is archived: a message written after it was archived brings it back. */
-const archived = (state: ThreadState) =>
-  state.resolvedAt !== undefined && state.resolvedAt >= state.lastAt;
+/** Whether nothing was written since it was archived. */
+const archived = ({ resolvedAt, messages }: ThreadState) =>
+  resolvedAt !== undefined && resolvedAt >= (messages.at(-1)?.at ?? NaN);
+
+/** Whether it was archived just before this line was written, which brought it back. */
+const broughtBack = ({ resolvedAt, messages }: ThreadState, line: string) => {
+  const at = messages.findIndex((each) => each.id === line);
+  const before = messages[at - 1];
+  const written = messages[at];
+
+  return (
+    resolvedAt !== undefined &&
+    before !== undefined &&
+    written !== undefined &&
+    resolvedAt >= before.at &&
+    resolvedAt < written.at
+  );
+};
+
+/** What `inbox threads read` and `archive` answer, as far as the door reads it. */
+const Changed = Schema.Struct({
+  thread: Schema.Struct({ state: Schema.String }),
+});
+
+/** What an Inbox from before `inbox threads` says to it. */
+const noThreadCommands = /Unknown (inbox option|threads command)/;
 
 /** What the Inbox says when the thread or message isn't there to write to. */
 const missing =
@@ -169,7 +205,7 @@ export const layer = Layer.effect(
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const { project } = yield* config.section("door", DoorConfig);
-    const { call } = yield* makePlannotator(project);
+    const { call, command } = yield* makePlannotator(project);
 
     const unreachable = (error: PlannotatorFailed) =>
       new InboxUnreachable({ door: identity.machine, message: error.message });
@@ -209,19 +245,20 @@ export const layer = Layer.effect(
       );
 
     const stateOf = (thread: string) =>
-      call("read_thread", { thread_id: thread, limit: 1 }, Thread).pipe(
-        Effect.map(({ thread: found }): ThreadState => {
-          const newest = found.messages.at(-1);
-
-          return {
-            resolvedAt:
-              found.resolved_at == null
-                ? undefined
-                : Date.parse(found.resolved_at),
-            lastAt: Date.parse(newest?.created_at ?? ""),
-            newest: newest?.id,
-          };
-        }),
+      call("read_thread", { thread_id: thread, limit: recent }, Thread).pipe(
+        Effect.map(({ thread: found }): ThreadState => ({
+          resolvedAt:
+            found.resolved_at == null
+              ? undefined
+              : Date.parse(found.resolved_at),
+          messages: found.messages.map((each) => ({
+            id: each.id,
+            at: Date.parse(each.created_at ?? ""),
+            person: each.author?.kind === "person",
+            replyTo: each.reply_to ?? undefined,
+            body: each.body?.trim(),
+          })),
+        })),
       );
 
     /** Where the coordinator is working now: the folder its threads are filed under. Nothing when it has no session, the session is on another machine (its folder isn't one here) or the server can't say. */
@@ -489,22 +526,70 @@ export const layer = Layer.effect(
           Done,
         ).pipe(Effect.asVoid);
 
+      // An Inbox without `inbox threads` archives with `resolve_message`, and
+      // only once: one already archived is reopened first
+      const resolveAway = (again: boolean) =>
+        (again
+          ? resolve(false).pipe(Effect.andThen(resolve(true)))
+          : resolve(true)
+        ).pipe(Effect.catchIf(gone, () => Effect.void));
+
+      const change = (verb: "read" | "archive") =>
+        command(
+          `inbox threads ${verb}`,
+          ["inbox", "threads", verb, input.thread, "--json"],
+          Changed,
+        );
+
+      // Marked read and archived, done only when the answer says so. A failure
+      // is logged: the server tries the withdrawal again and says nothing
+      const putAway = (again: boolean): Effect.Effect<void, InboxUnreachable> =>
+        change("read").pipe(
+          // An archived thread with nothing new refuses a read
+          Effect.catchIf(
+            (error) => error.code === "thread_resolved",
+            () => Effect.void,
+          ),
+          Effect.andThen(change("archive")),
+          Effect.flatMap(({ thread }) =>
+            thread.state === "archived"
+              ? Effect.void
+              : Effect.fail(
+                  new PlannotatorFailed({
+                    message: `plannotator inbox threads archive left the thread ${thread.state}`,
+                  }),
+                ),
+          ),
+          Effect.catchIf(
+            (error) => noThreadCommands.test(error.message),
+            () => resolveAway(again),
+          ),
+          Effect.catchIf(
+            (error) => error.code === "thread_not_found",
+            () => Effect.void,
+          ),
+          Effect.tapError((error) =>
+            Effect.logWarning(
+              `The Inbox thread ${input.thread} wasn't archived, and will be tried again: ${error.message}`,
+            ),
+          ),
+          Effect.mapError(unreachable),
+        );
+
       // The thread was the last card's: it's archived after the line that
-      // closes it. The Inbox archives once: resolving a thread again changes
-      // nothing, and a line written after it was archived brings it back, so
-      // a thread he archived between the read and the line is reopened and
-      // archived again, and one the line didn't bring back is left alone
+      // closes it. One of other work stays where it is, unless he archived it
+      // between the read and the line, which then brings it back
       const settle = (
         closing: string,
-      ): Effect.Effect<void, PlannotatorFailed> =>
+      ): Effect.Effect<void, InboxUnreachable | PlannotatorFailed> =>
         stateOf(input.thread).pipe(
           Effect.flatMap((now) => {
-            if (now.resolvedAt === undefined)
-              return input.archive === true ? resolve(true) : Effect.void;
+            const again = now.resolvedAt !== undefined;
 
-            return now.resolvedAt < now.lastAt && now.newest === closing
-              ? resolve(false).pipe(Effect.andThen(resolve(true)))
-              : Effect.void;
+            if (input.archive === true)
+              return archived(now) ? Effect.void : putAway(again);
+
+            return broughtBack(now, closing) ? putAway(again) : Effect.void;
           }),
         );
 
@@ -528,12 +613,26 @@ export const layer = Layer.effect(
       );
 
       // A thread he archived by hand stays archived: it gets no line, as its
-      // questions are closed already, and nothing is archived again
+      // questions are closed already, and nothing is archived again. A line
+      // written on an earlier try isn't written twice: after a picked card its
+      // key was another, and the Inbox would post this one as new
       return stateOf(input.thread).pipe(
-        Effect.flatMap((before) => (archived(before) ? Effect.void : close)),
+        Effect.flatMap((before) => {
+          if (archived(before)) return Effect.void;
+
+          const written = before.messages.find(
+            (each) =>
+              !each.person &&
+              each.replyTo === input.message &&
+              each.body === note.body.trim(),
+          );
+
+          return written === undefined ? close : settle(written.id);
+        }),
         Effect.asVoid,
-        Effect.catchIf(gone, () => Effect.void),
-        Effect.mapError(unreachable),
+        Effect.catchTag("PlannotatorFailed", (error) =>
+          gone(error) ? Effect.void : Effect.fail(unreachable(error)),
+        ),
       );
     };
 

@@ -52,6 +52,12 @@ class Unanswered extends Schema.TaggedError<Unanswered>()("Unanswered", {
 
 const failure = /^([a-z][a-z0-9_]*): ([\s\S]*)$/;
 
+const decodeRefusal = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({ error: Schema.Struct({ code: Schema.String }) }),
+  ),
+);
+
 /** A wedged Inbox mustn't hang the door: the CLI's own bound. */
 const requestTimeout = "90 seconds";
 
@@ -415,12 +421,15 @@ export const make = (project: string | undefined) =>
           if (out.exitCode !== 0) {
             const full = out.stderr.trim() || out.stdout.trim();
 
-            const parsed = failure.exec(full);
+            // `--json` commands say their error as JSON
+            const code =
+              failure.exec(full)?.[1] ??
+              Option.getOrUndefined(decodeRefusal(full))?.error.code;
 
             return Effect.fail(
               new PlannotatorFailed({
                 message: `plannotator ${label} failed: ${full.slice(-4000)}`,
-                ...(parsed?.[1] !== undefined && { code: parsed[1] }),
+                ...(code !== undefined && { code }),
               }),
             );
           }
@@ -514,7 +523,7 @@ export const make = (project: string | undefined) =>
       ({ agents }) => live({ agents: agents.flatMap((group) => group.agents) }),
     );
 
-    return { call, projects, watched };
+    return { call, command: cli, projects, watched };
   });
 
 const live = ({ agents }: typeof Agents.Type) =>

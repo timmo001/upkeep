@@ -20,9 +20,15 @@
  * the id of the message that asked; a question counts as an answer only once
  * it's sent (`sent` or `closed`), never while it's a draft (`open`, `picked`);
  * a read of a thread with no session settles his replies unless it's marked
- * as a peek. A thread archived with `resolve_message` is open again once a
- * message is written after it, and archiving it again changes nothing until it
- * is reopened first, as the live Inbox does. A message that is only a question
+ * as a peek. It archives as Plannotator 0.29.62 does: `inbox threads archive`
+ * sets the time once, closing the open cards, and a thread archived once is
+ * listed again only while an agent's message since is unread or a card asked
+ * since is open; `inbox threads read` refuses one that is listed as archived;
+ * `resolve_message` only puts a thread in Done. With `threadCommands` off it
+ * is an older Inbox, with no `inbox threads`, where `resolve_message`
+ * archives: the thread is open again once a message is written after it, and
+ * archiving it again changes nothing until it is reopened first. A message
+ * that is only a question
  * already asked in its thread isn't posted, and its answer says so
  * (`posted: false`), as the live one's does. Its refusals are long, as the live ones are.
  */
@@ -234,8 +240,18 @@ export class FakeInbox {
   readonly readers = new Map<string, string>();
   /** The sessions the Inbox itself wakes (its live agents). */
   readonly live = new Set<string>();
-  /** When each thread was archived, by the moment and order of it; archived only while no message is newer. */
+  /** When each thread was archived, by the moment and order of it; it stays until the thread is brought out of the archive. */
   private readonly resolvedAt = new Map<string, number>();
+  /** The newest message of each thread, by order, when `threads read` marked it read. */
+  private readonly readTo = new Map<string, number>();
+  /** The same for what no longer brings an archived thread back: read, or archived over. */
+  private readonly putAway = new Map<string, number>();
+  /** Whether this Inbox has `inbox threads`; an older one archives with `resolve_message`. */
+  threadCommands = true;
+  /** How the next `threads archive` calls go wrong, in turn: refused, or answered with the thread still listed. */
+  readonly archiveFaults: Array<"refused" | "listed"> = [];
+  /** The threads whose `threads archive` went wrong, once a time. */
+  readonly faulted: Array<string> = [];
   /** Every `resolve_message` that was answered. */
   readonly resolves: Array<{ thread: string; resolved: boolean }> = [];
   /** The guided reviews that were accepted: their message, guide, patch and whether they ask for a verdict. */
@@ -261,17 +277,130 @@ export class FakeInbox {
     return message.at + message.stamp;
   }
 
-  /** The threads that are archived: a message written after it was archived brings a thread back, as the live Inbox does. */
+  /** The threads listed as archived. */
   get archived() {
     return new Set(
       [...this.resolvedAt].flatMap(([thread, resolved]) => {
         const newest = this.threads.get(thread)?.at(-1);
 
-        return newest === undefined || resolved >= this.timeOf(newest)
-          ? [thread]
-          : [];
+        const listed = this.threadCommands
+          ? !this.since(thread, this.putAway) && !this.asking(thread)
+          : newest === undefined || resolved >= this.timeOf(newest);
+
+        return listed ? [thread] : [];
       }),
     );
+  }
+
+  /** The threads with an agent's message he hasn't read. */
+  get unread() {
+    return new Set(
+      [...this.threads.keys()].filter((thread) =>
+        this.since(thread, this.readTo),
+      ),
+    );
+  }
+
+  private since(thread: string, marks: ReadonlyMap<string, number>) {
+    const mark = marks.get(thread) ?? 0;
+
+    return (this.threads.get(thread) ?? []).some(
+      (message) => message.author !== "person" && message.stamp > mark,
+    );
+  }
+
+  /** Whether a card in the thread still waits for him: it's listed as waiting, archived before or not. */
+  asking(thread: string) {
+    return (this.threads.get(thread) ?? []).some((message) =>
+      message.questions.some(
+        (question) => question.state === "open" || question.state === "picked",
+      ),
+    );
+  }
+
+  /** He archives a thread in his window, unarchiving it first when it was before. */
+  archiveByHand(thread: string) {
+    // What goes wrong is the door's calls, not his
+    const faults = this.archiveFaults.splice(0);
+
+    this.resolvedAt.delete(thread);
+    this.threadCommand("archive", thread);
+    this.archiveFaults.push(...faults);
+  }
+
+  /** `plannotator inbox threads <verb> <thread> --json`. */
+  threadCommand(verb: string, thread: string) {
+    const fail = (code: string, message: string) => ({
+      exit: 1,
+      out: "",
+      err: JSON.stringify({ error: { code, message } }),
+    });
+
+    if (!this.threadCommands)
+      return {
+        exit: 1,
+        out: "",
+        err: "Unknown inbox option: threads\nRun 'plannotator inbox --help' for usage.",
+      };
+
+    if (!this.up) return fail("inbox_off", "The Inbox is off");
+
+    const messages = this.threads.get(thread);
+
+    if (messages === undefined)
+      return fail("thread_not_found", `No thread ${thread}.`);
+
+    const newest = messages.at(-1)?.stamp ?? 0;
+    let changed: boolean | undefined;
+    let state = "new";
+
+    if (verb === "read") {
+      if (this.archived.has(thread))
+        return fail(
+          "thread_resolved",
+          "This thread is archived; unarchive it first.",
+        );
+
+      this.readTo.set(thread, newest);
+      this.putAway.set(thread, newest);
+    } else if (verb === "archive") {
+      const fault = this.archiveFaults.shift();
+
+      if (fault !== undefined) this.faulted.push(thread);
+
+      if (fault === "refused")
+        return fail("inbox_no_answer", "Plannotator Inbox gave no answer.");
+
+      if (fault === undefined) {
+        state = "archived";
+
+        if (this.resolvedAt.has(thread)) changed = false;
+        else {
+          this.resolvedAt.set(thread, this.now + this.next());
+          this.putAway.set(thread, newest);
+
+          for (const question of messages.flatMap((each) => each.questions))
+            if (question.state === "open" || question.state === "picked") {
+              question.state = "closed";
+              question.answer = undefined;
+            }
+        }
+      }
+    } else return fail("usage", `Unknown threads command: ${verb}`);
+
+    return {
+      exit: 0,
+      out: JSON.stringify({
+        ok: true,
+        ...(changed !== undefined && { changed }),
+        thread: {
+          id: thread,
+          state,
+          unread: this.since(thread, this.readTo),
+        },
+      }),
+      err: "",
+    };
   }
 
   /** Every listing of a session's threads in a folder that reached the Inbox, answered or not, in the watcher run (`epoch`) that asked. */
@@ -975,7 +1104,14 @@ export class FakeInbox {
 
       this.resolves.push({ thread, resolved: input.resolved !== false });
 
-      // As the live Inbox: resolving a thread that already has a time it was
+      // 0.29.62 puts it in Done and archives nothing
+      if (this.threadCommands)
+        return ok({
+          thread: { thread_id: thread, resolved_at: this.resolvedTime(thread) },
+          done: input.resolved !== false,
+        });
+
+      // As an older Inbox: resolving a thread that already has a time it was
       // archived at changes nothing, even when a message came after it
       if (input.resolved === false) this.resolvedAt.delete(thread);
       else if (!this.resolvedAt.has(thread))
@@ -1184,7 +1320,7 @@ export class FakeInbox {
 
         this.commands.push(words.join(" "));
 
-        // `inbox --background`, `inbox projects --json`, `inbox agents list --all --json`, or `inbox call [--session <id>] <action> <json>`
+        // `inbox --background`, `inbox projects --json`, `inbox agents list --all --json`, `inbox threads <verb> <thread> --json`, or `inbox call [--session <id>] <action> <json>`
         const named = words[2] === "--session";
         const session = named ? words[3] : undefined;
         const [action = "", json = "{}"] = words.slice(named ? 4 : 2);
@@ -1213,6 +1349,9 @@ export class FakeInbox {
 
           if (words[1] === "projects")
             return listing({ projects: this.roots.map((root) => ({ root })) });
+
+          if (words[1] === "threads")
+            return this.threadCommand(words[2] ?? "", words[3] ?? "");
 
           const input = decodeInput(json);
 

@@ -26,11 +26,12 @@
  * session in its folder has reached the Inbox since he wrote it, and the
  * listings themselves come at most that often, and at least that often, a
  * pass late, within a watcher run, from when the folder was known and the
- * Inbox up); that a thread a withdrawal asked to archive is archived; that one
+ * Inbox up); that a thread a withdrawal asked to archive is archived and read,
+ * with one closing line for a card even when the archive failed first; that one
  * he archived by hand, before a withdrawal read it or between its read and its
  * closing line, stays archived and gets no line in the first case; and that a down
- * Inbox fails `InboxUnreachable`, never a defect, while one that's up never
- * does.
+ * Inbox, or a failed archive, fails `InboxUnreachable`, never a defect, while
+ * one that's up otherwise never does.
  */
 /* oxlint-disable anti-slop-effect/no-manual-tag-comparison -- the model reads replies by tag */
 import {
@@ -101,6 +102,7 @@ type Act =
   | { op: "withdraw"; n: number }
   | { op: "archiveByHand"; n: number }
   | { op: "archiveDuringWithdraw"; n: number }
+  | { op: "failArchive"; how: "refused" | "listed" }
   | { op: "post"; who: number }
   | { op: "postElsewhere" }
   | { op: "reply"; thread: number; answered: boolean; draft: boolean }
@@ -144,6 +146,8 @@ interface Snap {
   readonly routedTwice: number;
   /** Keys with more than one message in the Inbox. */
   readonly keysPostedTwice: number;
+  /** Cards with more than one closing line. */
+  readonly closedTwice: number;
   readonly mismatchedRepeats: number;
   /** Threads whose archiving succeeded for the caller but that the Inbox still has open, with the closing line as their newest message. */
   readonly unarchived: number;
@@ -365,10 +369,9 @@ const cadence = (app: App) => {
 const isClosing = (message: FakeMessage) =>
   message.key?.startsWith("withdraw:") === true;
 
-/** He archives a thread in his window: the Inbox reopens it first if a message has come since it was archived, and notes how many messages it held. */
+/** He archives a thread in his window, and it's noted how many messages it held. */
 const archiveAsHim = (app: App, thread: string, into: Map<string, number>) => {
-  app.inbox.call("resolve_message", { message_id: thread, resolved: false });
-  app.inbox.call("resolve_message", { message_id: thread, resolved: true });
+  app.inbox.archiveByHand(thread);
   into.set(thread, app.inbox.threads.get(thread)?.length ?? 0);
 };
 
@@ -423,6 +426,11 @@ const perform = async (app: App, a: Act): Promise<Reply> => {
       // Every other withdrawal closes its thread's last card
       const archive = target !== undefined && a.n % 2 === 0;
 
+      const faults = () =>
+        app.inbox.faulted.filter((thread) => thread === target?.thread).length;
+
+      const before = faults();
+
       const exit = await on(
         app,
         Effect.flatMap(Door, (door) =>
@@ -435,9 +443,22 @@ const perform = async (app: App, a: Act): Promise<Reply> => {
         ),
       );
 
+      const faulted = faults() > before;
+
       if (archive && Exit.isSuccess(exit)) app.archiveAsked.add(target.thread);
 
-      return { ...base, result: tagOf(exit) };
+      // The server tries a failed one again; until it does, the thread isn't
+      // put away
+      if (faulted && !Exit.isSuccess(exit) && target !== undefined) {
+        app.byHand.delete(target.thread);
+        app.raced.delete(target.thread);
+      }
+
+      return {
+        ...base,
+        result: tagOf(exit),
+        detail: faulted ? "faulted" : "",
+      };
     }
 
     case "archiveByHand": {
@@ -460,6 +481,12 @@ const perform = async (app: App, a: Act): Promise<Reply> => {
       app.inbox.beforeClosing.push(() =>
         archiveAsHim(app, target.thread, app.raced),
       );
+
+      return { ...base, result: "ok" };
+    }
+
+    case "failArchive": {
+      app.inbox.archiveFaults.push(a.how);
 
       return { ...base, result: "ok" };
     }
@@ -755,6 +782,16 @@ const modelHost = host<App, Act, Reply, Snap>({
         if (message.key !== undefined)
           perKey.set(message.key, (perKey.get(message.key) ?? 0) + 1);
 
+    const closing = new Map<string, number>();
+
+    for (const list of app.inbox.threads.values())
+      for (const message of list)
+        if (isClosing(message))
+          closing.set(
+            message.replyTo ?? "",
+            (closing.get(message.replyTo ?? "") ?? 0) + 1,
+          );
+
     return {
       up: app.inbox.up,
       threads: app.threads.map((_, n) => n),
@@ -764,12 +801,21 @@ const modelHost = host<App, Act, Reply, Snap>({
       altered,
       routedTwice: [...routed.values()].filter((count) => count > 1).length,
       keysPostedTwice: [...perKey.values()].filter((count) => count > 1).length,
+      closedTwice: [...closing.values()].filter((count) => count > 1).length,
       mismatchedRepeats: app.mismatches,
       unarchived: [...app.archiveAsked].filter((thread) => {
         const newest = app.inbox.threads.get(thread)?.at(-1);
 
+        // One he archived himself is his to have read or not
+        const his = app.byHand.has(thread) || app.raced.has(thread);
+
         return (
-          !archivedNow.has(thread) && newest !== undefined && isClosing(newest)
+          newest !== undefined &&
+          isClosing(newest) &&
+          // One archived before is listed as waiting while another card is
+          // open, which the server never asks to archive
+          !app.inbox.asking(thread) &&
+          (!archivedNow.has(thread) || (!his && app.inbox.unread.has(thread)))
         );
       }).length,
       reopened: [...app.byHand, ...app.raced].filter(([thread, count]) => {
@@ -808,6 +854,8 @@ export default test<Act, State, { door: typeof modelHost }>({
       ...sessions.map((_, who) => choice<Act>({ op: "post", who }, 2)),
       choice<Act>({ op: "postElsewhere" }, 2),
       choice<Act>({ op: "withdraw", n: -1 }),
+      choice<Act>({ op: "failArchive", how: "refused" }),
+      choice<Act>({ op: "failArchive", how: "listed" }),
       choice<Act>({ op: "down" }),
       choice<Act>({ op: "back" }),
       choice<Act>({ op: "restart" }),
@@ -846,8 +894,11 @@ export default test<Act, State, { door: typeof modelHost }>({
 
     if (raw.op === "send" || raw.op === "withdraw")
       assert(
-        raw.up ? raw.result === "ok" : raw.result === "InboxUnreachable",
-        "an-Inbox-that-is-down-fails-InboxUnreachable-and-one-that-is-up-does-not",
+        raw.up
+          ? raw.result === "ok" ||
+              (raw.detail === "faulted" && raw.result === "InboxUnreachable")
+          : raw.result === "InboxUnreachable",
+        "an-Inbox-that-is-down-or-fails-to-archive-fails-InboxUnreachable-and-one-that-is-up-does-not",
         `${raw.op}: ${raw.result}`,
       );
 
@@ -893,9 +944,10 @@ export default test<Act, State, { door: typeof modelHost }>({
       "a-repeated-key-answers-the-first-send",
     ).toEqual(0);
     expect(snap.altered, "a-reply-is-ingested-as-he-wrote-it").toEqual(0);
+    expect(snap.closedTwice, "a-card-gets-one-closing-line").toEqual(0);
     expect(
       snap.unarchived,
-      "a-thread-a-withdrawal-asked-to-archive-is-archived",
+      "a-thread-a-withdrawal-asked-to-archive-is-archived-and-read",
     ).toEqual(0);
     expect(
       snap.reopened,
