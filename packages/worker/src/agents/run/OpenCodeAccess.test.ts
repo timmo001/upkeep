@@ -12,6 +12,7 @@ import {
   register,
 } from "@upkeep/opencode-client/testing";
 import { SessionId } from "@upkeep/api/ids";
+import { OpenCode } from "@upkeep/opencode-client/Client";
 import { expect, test } from "bun:test";
 import { Effect, FileSystem, Layer } from "effect";
 import { layer, OpenCodeAccess } from "./OpenCodeAccess.ts";
@@ -125,6 +126,82 @@ test("a permission on a subagent's subagent is the session's too, until that one
   );
 
   expect(result).toEqual([false, true, false]);
+});
+
+// As OpenCode 2.7.0 writes them with no sign-in: no reply, only the turn's end
+const noRoute = {
+  type: "provider.no-route",
+  message: "Model unavailable: github-copilot/claude-opus-5.5",
+};
+
+/** `lastTurn` over these messages, oldest first. */
+const lastTurnOf = (
+  written: ReadonlyArray<{
+    readonly type: "assistant" | "user" | "idle";
+    readonly error?: { readonly type: string; readonly message: string };
+  }>,
+) =>
+  Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const access = yield* OpenCodeAccess;
+
+        return yield* access.lastTurn(SessionId.make("ses_turns"));
+      }).pipe(
+        Effect.provide(
+          layer.pipe(
+            Layer.provide(
+              Layer.mock(OpenCode, {
+                messages: () =>
+                  Effect.succeed({
+                    messages: written
+                      .map((message, n) => ({
+                        ...message,
+                        id: `msg_${n}`,
+                        time: { created: n },
+                      }))
+                      .toReversed(),
+                  }),
+              }),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+
+test("a turn that failed before any reply is a failed turn, and one stopped isn't", async () => {
+  const user = { type: "user" } as const;
+  const reply = { type: "assistant" } as const;
+  const done = { type: "idle" } as const;
+  const failed = { type: "idle", error: noRoute } as const;
+  const said = { type: "provider.unknown", message: "Claude broke" };
+
+  expect(await lastTurnOf([user, failed])).toEqual({
+    id: "msg_1",
+    failed: noRoute.message,
+  });
+  // An older good turn isn't the answer
+  expect(await lastTurnOf([user, reply, done, user, failed])).toEqual({
+    id: "msg_4",
+    failed: noRoute.message,
+  });
+  // Nor is the part of this one that went well before it failed
+  expect(await lastTurnOf([user, reply, failed])).toMatchObject({
+    failed: noRoute.message,
+  });
+  // A reply that says it failed stays the turn, with its end written after
+  expect(
+    await lastTurnOf([
+      user,
+      { type: "assistant", error: said },
+      { type: "idle", error: said },
+    ]),
+  ).toEqual({ id: "msg_1", failed: said.message });
+  // Stopped: no error on the end
+  expect(await lastTurnOf([user, reply, done, user, done])).toEqual({
+    id: "msg_1",
+  });
 });
 
 test("a missing session is gone, and a service that's down is unavailable", async () => {

@@ -57,7 +57,7 @@ export interface Interface {
   readonly lastAssistantText: (
     session: SessionId,
   ) => Effect.Effect<string, OpenCodeProblem>;
-  /** The newest assistant message: its id, and what failed it when its turn did. One someone stopped didn't. */
+  /** The newest turn's reply, or its end when it failed with none: its id, and what failed it when it did. One someone stopped didn't. */
   readonly lastTurn: (
     session: SessionId,
   ) => Effect.Effect<
@@ -161,9 +161,20 @@ export const layer = Layer.effect(
       lastTurn: (session) =>
         oc.messages(session, { order: "desc", limit: 20 }).pipe(
           Effect.map((page) => {
-            const newest = page.messages.find(
-              (message) => message.type === "assistant",
+            // A turn's end is an `idle` message. One that failed before any
+            // reply has the error there and nowhere else
+            const [last, before] = page.messages.filter(
+              (message) =>
+                message.type === "assistant" || message.type === "idle",
             );
+            const unanswered =
+              last?.type === "idle" &&
+              last.error !== undefined &&
+              last.error.type !== "aborted" &&
+              (before?.type !== "assistant" || before.error === undefined);
+            const newest = unanswered
+              ? last
+              : page.messages.find((message) => message.type === "assistant");
 
             return {
               ...(newest !== undefined && { id: newest.id }),
