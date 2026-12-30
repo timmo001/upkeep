@@ -134,6 +134,7 @@ test.skipIf(!canStart)(
 
     const kept =
       '"$MISE_DATA_DIR" "$MISE_STATE_DIR" "$HUTCH_HOME" "$GOPATH" "$UV_TOOL_DIR"';
+
     const leave = `for at in ${kept}; do mkdir -p "$at/bin" && touch "$at/bin/left"; done; echo ${kept}`;
     const look = `for at in ${kept}; do ls "$at/bin" 2>/dev/null; done`;
     const theirs = run(leave, one).split(" ");
