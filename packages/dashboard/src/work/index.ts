@@ -1156,11 +1156,15 @@ export class WorkSheet extends Sheet {
   }
 
   private openChat(coordinator: CoordinatorId, session?: Row["session"]) {
-    this.selected.value?.select(coordinator);
+    const open = this.open.value;
 
-    if (session !== undefined) this.selected.value?.selectSession(session);
+    open?.leaveThen(() => {
+      this.selected.value?.select(coordinator);
 
-    this.open.value?.open("chat");
+      if (session !== undefined) this.selected.value?.selectSession(session);
+
+      open.open("chat");
+    });
   }
 
   private newWork() {
