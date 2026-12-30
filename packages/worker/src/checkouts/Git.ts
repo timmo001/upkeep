@@ -285,6 +285,8 @@ export const make = Effect.gen(function* () {
     command: string,
     args: ReadonlyArray<string>,
     options: Options = {},
+    /** The command is a block of the worker's own. */
+    block = false,
   ) {
     const secrets = secretsOf(options.token);
     const label = redact([command, ...args].join(" "), secrets);
@@ -300,7 +302,7 @@ export const make = Effect.gen(function* () {
 
         const argv = git ? [...flagged(args)] : [...args];
 
-        const handle = yield* spawner.spawn(
+        const spawn = spawner.spawn(
           ChildProcess.make(
             under?.command ?? command,
             under === undefined ? argv : [...under.args, command, ...argv],
@@ -329,6 +331,7 @@ export const make = Effect.gen(function* () {
             },
           ),
         );
+        const handle = yield* block ? Block.known(spawn) : spawn;
 
         return yield* Effect.all(
           [collect(handle.stdout), collect(handle.stderr), handle.exitCode],
@@ -437,6 +440,7 @@ export const make = Effect.gen(function* () {
       made.command,
       made.args,
       token === undefined ? run : { ...run, token },
+      made.inside,
     ).pipe(
       Effect.mapError(
         (error) =>

@@ -66,11 +66,11 @@ afterAll(() => {
   rmSync(root, { recursive: true, force: true });
 });
 
-const code = (script: string) =>
+const code = (script: string, cwd = folder) =>
   Effect.gen(function* () {
     const git = yield* Git.make;
 
-    return yield* git.code("sh", ["-c", script], { cwd: folder });
+    return yield* git.code("sh", ["-c", script], { cwd });
   }).pipe(Effect.provide(BunServices.layer));
 
 const read =
@@ -139,14 +139,11 @@ test.skipIf(!starts)(
 
     // The user's own, in the same folder
     const own = Bun.spawn(["sleep", "62.5"], { cwd: folder });
-    const none = `${root}/no-marker`;
 
     try {
       await Bun.sleep(100);
 
-      expect(holding([folder], none).map((each) => each.name)).toContain(
-        "sleep",
-      );
+      expect(holding([folder]).map((each) => each.name)).toContain("sleep");
 
       await Effect.runPromise(endLeftovers([folder]));
 
@@ -157,6 +154,71 @@ test.skipIf(!starts)(
     }
   },
 );
+
+/** A worktree of its own under the test's root. */
+const worktree = (name: string) => {
+  const path = `${root}/${name}`;
+
+  mkdirSync(path, { recursive: true });
+  writeFileSync(`${path}/.git`, "gitdir: /nowhere");
+
+  return path;
+};
+
+test.skipIf(!starts)(
+  "a leftover with a mount of its own making isn't taken for the worker's block",
+  async () => {
+    const marker = `${root}/marker`;
+    // What used to mark the worker's blocks
+    const spoofed = `${home}/.cache/upkeep/worker-block`;
+    const own = worktree("spoofed");
+
+    mkdirSync(marker, { recursive: true });
+    mkdirSync(spoofed, { recursive: true });
+
+    Bun.spawnSync([
+      "/usr/bin/bwrap",
+      ...bwrapOptions(marker, process.env, own),
+      "sh",
+      "-c",
+      `setsid unshare -Ur -m sh -c 'mount -t tmpfs tmpfs "$1" && exec sleep 64.5' sh "${spoofed}" >/dev/null 2>&1 &`,
+    ]);
+    await Bun.sleep(200);
+
+    expect(running("64.5")).toHaveLength(1);
+
+    await Effect.runPromise(endLeftovers([own]));
+
+    expect(running("64.5")).toEqual([]);
+  },
+);
+
+test.skipIf(!starts)(
+  "the worker's blocks leave each other alone, in one worktree or two",
+  async () => {
+    const shared = worktree("shared");
+    const other = worktree("another");
+
+    const [first, elsewhere, second] = await Effect.runPromise(
+      Effect.all(
+        [
+          code("sleep 2; echo first", shared),
+          code("sleep 2; echo elsewhere", other),
+          // Ends what's left in the folder while the first still runs there
+          Effect.promise(() => Bun.sleep(500)).pipe(
+            Effect.andThen(code("echo second", shared)),
+          ),
+        ],
+        { concurrency: "unbounded" },
+      ),
+    );
+
+    expect(first.stdout.trim()).toBe("first");
+    expect(elsewhere.stdout.trim()).toBe("elsewhere");
+    expect(second.stdout.trim()).toBe("second");
+  },
+);
+
 
 test.skipIf(!starts)(
   "a command that's stopped leaves nothing running",

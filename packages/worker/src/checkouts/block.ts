@@ -29,9 +29,85 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, resolve } from "node:path";
-import { bwrapOptions, unlisted } from "@upkeep/opencode/block";
-import { Effect, Schema } from "effect";
+import { bwrapOptions, unlisted, within } from "@upkeep/opencode/block";
+import { Effect, Schema, Semaphore } from "effect";
 import { copyingInstalls } from "./ownFiles.ts";
+
+/** The worker's own blocks that are running: each bwrap's id, and when it started. */
+const running = new Map<number, string>();
+
+// Held while a block starts and while `/proc` is looked through, so none is
+// seen before it's known
+const looking = Semaphore.makeUnsafe(1);
+
+/** What `/proc/<pid>/stat` says after the name, which may hold anything. */
+const statOf = (pid: number) => {
+  const text = readFileSync(`/proc/${pid}/stat`, "utf8");
+  const fields = text.slice(text.lastIndexOf(")") + 2).split(" ");
+
+  return { parent: Number(fields[1]), started: fields[19] ?? "" };
+};
+
+/**
+ * Spawns a block of the worker's own, known as one until the scope closes.
+ * It's known from memory alone, as anything on disk, in a name or in an
+ * environment is something a run could make.
+ */
+export const known = Effect.fnUntraced(function* <
+  H extends { readonly pid: number },
+  E,
+  R,
+>(spawn: Effect.Effect<H, E, R>) {
+  let pid: number | undefined;
+
+  // Added first, so it runs after what the spawn adds has ended the process
+  yield* Effect.addFinalizer(() =>
+    Effect.sync(() => {
+      if (pid !== undefined) running.delete(pid);
+    }),
+  );
+
+  return yield* looking.withPermit(
+    spawn.pipe(
+      Effect.tap((handle) =>
+        Effect.sync(() => {
+          try {
+            running.set(handle.pid, statOf(handle.pid).started);
+            pid = handle.pid;
+          } catch {
+            // Ended already
+          }
+        }),
+      ),
+    ),
+  );
+});
+
+/**
+ * Whether a process is in a block this worker started and still runs: one
+ * that's its child, under the id and since the time it was spawned. All of a
+ * block's processes stay under that one, as they have their own process ids,
+ * and no other process can move under it.
+ */
+const ownBlock = (pid: number) => {
+  // A parent that ends as it's read hands its children on, so it's read again
+  for (let tries = 0; tries < 3; tries++)
+    try {
+      for (let at = pid; at > 1;) {
+        const { parent, started } = statOf(at);
+
+        if (running.get(at) === started && parent === process.pid) return true;
+
+        at = parent;
+      }
+
+      return false;
+    } catch {
+      // Read again
+    }
+
+  return false;
+};
 
 /** Why a step runs a folder's code outside the block. */
 export type Outside = "a commit on the default branch" | "a nightly update";
@@ -115,11 +191,15 @@ export interface Held {
 /**
  * The processes in a run's block that can write one of these folders: what a
  * run's commands started and left, wherever it moved to since. The user's own
- * processes have no mount there, and the worker's blocks are passed over.
+ * processes have no mount there, and the blocks the worker is running are
+ * passed over.
+ *
+ * After a restart no block counts as the worker's own. One the old worker
+ * started ended with it (`--die-with-parent`); any that didn't is ended here
+ * with the rest.
  */
 export const holding = (
   folders: ReadonlyArray<string>,
-  own: string,
 ): ReadonlyArray<Held> => {
   if (process.platform !== "linux") return [];
 
@@ -139,16 +219,7 @@ export const holding = (
         };
       });
 
-    return (
-      !mounts.some((each) => each.at === own) &&
-      mounts.some(
-        (each) =>
-          each.writable &&
-          folders.some(
-            (folder) => each.at === folder || each.at.startsWith(`${folder}/`),
-          ),
-      )
-    );
+    return mounts.some((each) => each.writable && within(each.at, folders));
   };
 
   return readdirSync("/proc").flatMap((pid) => {
@@ -164,7 +235,7 @@ export const holding = (
 
       if (namespace !== undefined) seen.set(namespace, found);
 
-      return found
+      return found && !ownBlock(Number(pid))
         ? [
             {
               pid: Number(pid),
@@ -189,9 +260,9 @@ const waits = 40;
 export const endLeftovers = Effect.fnUntraced(function* (
   folders: ReadonlyArray<string>,
 ) {
-  const own = marker(process.env);
   const roots = folders.map(rootOf);
-  let left = holding(roots, own);
+  const look = looking.withPermit(Effect.sync(() => holding(roots)));
+  let left = yield* look;
 
   for (let waited = 0; left.length > 0 && waited < waits; waited++) {
     const kill = waited >= waits / 2;
@@ -206,7 +277,7 @@ export const endLeftovers = Effect.fnUntraced(function* (
 
     // Real time, which a test's clock doesn't hold
     yield* Effect.promise(() => Bun.sleep(100));
-    left = holding(roots, own);
+    left = yield* look;
   }
 
   if (left.length > 0)
