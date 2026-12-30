@@ -571,11 +571,17 @@ export default rightTest<never, Act>({
     }
 
     // With nothing hiding a row, every automation the filters leave is there
-    // With nothing hiding a row, every automation the filters leave is there
+    // With nothing hiding a row, every automation the filters leave is there.
+    // Behind a detail page the table is hidden, and draws nothing
     for (const id of Object.keys(view.automations)) {
       const left = passes(id);
 
-      if (left.leaves && left.decided && !filters.folded.includes(groupOf(id)))
+      if (
+        host["page"] !== "detail" &&
+        left.leaves &&
+        left.decided &&
+        !filters.folded.includes(groupOf(id))
+      )
         expect(
           shown.some((row) => row.row === id),
           "every-automation-the-filters-leave-shows",
