@@ -6,6 +6,7 @@
  * it. The server implements it in `server/src/work/`.
  */
 import { Context, type Effect, type Stream } from "effect";
+import type { CoordinatorId } from "../ids.ts";
 import type { SearchQuery } from "../search.ts";
 import type {
   Advance,
@@ -35,6 +36,10 @@ import type {
   WorkRef,
 } from "./Schema.ts";
 
+/** Who is changing work: the user, or an agent, which orders only the queue of the coordinator it is. */
+export type Editor =
+  "user" | { readonly coordinator: CoordinatorId | undefined };
+
 export interface Interface {
   readonly projects: () => Effect.Effect<ReadonlyArray<Project>>;
   readonly createProject: (input: NewProject) => Effect.Effect<Project>;
@@ -49,6 +54,7 @@ export interface Interface {
   ) => Effect.Effect<Work, GoalNotFound | StageNotAllowed>;
   readonly update: (
     input: UpdateWork,
+    editor?: Editor,
   ) => Effect.Effect<Work, WorkNotFound | GoalNotFound | StageNotAllowed>;
   /** Moves to the next stage the work has, or to `review` past the last. */
   readonly advance: (

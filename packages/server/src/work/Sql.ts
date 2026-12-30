@@ -29,13 +29,16 @@ import {
   type GoalsOf,
   Link,
   type LinkWork,
+  type Move,
   type NewGoal,
   type NewProject,
   type NewWork,
+  type Place,
   Project,
   ProjectNotFound,
   type RepoFilter,
   ShepherdFixRunning,
+  Speaker,
   StageNotAllowed,
   type UpdateWork,
   Work,
@@ -44,7 +47,7 @@ import {
   type WorkOn,
   type WorkRef,
 } from "@upkeep/api/work/Schema";
-import { Service } from "@upkeep/api/work/Service";
+import { type Editor, Service } from "@upkeep/api/work/Service";
 import {
   DateTime,
   Effect,
@@ -57,6 +60,7 @@ import {
 import { SqlClient } from "effect/sql";
 import type { SqlError } from "effect/sql/SqlError";
 import { newId } from "../store/ids.ts";
+import { placesAfter } from "./order.ts";
 import {
   advanced,
   nextStage,
@@ -83,6 +87,10 @@ interface WorkRow {
   readonly links: string;
   readonly created_at: string;
   readonly updated_at: string;
+  readonly done_at: string | null;
+  readonly status: string | null;
+  readonly place: number | null;
+  readonly placed_by: string | null;
 }
 
 interface ClaimRow {
@@ -131,7 +139,31 @@ const toWork = (row: WorkRow) =>
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     ...present({ goal: row.goal, stage: row.stage, thread: row.thread }),
+    // Work set done before `done_at` was kept takes its last change
+    ...(row.state === "done" && { doneAt: row.done_at ?? row.updated_at }),
+    ...(row.status !== null && { status: JSON.parse(row.status) }),
+    ...(row.place !== null && {
+      place: { rank: row.place, ...present({ by: row.placed_by }) },
+    }),
   });
+
+/** What the store holds of a `Work` beside what was given: nothing done keeps a line, and nothing done or parked a place. */
+const settled = (
+  before: Work,
+  { doneAt: _doneAt, status, place, ...after }: Work,
+): Work => ({
+  ...after,
+  ...(after.state === "done" && {
+    doneAt:
+      before.state === "done"
+        ? (before.doneAt ?? before.updatedAt)
+        : after.updatedAt,
+  }),
+  ...(after.state !== "done" && status !== undefined && { status }),
+  ...(after.state !== "done" &&
+    after.state !== "backlog" &&
+    place !== undefined && { place }),
+});
 
 const toClaim = (row: ClaimRow) =>
   decodeClaim({
@@ -229,17 +261,18 @@ export const make = Effect.gen(function* () {
     Effect.gen(function* () {
       const row = encodeWork(work);
 
-      yield* sql`INSERT INTO work (id, goal, kind, title, body, stages, stage, state, stale, coordinator, thread, repos, flow, links, created_at, updated_at)
-        VALUES (${row.id}, ${row.goal ?? null}, ${row.kind}, ${row.title}, ${row.body}, ${JSON.stringify(row.stages)}, ${row.stage ?? null}, ${row.state}, ${row.stale ? 1 : 0}, ${row.coordinator}, ${row.thread ?? null}, ${JSON.stringify(row.repos)}, ${JSON.stringify(row.flow)}, ${JSON.stringify(row.links)}, ${row.createdAt}, ${row.updatedAt})`;
+      yield* sql`INSERT INTO work (id, goal, kind, title, body, stages, stage, state, stale, coordinator, thread, repos, flow, links, created_at, updated_at, done_at)
+        VALUES (${row.id}, ${row.goal ?? null}, ${row.kind}, ${row.title}, ${row.body}, ${JSON.stringify(row.stages)}, ${row.stage ?? null}, ${row.state}, ${row.stale ? 1 : 0}, ${row.coordinator}, ${row.thread ?? null}, ${JSON.stringify(row.repos)}, ${JSON.stringify(row.flow)}, ${JSON.stringify(row.links)}, ${row.createdAt}, ${row.updatedAt}, ${row.doneAt ?? null})`;
       yield* indexRepos(work);
       yield* indexText(work);
     });
 
-  const save = (before: Work, after: Work) =>
+  const save = (before: Work, given: Work) =>
     Effect.gen(function* () {
+      const after = settled(before, given);
       const row = encodeWork(after);
 
-      yield* sql`UPDATE work SET goal = ${row.goal ?? null}, kind = ${row.kind}, title = ${row.title}, body = ${row.body}, stages = ${JSON.stringify(row.stages)}, stage = ${row.stage ?? null}, state = ${row.state}, stale = ${row.stale ? 1 : 0}, coordinator = ${row.coordinator}, thread = ${row.thread ?? null}, repos = ${JSON.stringify(row.repos)}, flow = ${JSON.stringify(row.flow)}, links = ${JSON.stringify(row.links)}, updated_at = ${row.updatedAt}
+      yield* sql`UPDATE work SET goal = ${row.goal ?? null}, kind = ${row.kind}, title = ${row.title}, body = ${row.body}, stages = ${JSON.stringify(row.stages)}, stage = ${row.stage ?? null}, state = ${row.state}, stale = ${row.stale ? 1 : 0}, coordinator = ${row.coordinator}, thread = ${row.thread ?? null}, repos = ${JSON.stringify(row.repos)}, flow = ${JSON.stringify(row.flow)}, links = ${JSON.stringify(row.links)}, updated_at = ${row.updatedAt}, done_at = ${row.doneAt ?? null}, status = ${row.status === undefined ? null : JSON.stringify(row.status)}, place = ${row.place?.rank ?? null}, placed_by = ${row.place?.by ?? null}
         WHERE id = ${row.id}`;
 
       if (JSON.stringify(before.repos) !== JSON.stringify(after.repos)) {
@@ -249,7 +282,32 @@ export const make = Effect.gen(function* () {
       if (before.title !== after.title || before.body !== after.body) {
         yield* indexText(after);
       }
+
+      return after;
     });
+
+  /** Moves work in the queue, writing the places of the rows kept above it, which it returns. */
+  const arrange = Effect.fnUntraced(function* (
+    work: Work,
+    move: Move,
+    by: NonNullable<Place["by"]>,
+  ) {
+    const all = (yield* sql<WorkRow>`SELECT * FROM work`).map(toWork);
+    const places = placesAfter(all, work, move, by);
+    const others: Array<Work> = [];
+
+    for (const each of all) {
+      const place = places.get(each.id);
+
+      if (place === undefined || each.id === work.id) continue;
+
+      yield* sql`UPDATE work SET place = ${place.rank}, placed_by = ${place.by ?? null} WHERE id = ${each.id}`;
+
+      others.push({ ...each, place });
+    }
+
+    return { place: places.get(work.id) ?? work.place, others };
+  });
 
   /**
    * Makes the work as `create` does, and writes it. The id is made first so an
@@ -300,6 +358,8 @@ export const make = Effect.gen(function* () {
     if (input.thread !== undefined) work.thread = input.thread;
 
     if (first !== undefined) work.stage = first;
+
+    if (work.state === "done") work.doneAt = at;
 
     if (parent !== undefined) {
       work.links = [
@@ -437,10 +497,18 @@ export const make = Effect.gen(function* () {
     return work;
   });
 
-  const update = Effect.fn("Work.update")(function* (input: UpdateWork) {
-    const { patch } = input;
+  const update = Effect.fn("Work.update")(function* (
+    input: UpdateWork,
+    editor?: Editor,
+  ) {
+    const { status: line, place: move, ...patch } = input.patch;
 
-    const [before, after] = yield* sql
+    // With no editor given, a session says it's an agent
+    const by: Editor =
+      editor ??
+      (input.session === undefined ? "user" : { coordinator: undefined });
+
+    const [before, after, others] = yield* sql
       .withTransaction(
         Effect.gen(function* () {
           const before = yield* findWork(input.work);
@@ -487,22 +555,71 @@ export const make = Effect.gen(function* () {
           const at = yield* DateTime.now;
           const { stage: _previous, ...merged } = { ...before, ...patch };
 
-          const after: Draft = { ...merged, updatedAt: at };
+          // A move alone isn't a change to the work
+          const moveOnly =
+            move !== undefined &&
+            line === undefined &&
+            Object.keys(patch).length === 0;
 
-          if (stage !== undefined) after.stage = stage;
+          const draft: Draft = {
+            ...merged,
+            updatedAt: moveOnly ? before.updatedAt : at,
+          };
 
-          yield* save(before, after);
+          if (stage !== undefined) draft.stage = stage;
+
+          if (line === null) delete draft.status;
+          else if (line !== undefined)
+            draft.status = {
+              ...line,
+              by:
+                by === "user"
+                  ? Speaker.cases.User.make({})
+                  : Speaker.cases.Agent.make(
+                      input.session === undefined
+                        ? {}
+                        : { session: input.session },
+                    ),
+              at,
+            };
+
+          let others: ReadonlyArray<Work> = [];
+
+          // An agent orders only its own coordinator's queued rows, and none the user placed
+          const ordering =
+            move !== undefined &&
+            draft.state !== "done" &&
+            draft.state !== "backlog" &&
+            (by === "user" ||
+              (by.coordinator === before.coordinator &&
+                draft.state === "todo" &&
+                before.place?.by !== "user"));
+
+          if (ordering && move === null) delete draft.place;
+          else if (ordering && move !== null) {
+            const arranged = yield* arrange(
+              draft,
+              move,
+              by === "user" ? "user" : "coordinator",
+            );
+
+            others = arranged.others;
+
+            if (arranged.place !== undefined) draft.place = arranged.place;
+          }
+
+          const after = yield* save(before, draft);
 
           if (patch.state === "done") {
             yield* sql`DELETE FROM branch_claims WHERE work = ${before.id}`;
           }
 
-          return [before, after] as const;
+          return [before, after, others] as const;
         }),
       )
       .pipe(db);
 
-    yield* announce(after);
+    yield* announce(after, ...others);
 
     if (after.state !== before.state) {
       yield* after.state === "done"
@@ -561,9 +678,7 @@ export const make = Effect.gen(function* () {
 
           if (moved.stage !== undefined) after.stage = moved.stage;
 
-          yield* save(before, after);
-
-          return after;
+          return yield* save(before, after);
         }),
       )
       .pipe(db);

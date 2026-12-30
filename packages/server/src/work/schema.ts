@@ -5,6 +5,13 @@
  * `work_search` is an FTS5 table, which can't be STRICT. `work` is its id
  * column, kept in step by the service in the same transaction as each write.
  */
+export const columns = [
+  { table: "work", name: "done_at", type: "TEXT" },
+  { table: "work", name: "status", type: "TEXT" },
+  { table: "work", name: "place", type: "INTEGER" },
+  { table: "work", name: "placed_by", type: "TEXT" },
+];
+
 export const statements: ReadonlyArray<string> = [
   `CREATE TABLE IF NOT EXISTS projects (
     id TEXT PRIMARY KEY,

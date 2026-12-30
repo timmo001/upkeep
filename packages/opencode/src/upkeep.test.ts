@@ -122,10 +122,18 @@ test("an answer recorded for him is stamped with the calling session and from se
 });
 
 test("another tool gets the agent's input and its fixed fields, and no session", () => {
+  const create = { tag: "work.create", empty: false, fixed: {} };
+
+  expect(inputOf(create, { title: "A task" }, "ses_mine")).toEqual({
+    title: "A task",
+  });
+  expect(inputOf({ ...create, empty: true }, {}, "ses_mine")).toBeNull();
+});
+
+test("a change to work carries the calling session, whatever the agent said", () => {
   const update = { tag: "work.update", empty: false, fixed: {} };
 
-  expect(inputOf(update, { work: "work_1" }, "ses_mine")).toEqual({
-    work: "work_1",
-  });
-  expect(inputOf({ ...update, empty: true }, {}, "ses_mine")).toBeNull();
+  expect(
+    inputOf(update, { work: "work_1", session: "ses_other" }, "ses_mine"),
+  ).toEqual({ work: "work_1", session: "ses_mine" });
 });

@@ -88,6 +88,7 @@ import { Service as WikiService } from "@upkeep/api/wiki/Service";
 import * as Work from "@upkeep/api/work/Rpc";
 import { ClaimForRun } from "@upkeep/api/work/Schema";
 import { Service as WorkService } from "@upkeep/api/work/Service";
+import { Service as QueueService } from "@upkeep/api/work/Queue";
 import {
   Cause,
   DateTime,
@@ -488,6 +489,89 @@ test("a missing or unknown token is refused as Unauthorized through layerRemote"
     unknown: "Unauthorized: Unknown token",
     known: "ok",
   });
+});
+
+test("the queue puts work by what the server holds, names a coordinator's line and isn't a worker's to read", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const { cli, plugin, worker } = yield* tokens;
+      const coordinator = CoordinatorId.make("general");
+
+      // The coordinator's session on `other`, idle
+      yield* link;
+      yield* observe;
+
+      const http = <A, E>(token: string, effect: Effect.Effect<A, E, Remote>) =>
+        HttpServer.addressFormattedWith((server) =>
+          effect.pipe(Effect.provide(remote(server, token))),
+        );
+
+      const make = (title: string) =>
+        http(
+          cli,
+          Effect.flatMap(WorkService, (work) =>
+            work.create({
+              kind: "task",
+              title,
+              stages: [],
+              coordinator,
+              state: "todo",
+            }),
+          ),
+        );
+
+      const first = yield* make("first");
+      const second = yield* make("second");
+
+      // As the plugin sends it, with the session it was called from
+      yield* http(
+        plugin,
+        Effect.flatMap(WorkService, (work) =>
+          work.update({
+            work: first.id,
+            patch: {
+              status: { text: "Waiting for the beta" },
+              place: { to: "top" },
+            },
+            session: linked,
+          }),
+        ),
+      );
+
+      const read = Effect.flatMap(QueueService, (queue) => queue.queue());
+      const queue = yield* http(cli, read);
+
+      return {
+        first: first.id,
+        second: second.id,
+        rows: queue.rows.map((row) => ({
+          work: row.work.id,
+          group: row.group,
+          place: row.work.place,
+          saidBy: row.saidBy,
+        })),
+        inbox: queue.inbox,
+        worker: yield* outcome(read, worker),
+      };
+    }),
+  );
+
+  expect(result.rows).toEqual([
+    {
+      work: result.first,
+      group: "queued",
+      place: { rank: 1, by: "coordinator" },
+      saidBy: CoordinatorId.make("general"),
+    },
+    {
+      work: result.second,
+      group: "queued",
+      place: undefined,
+      saidBy: undefined,
+    },
+  ]);
+  expect(result.inbox).toBe("unknown");
+  expect(result.worker).toStartWith("Unauthorized");
 });
 
 test("a light user's request wakes General, its reply comes back, and no other light token reads it", async () => {

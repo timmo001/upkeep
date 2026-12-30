@@ -114,6 +114,8 @@ const notes: Readonly<Record<string, string>> = {
   "requests.reply":
     "The result's announced says whether the speakers took it: 'away', 'night', 'no-person' and 'no-speaker' are expected, not failures. For a request spoken to a speaker, 'announced' means that speaker says it, whether it was still waiting or had it announced later",
   "runs.queue": 'fired.by must be "session" for a session',
+  "work.update":
+    "patch.status is a line shown under the work, { text, next?, until? } of up to 160 characters each: write it when the work waits on something Upkeep can't see, or is parked with nobody on it. null clears it. patch.place moves your coordinator's todo work in the queue: { to: 'top' }, { before: <work id> } or { after: <work id> }",
   "held.answer":
     "Answers an item. On a permission or a wiki change the answer is your own, shown as 'Answered by the agent <this session>', never as the user's: answer a permission only when what it asks for is what the user asked for or plainly part of it, and say which and why. On anything else it records an answer the user gave you in chat, shown as 'Answered in chat, recorded by <this session>'",
   "held.withdraw":

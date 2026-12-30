@@ -85,6 +85,7 @@ const stamped: ReadonlySet<string> = new Set([
   "coordinators.send",
   "held.answer",
   "held.withdraw",
+  "work.update",
 ]);
 
 /** What a tool call hands the binary: the agent's input over the tool's fixed fields, and for a message to a coordinator, an answer recorded for him or a pull-back of a held item the session it was called from, whatever the agent said, as that is what lets the server check and show which session spoke. */

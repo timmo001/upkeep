@@ -7,6 +7,7 @@ import { Rpc, RpcClient, RpcGroup } from "effect/rpc";
 import { Authenticated } from "../auth.ts";
 import { call, stream } from "../remote.ts";
 import { SearchQuery } from "../search.ts";
+import { Queue, Service as QueueService } from "./Queue.ts";
 import {
   Advance,
   BranchClaim,
@@ -110,9 +111,10 @@ export class Rpcs extends RpcGroup.make(
     success: Schema.Array(Work),
   }),
   Rpc.make("work.changes", { success: Work, stream: true }),
+  Rpc.make("work.queue", { success: Queue }),
 ) {}
 
-export const layerRemote = Layer.effect(
+const workRemote = Layer.effect(
   Service,
   Effect.gen(function* () {
     const client = yield* RpcClient.make(Rpcs.middleware(Authenticated));
@@ -140,3 +142,14 @@ export const layerRemote = Layer.effect(
     });
   }),
 );
+
+const queueRemote = Layer.effect(
+  QueueService,
+  Effect.gen(function* () {
+    const client = yield* RpcClient.make(Rpcs.middleware(Authenticated));
+
+    return QueueService.of({ queue: () => call(client["work.queue"]()) });
+  }),
+);
+
+export const layerRemote = Layer.mergeAll(workRemote, queueRemote);

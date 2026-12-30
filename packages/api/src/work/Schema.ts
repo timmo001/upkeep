@@ -88,6 +88,50 @@ export const Link = Schema.TaggedUnion({
 
 export type Link = typeof Link.Type;
 
+/** Who wrote a status: the user, or an agent, with its session when it said. */
+export const Speaker = Schema.TaggedUnion({
+  User: {},
+  Agent: { session: Schema.optionalKey(SessionId) },
+});
+
+export type Speaker = typeof Speaker.Type;
+
+const Line = Schema.NonEmptyString.check(Schema.isMaxLength(160));
+
+/** The written line: what the work is doing, what comes next, and a date it waits for. */
+export const NewStatus = Schema.Struct({
+  text: Line,
+  next: Schema.optionalKey(Line),
+  until: Schema.optionalKey(Instant),
+});
+
+export interface NewStatus extends Schema.Schema.Type<typeof NewStatus> {}
+
+export const Status = Schema.Struct({
+  ...NewStatus.fields,
+  by: Speaker,
+  at: Instant,
+});
+
+export interface Status extends Schema.Schema.Type<typeof Status> {}
+
+/** Its place in the queue, lowest first. No `by` on a row only kept above one that was moved. */
+export const Place = Schema.Struct({
+  rank: Schema.Int,
+  by: Schema.optionalKey(Schema.Literals(["user", "coordinator"])),
+});
+
+export interface Place extends Schema.Schema.Type<typeof Place> {}
+
+/** Where to move work in the queue. */
+export const Move = Schema.Union([
+  Schema.Struct({ to: Schema.Literal("top") }),
+  Schema.Struct({ before: WorkId }),
+  Schema.Struct({ after: WorkId }),
+]);
+
+export type Move = typeof Move.Type;
+
 export const Work = Schema.Struct({
   id: WorkId,
   goal: Schema.optionalKey(GoalId),
@@ -104,8 +148,12 @@ export const Work = Schema.Struct({
   repos: Schema.Array(RepoSlug),
   flow: Flow,
   links: Schema.Array(Link),
+  status: Schema.optionalKey(Status),
+  place: Schema.optionalKey(Place),
   createdAt: Instant,
   updatedAt: Instant,
+  /** When it was set done; absent unless it's done. */
+  doneAt: Schema.optionalKey(Instant),
 });
 
 export interface Work extends Schema.Schema.Type<typeof Work> {}
@@ -158,6 +206,10 @@ export const WorkPatch = Schema.Struct({
   thread: Schema.optionalKey(InboxThreadId),
   repos: Schema.optionalKey(Schema.Array(RepoSlug)),
   flow: Schema.optionalKey(Flow),
+  /** `null` clears the line; setting the work done clears it too. */
+  status: Schema.optionalKey(Schema.NullOr(NewStatus)),
+  /** `null` takes its place away. An agent moves only its coordinator's `todo` work, never above a row the user placed. */
+  place: Schema.optionalKey(Schema.NullOr(Move)),
 });
 
 export interface WorkPatch extends Schema.Schema.Type<typeof WorkPatch> {}
@@ -221,7 +273,12 @@ export const GoalsOf = Schema.Struct({
 
 export interface GoalsOf extends Schema.Schema.Type<typeof GoalsOf> {}
 
-export const UpdateWork = Schema.Struct({ work: WorkId, patch: WorkPatch });
+export const UpdateWork = Schema.Struct({
+  work: WorkId,
+  patch: WorkPatch,
+  /** The agent session it comes from, set by the plugin and the CLI; absent from the user. */
+  session: Schema.optionalKey(SessionId),
+});
 
 export interface UpdateWork extends Schema.Schema.Type<typeof UpdateWork> {}
 
