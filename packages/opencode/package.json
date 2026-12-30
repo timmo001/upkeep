@@ -6,6 +6,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./block": "./src/block.ts",
     "./tui": "./dist/tui.js"
   },
   "scripts": {

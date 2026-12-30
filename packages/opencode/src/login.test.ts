@@ -19,9 +19,8 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect } from "effect";
+import { bwrapOptions, unlisted } from "./block";
 import {
-  bwrapOptions,
-  unlisted,
   hiding,
   make,
   readRefusal,
