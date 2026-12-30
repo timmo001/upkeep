@@ -4498,9 +4498,7 @@ export const layerSql = Layer.effectContext(
       const session = toSession(row);
       const { models } = session;
       const kind =
-        said === "route"
-          ? yield* unserved(row.machine, session.profile)
-          : said;
+        said === "route" ? yield* unserved(row.machine, session.profile) : said;
 
       if (kind === "other") return false;
 

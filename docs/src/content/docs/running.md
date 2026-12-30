@@ -512,13 +512,19 @@ limit or a reply the provider blocked, after one more try for a provider error,
 and to a bigger window when what it holds doesn't fit.
 
 A provider that isn't signed in on a computer (Claude Code saying it isn't
-logged in, or a provider's 401) is passed over there. The session moves at once
-to the next model from another provider, and that computer's sessions skip the
-provider for four hours, or until its OpenCode restarts. Other computers carry
-on using it. Decisions holds one card for each computer and provider, saying how
-to sign in. It goes by itself once the provider answers there, and stays away
-once dismissed. With nothing else on the list signed in, the session stops with
-what the provider said.
+logged in, a provider's 401, or an OpenCode that serves none of its models) is
+passed over there. The session moves at once to the next model from another
+provider, and that computer's sessions skip the provider for four hours, or until
+its OpenCode restarts. Other computers carry on using it. Decisions holds one
+card for each computer and provider, saying how to sign in. It goes by itself
+once the provider answers there, and stays away once dismissed. A session that
+moved goes back between turns once the computer stops skipping the provider. With
+nothing else on the list signed in, the session stops with what the provider
+said.
+
+A model OpenCode doesn't serve, on a computer that serves others of its provider,
+is only that model missing: the session moves to the next one, and nothing is
+skipped or raised.
 
 A run whose turn fails waits for its session to move rather than asking it for
 its answer, and fails with what the provider said when there's nowhere to go.
