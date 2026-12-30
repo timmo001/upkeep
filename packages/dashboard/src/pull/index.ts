@@ -15,7 +15,7 @@ import "@timmo001/groundwork-ui/define/gw-segmented.ts";
 import "@timmo001/groundwork-ui/define/gw-skeleton.ts";
 import { GwCheckbox } from "@timmo001/groundwork-ui/gw-checkbox.ts";
 import * as Coordinators from "@upkeep/api/coordinators/Service";
-import { approveLine, changed, seenOf, tick } from "@upkeep/api/held/pull";
+import { approveLine, changed, saidOf, seenOf, tick } from "@upkeep/api/held/pull";
 import type { Held, PullCard, PullNote, ReviewDetail } from "@upkeep/api/held/Schema";
 import * as HeldService from "@upkeep/api/held/Service";
 import type { HeldId } from "@upkeep/api/ids";
@@ -26,6 +26,7 @@ import { html, nothing } from "lit";
 import { keyed } from "lit/directives/keyed.js";
 import { type LineComment, type LineSpot, spotKey } from "../diff/comments.ts";
 import { UpkeepDiff } from "../diff/index.ts";
+import { explainedFiles } from "../review/code.ts";
 import { unified, wholePage } from "../review/diff.ts";
 import { checkedOf, Sheet, valueOf } from "../search/sheet.ts";
 import { movingContext } from "../shell/moves.ts";
@@ -62,6 +63,9 @@ const dayOf = (at: DateTime.Utc) =>
   });
 
 const textKey = (line: number) => `text:${line}`;
+
+// One array for a diff nobody explained, so it isn't split again each draw
+const unexplained: ReturnType<typeof explainedFiles> = [];
 
 const plural = (count: number, one: string, many = `${one}s`) =>
   `${count} ${count === 1 ? one : many}`;
@@ -393,11 +397,13 @@ export class Pull extends Sheet {
   }
 
   private explained(detail: ReviewDetail) {
-    return detail.agentSummary === undefined
+    const said = saidOf(detail);
+
+    return said === undefined
       ? nothing
       : html`<section data-explained>
           <h3>What the agent says it does</h3>
-          <gw-markdown .content=${detail.agentSummary}></gw-markdown>
+          <gw-markdown .content=${said}></gw-markdown>
         </section>`;
   }
 
@@ -546,7 +552,7 @@ export class Pull extends Sheet {
     </section>`;
   }
 
-  private diff(patch: string, open: boolean) {
+  private diff(patch: string, open: boolean, detail?: ReviewDetail) {
     const comments: ReadonlyArray<LineComment> = [...this.notes.values()].flatMap(
       ({ path, side, line, text }) =>
         path === undefined || side === undefined ? [] : [{ path, side, line, text }],
@@ -554,6 +560,7 @@ export class Pull extends Sheet {
 
     return html`<upkeep-diff
       .patch=${patch}
+      .explained=${detail === undefined ? unexplained : explainedFiles(detail)}
       ?commentable=${open}
       .comments=${comments}
       @line-pressed=${(event: CustomEvent<LineSpot>) =>
@@ -586,7 +593,7 @@ export class Pull extends Sheet {
               )}
             </ul>`
       }
-      ${this.diff(detail.diff, open)}
+      ${this.diff(detail.diff, open, detail)}
     </section>`;
   }
 

@@ -248,7 +248,7 @@ const shownOf = (detail: ReviewDetail) =>
 /** An explained change's files and their notes, split once per change. */
 const explainedOf = new WeakMap<ReviewDetail, ReadonlyArray<ExplainedFile>>();
 
-const explainedFiles = (detail: ReviewDetail) => {
+export const explainedFiles = (detail: ReviewDetail) => {
   if (detail.explained === undefined || detail.diff === undefined)
     return unexplained;
 

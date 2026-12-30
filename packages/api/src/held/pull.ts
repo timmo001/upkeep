@@ -5,7 +5,13 @@
  * dashboard read them the same way.
  */
 import { Hash, Result } from "effect";
-import type { PullBox, PullCard, PullHidden, PullText } from "./Schema.ts";
+import type {
+  PullBox,
+  PullCard,
+  PullHidden,
+  PullText,
+  ReviewExplanation,
+} from "./Schema.ts";
 
 const boxLine = /^\s*(?:>\s*)*(?:[-*+]|\d{1,9}[.)])\s+\[([ xX])\]\s+(.*)$/;
 
@@ -122,6 +128,32 @@ export const hiddenIn = (
       })),
     ),
   };
+};
+
+/**
+ * What the agent says the change does, as the card draws it: what it's for,
+ * then its checks and chapters. What each file is for is said on the file.
+ */
+export const saidOf = (detail: {
+  readonly explained?: ReviewExplanation;
+  readonly agentSummary?: string;
+}) => {
+  const { explained } = detail;
+
+  const parts =
+    explained === undefined
+      ? [detail.agentSummary ?? ""]
+      : [
+          explained.intent,
+          explained.checks,
+          ...explained.chapters.map(
+            (chapter) => `**${chapter.title}**\n\n${chapter.overview}`,
+          ),
+        ];
+
+  const said = parts.filter((part) => part.trim() !== "").join("\n\n");
+
+  return said === "" ? undefined : said;
 };
 
 /** The pictures and files the text names on this machine, which would need uploading. */
