@@ -140,6 +140,10 @@
         "name": "Decisions waiting",
         "unit_of_measurement": "decisions"
       },
+      "inbox_questions": {
+        "name": "Inbox questions waiting",
+        "unit_of_measurement": "questions"
+      },
       "personal_decisions": {
         "name": "Personal decisions waiting",
         "unit_of_measurement": "decisions"

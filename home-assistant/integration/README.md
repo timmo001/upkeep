@@ -89,7 +89,8 @@ Entities marked _off_ are there to turn on.
 | -------------------------- | --------------------------------------------------------------------------------------------------------- |
 | Upkeep                     | The conversation agent                                                                                    |
 | Needs you now              | On while a permission or an urgent decision waits                                                         |
-| Decisions waiting          | Everything in Upkeep's Decisions. Questions in the Plannotator Inbox aren't counted                       |
+| Decisions waiting          | Everything in Upkeep's Decisions. What waits only in the Plannotator Inbox is counted apart               |
+| Inbox questions waiting    | Open questions and other things waiting in the Plannotator Inbox, leaving out what Decisions counts       |
 | Personal decisions waiting | The personal ones, _off_                                                                                  |
 | Work decisions waiting     | The work ones, _off_                                                                                      |
 | New decision               | An event for each new one. Its type is the kind, with the id, area, coordinator and urgency as attributes |

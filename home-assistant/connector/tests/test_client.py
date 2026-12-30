@@ -355,8 +355,10 @@ async def test_statuses(connect: Connect) -> None:
             event("status", without_backup),
         ),
     )
-    backups = [each.backup is not None async for each in client.statuses()]
-    assert backups == [True, False]
+    statuses = [each async for each in client.statuses()]
+    assert [each.backup is not None for each in statuses] == [True, False]
+    # A server that says nothing of the Inbox is unknown, not nothing waiting
+    assert [each.inbox_questions for each in statuses] == [None, None]
 
 
 async def test_unreadable_answers(connect: Connect) -> None:

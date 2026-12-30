@@ -209,6 +209,11 @@ class Status:
     """Every automation run on a step."""
     backup: datetime | None
     """When the newest good backup was made."""
+    inbox_questions: int | None
+    """How many wait in the Plannotator Inbox, leaving out what `open` holds.
+
+    None when Upkeep doesn't know, or is too old to say.
+    """
 
     @classmethod
     def from_dict(cls, data: Any) -> Self:
@@ -225,5 +230,8 @@ class Status:
                 agents=int(data["working"]["agents"]),
                 runs=int(data["working"]["runs"]),
                 backup=_instant(data["backup"]) if data.get("backup") else None,
+                inbox_questions=None
+                if data.get("inboxQuestions") is None
+                else int(data["inboxQuestions"]),
             ),
         )

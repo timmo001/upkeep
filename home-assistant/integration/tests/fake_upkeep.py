@@ -42,6 +42,7 @@ STATUS: dict[str, Any] = {
         {"id": "general", "name": "General", "working": True, "agents": 2}
     ],
     "backup": "2026-12-01T03:00:00.000Z",
+    "inboxQuestions": 4,
 }
 
 

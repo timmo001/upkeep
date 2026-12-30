@@ -37,6 +37,12 @@
           "0": "mdi:tray"
         }
       },
+      "inbox_questions": {
+        "default": "mdi:message-question-outline",
+        "state": {
+          "0": "mdi:message-outline"
+        }
+      },
       "personal_decisions": {
         "default": "mdi:account-outline"
       },

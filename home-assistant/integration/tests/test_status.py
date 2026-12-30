@@ -80,6 +80,7 @@ async def test_entities(hass: HomeAssistant) -> None:
         "sensor.upkeep_agents_working": "3",
         "sensor.upkeep_automations_running": "1",
         "sensor.upkeep_decisions_waiting": "1",
+        "sensor.upkeep_inbox_questions_waiting": "4",
         "sensor.upkeep_last_backup": "2026-12-01T03:00:00+00:00",
         "sensor.upkeep_on_workshop_agents_working": "3",
         "sensor.upkeep_on_workshop_automations_running": "1",
@@ -266,6 +267,21 @@ async def test_no_backup(hass: HomeAssistant, upkeep: FakeUpkeep) -> None:
     del upkeep.status["backup"]
     upkeep.change()
     await settle(hass, upkeep, "sensor.upkeep_last_backup", "unknown")
+
+
+@pytest.mark.usefixtures("loaded")
+async def test_inbox_unknown(hass: HomeAssistant, upkeep: FakeUpkeep) -> None:
+    """Unknown to Upkeep, or an older server that says nothing, is never 0."""
+    sensor = "sensor.upkeep_inbox_questions_waiting"
+    upkeep.status["inboxQuestions"] = None
+    upkeep.change()
+    await settle(hass, upkeep, sensor, STATE_UNAVAILABLE)
+    upkeep.status["inboxQuestions"] = 0
+    upkeep.change()
+    await settle(hass, upkeep, sensor, "0")
+    del upkeep.status["inboxQuestions"]
+    upkeep.change()
+    await settle(hass, upkeep, sensor, STATE_UNAVAILABLE)
 
 
 async def test_update_by_hand(

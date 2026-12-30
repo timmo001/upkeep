@@ -38,7 +38,7 @@ class UpkeepSensorDescription[T](SensorEntityDescription):
 
 
 def _count[T](
-    key: str, value: Callable[[T], int], *, enabled: bool = True
+    key: str, value: Callable[[T], int | None], *, enabled: bool = True
 ) -> UpkeepSensorDescription[T]:
     """Describe a count, whose unit is in the translations."""
     return UpkeepSensorDescription(
@@ -59,6 +59,7 @@ SERVER: tuple[UpkeepSensorDescription[Status], ...] = (
     _count("decisions", lambda status: len(status.open)),
     _count("personal_decisions", _in_area("personal"), enabled=False),
     _count("work_decisions", _in_area("work"), enabled=False),
+    _count("inbox_questions", lambda status: status.inbox_questions),
     _count("agents", lambda status: status.agents),
     _count("runs", lambda status: status.runs, enabled=False),
     UpkeepSensorDescription(
@@ -141,6 +142,14 @@ class UpkeepSensor[T](UpkeepEntity[T], SensorEntity):
     """A count or a time from the status."""
 
     entity_description: UpkeepSensorDescription[T]
+
+    @property
+    @override
+    def available(self) -> bool:
+        """A count Upkeep can't give is unavailable, where no backup is unknown."""
+        return super().available and (
+            self.entity_description.state_class is None or self.native_value is not None
+        )
 
     @property
     @override
