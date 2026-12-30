@@ -136,8 +136,13 @@ const ViewSchema = Schema.Struct({
       done: Schema.Boolean,
       putBack: Schema.Boolean,
       thread: Schema.Boolean,
+      busy: Schema.Boolean,
+      /** The words under the piece when the server refuses it. */
+      refusal: Schema.String,
     }),
   ),
+  /** The piece last asked for a stage it hasn't got, until something else is asked of it. */
+  refused: Schema.String,
   /** Each group button's count, by its label. */
   counts: Schema.Record(Schema.String, Schema.Number),
   /** Each coordinator choice's count, by its label. */
@@ -198,28 +203,67 @@ const says = (page: Page, words: string) =>
   }, words);
 
 /** Asks again until `holds`, for what follows the server's answer. */
-const eventually = async (holds: () => Promise<boolean>, name: string) => {
-  for (let turn = 0; turn < 100; turn += 1) if (await holds()) return;
+const eventually = async (
+  page: Page,
+  holds: () => Promise<boolean>,
+  name: string,
+) => {
+  for (let turn = 0; turn < 200; turn += 1) {
+    if (await holds()) return;
+
+    // A turn of the page's own, so what it sent or drew can arrive
+    await page.evaluate(() => 0);
+  }
 
   throw new Error(name);
 };
 
-/** Moves a row with the call to the server cut off: it must go back, with a word. */
+/**
+ * Moves a row with the call to the server cut off: it must go back, with a
+ * word. Cut in the page's own `fetch`, which the client reads at each call:
+ * Tear answers it without the network, so a route never sees it.
+ */
 const failMove = async (page: Page, work: string) => {
   const row = page.locator(`upkeep-work tr[data-key="row:${work}"]`);
 
   if (!(await row.isVisible())) return;
 
   const before = await drawn(page);
-  const calls = "**/api/rpc**";
-  let cut = 0;
 
-  await page.route(calls, async (route) => {
-    if (!route.request().postData()?.includes('"work.update"'))
-      return route.fallback();
+  // Moving it clears what the piece was last refused
+  await page.evaluate(() => {
+    const element = document
+      .querySelector("upkeep-app")
+      ?.shadowRoot?.querySelector("upkeep-work");
 
-    cut += 1;
-    await route.abort();
+    if (element instanceof HTMLElement) delete element.dataset["refused"];
+  });
+
+  const cuts = () =>
+    page.evaluate(() => Number(document.documentElement.dataset["cuts"] ?? 0));
+
+  await page.evaluate(() => {
+    const flags = document.documentElement.dataset;
+
+    flags["cut"] = "on";
+    flags["cuts"] = "0";
+
+    if (flags["wrapped"] === "yes") return;
+
+    const real = window.fetch;
+
+    flags["wrapped"] = "yes";
+    Object.assign(window, {
+      fetch: async (...call: Parameters<typeof real>) => {
+        const sent = await new Response(call[1]?.body).text();
+
+        if (flags["cut"] !== "on" || !sent.includes('"work.update"'))
+          return real(...call);
+
+        flags["cuts"] = String(Number(flags["cuts"]) + 1);
+        throw new TypeError("Failed to fetch");
+      },
+    });
   });
 
   await openRowMenu(row, "right");
@@ -228,45 +272,26 @@ const failMove = async (page: Page, work: string) => {
     (await chooseInRowMenu(row, "top")) ||
     (await chooseInRowMenu(row, "park"))
   ) {
-    await eventually(async () => cut > 0, "a-move-asks-the-server");
     await eventually(
+      page,
+      async () => (await cuts()) > 0,
+      "a-move-asks-the-server",
+    );
+    await eventually(
+      page,
       () => says(page, "The server didn't answer. Try again."),
       "a-failed-move-says-so",
     );
     await eventually(
+      page,
       async () => (await drawn(page)) === before,
       "a-failed-move-goes-back",
     );
   }
 
-  await page.unroute(calls);
-};
-
-/** Asks the open piece for a stage it hasn't got: the refusal names the ones it has. */
-const refuse = async (page: Page) => {
-  const asked = await page.evaluate(() => {
-    const field = document
-      .querySelector("upkeep-app")
-      ?.shadowRoot?.querySelector("upkeep-work")
-      ?.shadowRoot?.querySelector('[data-detail] [data-field="stage"]');
-
-    if (!(field instanceof HTMLElement)) return false;
-
-    Object.assign(field, { value: "review" });
-    field.dispatchEvent(new Event("change", { bubbles: true, composed: true }));
-
-    return true;
+  await page.evaluate(() => {
+    document.documentElement.dataset["cut"] = "off";
   });
-
-  if (asked)
-    await eventually(
-      () =>
-        says(
-          page,
-          "review isn't a stage this work can move to. It has: build.",
-        ),
-      "a-refused-stage-says-which-it-has",
-    );
 };
 
 export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
@@ -343,21 +368,52 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
             done: detail.querySelector('[data-action="done"]') !== null,
             putBack: detail.querySelector('[data-action="put-back"]') !== null,
             thread: detail.querySelector('[data-action="thread"]') !== null,
+            busy:
+              detail
+                .querySelector("[data-advance]")
+                ?.hasAttribute("disabled") === true,
+            refusal:
+              detail.querySelector("[data-error]")?.textContent?.trim() ?? "",
           }),
         ),
+        refused: dataset("refused"),
       };
     }),
   drive: async (page, action) => {
     if (action.kind === "fail-move") return failMove(page, action.work);
 
-    if (action.kind === "refuse") return refuse(page);
-
     await page.evaluate((action) => {
-      const root = document
+      const element = document
         .querySelector("upkeep-app")
-        ?.shadowRoot?.querySelector("upkeep-work")?.shadowRoot;
+        ?.shadowRoot?.querySelector("upkeep-work");
+
+      const root = element?.shadowRoot;
+
+      // Asks the open piece for a stage it hasn't got. The server answers
+      // between steps, so `check` reads what it said
+      if (action.kind === "refuse") {
+        const detail = root?.querySelector("[data-detail]");
+        const field = detail?.querySelector('[data-field="stage"]');
+        const advance = detail?.querySelector("[data-advance]");
+
+        if (
+          !(element instanceof HTMLElement && field instanceof HTMLElement) ||
+          advance?.hasAttribute("disabled") === true
+        )
+          return;
+
+        element.dataset["refused"] = detail?.getAttribute("data-detail") ?? "";
+        Object.assign(field, { value: "review" });
+        field.dispatchEvent(
+          new Event("change", { bubbles: true, composed: true }),
+        );
+
+        return;
+      }
 
       if (action.kind === "press") {
+        if (element instanceof HTMLElement) delete element.dataset["refused"];
+
         const button = root?.querySelector(action.button);
 
         if (button instanceof HTMLElement) button.click();
@@ -500,6 +556,11 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
       expect(detail.thread, "a-known-inbox-thread-has-its-button").toEqual(
         detail.title.startsWith(threaded),
       );
+
+      if (detail.id === view.refused && !detail.busy)
+        expect(detail.refusal, "a-refused-stage-says-which-it-has").toEqual(
+          "review isn't a stage this work can move to. It has: build.",
+        );
     }
 
     if (needle !== "" || view.coordinator !== "" || view.groups !== "") return;
