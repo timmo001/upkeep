@@ -228,55 +228,163 @@ const decoded = (text: string) =>
     },
   );
 
-// The rest of an HTML tag, its quoted values whole. It never runs on into
-// what `next` opens, and every part is capped, so no text can make it slow
-const tagRest = (next: string) =>
-  String.raw`[^<>=]{0,8000}(?:(?:=\s{0,2000}(?:"[^"]{0,8000}"|'[^']{0,8000}'|(?![\s"']))|<(?!${next}))[^<>=]{0,8000}){0,200}>`;
+interface Span {
+  readonly from: number;
+  readonly to: number;
+}
 
-const attribute =
-  /([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g;
+/** The rest of an HTML tag: where it ends, or -1, and its first `href`'s value. */
+interface Rest {
+  readonly end: number;
+  readonly href?: Span;
+}
+
+/**
+ * Reads HTML tags, quoted values whole. What's read from a place is kept, so
+ * tags that run into each other are read once however many there are.
+ */
+const tagsIn = (body: string) => {
+  const known = new Map<number, Rest>();
+  const space = /\s*/y;
+  const bare = /[^\s>]*/y;
+  const named = /href\s*=/iy;
+  let run: Span = { from: 0, to: -1 };
+
+  const after = (pattern: RegExp, at: number) => {
+    pattern.lastIndex = at;
+
+    return pattern.test(body) ? pattern.lastIndex : undefined;
+  };
+
+  /** The value after an `=`; none where its quote never closes. */
+  const valueAt = (at: number) => {
+    const from = after(space, at) ?? at;
+    const quote = body[from];
+
+    if (quote === '"' || quote === "'") {
+      const to = body.indexOf(quote, from + 1);
+
+      return to < 0 ? undefined : { from: from + 1, to, next: to + 1 };
+    }
+
+    if (from < run.from || from > run.to)
+      run = { from, to: after(bare, from) ?? from };
+
+    return { from, to: run.to, next: run.to };
+  };
+
+  return (from: number): Rest => {
+    const passed: Array<{ readonly at: number; readonly href?: Span }> = [];
+    let rest: Rest = { end: -1 };
+    let at = from;
+
+    while (at < body.length) {
+      const seen = known.get(at);
+
+      if (seen !== undefined) {
+        rest = seen;
+        break;
+      }
+
+      if (body[at] === ">") {
+        rest = { end: at + 1 };
+        break;
+      }
+
+      const value = body[at] === "=" ? valueAt(at + 1) : undefined;
+
+      if (body[at] === "=" && value === undefined) break;
+
+      const equals = /[\s/"']/.test(body[at - 1] ?? "")
+        ? after(named, at)
+        : undefined;
+
+      const href = equals === undefined ? undefined : valueAt(equals);
+
+      passed.push({ at, ...(href !== undefined && { href }) });
+      at = value?.next ?? at + 1;
+    }
+
+    for (const { at, href } of passed.reverse()) {
+      if (href !== undefined) rest = { end: rest.end, href };
+
+      known.set(at, rest);
+    }
+
+    return rest;
+  };
+};
 
 /** Each `<a href>`: the words up to the next link tag, and where it goes. */
 const anchorsOf = (body: string) => {
-  const opening = new RegExp(
-    String.raw`<a(?=[\s/])(${tagRest(String.raw`a[\s/]`)})`,
-    "iy",
-  );
+  const tag = tagsIn(body);
+  const name = /<\/?([a-z][^\s<>/=]{0,40})(?=[\s/>])/iy;
+  const stops = new Map<number, number>();
 
-  // Any tag, so a quoted value in the words can't end them early
-  const tag = new RegExp(
-    String.raw`</?([a-z][^\s<>/=]{0,40})(?=[\s/>])${tagRest("[a-z/]")}`,
-    "gi",
-  );
+  /** From `from`, each piece of words up to the next link tag. */
+  const words = (from: number, piece: (from: number, to: number) => void) => {
+    let at = from;
 
-  return Array.from(body.matchAll(/<a(?=[\s/])/gi), ({ index }) => {
-    opening.lastIndex = index;
-    const found = opening.exec(body);
+    for (let next = body.indexOf("<", at); next >= 0;) {
+      name.lastIndex = next;
+      const found = name.exec(body);
 
-    if (found === null) return undefined;
+      if (found?.[1]?.toLowerCase() === "a") {
+        piece(at, next);
 
-    const href = Array.from(found[1]?.matchAll(attribute) ?? []).find(
-      ([, name]) => name?.toLowerCase() === "href",
-    );
+        return next;
+      }
 
-    const to = href?.[2] ?? href?.[3] ?? href?.[4];
+      // Another tag's quoted value holds no link tag
+      const end = found === null ? -1 : tag(name.lastIndex).end;
 
-    if (to === undefined) return undefined;
+      if (end >= 0) {
+        piece(at, next);
+        at = end;
+      }
 
-    let at = opening.lastIndex;
-    let text = "";
-    tag.lastIndex = at;
-
-    for (let next = tag.exec(body); ; next = tag.exec(body)) {
-      text += body.slice(at, next?.index);
-
-      if (next === null || next[1]?.toLowerCase() === "a") break;
-
-      at = tag.lastIndex;
+      next = body.indexOf("<", end >= 0 ? end : next + 1);
     }
 
-    return { text, to: decoded(to) };
-  }).filter((link) => link !== undefined);
+    piece(at, body.length);
+
+    return body.length;
+  };
+
+  // Links whose words stop at one place share them: the words from the first,
+  // and the first and last target, as one `<a` inside another's quotes has its
+  const links = new Map<number, { from: number; first: Span; last: Span }>();
+
+  for (const { index } of body.matchAll(/<a(?=[\s/])/gi)) {
+    const { end, href } = tag(index + 2);
+
+    if (end < 0 || href === undefined) continue;
+
+    const stop = stops.get(end) ?? words(end, () => {});
+
+    stops.set(end, stop);
+    const link = links.get(stop);
+
+    links.set(stop, {
+      from: Math.min(link?.from ?? end, end),
+      first: link?.first ?? href,
+      last: href,
+    });
+  }
+
+  return Array.from(links.values()).flatMap(({ from, first, last }) => {
+    let text = "";
+
+    words(from, (start, end) => {
+      text += body.slice(start, end);
+    });
+
+    return [
+      ...new Set(
+        [first, last].map((href) => decoded(body.slice(href.from, href.to))),
+      ),
+    ].map((to) => ({ text, to }));
+  });
 };
 
 /** A markdown link's target as it's followed: escapes and entities read. */
@@ -308,14 +416,25 @@ const linksOf = (body: string) => {
     "g",
   );
 
+  // One definition may serve thousands of links: its target is read once
+  const read = new Map<string, string>();
+
+  const target = (raw: string) => {
+    const known = read.get(raw) ?? destination(raw);
+
+    read.set(raw, known);
+
+    return known;
+  };
+
   return [
     ...Array.from(body.matchAll(inline), ([, text = "", to = ""]) => ({
       text,
-      to: destination(to),
+      to: target(to),
     })),
     ...Array.from(body.matchAll(named), ([, text = "", id]) => ({
       text,
-      to: destination(
+      to: target(
         defined.get(key(id === undefined || id === "" ? text : id)) ?? "",
       ),
     })),
@@ -331,6 +450,18 @@ const hostOf = (url: URL) => url.host.replace(/^www\./, "");
 const pathOf = (url: URL) =>
   `${url.pathname.replace(/\/$/, "")}${url.search}${url.hash}`;
 
+/** Where a link goes, read once for all the links that go there. */
+const placeOf = (to: string) => {
+  const goes = parsed(to);
+
+  return {
+    href: goes?.href ?? to,
+    host: goes === null ? undefined : hostOf(goes),
+    path: goes === null ? undefined : pathOf(goes),
+    found: new Set<string>(),
+  };
+};
+
 /**
  * The links whose words read as an address or a host that isn't where they go,
  * each with where that is. A link with ordinary words says nothing about it.
@@ -338,10 +469,13 @@ const pathOf = (url: URL) =>
 export const misleadingLinks = (
   body: string,
 ): ReadonlyArray<{ readonly words: string; readonly to: string }> => {
-  const found = new Map<string, { words: string; to: string }>();
+  const places = new Map<string, ReturnType<typeof placeOf>>();
+  const found: Array<{ readonly words: string; readonly to: string }> = [];
 
   for (const { text, to } of linksOf(body)) {
-    const goes = parsed(to);
+    const place = places.get(to) ?? placeOf(to);
+
+    places.set(to, place);
 
     // As it's drawn, with the dots a browser takes for dots
     const read = decoded(text.replace(/<[^<>]*>/g, ""))
@@ -366,18 +500,20 @@ export const misleadingLinks = (
 
       const same =
         says !== null &&
-        goes !== null &&
         says.username === "" &&
-        hostOf(says) === hostOf(goes) &&
+        hostOf(says) === place.host &&
         // A host on its own names only the host
         ((scheme === undefined && path === undefined) ||
-          pathOf(says) === pathOf(goes));
+          pathOf(says) === place.path);
 
-      if (!same) found.set(`${words} ${to}`, { words, to: goes?.href ?? to });
+      if (same || place.found.has(words)) continue;
+
+      place.found.add(words);
+      found.push({ words, to: place.href });
     }
   }
 
-  return [...found.values()];
+  return found;
 };
 
 /** The pictures and files the text names on this machine, which would need uploading. */

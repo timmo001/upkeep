@@ -60,6 +60,9 @@ test("a link written to be read one way is read as it's drawn", () => {
     `<a href="${evil}"><img alt="<a href=https://github.com>">github.com</a>`,
     `<a href="x <a href="${evil}">github.com</a>`,
     `\`<b x="\` <a href="${evil}">github.com</a>`,
+    // Nothing padded out of sight, however long
+    `<a title="${"a".repeat(20_000)}" ${"b=c ".repeat(500)}href="${evil}">github.com</a>`,
+    `\`<a href=https://github.com \` <a href="${evil}">github.com</a>`,
   ])
     expect(`${body} ${misleadingLinks(body).length > 0}`).toBe(`${body} true`);
 });
@@ -70,6 +73,8 @@ test("no text is slow to read", () => {
 
   for (const [name, body] of Object.entries({
     links: full("<a href=x "),
+    chain: full('<a " ="'),
+    shared: full("[a.com] ", `[a.com]: https://${"y".repeat(30_000)}\n\n`),
     words: full("<b ", "<a href=x>"),
     escapes: full("\\["),
     spaces: full(" ", "[a](", "x"),
