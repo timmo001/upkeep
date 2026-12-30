@@ -588,6 +588,7 @@ test("only listed names stay in a run's environment, and no token under any", ()
     "MISE_GITHUB_TOKEN",
     "CARGO_REGISTRY_TOKEN",
     "npm_config_//registry.example/:_authToken",
+    "npm_config_api_key",
     "PATHS",
   ];
 
