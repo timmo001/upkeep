@@ -6,10 +6,6 @@
  */
 import { madeByTrailer } from "@upkeep/api/github/Schema";
 
-/** Whether a `mise tasks ls --no-header` listing has a task called `name`. */
-export const hasTask = (listing: string, name: string) =>
-  listing.split("\n").some((line) => line.trim().split(/\s+/)[0] === name);
-
 /**
  * The command to run before landing: the item's own `validateCmd`, else
  * `mise run check` when the repository has a `check` task, else none.

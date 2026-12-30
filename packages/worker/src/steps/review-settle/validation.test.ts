@@ -1,23 +1,12 @@
 /**
- * Properties of what a review's landing decides from text: a listing has a
- * task only when a line starts with its name, the validation command is the
- * item's own before the repository's check, and removing the run trailers
- * touches only trailer lines.
+ * Properties of what a review's landing decides from text: the validation
+ * command is the item's own before the repository's check, and removing the run
+ * trailers touches only trailer lines.
  */
 import { expect, test } from "bun:test";
 import { gen, property } from "@anomaly/tear/pbt";
 import { propTest } from "@anomaly/tear/pbt/bun";
-import { hasTask, validation, withoutRunTrailers } from "./validation.ts";
-
-test("a listing has a task only when a line starts with its name", () => {
-  const listing =
-    "build    Build it  mise.toml\ncheck  Run checks  mise.toml\n";
-
-  expect(hasTask(listing, "check")).toBe(true);
-  expect(hasTask(listing, "chec")).toBe(false);
-  expect(hasTask("checkout  Something else\n", "check")).toBe(false);
-  expect(hasTask("", "check")).toBe(false);
-});
+import { validation, withoutRunTrailers } from "./validation.ts";
 
 test("the item's command wins, then the repository's check, then nothing", () => {
   expect(validation("mise run validate", true)).toBe("mise run validate");

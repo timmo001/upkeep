@@ -49,7 +49,7 @@ import {
   type StepInput,
   type StepOutcome,
 } from "@upkeep/api/steps";
-import { Effect, FileSystem, Option, Result, Schema } from "effect";
+import { Effect, FileSystem, Option, Path, Result, Schema } from "effect";
 import type { ChildProcessSpawner } from "effect/process";
 import {
   AgentRun,
@@ -70,7 +70,8 @@ import { Checkouts, type Worktree } from "../../checkouts/Checkouts.ts";
 import * as Git from "../../checkouts/Git.ts";
 import { RunLog } from "../../runtime/RunLog.ts";
 import { CurrentRun } from "../../runtime/Steps.ts";
-import { hasTask, validation, withoutRunTrailers } from "./validation.ts";
+import { miseTasks } from "../deps/shared.ts";
+import { validation, withoutRunTrailers } from "./validation.ts";
 import { type Whose, whoseAnswered } from "../../checkouts/Checkouts.ts";
 import { applyPatch, whileMoved } from "../../checkouts/landing.ts";
 
@@ -639,13 +640,10 @@ const attempt = Effect.fnUntraced(function* (
         CI: "1",
       };
 
-      const listing = yield* git
-        .exec("mise", ["tasks", "ls", "--no-header"], { cwd: tree.path, env })
-        .pipe(Effect.orElseSucceed(() => ({ stdout: "", exitCode: 1 })));
-
+      // Read from the file: `mise tasks ls` runs the templates the change wrote
       const command = validation(
         detail.validateCmd,
-        listing.exitCode === 0 && hasTask(listing.stdout, "check"),
+        (yield* miseTasks(tree.path)).includes("check"),
       );
 
       if (command === undefined)
@@ -1093,5 +1091,6 @@ export const step = defineStep<
   | Held
   | Inbox
   | Machines
+  | Path.Path
   | RunLog
 >({ id: "review-settle", check, act });
