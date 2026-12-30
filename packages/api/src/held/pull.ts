@@ -156,6 +156,100 @@ export const saidOf = (detail: {
   return said === "" ? undefined : said;
 };
 
+// A bare word is only taken for a host when it ends like one, so `manifest.json`
+// and `Node.js` stay words
+const address =
+  /^(?:(https?:\/\/)\S+|((?:[\p{L}\p{N}-]+\.)+(?:com|org|net|io|dev|app|ai|co|uk|de|fr|nl|eu|us|info|biz|me|xyz|ru|cn|jp|in|ca|au|ch|se|no|es|it|pl|br|tv|cc|gg|ly|to|site|online|tech|cloud|page|link|top|shop|gov|edu|example|test|local))(?::\d+)?([/?#]\S*)?)$/iu;
+
+/** Each link's words and where it goes, however it's written: not a picture. */
+const linksOf = (body: string) => {
+  const words = String.raw`((?:\\.|[^\[\]\\]|\[(?:\\.|[^\[\]\\])*\])*)`;
+  const defined = new Map<string, string>();
+  const key = (id: string) => id.trim().replace(/\s+/g, " ").toLowerCase();
+
+  for (const [, id = "", to = ""] of body.matchAll(
+    /^[ \t>]*\[([^\]\n]+)\]:\s*(<[^>\n]*>|\S+)/gm,
+  ))
+    if (!defined.has(key(id))) defined.set(key(id), to);
+
+  const inline = new RegExp(
+    String.raw`(?<!!)\[${words}\]\(\s*(<[^>\n]*>|(?:[^()\s]|\([^()\s]*\))*)(?:\s+(?:"[^"]*"|'[^']*'|\([^()]*\)))?\s*\)`,
+    "g",
+  );
+  const named = new RegExp(
+    String.raw`(?<![!\]])\[${words}\](?:\[([^\]]*)\])?(?![(:\[])`,
+    "g",
+  );
+  const html =
+    /<a\b[^>]*?\shref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))[^>]*>([\s\S]*?)(?:<\/a\s*>|$)/gi;
+
+  return [
+    ...Array.from(body.matchAll(inline), ([, text = "", to = ""]) => ({
+      text,
+      to,
+    })),
+    ...Array.from(body.matchAll(named), ([, text = "", id]) => ({
+      text,
+      to: defined.get(key(id === undefined || id === "" ? text : id)) ?? "",
+    })),
+    ...Array.from(body.matchAll(html), ([, double, single, bare, text = ""]) => ({
+      text,
+      to: double ?? single ?? bare ?? "",
+    })),
+  ].filter(({ to }) => to !== "");
+};
+
+const parsed = (url: string) =>
+  URL.parse(url.replace(/^<|>$/g, ""), "https://github.com/");
+
+const hostOf = (url: URL) => url.host.replace(/^www\./, "");
+
+const pathOf = (url: URL) =>
+  `${url.pathname.replace(/\/$/, "")}${url.search}${url.hash}`;
+
+/**
+ * The links whose words read as an address or a host that isn't where they go,
+ * each with where that is. A link with ordinary words says nothing about it.
+ */
+export const misleadingLinks = (
+  body: string,
+): ReadonlyArray<{ readonly words: string; readonly to: string }> => {
+  const found = new Map<string, { words: string; to: string }>();
+
+  for (const { text, to } of linksOf(body)) {
+    const goes = parsed(to);
+    const read = text
+      .replace(/<[^>]*>/g, "")
+      .replace(/&(?:period|#0*46|#x0*2e);/gi, ".")
+      .replace(/\\(?=\p{P})|[`*~]/gu, "")
+      .replace(unseen, "");
+
+    for (const word of read.split(/\s+/)) {
+      const words = word.replace(/^[_("'<[{]+|[_)"'>\]}.,;:!?]+$/g, "");
+      const match = address.exec(words);
+
+      if (match === null) continue;
+
+      const [, scheme, , path] = match;
+      const says = parsed(scheme === undefined ? `https://${words}` : words);
+
+      const same =
+        says !== null &&
+        goes !== null &&
+        says.username === "" &&
+        hostOf(says) === hostOf(goes) &&
+        // A host on its own names only the host
+        ((scheme === undefined && path === undefined) ||
+          pathOf(says) === pathOf(goes));
+
+      if (!same)
+        found.set(`${words} ${to}`, { words, to: goes?.href ?? to });
+    }
+  }
+
+  return [...found.values()];
+};
+
 /** The pictures and files the text names on this machine, which would need uploading. */
 export const localFiles = (body: string): ReadonlyArray<string> =>
   [

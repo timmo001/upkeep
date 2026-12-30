@@ -203,7 +203,7 @@ export const piecesOf = (line: string): ReadonlyArray<Piece> =>
 const counted = (count: number, one: string) => `${count} ${one}${count === 1 ? "" : "s"}`;
 
 /** What the drawn text doesn't show, or shows without saying it does something. */
-export const hiddenLine = ({ hidden }: PullCard) => {
+export const hiddenLine = ({ hidden, body }: PullCard) => {
   const comments =
     hidden.comments.length === 0
       ? "No hidden comments."
@@ -219,14 +219,19 @@ export const hiddenLine = ({ hidden }: PullCard) => {
       ? "no mentions of people or teams"
       : `it mentions ${[...new Set(hidden.mentions.map((each) => `@${each.name}`))].join(", ")}`;
 
-  return `${comments} ${invisible}, ${mentions}.`;
+  const links = misleadingLinks(body).map(
+    (link) => ` A link reads “${link.words}” but goes to ${link.to}.`,
+  );
+
+  return `${comments} ${invisible}, ${mentions}.${links.join("")}`;
 };
 
 /** Whether that line is only the usual: nothing hidden but the template's own comments. */
-export const hiddenPlain = ({ hidden }: PullCard) =>
+export const hiddenPlain = ({ hidden, body }: PullCard) =>
   (hidden.comments.length === 0 || hidden.template) &&
   hidden.invisible.length === 0 &&
-  hidden.mentions.length === 0;
+  hidden.mentions.length === 0 &&
+  misleadingLinks(body).length === 0;
 
 /** Each thing Approve does, with when it was done. */
 export const stepsOf = (card: PullCard) => {

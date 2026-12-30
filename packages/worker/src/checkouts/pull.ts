@@ -468,6 +468,11 @@ export const gather = (ask: PullAsk) =>
         "Pictures and attachments aren't supported yet: use gh.pr_create, which asks",
       );
 
+    if (/[\n\v\f\r\u0085\u2028\u2029]/.test(ask.title ?? ""))
+      return yield* refuse(
+        "The title has a line break: a pull request's title is one line",
+      );
+
     const gathered: PullGathered =
       ask.number === undefined
         ? yield* open(ask)

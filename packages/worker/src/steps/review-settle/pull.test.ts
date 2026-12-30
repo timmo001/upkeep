@@ -767,6 +767,9 @@ test("a dirty folder, a box that isn't there and a picture are refused", async (
   await expect(
     world.hand({ ...world.bare, body: "![a](./a.png)" }),
   ).rejects.toThrow("attachments");
+  await expect(
+    world.hand({ ...world.ask, title: "First line\nSecond line" }),
+  ).rejects.toThrow("title has a line break");
 
   await write(`${world.folder}/dirty.txt`, "dirty");
   await expect(world.hand()).rejects.toThrow("uncommitted");
