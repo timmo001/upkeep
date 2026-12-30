@@ -4987,6 +4987,35 @@ test("with none of a provider's models served it's signed out, and with others o
   expect(others.cards).toHaveLength(0);
 });
 
+test("a new session's turn that fails before its start has stored it still moves", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const sessions = yield* Service;
+
+      yield* listed([opus, copilot], {
+        "github-copilot/claude-opus-5.5": 200_000,
+      });
+      yield* Ref.set(
+        fixture.startGate,
+        sessions
+          .failed({ session: SessionId.make("ses_w1_alpha"), ...noRoute })
+          .pipe(Effect.ignore),
+      );
+
+      const work = (yield* newWork(upkeep)).id;
+      const worker = yield* begin({ work });
+
+      yield* TestClock.adjust("2 seconds");
+      yield* settle;
+
+      return yield* sessions.get({ session: worker.id });
+    }),
+  );
+
+  expect<string>(result.profile).toBe(copilot);
+});
+
 test("a session moved off a signed-out provider goes back at its next turn's end once OpenCode restarts or the provider answers there", async () => {
   const back = (cleared: "restarted" | "answered") =>
     run(

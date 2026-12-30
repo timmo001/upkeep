@@ -4749,9 +4749,10 @@ export const layerSql = Layer.effectContext(
       }
     });
 
-    const failed = Effect.fn("Sessions.failed")(function* (input: Failed) {
-      const row = yield* requireRow(input.session);
-
+    const answerFailure = Effect.fnUntraced(function* (
+      row: Row,
+      input: Failed,
+    ) {
       // A turn someone stopped on purpose isn't a failure
       if (row.state === "ended" || input.type === "aborted") return;
 
@@ -4772,6 +4773,31 @@ export const layerSql = Layer.effectContext(
       if (yield* logFailure(recover(row, input), "Recovering", false)) return;
 
       yield* logFailure(stop(row, input), "Reporting", undefined);
+    });
+
+    /** Answers a failure heard before its session was stored, once it is. */
+    const answerOnceStored = Effect.fnUntraced(function* (input: Failed) {
+      for (let look = 0; look < 30; look++) {
+        yield* Effect.sleep("1 second");
+
+        const row = yield* rowOf(input.session);
+
+        if (row !== undefined) return yield* answerFailure(row, input);
+      }
+    });
+
+    const failed = Effect.fn("Sessions.failed")(function* (input: Failed) {
+      // A model OpenCode doesn't serve fails a new session's turn before the
+      // start has stored it, and the worker says so only once
+      const row = yield* requireRow(input.session).pipe(
+        Effect.tapErrorTag("SessionNotFound", () =>
+          classify(input) === "other"
+            ? Effect.void
+            : answerOnceStored(input).pipe(Effect.forkIn(scope)),
+        ),
+      );
+
+      yield* answerFailure(row, input);
     });
 
     // Opens the session in a connected desktop's Herdr window: `on`, else the
