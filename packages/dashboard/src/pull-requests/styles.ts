@@ -108,11 +108,7 @@ export const rowStyles = css`
 
   /* The ⋮ has Open on GitHub too: the button beside it is a mouse's shortcut */
   .item.listed > .row-actions > .github {
-    position: absolute;
-    inset-inline-end: 100%;
     pointer-events: none;
-    background: var(--gw-color-surface-overlay);
-    border-radius: var(--gw-radius-control);
     opacity: 0;
   }
 
