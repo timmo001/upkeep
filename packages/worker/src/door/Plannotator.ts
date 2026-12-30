@@ -23,6 +23,7 @@
  */
 import {
   Config,
+  Duration,
   Effect,
   FileSystem,
   Option,
@@ -61,6 +62,9 @@ const decodeRefusal = Schema.decodeUnknownOption(
 
 /** A wedged Inbox mustn't hang the door: the CLI's own bound. */
 const requestTimeout = "90 seconds";
+
+/** What waits is read every pass, so a list this slow is left for the next. */
+const listTimeout = "10 seconds";
 
 const peekMeta = "ai.plannotator/inbox-peek";
 const workingFolderMeta = "ai.plannotator/working-folder";
@@ -244,6 +248,7 @@ export const make = (project: string | undefined) =>
     /** One request to the Inbox at the port the registry names now. */
     const exchange = (
       build: (port: number) => HttpClientRequest.HttpClientRequest,
+      limit: Duration.Input = requestTimeout,
     ) =>
       Effect.gen(function* () {
         const { port } = yield* registry;
@@ -255,7 +260,7 @@ export const make = (project: string | undefined) =>
               text,
             })),
           ),
-          Effect.timeout(requestTimeout),
+          Effect.timeout(limit),
           Effect.mapError((error) =>
             Predicate.isTagged(error, "HttpClientError") &&
             Predicate.isTagged(error.reason, "TransportError")
@@ -449,12 +454,20 @@ export const make = (project: string | undefined) =>
       );
 
     /** One of the window's routes, decoded strictly; an Inbox that isn't running is started once first. */
-    const read = <S extends Schema.Constraint>(url: string, schema: S) =>
+    const read = <S extends Schema.Constraint>(
+      url: string,
+      schema: S,
+      limit?: Duration.Input,
+    ) =>
       running(
-        exchange((port) =>
-          HttpClientRequest.get(`http://127.0.0.1:${port}${url}`).pipe(
-            HttpClientRequest.setHeaders({ "x-plannotator-reader": "agent" }),
-          ),
+        exchange(
+          (port) =>
+            HttpClientRequest.get(`http://127.0.0.1:${port}${url}`).pipe(
+              HttpClientRequest.setHeaders({
+                "x-plannotator-reader": "agent",
+              }),
+            ),
+          limit,
         ),
       ).pipe(
         Effect.flatMap(({ status, text }) =>
@@ -545,6 +558,7 @@ export const make = (project: string | undefined) =>
     const listing = read(
       "/api/inbox/threads?machines=1&archived=exclude",
       Listing,
+      listTimeout,
     ).pipe(Effect.mapError(unreachable("inbox list")));
 
     return { call, command: cli, listing, projects, watched, shown };

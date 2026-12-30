@@ -1472,8 +1472,6 @@ export const make = Effect.gen(function* () {
   const pass = Effect.gen(function* () {
     const now = yield* Clock.currentTimeMillis;
 
-    yield* reportWaiting;
-
     // Threads the server has only because a reply created them belong to the
     // sessions' side, which looks at them while their session is watched
     const threads = (yield* inbox.threads(
@@ -1551,18 +1549,19 @@ export const make = Effect.gen(function* () {
   return { pass, reportWaiting };
 });
 
-/** The watcher running for as long as the layer lives. */
+/** The watcher running for as long as the layer lives. What waits goes on a loop of its own, so a slow list never holds up a reply. */
 export const layer = Layer.effectDiscard(
   Effect.gen(function* () {
     const watcher = yield* make;
 
-    yield* Effect.forkScoped(
-      Effect.forever(
-        watcher.pass.pipe(
-          Effect.catchCause(() => Effect.void),
-          Effect.andThen(Effect.sleep(every)),
+    for (const look of [watcher.pass, watcher.reportWaiting])
+      yield* Effect.forkScoped(
+        Effect.forever(
+          look.pipe(
+            Effect.catchCause(() => Effect.void),
+            Effect.andThen(Effect.sleep(every)),
+          ),
         ),
-      ),
-    );
+      );
   }),
 );

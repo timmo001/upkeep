@@ -1202,6 +1202,8 @@ export class FakeInbox {
   readonly computers: Array<Schema.Json> = [];
   /** The port the Inbox's registry names, which the HTTP side answers on. */
   port = 41234;
+  /** Whether the list of what waits never answers. */
+  listHangs = false;
   /** Whether `plannotator inbox --background` brings a stopped Inbox up. */
   startable = false;
   /** How many times the door started the Inbox. */
@@ -1368,6 +1370,9 @@ export class FakeInbox {
         const text = Predicate.isTagged(request.body, "Uint8Array")
           ? new TextDecoder().decode(request.body.body)
           : "";
+
+        if (this.listHangs && url.search.endsWith("archived=exclude"))
+          return Effect.never;
 
         const answer = this.http(request.method, url, text);
 

@@ -29,7 +29,11 @@ import { Door } from "../runtime/Ports.ts";
 import { layer as doorLayer } from "./Door.ts";
 import { FakeInbox, Server, machine, reviewOf, sessionOf } from "./testing.ts";
 import { mergeTidies } from "./tidy.ts";
-import { answerText, make as makeWatcher } from "./Watcher.ts";
+import {
+  answerText,
+  make as makeWatcher,
+  layer as watcherLayer,
+} from "./Watcher.ts";
 
 const start = Date.parse("2026-03-10T12:00:00Z");
 
@@ -1750,6 +1754,53 @@ test("one row of the Inbox's list that doesn't fit doesn't lose the others, and 
   expect(
     noted.filter((line) => line.includes("reaches Upkeep again")),
   ).toHaveLength(1);
+
+  await runtime.dispose();
+});
+
+/** Real time for the watcher's own loops to get there, with the clock still unless `step` moves it. */
+const until = (done: () => boolean, step: Effect.Effect<void> = Effect.void) =>
+  Effect.gen(function* () {
+    for (let tried = 0; tried < 400 && !done(); tried++) {
+      yield* step;
+      yield* Effect.promise(() => Bun.sleep(5));
+    }
+  });
+
+test("a reply is passed on while the Inbox's list hangs, and the list is read again once it answers", async () => {
+  server.sessions = [coordinator()];
+  inbox.listHangs = true;
+
+  const runtime = open();
+  const own = inbox.postAs("ses_coord", "/repo/a", "Asking");
+  const here = inbox.person(own, "yes")?.id ?? "";
+
+  const late = () =>
+    warned.filter((line) => line.includes("isn't reaching Upkeep"));
+
+  await runtime.runPromise(
+    Effect.gen(function* () {
+      yield* Layer.build(watcherLayer);
+
+      // No time passes, so the list is still out when the reply arrives
+      yield* until(() => heard().length > 0);
+
+      expect(heard().map(([message]) => message)).toEqual([here]);
+      expect(server.reports).toEqual([]);
+
+      yield* until(() => late().length > 0, TestClock.adjust("1 second"));
+
+      inbox.listHangs = false;
+
+      yield* until(
+        () => server.reports.length > 0,
+        TestClock.adjust("1 second"),
+      );
+    }).pipe(Effect.scoped),
+  );
+
+  expect(late()).toHaveLength(1);
+  expect(server.reports.length).toBeGreaterThan(0);
 
   await runtime.dispose();
 });
