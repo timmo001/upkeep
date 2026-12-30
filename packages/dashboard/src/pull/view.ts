@@ -4,38 +4,53 @@
  * and a piece commented on), what a drawn page hides, and what became of an
  * approval. Pure, so it's tested without a page.
  */
-import type { PullBox, PullCard } from "@upkeep/api/held/Schema";
-
-/** A pull request's number Upkeep fills in, standing in the text as `{{upkeep:NAME}}`. */
-export interface Blank {
-  readonly name: string;
-  readonly repo: string;
-  readonly headRepo: string;
-  readonly branch: string;
-  readonly number?: number;
-}
-
-export type Card = PullCard & { readonly blanks?: ReadonlyArray<Blank> };
-
-/** A piece of the text from line `line`: one of the user's boxes, or the lines between blank ones. */
-export type Block =
-  | { readonly kind: "box"; readonly line: number; readonly label: string }
-  | { readonly kind: "text"; readonly line: number; readonly text: string };
+import type { PullBlank, PullBox, PullCard } from "@upkeep/api/held/Schema";
 
 /**
- * The text as GitHub draws it, in pieces: HTML comments outside code are left
- * out, and each of the user's boxes is a piece of its own.
+ * A piece of the text from line `line`: one of the user's boxes, or a
+ * paragraph, heading or list item. `indent` is how deep in a list it sits.
+ */
+export type Block =
+  | { readonly kind: "box"; readonly line: number; readonly label: string }
+  | {
+      readonly kind: "text";
+      readonly line: number;
+      readonly text: string;
+      readonly indent: number;
+    };
+
+const definition = /^ {0,3}\[[^\]]+\]:\s*\S+/;
+const item = /^(\s*)(?:[-*+]|\d{1,9}[.)])\s+/;
+const heading = /^ {0,3}#{1,6}\s/;
+
+/** The text's `[name]: url` lines, which each piece needs to draw its links. */
+export const referencesOf = (body: string) =>
+  body
+    .split("\n")
+    .filter((line) => definition.test(line))
+    .join("\n");
+
+/**
+ * The text as GitHub draws it, in pieces to press: HTML comments outside code
+ * are left out, and each of the user's boxes is a piece of its own.
  */
 export const blocksOf = (body: string, boxes: ReadonlyArray<PullBox>): ReadonlyArray<Block> => {
   const blocks: Array<Block> = [];
   let lines: Array<string> = [];
   let start = 1;
+  let indent = 0;
+  let listed = false;
   let fence: string | undefined;
   let comment = false;
 
   const end = () => {
     if (lines.some((line) => line.trim() !== ""))
-      blocks.push({ kind: "text", line: start, text: lines.join("\n") });
+      blocks.push({
+        kind: "text",
+        line: start,
+        text: lines.join("\n"),
+        indent,
+      });
 
     lines = [];
   };
@@ -80,11 +95,14 @@ export const blocksOf = (body: string, boxes: ReadonlyArray<PullBox>): ReadonlyA
     // A line that held only a comment doesn't part what's around it
     if (commented && text.trim() === "") continue;
 
+    if (definition.test(text)) continue;
+
     const box = boxes.find((each) => each.line === number);
 
     if (box !== undefined) {
       end();
       blocks.push({ kind: "box", line: number, label: box.label });
+      listed = true;
       continue;
     }
 
@@ -93,8 +111,23 @@ export const blocksOf = (body: string, boxes: ReadonlyArray<PullBox>): ReadonlyA
       continue;
     }
 
+    const depth = /^\s*/.exec(text)?.[0].length ?? 0;
+    const starts = item.test(text) || heading.test(text);
+
+    if (starts) end();
+
+    // Cut from its list, an indented item or paragraph would draw as code
+    if (lines.length === 0) {
+      listed = item.test(text) || (listed && depth > 0);
+      indent = listed ? Math.floor(depth / 2) : 0;
+    }
+
+    if (listed) text = text.slice(Math.min(depth, indent * 2));
+
     fence = /^\s*(```+|~~~+)/.exec(text)?.[1];
     add(number, text);
+
+    if (heading.test(text)) end();
   }
 
   end();
@@ -103,7 +136,7 @@ export const blocksOf = (body: string, boxes: ReadonlyArray<PullBox>): ReadonlyA
 };
 
 /** `owner/repo#123` for a blank whose number is known. */
-export const filled = (blank: Blank) =>
+export const filled = (blank: PullBlank) =>
   blank.number === undefined ? undefined : `${blank.repo}#${blank.number}`;
 
 const linked = (repo: string, number: string | number, label: string) =>
@@ -113,7 +146,7 @@ const linked = (repo: string, number: string | number, label: string) =>
  * Markdown as GitHub would show it here: its blanks drawn by name, and `#123`
  * and `owner/repo#123` as links. Code is left as it is.
  */
-export const githubText = (markdown: string, repo: string, blanks: ReadonlyArray<Blank> = []) =>
+export const githubText = (markdown: string, repo: string, blanks: ReadonlyArray<PullBlank> = []) =>
   markdown
     .split(/(```[\s\S]*?```|`[^`\n]*`|\]\([^)]*\))/)
     .map((part, index) => {

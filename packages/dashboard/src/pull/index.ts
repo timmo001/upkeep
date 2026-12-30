@@ -4,44 +4,49 @@
  * boxes that are the user's, comments to send back, and once it's answered what
  * was done. It reads and answers the item itself, so it stays after the answer.
  */
+import { ContextConsumer } from "@lit/context";
 import "@timmo001/groundwork-ui/define/gw-alert.ts";
 import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-checkbox.ts";
+import "@timmo001/groundwork-ui/define/gw-chip.ts";
 import "@timmo001/groundwork-ui/define/gw-empty-state.ts";
-import "@timmo001/groundwork-ui/define/gw-input.ts";
 import "@timmo001/groundwork-ui/define/gw-markdown.ts";
 import "@timmo001/groundwork-ui/define/gw-segmented.ts";
 import "@timmo001/groundwork-ui/define/gw-skeleton.ts";
-import { approveLine } from "@upkeep/api/held/pull";
-import type { Held, PullNote, ReviewDetail } from "@upkeep/api/held/Schema";
+import * as Coordinators from "@upkeep/api/coordinators/Service";
+import { approveLine, seenOf, tick } from "@upkeep/api/held/pull";
+import type { Held, PullCard, PullNote, ReviewDetail } from "@upkeep/api/held/Schema";
 import * as HeldService from "@upkeep/api/held/Service";
 import type { HeldId } from "@upkeep/api/ids";
 import type { Whoami } from "@upkeep/api/infra/Schema";
 import * as Infra from "@upkeep/api/infra/Service";
 import { DateTime, Effect, Schedule } from "effect";
-import { css, html, nothing } from "lit";
-import "../diff/index.ts";
+import { html, nothing } from "lit";
+import { keyed } from "lit/directives/keyed.js";
+import { type LineComment, type LineSpot, spotKey } from "../diff/comments.ts";
+import { UpkeepDiff } from "../diff/index.ts";
+import { unified, wholePage } from "../review/diff.ts";
 import { checkedOf, Sheet, valueOf } from "../search/sheet.ts";
+import { movingContext } from "../shell/moves.ts";
 import type { Remote } from "../shell/remote.ts";
+import { pullStyles } from "./styles.ts";
 import {
   approveLabel,
   blocksOf,
-  type Card,
   filled,
   githubText,
   hiddenLine,
-  hiddenPlain,
   piecesOf,
+  referencesOf,
   stepsOf,
 } from "./view.ts";
 
 interface Read {
   readonly item: Held;
   readonly detail: ReviewDetail | null;
+  /** The card this one asks again for, and how many of its boxes were ticked. */
+  readonly first?: { readonly card: PullCard; readonly ticked: number };
 }
-
-/** A comment being written: where it goes. A diff's has a path. */
-type Spot = Omit<PullNote, "text">;
 
 const timeOf = (at: DateTime.Utc) =>
   new Date(DateTime.toEpochMillis(at)).toLocaleTimeString([], {
@@ -49,167 +54,81 @@ const timeOf = (at: DateTime.Utc) =>
     minute: "2-digit",
   });
 
-const whereOf = (spot: Spot) =>
-  spot.path === undefined
-    ? `Text, line ${spot.line}`
-    : `${spot.path}, ${spot.side === "old" ? "removed " : ""}line ${spot.line}`;
+const dayOf = (at: DateTime.Utc) =>
+  new Date(DateTime.toEpochMillis(at)).toLocaleDateString([], {
+    day: "numeric",
+    month: "long",
+  });
+
+const textKey = (line: number) => `text:${line}`;
+
+const plural = (count: number, one: string, many = `${one}s`) =>
+  `${count} ${count === 1 ? one : many}`;
+
+const short = (sha: string) => sha.slice(0, 7);
+
+const baseName = (path: string) => path.split("/").at(-1) ?? path;
+
+const counts = (file: { readonly added?: number; readonly removed?: number }) =>
+  file.added === undefined && file.removed === undefined
+    ? "Not shown"
+    : `+${file.added ?? 0} −${file.removed ?? 0}`;
 
 export class Pull extends Sheet {
   static override readonly properties = {
     held: {},
     read: { state: true },
     me: { state: true },
+    names: { state: true },
     view: { state: true },
     ticked: { state: true },
     notes: { state: true },
-    spot: { state: true },
-    draft: { state: true },
-    feedback: { state: true },
+    hint: { state: true },
+    at: { state: true },
     busy: { state: true },
     failure: { state: true },
   };
 
-  static override readonly styles = css`
-    :host {
-      display: flex;
-      flex-direction: column;
-      gap: var(--gw-space-4);
-      min-width: 0;
-      overflow-wrap: anywhere;
-    }
-    header,
-    section {
-      display: flex;
-      flex-direction: column;
-      gap: var(--gw-space-2);
-      min-width: 0;
-    }
-    h3,
-    h4,
-    p {
-      margin: 0;
-    }
-    .facts,
-    .bar {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: var(--gw-space-2) var(--gw-space-3);
-    }
-    .bar h4 {
-      flex: 1;
-    }
-    .muted {
-      color: var(--gw-color-text-muted);
-      font-size: var(--gw-font-size-s);
-    }
-    .paper {
-      border: 1px solid var(--gw-color-border);
-      border-radius: var(--gw-radius-m);
-      padding: var(--gw-space-3);
-    }
-    .block {
-      display: flex;
-      align-items: flex-start;
-      gap: var(--gw-space-2);
-      min-width: 0;
-    }
-    .block > :first-child {
-      flex: 1;
-      min-width: 0;
-    }
-    .yours {
-      border-inline-start: 3px solid var(--gw-color-brand-fill);
-      padding-inline-start: var(--gw-space-2);
-      margin-block: var(--gw-space-1);
-    }
-    button.line,
-    button.add {
-      font: inherit;
-      color: inherit;
-      background: none;
-      border: 0;
-      cursor: pointer;
-      min-height: var(--gw-target-min);
-    }
-    button.add {
-      min-width: var(--gw-target-min);
-      color: var(--gw-color-text-muted);
-    }
-    button.line {
-      display: flex;
-      gap: var(--gw-space-2);
-      align-items: center;
-      width: 100%;
-      text-align: start;
-      font-family: var(--gw-font-family-mono);
-      font-size: var(--gw-font-size-s);
-    }
-    button.line code {
-      white-space: pre-wrap;
-    }
-    .mark {
-      border: 1px solid var(--gw-color-border);
-      border-radius: var(--gw-radius-s);
-      padding-inline: var(--gw-space-1);
-    }
-    textarea {
-      font: inherit;
-      color: inherit;
-      background: transparent;
-      border: 1px solid var(--gw-color-border);
-      border-radius: var(--gw-radius-m);
-      padding: var(--gw-space-2);
-      min-height: 4lh;
-      resize: vertical;
-    }
-    footer {
-      position: sticky;
-      bottom: 0;
-      display: flex;
-      flex-direction: column;
-      gap: var(--gw-space-2);
-      background: var(--gw-color-surface);
-      border-top: 1px solid var(--gw-color-border);
-      padding-block: var(--gw-space-3);
-    }
-    footer .answers {
-      display: flex;
-      flex-wrap: wrap;
-      justify-content: flex-end;
-      gap: var(--gw-space-2);
-    }
-    footer .answers p {
-      flex: 1 1 20rem;
-    }
-  `;
+  static override readonly styles = pullStyles;
 
   declare held: HeldId;
   declare private read: Read | "loading" | "failed";
   declare private me: Whoami | undefined;
+  declare private names: ReadonlyMap<string, string>;
   declare private view: string;
   declare private ticked: ReadonlySet<number>;
-  declare private notes: ReadonlyArray<PullNote>;
-  declare private spot: Spot | undefined;
-  declare private draft: string;
-  declare private feedback: string;
+  /** By where they are; an empty one is a field just opened. */
+  declare private notes: ReadonlyMap<string, PullNote>;
+  declare private hint: boolean;
+  /** The line of the text the arrows are on. */
+  declare private at: number;
   declare private busy: boolean;
   declare private failure: string | undefined;
+
+  private readonly moving = new ContextConsumer(this, {
+    context: movingContext,
+    subscribe: true,
+  });
 
   constructor() {
     super();
     this.read = "loading";
+    this.names = new Map();
     this.view = "drawn";
     this.ticked = new Set();
-    this.notes = [];
-    this.draft = "";
-    this.feedback = "";
+    this.notes = new Map();
+    this.hint = false;
+    this.at = 0;
     this.busy = false;
   }
 
   /** Whether something typed would be lost by closing. */
   get unsent() {
-    return this.notes.length > 0 || this.draft.trim() !== "" || this.feedback.trim() !== "";
+    return this.typed().length > 0;
+  }
+
+  private typed() {
+    return [...this.notes.values()].filter((note) => note.text.trim() !== "");
   }
 
   protected override opened(remote: Remote) {
@@ -222,23 +141,53 @@ export class Pull extends Sheet {
     );
     this.calls.run(
       remote,
+      Effect.flatMap(Coordinators.Service, (coordinators) => coordinators.list()).pipe(
+        Effect.tap((list) =>
+          Effect.sync(() => {
+            this.names = new Map(list.map((each) => [each.id, each.name]));
+          }),
+        ),
+        Effect.ignore,
+      ),
+    );
+    this.calls.run(
+      remote,
       this.load().pipe(Effect.ignore, Effect.repeat(Schedule.spaced("3 seconds"))),
     );
   }
 
-  /** The item as it is now; its detail only while something in it can still move. */
-  private load() {
+  /** The item as it is now; its detail again only while something in it can still move, or when `fresh`. */
+  private load(fresh = false) {
     return Effect.gen({ self: this }, function* () {
       const held = yield* HeldService.Service;
       const item = yield* held.get({ held: this.held });
       const last = typeof this.read === "object" ? this.read : undefined;
       const settled =
+        !fresh &&
         last !== undefined &&
         last.item.state === item.state &&
-        (item.state === "open" || last.detail?.pull?.outcome !== undefined);
-      const detail = settled ? last.detail : yield* held.detail({ held: this.held });
+        (item.state === "open" ||
+          item.answer?.choice !== "approve" ||
+          last.detail?.pull?.outcome !== undefined);
 
-      this.read = { item, detail };
+      if (settled) {
+        this.read = { ...last, item };
+
+        return;
+      }
+
+      const detail = yield* held.detail({ held: this.held });
+      const replaces = detail?.pull?.replaces;
+      let first = last?.first;
+
+      if (first === undefined && replaces !== undefined) {
+        const card = (yield* held.detail({ held: replaces }))?.pull;
+        const answer = (yield* held.get({ held: replaces })).answer;
+
+        if (card !== undefined) first = { card, ticked: answer?.ticked?.length ?? 0 };
+      }
+
+      this.read = { item, detail, ...(first !== undefined && { first }) };
     }).pipe(
       Effect.tapCause(() =>
         Effect.sync(() => {
@@ -248,15 +197,13 @@ export class Pull extends Sheet {
     );
   }
 
-  private answer(choice: "approve" | "revise-resume") {
+  private answer(card: PullCard, choice: "approve" | "revise-resume") {
     const remote = this.remote.value;
 
     if (remote === undefined || this.busy) return;
 
     this.busy = true;
     this.failure = undefined;
-
-    const text = this.feedback.trim();
 
     this.calls.run(
       remote,
@@ -265,21 +212,17 @@ export class Pull extends Sheet {
           held: this.held,
           from: "dashboard",
           choice,
-          ...(choice === "approve" && {
-            ticked: [...this.ticked].sort((a, b) => a - b),
-          }),
-          ...(choice === "revise-resume" && {
-            notes: this.notes,
-            ...(text !== "" && { text }),
-          }),
+          ...(choice === "approve"
+            ? {
+                seen: seenOf(card),
+                ticked: card.boxes.map((box) => box.line).filter((line) => this.ticked.has(line)),
+              }
+            : { notes: this.typed() }),
         }),
       ).pipe(
         Effect.tap(() =>
           Effect.sync(() => {
-            this.notes = [];
-            this.feedback = "";
-            this.draft = "";
-            this.spot = undefined;
+            this.notes = new Map();
           }),
         ),
         Effect.andThen(this.load()),
@@ -289,29 +232,97 @@ export class Pull extends Sheet {
               "message" in error && typeof error.message === "string"
                 ? error.message
                 : "It couldn't be answered. It may have been answered already.";
-          }),
+          }).pipe(Effect.andThen(this.load(true)), Effect.ignore),
         ),
         Effect.ensuring(Effect.sync(() => (this.busy = false))),
       ),
     );
   }
 
-  private comment(spot: Spot) {
-    this.spot = spot;
+  // Comments
+
+  /** Opens a comment's field, and drops any other left empty. */
+  private comment(key: string, note: Omit<PullNote, "text">) {
+    const notes = new Map([...this.notes].filter(([, each]) => each.text !== ""));
+
+    if (!notes.has(key)) notes.set(key, { ...note, text: "" });
+
+    this.notes = notes;
+    this.hint = false;
+  }
+
+  private typeNote(key: string, note: PullNote) {
+    this.notes = new Map(this.notes).set(key, note);
+  }
+
+  private commentText(line: number) {
+    const key = textKey(line);
+
+    this.comment(key, { line });
     void this.updateComplete.then(() =>
-      this.renderRoot.querySelector<HTMLElement>("[data-note]")?.focus(),
+      this.renderRoot.querySelector<HTMLElement>(`textarea[data-key="${key}"]`)?.focus(),
     );
   }
 
-  private addNote() {
-    const text = this.draft.trim();
+  private commentLine(spot: LineSpot, diff: EventTarget | null) {
+    this.comment(spotKey(spot), spot);
 
-    if (this.spot === undefined || text === "") return;
-
-    this.notes = [...this.notes, { ...this.spot, text }];
-    this.spot = undefined;
-    this.draft = "";
+    if (diff instanceof UpkeepDiff)
+      void this.updateComplete.then(async () => {
+        await diff.updateComplete;
+        diff.focusComment(spot);
+      });
   }
+
+  /** The fields under the text's lines from `from` up to `to`. */
+  private fields(from: number, to: number) {
+    return [...this.notes]
+      .filter(([, note]) => note.path === undefined && note.line >= from && note.line < to)
+      .map(([key, note]) =>
+        keyed(
+          key,
+          html`<textarea
+            rows="2"
+            data-key=${key}
+            aria-label="Comment on line ${note.line} of the text"
+            placeholder="Comment on this"
+            .value=${note.text}
+            @input=${(event: Event) => {
+              if (event.target instanceof HTMLTextAreaElement)
+                this.typeNote(key, { ...note, text: event.target.value });
+            }}
+          ></textarea>`,
+        ),
+      );
+  }
+
+  /** The text's pieces or lines are one tab stop, moved between with the arrows. */
+  private readonly onTextKey = (event: KeyboardEvent) => {
+    const row = event.target;
+
+    if (!(row instanceof HTMLElement) || row.dataset.line === undefined) return;
+
+    const rows = [...this.renderRoot.querySelectorAll<HTMLElement>("[data-text-rows] [data-line]")];
+    const at = rows.indexOf(row);
+    const to = {
+      ArrowDown: rows[at + 1],
+      ArrowUp: rows[at - 1],
+      Home: rows[0],
+      End: rows.at(-1),
+    }[event.key];
+
+    if (to !== undefined) {
+      this.at = Number(to.dataset.line);
+      to.focus();
+    } else if ((event.key === "Enter" || event.key === " ") && row.tagName !== "BUTTON")
+      this.commentText(Number(row.dataset.line));
+    else if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+
+    event.preventDefault();
+    event.stopPropagation();
+  };
+
+  // The parts
 
   private signIn() {
     const me = this.me;
@@ -331,137 +342,90 @@ export class Pull extends Sheet {
     </gw-alert>`;
   }
 
-  private top(item: Held, card: Card) {
-    const edit = card.number !== undefined;
+  private top(item: Held, detail: ReviewDetail, card: PullCard, title: string, facts: unknown) {
+    const machine = this.moving.value?.machines.find((each) => each.id === detail.machine)?.name;
 
     return html`<header>
-      <h3 tabindex="-1" data-heading>${item.title}</h3>
-      <p class="facts">
-        <span><strong>${card.repo}</strong> into <code>${card.base}</code></span>
-        <span>from <code>${card.headRepo}:${card.branch}</code></span>
+      <p class="meta">
+        <gw-chip size="xs">Pull request</gw-chip>
         ${
-          card.commit === undefined
+          card.why === undefined
             ? nothing
-            : html`<span>commit <code>${card.commit.slice(0, 8)}</code></span>`
+            : html`<gw-chip size="xs" tone="warning">Asked again</gw-chip>`
         }
-        <span>${card.draft ? "A draft" : "Not a draft"}</span>
-        ${card.shepherd ? html`<span>Then Shepherd</span>` : nothing}
-        ${edit ? html`<span>#${card.number}</span>` : nothing}
+        <span>${this.names.get(item.coordinator) ?? item.coordinator}</span>
+        ${machine === undefined ? nothing : html`<span>${machine}</span>`}
       </p>
+      <h2 tabindex="-1" data-heading>${title}</h2>
+      <p class="facts">${facts}</p>
     </header>`;
   }
 
-  private asked(card: Card) {
-    if (card.why === undefined) return nothing;
-
-    return html`<gw-alert tone="warning" data-why>
-        <strong>Asked again.</strong> ${card.why}
-        ${
-          card.replaces === undefined
-            ? nothing
-            : html`<a href="/?sheet=review&held=${card.replaces}">The card before</a>`
-        }
-      </gw-alert>
-      ${
-        card.others === undefined
+  private headFacts(card: PullCard) {
+    return html`<span><strong>${card.repo}</strong> into <code>${card.base}</code></span
+      ><span>from <code>${card.headRepo}:${card.branch}</code></span
+      >${
+        card.commit === undefined
           ? nothing
-          : html`<section data-others>
-              <h4>Already on the branch</h4>
-              <ul>
-                ${card.others.commits.map(
-                  (commit) =>
-                    html`<li><code>${commit.sha.slice(0, 8)}</code> ${commit.subject}</li>`,
-                )}
-              </ul>
-              ${
-                card.others.diff === undefined
-                  ? nothing
-                  : html`<upkeep-diff .patch=${card.others.diff}></upkeep-diff>`
-              }
-            </section>`
-      }`;
+          : html`<span>commit <code>${short(card.commit)}</code></span>`
+      }<span>${card.draft ? "Draft" : "Not a draft"}</span>`;
   }
 
-  private compared(card: Card) {
-    const before = card.before;
+  private explained(detail: ReviewDetail) {
+    return detail.agentSummary === undefined
+      ? nothing
+      : html`<section data-explained>
+          <h3>What the agent says it does</h3>
+          <gw-markdown .content=${detail.agentSummary}></gw-markdown>
+        </section>`;
+  }
 
-    if (before === undefined) return nothing;
+  private drawn(card: PullCard, open: boolean, whole: boolean) {
+    const references = referencesOf(card.body);
+    const markdown = (text: string) =>
+      githubText(references === "" ? text : `${text}\n\n${references}`, card.repo, card.blanks);
+    const blocks = blocksOf(card.body, card.boxes);
+    const first = blocks.find((block) => block.kind === "text")?.line;
 
-    const rows = [
-      ...(before.title === card.title
-        ? []
-        : [{ name: "Title", was: before.title, now: card.title }]),
-      ...(before.base === card.base
-        ? []
-        : [{ name: "Base branch", was: before.base, now: card.base }]),
-    ];
-    const now = card.body.split("\n");
-    const was = before.body.split("\n");
-    const boxes = card.boxes.map((box) => box.label);
+    return blocks.map((block, index) => {
+      const next = blocks[index + 1]?.line ?? Number.POSITIVE_INFINITY;
 
-    return html`<section data-before>
-      <h4>Before and after</h4>
-      ${rows.map(
-        (row) =>
-          html`<p><strong>${row.name}</strong><br />Before: ${row.was}<br />After: ${row.now}</p>`,
-      )}
-      ${
-        before.body === card.body && boxes.length === 0
-          ? nothing
-          : html`<details ?open=${before.body !== card.body}>
-              <summary>The text before (${was.length} lines, now ${now.length})</summary>
-              <pre class="paper">${before.body}</pre>
-            </details>`
+      if (block.kind === "box") {
+        const on = this.ticked.has(block.line);
+
+        return html`<div class="yours" data-box=${block.line}>
+            <gw-checkbox
+              ?checked=${on}
+              ?disabled=${!open || !whole}
+              @change=${(event: Event) => this.tickBox(block.line, checkedOf(event))}
+            >
+              <gw-markdown .content=${markdown(block.label)}></gw-markdown>
+              <span class="tag">${on ? "Ticked by you" : "Yours to tick"}</span>
+            </gw-checkbox>
+          </div>
+          ${this.fields(block.line, next)}`;
       }
-    </section>`;
+
+      return html`<div
+          class="piece"
+          style="margin-inline-start: calc(${block.indent} * var(--gw-space-4))"
+          data-line=${block.line}
+          tabindex=${open ? (block.line === (this.at || first) ? "0" : "-1") : nothing}
+          title=${open ? "Press to comment" : nothing}
+          @click=${(event: Event) => {
+            const onLink = event.composedPath().some((each) => each instanceof HTMLAnchorElement);
+
+            if (open && !onLink) this.commentText(block.line);
+          }}
+        >
+          <gw-markdown .content=${markdown(block.text)}></gw-markdown>
+        </div>
+        ${this.fields(block.line, next)}`;
+    });
   }
 
-  private drawn(card: Card, open: boolean) {
-    const blanks = card.blanks ?? [];
-
-    return html`<div class="paper" data-drawn>
-      <h3>${card.title}</h3>
-      ${blocksOf(card.body, card.boxes).map((block) =>
-        block.kind === "box"
-          ? html`<div class="block yours" data-box=${block.line}>
-              <gw-checkbox
-                ?checked=${this.ticked.has(block.line)}
-                ?disabled=${!open}
-                @change=${(event: Event) => {
-                  const ticked = new Set(this.ticked);
-
-                  if (checkedOf(event)) ticked.add(block.line);
-                  else ticked.delete(block.line);
-
-                  this.ticked = ticked;
-                }}
-              >
-                <gw-markdown .content=${githubText(block.label, card.repo, blanks)}></gw-markdown>
-                <span class="muted">Yours to tick</span>
-              </gw-checkbox>
-              ${open ? this.adder({ line: block.line }) : nothing}
-            </div>`
-          : html`<div class="block">
-              <gw-markdown .content=${githubText(block.text, card.repo, blanks)}></gw-markdown>
-              ${open ? this.adder({ line: block.line }) : nothing}
-            </div>`,
-      )}
-    </div>`;
-  }
-
-  private adder(spot: Spot) {
-    return html`<button
-      class="add"
-      type="button"
-      aria-label="Comment on ${whereOf(spot).toLowerCase()}"
-      title="Comment"
-      @click=${() => this.comment(spot)}
-    >
-      +
-    </button>`;
-  }
-
-  private source(card: Card, open: boolean) {
+  private source(card: PullCard, open: boolean) {
+    const ticked = tick(card.body, [...this.ticked]);
     const line = (text: string) =>
       piecesOf(text).map((piece) =>
         piece.kind === "text"
@@ -471,42 +435,62 @@ export class Pull extends Sheet {
             >`,
       );
 
-    return html`<div class="paper" data-source>
-      <p class="muted">Title</p>
-      <code>${line(card.title)}</code>
-      <p class="muted">Text. Press a line to comment on it.</p>
-      ${card.body
-        .split("\n")
-        .map(
-          (text, index) =>
-            html`<button
-              class="line"
-              type="button"
-              data-line=${index + 1}
-              ?disabled=${!open}
-              @click=${() => this.comment({ line: index + 1 })}
-            >
-              <span class="muted">${index + 1}</span><code>${line(text)}</code>
-            </button>`,
-        )}
+    return html`<div class="source">
+      ${ticked.split("\n").map((text, index) => {
+        const number = index + 1;
+
+        return html`<button
+            class="line"
+            type="button"
+            data-line=${number}
+            tabindex=${number === (this.at || 1) ? "0" : "-1"}
+            aria-label="Comment on line ${number}: ${text}"
+            ?disabled=${!open}
+            @click=${() => this.commentText(number)}
+          >
+            <span class="no">${number}</span><span class="code">${line(text)}</span>
+          </button>
+          ${this.fields(number, number + 1)}`;
+      })}
     </div>`;
   }
 
-  private text(card: Card, open: boolean) {
-    return html`<section data-text>
-      <div class="bar">
-        <h4>Text</h4>
+  private tickBox(line: number, on: boolean) {
+    const ticked = new Set(this.ticked);
+
+    if (on) ticked.add(line);
+    else ticked.delete(line);
+
+    this.ticked = ticked;
+  }
+
+  /** `whole` is the text as part of the card, its title above and its boxes there to tick. */
+  private text(card: PullCard, open: boolean, whole = true) {
+    const title = piecesOf(card.title).map((piece) =>
+      piece.kind === "text"
+        ? piece.text
+        : html`<span class="mark"
+            >${piece.kind === "unseen" ? piece.code : `blank: ${piece.name}`}</span
+          >`,
+    );
+
+    return html`<section id="text" data-text>
+      <div class="head">
+        <h3>Text</h3>
         <gw-segmented
-          label="How the text is shown"
+          label="How to show the text"
           .options=${[
             { value: "drawn", label: "As GitHub shows it" },
             { value: "source", label: "Source" },
           ]}
           .value=${this.view}
-          @change=${(event: Event) => (this.view = valueOf(event))}
+          @change=${(event: Event) => {
+            this.at = 0;
+            this.view = valueOf(event);
+          }}
         ></gw-segmented>
       </div>
-      <p class=${hiddenPlain(card) ? "muted" : ""} data-hidden>${hiddenLine(card)}</p>
+      <p class="muted" data-hidden>${hiddenLine(card)}</p>
       ${(card.blanks ?? []).map(
         (blank) =>
           html`<p class="muted" data-blank=${blank.name}>
@@ -517,240 +501,475 @@ export class Pull extends Sheet {
             }
           </p>`,
       )}
-      ${this.view === "source" ? this.source(card, open) : this.drawn(card, open)}
+      <div class="paper" data-text-rows @keydown=${this.onTextKey}>
+        ${whole ? html`<p class="title">${title}</p>` : nothing}
+        ${this.view === "source" ? this.source(card, open) : this.drawn(card, open, whole)}
+      </div>
     </section>`;
   }
 
-  private changes(detail: ReviewDetail, card: Card, open: boolean) {
+  private diff(patch: string, open: boolean) {
+    const comments: ReadonlyArray<LineComment> = [...this.notes.values()].flatMap(
+      ({ path, side, line, text }) =>
+        path === undefined || side === undefined ? [] : [{ path, side, line, text }],
+    );
+
+    return html`<upkeep-diff
+      .patch=${patch}
+      ?commentable=${open}
+      .comments=${comments}
+      @line-pressed=${(event: CustomEvent<LineSpot>) =>
+        this.commentLine(event.detail, event.currentTarget)}
+      @comment-typed=${(event: CustomEvent<LineComment>) =>
+        this.typeNote(spotKey(event.detail), event.detail)}
+    ></upkeep-diff>`;
+  }
+
+  private changes(detail: ReviewDetail, card: PullCard, open: boolean) {
     if (detail.diff === undefined || detail.diff === "") return nothing;
 
     const commits = detail.commits ?? [];
     const files = card.files ?? [];
 
-    return html`<section data-changes>
-      <h4>Changes</h4>
-      <p class="muted">
-        ${commits.length} ${commits.length === 1 ? "commit" : "commits"}, ${files.length}
-        ${files.length === 1 ? "file" : "files"}${open ? ". Press a line to comment." : ""}
-      </p>
-      <ul>
-        ${commits.map(
-          (commit) => html`<li><code>${commit.sha.slice(0, 8)}</code> ${commit.subject}</li>`,
-        )}
-      </ul>
-      <upkeep-diff
-        .patch=${detail.diff}
-        ?commentable=${open}
-        @line-pressed=${(event: CustomEvent<Spot>) => this.comment(event.detail)}
-      ></upkeep-diff>
+    return html`<section id="changes" data-changes>
+      <h3>
+        ${card.replaces === undefined ? "Changes" : "The agent's change"}
+        <small
+          >${plural(commits.length, "commit")},
+          ${plural(files.length, "file")}.${open ? " Press a line to comment." : ""}</small
+        >
+      </h3>
       ${
-        open
-          ? html`<div class="bar">
-              ${files.map(
-                (file) =>
-                  html`<gw-button
-                    appearance="outlined"
-                    variant="neutral"
-                    @click=${() => this.comment({ path: file.path, side: "new", line: 1 })}
-                    >Comment on ${file.path.split("/").at(-1)}</gw-button
-                  >`,
+        commits.length < 2
+          ? nothing
+          : html`<ul>
+              ${commits.map(
+                (commit) => html`<li><code>${short(commit.sha)}</code> ${commit.subject}</li>`,
               )}
-            </div>`
-          : nothing
+            </ul>`
       }
+      ${this.diff(detail.diff, open)}
     </section>`;
   }
 
-  private comments(open: boolean) {
-    const spot = this.spot;
+  // Where the parts are
 
-    return html`${
-      this.notes.length === 0
-        ? nothing
-        : html`<section data-notes>
-            <h4>Your comments</h4>
-            ${this.notes.map(
-              (note) =>
-                html`<div class="block">
-                  <p><span class="muted">${whereOf(note)}</span><br />${note.text}</p>
-                  <gw-button
-                    appearance="outlined"
-                    variant="neutral"
-                    @click=${() => {
-                      this.notes = this.notes.filter((each) => each !== note);
-                    }}
-                    >Remove</gw-button
-                  >
-                </div>`,
-            )}
-          </section>`
-    }
-    ${
-      !open || spot === undefined
-        ? nothing
-        : html`<section data-composer>
-            <label for="note">${whereOf(spot)}</label>
-            ${
-              spot.path === undefined
-                ? nothing
-                : html`<gw-input
-                    label="Line"
-                    type="number"
-                    .value=${String(spot.line)}
-                    @input=${(event: Event) => {
-                      const line = Number(valueOf(event));
+  private jump(id: string) {
+    this.renderRoot.querySelector(`#${id}`)?.scrollIntoView({ block: "start" });
+  }
 
-                      if (Number.isInteger(line) && line > 0) this.spot = { ...spot, line };
-                    }}
-                  ></gw-input>`
-            }
-            <textarea
-              id="note"
-              data-note
-              .value=${this.draft}
-              @input=${(event: Event) => {
-                if (event.target instanceof HTMLTextAreaElement) this.draft = event.target.value;
-              }}
-            ></textarea>
-            <div class="bar">
-              <gw-button
-                appearance="filled"
-                variant="neutral"
-                ?disabled=${this.draft.trim() === ""}
-                @click=${() => this.addNote()}
-                >Add comment</gw-button
-              >
-              <gw-button
-                appearance="outlined"
-                variant="neutral"
-                @click=${() => {
-                  this.spot = undefined;
-                  this.draft = "";
-                }}
-                >Cancel</gw-button
-              >
-            </div>
-          </section>`
-    }`;
+  private reveal(path: string) {
+    const diff = this.renderRoot.querySelector("#changes upkeep-diff");
+
+    this.jump("changes");
+
+    if (diff instanceof UpkeepDiff) diff.reveal(path);
   }
 
   private nextBox() {
-    const next = [...this.renderRoot.querySelectorAll<HTMLElement>("[data-box]")].find(
-      (box) => !this.ticked.has(Number(box.dataset.box)),
-    );
+    this.view = "drawn";
+    void this.updateComplete.then(() => {
+      const next = [...this.renderRoot.querySelectorAll<HTMLElement>("[data-box]")].find(
+        (box) => !this.ticked.has(Number(box.dataset.box)),
+      );
 
-    next?.scrollIntoView({ block: "center" });
-    next?.querySelector<HTMLElement>("gw-checkbox")?.focus();
+      next?.scrollIntoView({ block: "center" });
+      next?.querySelector<HTMLElement>("gw-checkbox")?.focus();
+    });
   }
 
-  private footer(card: Card) {
-    const boxes = card.boxes.length;
-    const unsent = this.notes.length > 0 || this.draft.trim() !== "";
-    const nothingToSay = this.notes.length === 0 && this.feedback.trim() === "";
+  private parted(card: PullCard, first: Read["first"], page: unknown) {
+    const files = card.files ?? [];
+    const others = card.others?.commits.length ?? 0;
+    const textRow = {
+      name: "Pull request text",
+      sub:
+        first !== undefined
+          ? first.card.body === card.body && first.card.title === card.title
+            ? "unchanged"
+            : "changed"
+          : `${this.ticked.size} of your ${plural(card.boxes.length, "box", "boxes")} ticked`,
+      go: () => this.jump("text"),
+    };
+    const fileRows = files.map((file) => ({
+      name: baseName(file.path),
+      sub: counts(file),
+      go: () => this.reveal(file.path),
+    }));
+    const rows =
+      card.replaces === undefined
+        ? [textRow, ...fileRows]
+        : [
+            {
+              name: "Since your approval",
+              sub: `${plural(others, "commit")} that ${others === 1 ? "isn't" : "aren't"} the agent's`,
+              go: () => this.jump("since"),
+            },
+            ...fileRows,
+            textRow,
+          ];
+    const added = files.reduce((sum, file) => sum + (file.added ?? 0), 0);
+    const removed = files.reduce((sum, file) => sum + (file.removed ?? 0), 0);
 
-    return html`<textarea
-        aria-label="Feedback on the whole pull request"
-        placeholder="Feedback on the whole of it"
-        data-feedback
-        .value=${this.feedback}
-        @input=${(event: Event) => {
-          if (event.target instanceof HTMLTextAreaElement) this.feedback = event.target.value;
-        }}
-      ></textarea>
-      <footer>
+    return html`<div class="split">
+      <nav class="rows" aria-label="Parts of this pull request">
+        ${rows.map(
+          (row) =>
+            html`<button type="button" @click=${row.go}>
+              <span>${row.name}</span><small>${row.sub}</small>
+            </button>`,
+        )}
+      </nav>
+      <div class="page">
+        <p class="jumps">
+          <button type="button" @click=${() => this.jump("text")}>Text</button>
+          ${
+            card.boxes.length === 0
+              ? nothing
+              : html`<button type="button" @click=${() => this.nextBox()}>
+                  Your ${plural(card.boxes.length, "box", "boxes")}
+                </button>`
+          }
+          <button type="button" @click=${() => this.jump("changes")}>
+            ${plural(files.length, "file")} +${added} −${removed}
+          </button>
+        </p>
+        ${page}
+      </div>
+    </div>`;
+  }
+
+  private askedAgain(card: PullCard, first: Read["first"]) {
+    if (card.why === undefined) return nothing;
+
+    const was = first?.card;
+
+    return html`<gw-alert tone="warning" data-why>
+        <strong
+          >${card.number === undefined ? "Not opened." : "Not changed."}${
+            was?.steps?.pushed === undefined ? " Nothing was pushed." : ""
+          }</strong
+        ><br />${card.why}
         ${
-          boxes === 0
+          card.replaces === undefined
             ? nothing
-            : html`<div class="bar">
-                <p>
-                  <strong>${this.ticked.size} of ${boxes}</strong> of your boxes ticked. Empty ones
-                  stay empty.
-                </p>
-                <gw-button
-                  appearance="outlined"
-                  variant="neutral"
-                  ?disabled=${this.ticked.size === boxes}
-                  @click=${() => {
-                    this.view = "drawn";
-                    void this.updateComplete.then(() => this.nextBox());
-                  }}
-                  >Next box</gw-button
-                >
-              </div>`
+            : html`<a href="/?sheet=review&held=${card.replaces}">The first card</a>`
+        }
+      </gw-alert>
+      ${
+        card.others === undefined && was === undefined
+          ? nothing
+          : html`<section id="since" data-others>
+              <h3>Since the first card</h3>
+              <ul>
+                ${card.others?.commits.map(
+                  (commit) =>
+                    html`<li>
+                      <code>${short(commit.sha)}</code> “${commit.subject}” (on the branch)
+                    </li>`,
+                )}
+                ${
+                  was?.commit === undefined ||
+                  card.commit === undefined ||
+                  was.commit === card.commit
+                    ? nothing
+                    : html`<li>
+                        The agent's commit is now
+                        <code>${short(card.commit)}</code> (was <code>${short(was.commit)}</code>)
+                      </li>`
+                }
+                ${
+                  was === undefined
+                    ? nothing
+                    : html`<li>
+                        Text, title and base:
+                        ${
+                          was.body === card.body &&
+                          was.title === card.title &&
+                          was.base === card.base
+                            ? "unchanged"
+                            : "changed"
+                        }
+                      </li>`
+                }
+              </ul>
+              ${card.others?.diff === undefined ? nothing : this.diff(card.others.diff, false)}
+            </section>`
+      }`;
+  }
+
+  // An edit of an open pull request
+
+  private edit(detail: ReviewDetail, card: PullCard, open: boolean) {
+    const before = card.before ?? card;
+    const sameWords = before.body === card.body;
+    const boxesOnly = sameWords && before.title === card.title && before.base === card.base;
+    const lines = card.body.split("\n");
+    const after = tick(card.body, [...this.ticked]);
+    const boxes = plural(card.boxes.length, "box", "boxes");
+    const references = referencesOf(card.body);
+
+    return html`${this.explained(detail)}
+      <section data-headline>
+        <h3>
+          ${
+            boxesOnly
+              ? this.ticked.size === 0
+                ? `Only ${boxes} can change. No words change.`
+                : `Ticks ${this.ticked.size} of your ${boxes}. No words change.`
+              : `Changes the ${[
+                  ...(before.title === card.title ? [] : ["title"]),
+                  ...(sameWords ? [] : ["text"]),
+                  ...(before.base === card.base ? [] : ["base branch"]),
+                ].join(" and ")}.`
+          }
+        </h3>
+        ${
+          sameWords
+            ? html`<p>
+                The other ${lines.length - this.ticked.size} lines of the text stay exactly as they
+                are.
+              </p>`
+            : nothing
         }
         ${
-          this.failure === undefined
+          before.title === card.title
             ? nothing
-            : html`<p role="alert" data-failed>${this.failure}</p>`
+            : html`<p>Title before: ${before.title}<br />After: ${card.title}</p>`
         }
-        <div class="answers">
-          <p class="muted" data-line-approve>Approve: ${approveLine(card)}.</p>
+        ${
+          before.base === card.base
+            ? nothing
+            : html`<p>
+                Base before: <code>${before.base}</code><br />After:
+                <code>${card.base}</code>
+              </p>`
+        }
+        <ul class="ticks">
+          ${card.boxes.map((box) => {
+            const on = this.ticked.has(box.line);
+
+            return html`<li class=${on ? "on" : ""} data-box=${box.line}>
+              <span class="was" aria-label="Now: empty">☐</span>
+              <span aria-hidden="true">→</span>
+              <gw-checkbox
+                ?checked=${on}
+                ?disabled=${!open}
+                @change=${(event: Event) => this.tickBox(box.line, checkedOf(event))}
+              >
+                <gw-markdown
+                  .content=${githubText(`${box.label}\n\n${references}`, card.repo, card.blanks)}
+                ></gw-markdown>
+              </gw-checkbox>
+              <span class="muted">line ${box.line}</span>
+            </li>`;
+          })}
+        </ul>
+      </section>
+      ${
+        before.body === after
+          ? nothing
+          : html`<section data-before>
+              <h3>
+                Before and after
+                <small>${boxesOnly ? "the source, around each box" : "the source"}</small>
+              </h3>
+              <upkeep-diff
+                .patch=${unified("text.md", wholePage(before.body, after)).patch}
+              ></upkeep-diff>
+            </section>`
+      }
+      <details>
+        <summary>The whole text after, as GitHub shows it</summary>
+        ${this.text(card, open, false)}
+      </details>`;
+  }
+
+  // The answers
+
+  private footer(card: PullCard, first: Read["first"]) {
+    const edit = card.number !== undefined;
+    const boxes = card.boxes.length;
+    const empty = boxes - this.ticked.size;
+    const comments = this.typed().length;
+    const nothingTicked =
+      edit &&
+      this.ticked.size === 0 &&
+      card.before?.body === card.body &&
+      card.before.title === card.title &&
+      card.before.base === card.base;
+
+    return html`<footer>
+      ${
+        edit || boxes === 0
+          ? nothing
+          : html`<div class="boxes">
+              <span
+                ><strong>${this.ticked.size} of ${boxes}</strong>
+                ${first === undefined ? "of your boxes ticked." : "ticked."}
+                ${
+                  first !== undefined
+                    ? `Boxes start empty again, as what's being opened changed. Last time you ticked ${first.ticked}.`
+                    : empty > 0
+                      ? "Empty ones stay empty in the pull request."
+                      : ""
+                }</span
+              >
+              ${
+                empty === 0
+                  ? nothing
+                  : html`<gw-button
+                      size="s"
+                      appearance="outlined"
+                      variant="neutral"
+                      @click=${() => this.nextBox()}
+                      >Next box</gw-button
+                    >`
+              }
+            </div>`
+      }
+      ${
+        comments === 0
+          ? this.hint
+            ? html`<p class="count" role="status">
+                Press a line of the text or the diff to comment, then send.
+              </p>`
+            : nothing
+          : html`<p class="count" role="status">
+              ${plural(comments, "comment")} to send. Approve is off while there are any, as it
+              wouldn't send them.
+            </p>`
+      }
+      ${
+        this.failure === undefined
+          ? nothing
+          : html`<p class="failed" role="alert" data-failed>${this.failure}</p>`
+      }
+      <div class="bar">
+        <p data-line-approve>Approve: ${approveLine(card)}.</p>
+        <div class="buttons">
           <gw-button
-            appearance="outlined"
-            variant="neutral"
+            appearance=${comments > 0 ? "accent" : "outlined"}
+            variant=${comments > 0 ? "brand" : "neutral"}
             data-answer="revise-resume"
-            ?disabled=${this.busy || nothingToSay}
-            @click=${() => this.answer("revise-resume")}
-            >Send feedback</gw-button
+            ?disabled=${this.busy}
+            @click=${() => {
+              if (comments === 0) this.hint = true;
+              else this.answer(card, "revise-resume");
+            }}
+            >Send feedback${comments > 0 ? ` (${comments})` : ""}</gw-button
           >
           <gw-button
             appearance="accent"
             variant="brand"
             data-answer="approve"
             ?loading=${this.busy}
-            ?disabled=${unsent || this.feedback.trim() !== "" || this.me?.approves !== true}
-            @click=${() => this.answer("approve")}
-            >${approveLabel(boxes, this.ticked.size)}</gw-button
+            ?disabled=${comments > 0 || nothingTicked || this.me?.approves !== true}
+            @click=${() => this.answer(card, "approve")}
+            >${
+              nothingTicked
+                ? "Tick a box to approve"
+                : edit
+                  ? "Approve"
+                  : approveLabel(boxes, this.ticked.size)
+            }</gw-button
           >
         </div>
-      </footer>`;
+      </div>
+    </footer>`;
   }
 
-  /** What became of it: each step, then the number, or why it asks again. */
-  private answered(item: Held, card: Card) {
-    const outcome = card.outcome;
-    const answer = item.answer;
+  // Once it's answered
 
-    if (item.state === "open") return nothing;
+  private answered(item: Held, detail: ReviewDetail, card: PullCard) {
+    const answer = item.answer;
+    const edit = card.number !== undefined;
 
     if (answer?.choice !== "approve")
-      return html`<gw-alert tone="info" data-closed>
-        ${
-          answer?.choice === "revise-resume"
-            ? "Your feedback was sent to the agent. Nothing was pushed or changed."
-            : "This card is closed. Nothing was pushed or changed."
-        }
-      </gw-alert>`;
+      return html`${this.top(item, detail, card, card.title, this.headFacts(card))}
+        <gw-alert tone="info" data-closed>
+          ${
+            answer?.choice === "revise-resume"
+              ? "Your feedback was sent to the agent. Nothing was pushed or changed."
+              : "This card is closed. Nothing was pushed or changed."
+          }
+        </gw-alert>
+        ${this.text(card, false)} ${this.changes(detail, card, false)}`;
 
-    const from = answer.device === undefined ? "" : `, from “${answer.device}”`;
+    const outcome = card.outcome;
+    const from = answer.device === undefined ? "" : `, from ${answer.device}`;
+    const boxes = card.boxes.length;
+    const ticked = answer.ticked?.length ?? 0;
+    const said: Readonly<Record<string, unknown>> = {
+      pushed: html`Pushed <code>${short(card.commit ?? "")}</code> to
+        <code>${card.headRepo}:${card.branch}</code>${
+          card.from === undefined ? " (new branch)" : ""
+        }`,
+      opened: edit
+        ? "Changed the pull request"
+        : `Opened it into ${card.base}, ${card.draft ? "as a draft" : "not as a draft"}${
+            boxes === 0
+              ? ""
+              : `, with ${ticked === boxes ? `all ${boxes}` : `${ticked} of ${boxes}`} of your boxes ticked`
+          }`,
+      shepherd: "Handed it to Shepherd",
+      told: `Told ${this.names.get(item.coordinator) ?? item.coordinator} the number`,
+    };
 
-    return html`<section data-after aria-live="polite">
-      <p class="muted">Approved at ${timeOf(answer.at)}${from}</p>
-      <ul>
-        ${stepsOf(card).map(
-          (step) =>
-            html`<li data-step=${step.id}>
-              ${step.label}: ${step.at === undefined ? "not yet" : `done at ${timeOf(step.at)}`}
-            </li>`,
-        )}
-      </ul>
+    return html`${this.top(
+        item,
+        detail,
+        card,
+        card.title,
+        html`<span><strong>${card.repo}</strong> into <code>${card.base}</code></span>`,
+      )}
       ${
         outcome === undefined
-          ? nothing
+          ? html`<gw-alert tone="info" data-working
+              >You approved it at ${timeOf(answer.at)} on the dashboard${from}.</gw-alert
+            >`
           : outcome._tag === "Done"
             ? html`<gw-alert tone="success" data-done>
-                <a href=${outcome.url} target="_blank" rel="noreferrer"
-                  >${card.repo}#${outcome.number}</a
-                >
-                ${card.number === undefined ? "opened" : "changed"} at ${timeOf(outcome.at)}${from}.
-                ${outcome.note ?? ""}
+                <strong
+                  >${edit ? "Changed" : "Opened"}
+                  <a href=${outcome.url} target="_blank" rel="noreferrer"
+                    >${card.repo}#${outcome.number}</a
+                  >
+                  at ${timeOf(outcome.at)} on ${dayOf(outcome.at)}.</strong
+                ><br />You approved it on the dashboard${from}. ${outcome.note ?? ""}
               </gw-alert>`
             : html`<gw-alert tone="warning" data-again>
                 ${outcome.why}
                 <a href="/?sheet=review&held=${outcome.held}">See the new card</a>
               </gw-alert>`
       }
-    </section>`;
+      <section data-after aria-live="polite">
+        <h3>Done in your name</h3>
+        <ul>
+          ${stepsOf(card).map(
+            (step) =>
+              html`<li data-step=${step.id}>
+                ${step.at === undefined ? "Not yet: " : ""}${said[step.id]}
+              </li>`,
+          )}
+        </ul>
+      </section>
+      <details>
+        <summary>The text as it was sent</summary>
+        ${this.text({ ...card, body: tick(card.body, answer.ticked ?? []), boxes: [] }, false)}
+      </details>
+      ${this.changes(detail, card, false)}
+      ${
+        outcome?._tag === "Done"
+          ? html`<footer>
+              <div class="buttons">
+                <gw-button appearance="accent" variant="brand" href=${outcome.url}
+                  >Open on GitHub</gw-button
+                >
+              </div>
+            </footer>`
+          : nothing
+      }`;
   }
 
   override render() {
@@ -763,28 +982,48 @@ export class Pull extends Sheet {
         aria-label="Loading the item"
       ></gw-skeleton-lines>`;
 
-    const card: Card | undefined = read === "failed" ? undefined : read.detail?.pull;
+    const card = read === "failed" ? undefined : read.detail?.pull;
 
     if (read === "failed" || read.detail === null || card === undefined)
       return html`<gw-empty-state heading="Nothing waiting here" data-gone
         >This item has been answered, or it's gone. Decisions lists what is waiting.</gw-empty-state
       >`;
 
-    const { item, detail } = read;
-    const open = item.state === "open";
+    const { item, detail, first } = read;
 
-    return html`${open ? this.signIn() : this.answered(item, card)} ${this.top(item, card)}
-    ${this.asked(card)} ${this.compared(card)}
-    ${
-      detail.agentSummary === undefined
-        ? nothing
-        : html`<section data-explained>
-            <h4>What the agent says it does</h4>
-            <gw-markdown .content=${detail.agentSummary}></gw-markdown>
-          </section>`
-    }
-    ${this.text(card, open)} ${this.changes(detail, card, open)} ${this.comments(open)}
-    ${open ? this.footer(card) : nothing}`;
+    if (item.state !== "open") return this.answered(item, detail, card);
+
+    if (card.number !== undefined)
+      return html`${this.signIn()}
+        ${this.top(
+          item,
+          detail,
+          card,
+          `Edit ${card.repo}#${card.number}`,
+          html`<span>${card.title}</span>${
+              card.before?.title === card.title && card.before.base === card.base
+                ? html`<span>Title and base stay as they are</span>`
+                : nothing
+            }`,
+        )}
+        ${this.askedAgain(card, first)}
+        <div class="page">${this.edit(detail, card, true)}</div>
+        ${this.footer(card, first)}`;
+
+    return html`${this.signIn()}
+    ${this.top(item, detail, card, `Open a pull request: ${card.title}`, this.headFacts(card))}
+    ${this.parted(
+      card,
+      first,
+      html`${
+        card.why === undefined
+          ? html`${this.explained(detail)} ${this.text(card, true)}
+            ${this.changes(detail, card, true)}`
+          : html`${this.askedAgain(card, first)} ${this.changes(detail, card, true)}
+            ${this.explained(detail)} ${this.text(card, true)}`
+      }`,
+    )}
+    ${this.footer(card, first)}`;
   }
 }
 

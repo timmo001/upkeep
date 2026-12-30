@@ -2,35 +2,46 @@
  * The text of a pull request cut up for its card: nothing GitHub shows is lost,
  * and what it hides is left out of the drawing but never out of the source.
  */
+import { RepoSlug } from "@upkeep/api/ids";
 import { expect, test } from "bun:test";
-import { blocksOf, githubText, piecesOf } from "./view.ts";
+import { blocksOf, githubText, piecesOf, referencesOf } from "./view.ts";
 
-test("cuts the text at the user's boxes and leaves comments out, keeping line numbers", () => {
+test("cuts the text into pieces at the user's boxes, list items and headings, keeping line numbers", () => {
   const body = [
     "## Checklist",
     "<!--",
     "  hidden",
     "-->",
     "- [x] Tested <!-- aside -->",
+    "  - on [this][ref]",
     "- [ ] Understood",
     "",
+    "[ref]: https://example.com",
     "```",
     "<!-- shown in code -->",
     "```",
   ].join("\n");
 
-  expect(blocksOf(body, [{ line: 6, label: "Understood" }])).toEqual([
-    { kind: "text", line: 1, text: "## Checklist\n- [x] Tested " },
-    { kind: "box", line: 6, label: "Understood" },
-    { kind: "text", line: 8, text: "```\n<!-- shown in code -->\n```" },
+  expect(blocksOf(body, [{ line: 7, label: "Understood" }])).toEqual([
+    { kind: "text", line: 1, text: "## Checklist", indent: 0 },
+    { kind: "text", line: 5, text: "- [x] Tested ", indent: 0 },
+    { kind: "text", line: 6, text: "- on [this][ref]", indent: 1 },
+    { kind: "box", line: 7, label: "Understood" },
+    {
+      kind: "text",
+      line: 10,
+      text: "```\n<!-- shown in code -->\n```",
+      indent: 0,
+    },
   ]);
+  expect(referencesOf(body)).toBe("[ref]: https://example.com");
 });
 
 test("draws a blank by name until its number is known, and leaves code alone", () => {
   const blank = {
     name: "docs",
-    repo: "home-assistant/home-assistant.io",
-    headRepo: "octocat/home-assistant.io",
+    repo: RepoSlug.make("home-assistant/home-assistant.io"),
+    headRepo: RepoSlug.make("octocat/home-assistant.io"),
     branch: "docs",
   };
 
