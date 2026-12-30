@@ -26,7 +26,7 @@
     "effect": "4.2.3",
     "jsonata": "2.3.3",
     "marked": "18.4.5",
-    "minimatch": "11.0.30",
+    "minimatch": "11.0.31",
     "semver": "7.8.6",
     "yaml": "2.9.1"
   },
