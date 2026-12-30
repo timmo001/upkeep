@@ -146,6 +146,19 @@ test.skipIf(!canStart)(
   },
 );
 
+test.skipIf(!canStart)("a run can't move a read-only cache aside", () => {
+  const caches = ["mise/aqua-registry", "hk", "pkl"];
+
+  for (const name of caches)
+    mkdirSync(join(home, ".cache", name), { recursive: true });
+
+  const out = run(
+    `for name in mise ${caches.join(" ")}; do mv "$XDG_CACHE_HOME/$name" "$XDG_CACHE_HOME/aside" 2>/dev/null || echo stays; done`,
+  );
+
+  expect(out.split("\n")).toEqual(["stays", "stays", "stays", "stays"]);
+});
+
 test("a run caches beside the user's caches, and reads theirs without writing them", () => {
   const cache = join(home, ".cache", "upkeep", "run-cache");
 

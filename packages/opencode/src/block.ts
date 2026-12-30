@@ -488,8 +488,11 @@ const madeUnder = (root: string, names: string) => {
  */
 const sharedCaches = (env: Environment, cache: string) => {
   const mise = miseFolders(env);
+  // A mount of its own, so a run can't move it aside with the registry in it.
+  // The other two are mounts already, being right under the run's caches
+  const tools = madeUnder(cache, "mise");
 
-  return [
+  const shared = [
     [`${mise.cache}/aqua-registry`, "mise/aqua-registry"],
     [env["HK_CACHE_DIR"] || `${userCache(env)}/hk`, "hk"],
     [`${userCache(env)}/pkl`, "pkl"],
@@ -499,6 +502,8 @@ const sharedCaches = (env: Environment, cache: string) => {
 
     return source && over ? [["--ro-bind", source, over]] : [];
   });
+
+  return [...(tools ? [["--bind", tools, tools]] : []), ...shared];
 };
 
 /**
