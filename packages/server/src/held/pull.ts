@@ -5,11 +5,13 @@
  */
 import {
   type Held,
+  type HeldRef,
   type NewHeld,
   type PullAsk,
   PullRefused,
 } from "@upkeep/api/held/Schema";
 import { blankProblem } from "@upkeep/api/held/pull";
+import { Service as HeldService } from "@upkeep/api/held/Service";
 import { Service as Inbox } from "@upkeep/api/inbox/Service";
 import { Unauthorized } from "@upkeep/api/infra/Schema";
 import { Service as Machines } from "@upkeep/api/machines/Service";
@@ -50,6 +52,32 @@ export const announce = Effect.gen(function* () {
             ),
             Effect.asVoid,
           );
+});
+
+/** A card taken back: each open pull request with a blank naming it hears it stays empty. */
+export const sayDropped = Effect.gen(function* () {
+  const held = yield* HeldService;
+  const inbox = yield* Inbox;
+
+  return (ref: HeldRef) =>
+    held.pullFills(ref).pipe(
+      Effect.flatMap(({ fills }) =>
+        Effect.forEach(fills, (fill) =>
+          fill.thread === undefined || fill.dropped.length === 0
+            ? Effect.void
+            : inbox.send({
+                subject: fill.thread,
+                standing: true,
+                coordinator: fill.coordinator,
+                body: `The blank ${fill.dropped.join(", ")} in ${fill.repo}#${fill.number} stays empty: its pull request was taken back.`,
+              }),
+        ),
+      ),
+      Effect.catchCause((cause) =>
+        Effect.logWarning("Couldn't say a blank stays empty", cause),
+      ),
+      Effect.asVoid,
+    );
 });
 
 export const handIn = Effect.gen(function* () {

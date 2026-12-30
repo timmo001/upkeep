@@ -31,7 +31,7 @@ import { Effect, Layer } from "effect";
 import { live, speaker } from "../sessions/speaker.ts";
 import { requireMachine, requireScope } from "../tokens/scope.ts";
 import { place } from "./place.ts";
-import { announce, handIn } from "./pull.ts";
+import { announce, handIn, sayDropped } from "./pull.ts";
 
 const writers = ["worker", "plugin", "cli"] as const;
 
@@ -187,6 +187,7 @@ const withdraw = ServerRpcs.toLayerHandler(
   Effect.gen(function* () {
     const held = yield* Service;
     const sessions = yield* Sessions;
+    const dropped = yield* sayDropped;
 
     const refuse = (message: string) => new Unauthorized({ message });
 
@@ -296,6 +297,8 @@ const withdraw = ServerRpcs.toLayerHandler(
       )
         return yield* closed(pulled);
 
+      yield* dropped({ held: input.held });
+
       return pulled;
     });
   }),
@@ -357,7 +360,10 @@ const settlePull = ServerRpcs.toLayerHandler(
         input.done !== undefined ||
         input.again !== undefined;
 
-      if (kept?.machine !== undefined && (outcome || input.filled === undefined))
+      if (
+        kept?.machine !== undefined &&
+        (outcome || input.filled === undefined)
+      )
         yield* requireMachine(kept.machine);
 
       const item = yield* held.settlePull(input);
