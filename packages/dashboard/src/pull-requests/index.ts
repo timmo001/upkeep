@@ -245,6 +245,12 @@ interface Unsent {
   readonly key: string;
 }
 
+/** Words going to GitHub, and which popover on which item they were written in. */
+interface Written {
+  readonly at: string;
+  readonly words: string;
+}
+
 /** An approval waiting out its Undo. */
 interface Approving {
   readonly merging: boolean;
@@ -501,6 +507,8 @@ export class UpkeepPullRequests extends LitElement {
   private readonly expanded = new Set<string>();
   /** What didn't reach a coordinator, by item, to have again in the popover. */
   private readonly unsent = new Map<string, Unsent>();
+  /** What didn't reach GitHub, by popover and item, to have again in the popover. */
+  private readonly unposted = new Map<string, string>();
   private ticker: ReturnType<typeof setInterval> | undefined;
   private connection: AbortController | undefined;
   private reading: AbortController | undefined;
@@ -1067,10 +1075,16 @@ export class UpkeepPullRequests extends LitElement {
     }>,
     from: From = "button",
     did?: string,
+    written?: Written,
   ) {
     const server = serverOf(this.server.value);
 
+    if (written !== undefined) this.unposted.delete(written.at);
+
     const failed = (text: string) => {
+      if (written !== undefined && written.words !== "")
+        this.unposted.set(written.at, written.words);
+
       this.say(item.url, { kind: "failed", text: `Couldn't: ${text}` });
 
       if (this.gone(item, from)) toasted(text, "danger");
@@ -1181,6 +1195,7 @@ export class UpkeepPullRequests extends LitElement {
         },
         "button",
         method === undefined ? "Approved" : "Approved and merging",
+        { at: `approve ${item.url}`, words: body },
       );
     }, undoMs);
 
@@ -1278,12 +1293,15 @@ export class UpkeepPullRequests extends LitElement {
   // Popovers
 
   /**
-   * Words that didn't reach a coordinator are kept to send again, so the sheet
-   * asks before closing over them. What's still being typed is in a popover,
-   * which is modal and asks for itself.
+   * Words that didn't reach a coordinator or GitHub are kept to send again, so
+   * the sheet asks before closing over them. What's still being typed is in a
+   * popover, which is modal and asks for itself.
    */
   get holdsText() {
-    return [...this.unsent.values()].some((each) => each.words !== "");
+    return (
+      this.unposted.size > 0 ||
+      [...this.unsent.values()].some((each) => each.words !== "")
+    );
   }
 
   private approvalPrompt: GwPopover | undefined;
@@ -1315,7 +1333,9 @@ export class UpkeepPullRequests extends LitElement {
       method === undefined
         ? `Approve #${item.number ?? ""}`
         : `Approve and merge #${item.number ?? ""}`;
-    input.value = startingApproval(item, association);
+    input.value =
+      this.unposted.get(`approve ${item.url}`) ??
+      startingApproval(item, association);
     this.requestUpdate();
     prompt.show(
       event.currentTarget instanceof Element ? event.currentTarget : undefined,
@@ -1346,6 +1366,7 @@ export class UpkeepPullRequests extends LitElement {
     heading: string,
     label: string,
     optional: boolean,
+    start: string,
     save: (text: string) => void,
   ) {
     const prompt = this.textPrompt;
@@ -1355,7 +1376,7 @@ export class UpkeepPullRequests extends LitElement {
 
     prompt.heading = heading;
     input.label = label;
-    input.value = "";
+    input.value = start;
     this.onText = save;
     this.textOptional = optional;
     prompt.show(
@@ -3305,6 +3326,7 @@ export class UpkeepPullRequests extends LitElement {
                     "Request changes",
                     "What to change",
                     false,
+                    this.unposted.get(`request-changes ${item.url}`) ?? "",
                     (body) => {
                       this.act(
                         item,
@@ -3317,6 +3339,7 @@ export class UpkeepPullRequests extends LitElement {
                           }),
                         "button",
                         "Asked for changes on",
+                        { at: `request-changes ${item.url}`, words: body },
                       );
                     },
                   )}
@@ -3381,6 +3404,7 @@ export class UpkeepPullRequests extends LitElement {
                     "Comment",
                     "Your comment",
                     false,
+                    this.unposted.get(`comment ${item.url}`) ?? "",
                     (body) => {
                       this.act(
                         item,
@@ -3388,6 +3412,7 @@ export class UpkeepPullRequests extends LitElement {
                         (server) => commentOn(server, { url: item.url, body }),
                         "button",
                         "Commented on",
+                        { at: `comment ${item.url}`, words: body },
                       );
                     },
                   )}
