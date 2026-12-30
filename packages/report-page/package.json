@@ -16,7 +16,7 @@
     "@timmo001/groundwork-pages": "0.117.0",
     "@upkeep/api": "workspace:*",
     "effect": "4.2.2",
-    "marked": "18.4.4",
+    "marked": "18.4.5",
     "xss": "1.0.17"
   },
   "devDependencies": {
