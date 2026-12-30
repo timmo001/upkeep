@@ -1,7 +1,8 @@
 /**
- * A comment GitHub didn't take, on the Issues and PRs sheet: closing the sheet
- * asks, keeping has the words back in the popover, and discarding closes. The
- * server has no GitHub token, so every comment fails.
+ * A comment GitHub didn't take, or a message a coordinator didn't get, on the
+ * Issues and PRs sheet: closing the sheet asks, keeping has the words back in
+ * the popover, and discarding closes. The server has no GitHub token and no
+ * OpenCode, so every one fails.
  *
  * A trip waits on fetches and timers, which Tear only moves on between actions,
  * so one action starts it and others wait for it. A step that never comes ends
@@ -171,7 +172,68 @@ const start = () => {
 
     await press("Discard", () => shown("Discard"));
 
-    return [asked, kept, again, sheet()];
+    const discarded = sheet();
+
+    // A message to a coordinator that didn't get there is asked about too: there's no OpenCode to take it
+    await wait(600);
+
+    const app = document.querySelector("upkeep-app");
+
+    if (app !== null && "go" in app && app.go instanceof Function)
+      app.go("pull-requests");
+
+    const ask = () =>
+      press(
+        "Ask coordinator button",
+        () => all('[data-action="coordinator"]')[0],
+      );
+
+    const prompt = () =>
+      all("gw-popover").find(
+        (each) => each.querySelector('gw-button[value="send"]') !== null,
+      );
+
+    const words = () => {
+      const found = prompt()?.querySelector("gw-input");
+
+      return found !== null && found !== undefined && "value" in found
+        ? found
+        : undefined;
+    };
+
+    await press("row", () => all("li.item [data-open]")[0]);
+    await ask();
+    await until(
+      "coordinator",
+      () =>
+        prompt()?.querySelector('gw-button[value="send"][disabled]') === null,
+    );
+
+    const message = words();
+
+    if (message !== undefined) message.value = "Words to send";
+
+    await press("Send", () => one(prompt(), 'gw-button[value="send"]'));
+    await until("failed send", () =>
+      roots().some((root) =>
+        root.textContent?.includes("Couldn't send it to"),
+      ),
+    );
+
+    const unsent = await close();
+
+    await press("Keep editing", () => shown("Keep editing"));
+    await ask();
+
+    const held = `${sheet()} ${String(words()?.value)}`;
+
+    await press("popover's cancel", () =>
+      one(prompt(), 'gw-button[value="cancel"]'),
+    );
+    await close();
+    await press("Discard", () => shown("Discard"));
+
+    return [asked, kept, again, discarded, unsent, held, sheet()];
   };
 
   const root = document.documentElement;
@@ -194,7 +256,7 @@ const read = () => ({
 export default sheetTest<Kind, never, typeof View.Type>({
   id: "github-unsent",
   sheet: "pull-requests",
-  maxSteps: 60,
+  maxSteps: 120,
   horizonMs: 500,
   seed,
   view: View,
@@ -217,6 +279,9 @@ export default sheetTest<Kind, never, typeof View.Type>({
         "asks pull-requests",
         "pull-requests Words to keep",
         "asks pull-requests",
+        "none",
+        "asks pull-requests",
+        "pull-requests Words to send",
         "none",
       ]);
   },
