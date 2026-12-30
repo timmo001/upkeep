@@ -6826,35 +6826,38 @@ export const layerSql = Layer.effectContext(
       const again =
         last !== undefined && now - last < Duration.toMillis(scriptAgainWithin);
 
-      scriptsStopped.set(row.id, now);
-
       // The first time it's told why in the same step that stops it; a second
       // time it's only stopped, so it can't go straight back to it
       const stopped = yield* viaWorker(row.machine, (worker) =>
-        again
-          ? worker["worker.interruptSession"]({ session: input.session })
-          : worker["worker.message"]({
-              key: `script:${row.id}:${now}`,
-              session: input.session,
-              message: scriptStuckText(input.seen),
-              steer: true,
-            }),
+        worker["worker.stopScript"]({
+          session: input.session,
+          script: input.script,
+          seen: input.seen,
+          again,
+          message: scriptStuckText(input.seen),
+        }),
       ).pipe(
         Effect.timeoutOrElse({
           duration: "30 seconds",
           orElse: () => Effect.fail(new MachineGone({ machine: row.machine })),
         }),
-        Effect.as(true),
+        Effect.map((done) => (done ? "stopped" : "ended")),
         Effect.catch((error) =>
           Effect.logWarning(
             `Couldn't stop ${row.id}'s stuck script: ${error._tag}`,
-          ).pipe(Effect.as(false)),
+          ).pipe(Effect.as("failed" as const)),
         ),
       );
 
-      const what = stopped
-        ? "Stopped a script that was stuck"
-        : "Couldn't stop a script that's stuck";
+      // It ended, or is asking the user something: nothing to stop or count
+      if (stopped === "ended") return;
+
+      scriptsStopped.set(row.id, now);
+
+      const what =
+        stopped === "stopped"
+          ? "Stopped a script that was stuck"
+          : "Couldn't stop a script that's stuck";
 
       yield* note(`${what} in ${row.title}: ${input.seen}`, row, "warn");
 

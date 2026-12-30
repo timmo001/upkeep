@@ -676,6 +676,8 @@ export interface Failed extends Schema.Schema.Type<typeof Failed> {}
 /** A worker found a session's running script stuck, and what it saw. */
 export const ScriptStuck = Schema.Struct({
   session: SessionId,
+  /** The running `execute` part, to check it's still the one before stopping it. */
+  script: Schema.NonEmptyString,
   seen: Schema.NonEmptyString,
 });
 

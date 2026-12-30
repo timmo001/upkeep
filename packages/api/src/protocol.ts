@@ -30,7 +30,8 @@
  * which the server itself serves, calls them.
  * `sessions.scriptStuck` and `sessions.nudgeFailed` didn't either: an older
  * worker never calls them, and a newer one logs that an older server refused
- * its report.
+ * its report. Nor did `worker.stopScript`, which the server only asks of a
+ * worker that reported a stuck script.
  * 32: attached files upload over plain HTTP, and messages carry them by id.
  */
 export const protocol = 32;

@@ -223,7 +223,11 @@ export const make = Effect.gen(function* () {
     if (found === undefined) return;
 
     yield* sessions
-      .scriptStuck({ session: decodeSession(session), seen: found.seen })
+      .scriptStuck({
+        session: decodeSession(session),
+        script: found.script,
+        seen: found.seen,
+      })
       .pipe(
         Effect.timeout("1 minute"),
         Effect.catchCause((cause) =>

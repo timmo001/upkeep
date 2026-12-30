@@ -11,6 +11,7 @@ import {
   type FocusSession,
   NotRunningHere,
   RunnerFailed,
+  type StopScript,
   WorkerRpcs,
 } from "@upkeep/api/channel";
 import { CoordinatorId, MachineId, SessionId } from "@upkeep/api/ids";
@@ -187,6 +188,10 @@ export class Fixture extends Context.Service<
     readonly stops: Effect.Effect<ReadonlyArray<string>>;
     /** The sessions whose turn a worker was asked to stop, leaving them open. */
     readonly interrupts: Effect.Effect<ReadonlyArray<string>>;
+    /** The stuck scripts the workers were asked to stop, and did. */
+    readonly scriptStops: Effect.Effect<ReadonlyArray<StopScript>>;
+    /** Has a script end on its own, so a stop finds nothing running. */
+    readonly endScript: (script: string) => Effect.Effect<void>;
     /** Every `worker.renameSession` call that reached a worker. */
     readonly renames: Effect.Effect<ReadonlyArray<Renamed>>;
     /** What every stand-in worker lists for a folder; it runs the commands named there. */
@@ -274,6 +279,8 @@ export const standIns = Layer.effectContext(
     const compacts = yield* Ref.make<ReadonlyArray<string>>([]);
     const stops = yield* Ref.make<ReadonlyArray<string>>([]);
     const interrupts = yield* Ref.make<ReadonlyArray<string>>([]);
+    const scriptStops = yield* Ref.make<ReadonlyArray<StopScript>>([]);
+    const endedScripts = yield* Ref.make<ReadonlyArray<string>>([]);
 
     const renames = yield* Ref.make<ReadonlyArray<Renamed>>([]);
     const switches = yield* Ref.make<ReadonlyArray<Switched>>([]);
@@ -498,6 +505,17 @@ export const standIns = Layer.effectContext(
           hereOrGone(machine, session).pipe(
             Effect.andThen(Ref.update(interrupts, (all) => [...all, session])),
           ),
+        "worker.stopScript": (input) =>
+          Effect.gen(function* () {
+            yield* hereOrGone(machine, input.session);
+
+            if ((yield* Ref.get(endedScripts)).includes(input.script))
+              return false;
+
+            yield* Ref.update(scriptStops, (all) => [...all, input]);
+
+            return true;
+          }),
         "worker.renameSession": ({ session, title }) =>
           hereOrGone(machine, session).pipe(
             Effect.andThen(
@@ -968,6 +986,9 @@ export const standIns = Layer.effectContext(
       compacts: Ref.get(compacts),
       stops: Ref.get(stops),
       interrupts: Ref.get(interrupts),
+      scriptStops: Ref.get(scriptStops),
+      endScript: (script) =>
+        Ref.update(endedScripts, (all) => [...all, script]),
       renames: Ref.get(renames),
       modelList,
       listed,

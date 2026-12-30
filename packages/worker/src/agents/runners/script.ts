@@ -141,6 +141,19 @@ const seenIn = (
     : undefined;
 };
 
+/** The message a script `look` named is in. */
+export const messageOf = (script: string) =>
+  script.slice(0, script.lastIndexOf(":"));
+
+/** When the script started, while it's still running; none once it isn't. */
+export const stillRunning = (
+  message: { readonly content?: ReadonlyArray<Schema.Json> | undefined },
+  script: string,
+) =>
+  decodeExecute(
+    message.content?.[Number(script.slice(script.lastIndexOf(":") + 1))],
+  ).pipe(Option.map((part) => part.time?.ran ?? part.time?.created));
+
 /**
  * One look at a session's newest messages: what to remember of its running
  * scripts, and which of them to report. A script is reported when first found

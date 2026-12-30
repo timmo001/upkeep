@@ -155,6 +155,7 @@ const handlers = (
     "worker.compact": unused,
     "worker.stopSession": unused,
     "worker.interruptSession": unused,
+    "worker.stopScript": unused,
     "worker.renameSession": unused,
     "worker.focusSession": unused,
     "worker.models": unused,

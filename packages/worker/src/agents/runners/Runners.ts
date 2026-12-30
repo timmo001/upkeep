@@ -55,6 +55,7 @@ import * as Herdr from "./Herdr.ts";
 import { inert } from "./inert.ts";
 import { markingOfSession, withTitle } from "./meta.ts";
 import { rankModels } from "./models.ts";
+import { messageOf, stillRunning } from "./script.ts";
 import * as Transcript from "./Transcript.ts";
 
 /** The most message keys remembered. */
@@ -537,6 +538,35 @@ export const layer = Layer.effect(
         ),
       interrupt: ({ session }) =>
         oc.interrupt(session).pipe(onSession(session)),
+      // Looked at and stopped under the lock, so a script that ended on its own
+      // isn't stopped, and no message lands between the interrupt and the reason
+      stopScript: ({ session, script, again, message }) =>
+        Effect.andThen(
+          settled,
+          oneAtATime(session)(
+            Effect.gen(function* () {
+              const prompt = yield* attachments.prompt(message, []);
+
+              return yield* Effect.gen(function* () {
+                const asking =
+                  (yield* oc.permissions(session)).length +
+                  (yield* oc.forms(session)).length;
+
+                if (asking > 0) return false;
+
+                const found = yield* oc.message(session, messageOf(script));
+
+                if (Option.isNone(stillRunning(found, script))) return false;
+
+                yield* oc.interrupt(session);
+
+                if (!again) yield* send(session, prompt, {});
+
+                return true;
+              }).pipe(onSession(session), inTime);
+            }),
+          ),
+        ),
       // A marked session's marking keeps the title the relay puts back, so
       // it changes with the title; OpenCode replaces metadata whole, so it's
       // read first and sent complete

@@ -20,6 +20,7 @@ import {
   type SessionModel,
   type WorkerCommand,
   type WorkerSessionRef,
+  type StopScript,
 } from "@upkeep/api/channel";
 import type { SessionId } from "@upkeep/api/ids";
 import { InboxUnreachable } from "@upkeep/api/inbox/Schema";
@@ -80,6 +81,10 @@ export class SessionRunner extends Context.Service<
     readonly interrupt: (
       input: WorkerSessionRef,
     ) => Effect.Effect<void, NotRunningHere | RunnerFailed>;
+    /** Stops a stuck script and tells the session why, unless it has ended. */
+    readonly stopScript: (
+      input: StopScript,
+    ) => Effect.Effect<boolean, NotRunningHere | RunnerFailed>;
     /** Sets the session's title, and the one its marking keeps for the relay. */
     readonly rename: (
       input: RenameSession,
@@ -120,6 +125,7 @@ export class SessionRunner extends Context.Service<
       compact: ({ session }) => Effect.fail(new NotRunningHere({ session })),
       stop: ({ session }) => Effect.fail(new NotRunningHere({ session })),
       interrupt: ({ session }) => Effect.fail(new NotRunningHere({ session })),
+      stopScript: ({ session }) => Effect.fail(new NotRunningHere({ session })),
       rename: ({ session }) => Effect.fail(new NotRunningHere({ session })),
       focus: ({ session }) => Effect.fail(new NotRunningHere({ session })),
       models: () =>

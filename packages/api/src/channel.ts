@@ -124,6 +124,21 @@ export interface CatalogRequest extends Schema.Schema.Type<
 
 export const WorkerSessionRef = Schema.Struct({ session: SessionId });
 
+/** Stops a stuck script, while it's still the one running. */
+export const StopScript = Schema.Struct({
+  session: SessionId,
+  /** The `execute` part, as the worker that found it names it. */
+  script: Schema.NonEmptyString,
+  /** What made it stuck, in words. */
+  seen: Schema.NonEmptyString,
+  /** It's stuck a second time, so the session isn't asked to carry on. */
+  again: Schema.Boolean,
+  /** What the session is told. */
+  message: Schema.NonEmptyString,
+});
+
+export interface StopScript extends Schema.Schema.Type<typeof StopScript> {}
+
 export interface WorkerSessionRef extends Schema.Schema.Type<
   typeof WorkerSessionRef
 > {}
@@ -311,6 +326,12 @@ export class WorkerRpcs extends RpcGroup.make(
   /** Stops the turn that's running, leaving the session and its pane open (release-17: 2b). */
   Rpc.make("worker.interruptSession", {
     payload: WorkerSessionRef,
+    error: Schema.Union([NotRunningHere, RunnerFailed]),
+  }),
+  /** Answers whether it stopped the script: not one that has ended, or one behind a question. */
+  Rpc.make("worker.stopScript", {
+    payload: StopScript,
+    success: Schema.Boolean,
     error: Schema.Union([NotRunningHere, RunnerFailed]),
   }),
   /**

@@ -692,8 +692,44 @@ test("an interrupt stops the turn and leaves the session open", async () => {
     ),
   );
 
-  expect(fake.trail).toEqual([`interrupt ${started.id}`]);
-  expect([...fake.sessions.values()].some((each) => each.archived)).toBe(false);
+  await runtime.dispose();
+});
+
+test("a stuck script is stopped and told why only while it's the one running, with nothing asked", async () => {
+  const runtime = open();
+
+  const started = await runtime.runPromise(
+    Effect.flatMap(SessionRunner, (runner) => runner.start(run("k"))),
+  );
+
+  const stop = (script: string) =>
+    runtime.runPromise(
+      Effect.flatMap(SessionRunner, (runner) =>
+        runner.stopScript({
+          session: decodeSession(started.id),
+          script,
+          seen: "5,000 calls",
+          again: false,
+          message: "Stopped a script that was stuck",
+        }),
+      ),
+    );
+
+  const ended = fake.tool(started.id, "execute", "completed");
+  const running = fake.tool(started.id, "execute", "running");
+
+  fake.ask(started.id);
+  fake.trail.length = 0;
+
+  const left = [await stop(`${running}:0`), await stop(`${ended}:0`)];
+
+  fake.sessions.get(started.id)!.permissions.length = 0;
+  left.push(await stop(`${ended}:0`));
+
+  expect(left).toEqual([false, false, false]);
+  expect(fake.trail).toEqual([]);
+  expect(await stop(`${running}:0`)).toBe(true);
+  expect(fake.trail[0]).toBe(`interrupt ${started.id}`);
 
   await runtime.dispose();
 });

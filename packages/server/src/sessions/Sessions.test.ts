@@ -7536,14 +7536,11 @@ const cards = Effect.map(
     })),
 );
 
-/** What a session was sent about a stuck script, and whether each interrupted it first. */
-const scriptSent = (session: string) =>
+/** The stuck scripts a session's worker stopped. */
+const scriptStops = (session: string) =>
   Effect.map(
-    Fixture.use((fixture) => fixture.delivered),
-    (all) =>
-      toSession(all, session)
-        .filter((each) => each.message.includes("script"))
-        .map((each) => ({ message: each.message, steer: each.steer })),
+    Fixture.use((fixture) => fixture.scriptStops),
+    (all) => all.filter((each) => each.session === session),
   );
 
 test("a stuck script is stopped and told why; a second within 15 minutes is only stopped and held, and one 16 minutes on is a first again", async () => {
@@ -7556,14 +7553,11 @@ test("a stuck script is stopped and told why; a second within 15 minutes is only
 
       const report = sessions.scriptStuck({
         session: worker.id,
+        script: "msg_a:0",
         seen: "the same gh.api call 1,000 times",
       });
 
-      const stopped = Effect.all({
-        sent: scriptSent(worker.id),
-        interrupts: fixture.interrupts,
-        cards,
-      });
+      const stopped = Effect.all({ stops: scriptStops(worker.id), cards });
 
       yield* sessions.observe({ session: worker.id, state: "running" });
       yield* report;
@@ -7590,15 +7584,15 @@ test("a stuck script is stopped and told why; a second within 15 minutes is only
     }),
   );
 
-  expect(result.first.sent).toHaveLength(1);
-  expect(result.first.sent[0]?.steer).toBe(true);
-  expect(result.first.sent[0]?.message).toStartWith(
+  expect(result.first.stops).toMatchObject([
+    { script: "msg_a:0", again: false },
+  ]);
+  expect(result.first.stops[0]?.message).toStartWith(
     "Stopped a script that was stuck: the same gh.api call 1,000 times.",
   );
-  expect(result.first.sent[0]?.message).toContain("never run it unchanged");
-  expect([result.first.interrupts, result.first.cards]).toEqual([[], []]);
-  expect(result.second.sent).toHaveLength(1);
-  expect(result.second.interrupts).toEqual([result.worker.id]);
+  expect(result.first.stops[0]?.message).toContain("never run it unchanged");
+  expect(result.first.cards).toEqual([]);
+  expect(result.second.stops.map((each) => each.again)).toEqual([false, true]);
   expect(result.second.cards).toMatchObject([
     {
       title: "Worker's script got stuck again",
@@ -7606,8 +7600,11 @@ test("a stuck script is stopped and told why; a second within 15 minutes is only
       session: result.worker.id,
     },
   ]);
-  expect(result.third.sent).toHaveLength(2);
-  expect(result.third.interrupts).toEqual([result.worker.id]);
+  expect(result.third.stops.map((each) => each.again)).toEqual([
+    false,
+    true,
+    false,
+  ]);
   expect(result.log).toEqual(
     Array(3).fill(
       "Stopped a script that was stuck in Worker: the same gh.api call 1,000 times",
@@ -7624,7 +7621,11 @@ test("a stuck script that can't be stopped is held the second time, saying so", 
 
       const report = Effect.gen(function* () {
         const fiber = yield* Effect.forkChild(
-          sessions.scriptStuck({ session: worker.id, seen: "5,000 calls" }),
+          sessions.scriptStuck({
+            session: worker.id,
+            script: "msg_a:0",
+            seen: "5,000 calls",
+          }),
         );
 
         yield* TestClock.adjust("1 minute");
@@ -7658,6 +7659,7 @@ test("a run's session is stopped the same way, and gets no card of its own", asy
 
       const report = sessions.scriptStuck({
         session: worker.id,
+        script: "msg_a:0",
         seen: "5,000 calls",
       });
 
@@ -7667,16 +7669,51 @@ test("a run's session is stopped the same way, and gets no card of its own", asy
 
       return {
         worker,
-        sent: yield* scriptSent(worker.id),
-        interrupts: yield* fixture.interrupts,
+        stops: yield* scriptStops(worker.id),
         cards: yield* cards,
       };
     }),
   );
 
-  expect(result.sent).toHaveLength(1);
-  expect(result.interrupts).toEqual([result.worker.id]);
+  expect(result.stops.map((each) => each.again)).toEqual([false, true]);
   expect(result.cards).toEqual([]);
+});
+
+test("a script that ended before it could be stopped isn't noted or counted", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const sessions = yield* Service;
+      const log = yield* Log.Service;
+      const worker = yield* begin({ work: (yield* newWork(upkeep)).id });
+
+      const report = (script: string) =>
+        sessions.scriptStuck({
+          session: worker.id,
+          script,
+          seen: "5,000 calls",
+        });
+
+      yield* sessions.observe({ session: worker.id, state: "running" });
+      yield* fixture.endScript("msg_a:0");
+      yield* report("msg_a:0");
+
+      const ended = {
+        stops: yield* scriptStops(worker.id),
+        log: (yield* log.read({ kinds: ["session"], limit: 50 })).entries.filter(
+          (entry) => entry.text.includes("script"),
+        ),
+        cards: yield* cards,
+      };
+
+      yield* report("msg_b:0");
+
+      return { ended, next: yield* scriptStops(worker.id) };
+    }),
+  );
+
+  expect(result.ended).toEqual({ stops: [], log: [], cards: [] });
+  expect(result.next.map((each) => each.again)).toEqual([false]);
 });
 
 /** What a coordinator was woken with about `session`. */
@@ -7812,6 +7849,7 @@ test("Start fresh on a worker's stuck script card starts that worker afresh, and
 
         const report = sessions.scriptStuck({
           session: worker.id,
+        script: "msg_a:0",
           seen: "5,000 calls",
         });
 

@@ -196,6 +196,7 @@ export const DoorRpcs = WorkerRpcs.omit(
   "worker.compact",
   "worker.stopSession",
   "worker.interruptSession",
+  "worker.stopScript",
   "worker.renameSession",
   "worker.focusSession",
   "worker.models",
