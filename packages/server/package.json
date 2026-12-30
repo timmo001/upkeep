@@ -15,8 +15,8 @@
     "typecheck": "tsc"
   },
   "dependencies": {
-    "@effect/platform-bun": "4.2.2",
-    "@effect/sql-sqlite-bun": "4.2.2",
+    "@effect/platform-bun": "4.2.3",
+    "@effect/sql-sqlite-bun": "4.2.3",
     "@plannotator/sem-jiff": "0.2.6",
     "@timmo001/effect-gh": "1.0.2",
     "@timmo001/effect-triage": "0.30.0",
@@ -25,7 +25,7 @@
     "@upkeep/dashboard": "workspace:*",
     "@upkeep/report-page": "workspace:*",
     "bonjour-service": "1.4.4",
-    "effect": "4.2.2",
+    "effect": "4.2.3",
     "jsonc-parser": "3.3.1",
     "markdownlint": "0.42.2",
     "web-push": "4.0.0",
