@@ -2,6 +2,7 @@
 /* oxlint-disable timmo-effect/prefer-platform-services -- the test lays out linked files on disk and reads their link counts */
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import {
+  appendFileSync,
   linkSync,
   lstatSync,
   mkdirSync,
@@ -205,6 +206,37 @@ test.each([
   expect(lstatSync(`${root}/folder/deep/file`).isSymbolicLink()).toBe(true);
   expect(readdirSync(`${root}/folder/deep`)).toEqual(["file"]);
   untouched();
+});
+
+test("a linked file that keeps being written fails the pass", async () => {
+  linked();
+
+  const pass = ownFiles(`${root}/folder`, {
+    copying: () => appendFileSync(`${root}/cached`, "more"),
+  });
+
+  await expect(Effect.runPromise(pass)).rejects.toThrow(
+    "folder/deep/file still had another link",
+  );
+});
+
+test("a copy swapped for a link to its file leaves no link", async () => {
+  linked();
+
+  await Effect.runPromise(
+    ownFiles(`${root}/folder`, {
+      renaming: at(1, () => {
+        const deep = `${root}/folder/deep`;
+        const copy = readdirSync(deep).find((name) => name !== "file");
+
+        rmSync(`${deep}/${copy}`);
+        linkSync(`${deep}/file`, `${deep}/${copy}`);
+      }),
+    }),
+  );
+
+  expect(statSync(`${root}/folder/deep/file`).nlink).toBe(1);
+  expect(readdirSync(`${root}/folder/deep`)).toEqual(["file"]);
 });
 
 test("a name that isn't text is copied too", async () => {

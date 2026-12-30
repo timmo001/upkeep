@@ -49,6 +49,8 @@ export interface Between {
   readonly opening?: () => void;
   /** Before an opened file is copied. */
   readonly copying?: () => void;
+  /** Before a copy takes its file's name. */
+  readonly renaming?: () => void;
 }
 
 const { O_DIRECTORY, O_NOFOLLOW, O_NONBLOCK, O_RDONLY } = constants;
@@ -107,6 +109,8 @@ const own = async (folder: FileHandle, name: Buffer, between: Between) => {
         await made.close();
       }
 
+      between.renaming?.();
+
       const now = await lstat(within(folder, name));
 
       if (
@@ -127,8 +131,16 @@ const own = async (folder: FileHandle, name: Buffer, between: Between) => {
 /** Names looked at together, so a large folder doesn't run out of handles. */
 const atOnce = 64;
 
-const walk = async (path: string | Buffer, between: Between) => {
+/**
+ * Copies the linked files under a folder. Says where one of those it came
+ * across is, from the folder, as a copy isn't sure to have taken its place.
+ */
+const walk = async (
+  path: string | Buffer,
+  between: Between,
+): Promise<string | undefined> => {
   const folder = await open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+  let linked: string | undefined;
 
   try {
     const names = await readdir(held(folder), { encoding: "buffer" });
@@ -144,8 +156,10 @@ const walk = async (path: string | Buffer, between: Between) => {
               const found = await lstat(within(folder, name));
 
               if (found.isDirectory()) folders.push(name);
-              else if (found.isFile() && found.nlink > 1)
+              else if (found.isFile() && found.nlink > 1) {
+                linked = name.toString();
                 await own(folder, name, between);
+              }
             })(),
           ),
         ),
@@ -158,17 +172,29 @@ const walk = async (path: string | Buffer, between: Between) => {
 
     for (const name of folders) {
       between.opening?.();
-      await unlessMoved(walk(within(folder, name), between));
+      await unlessMoved(
+        walk(within(folder, name), between).then((inside) => {
+          if (inside !== undefined) linked = `${name.toString()}/${inside}`;
+        }),
+      );
     }
+
+    return linked;
   } finally {
     await folder.close();
   }
 };
 
+/** How many walks may come across a linked file before the pass gives up. */
+const walks = 5;
+
 /**
  * Replaces each hard link under a folder with a copy, without following
  * symlinks. For what the settings above don't reach: folders installed before
  * them, and bun's `file:` folders, which it links whatever the backend.
+ *
+ * A file that changes or moves while it's copied keeps its links, so the folder
+ * is walked until a walk comes across none, and `StillShared` if none does.
  *
  * Only on Linux, which has `/proc` to hold a folder by. macOS has no block to
  * keep an agent out of the rest either.
@@ -176,8 +202,21 @@ const walk = async (path: string | Buffer, between: Between) => {
 export const ownFiles = (folder: string, between: Between = {}) =>
   process.platform !== "linux"
     ? Effect.void
-    : Effect.tryPromise({
-        try: () => walk(folder, between),
-        catch: (cause) =>
-          new StillShared({ path: folder, message: String(cause) }),
+    : Effect.gen(function* () {
+        let linked: string | undefined;
+
+        for (let walked = 0; walked < walks; walked++) {
+          linked = yield* Effect.tryPromise({
+            try: () => walk(folder, between),
+            catch: (cause) =>
+              new StillShared({ path: folder, message: String(cause) }),
+          });
+
+          if (linked === undefined) return;
+        }
+
+        return yield* new StillShared({
+          path: folder,
+          message: `${folder}/${linked} still had another link after ${walks} walks`,
+        });
       });
