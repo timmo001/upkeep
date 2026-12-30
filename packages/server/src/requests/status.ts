@@ -139,7 +139,8 @@ const domainOf = (tool: string): MessageStatus | undefined => {
 
 /** What a running tool is shown as, or nothing while its input is still being written. */
 export const activityPhrase = (part: ToolPart): MessageStatus | undefined => {
-  if (part.name === "websearch" || part.name === "webfetch") return words.web;
+  // OpenCode 2.7.0 renamed `webfetch` to `fetch`; older servers still say the first
+  if (["websearch", "webfetch", "fetch"].includes(part.name)) return words.web;
 
   if (part.name !== "execute") return words.looking;
 

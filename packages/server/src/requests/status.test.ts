@@ -300,6 +300,7 @@ test("a tool is only ever one of the fixed words", () => {
     )?.text,
     activityPhrase(tool("plannotator_inbox"))?.text,
     activityPhrase(tool("webfetch", { input: "private" }))?.text,
+    activityPhrase(tool("fetch"))?.text,
     activityPhrase(tool("Aidan's secret tool"))?.text,
     activityPhrase(tool("execute", { status: "streaming" }))?.text,
   ]).toEqual([
@@ -310,6 +311,7 @@ test("a tool is only ever one of the fixed words", () => {
     "Looking into it",
     "Checking the cameras",
     "Looking into it",
+    "Checking the web",
     "Checking the web",
     "Looking into it",
     undefined,
