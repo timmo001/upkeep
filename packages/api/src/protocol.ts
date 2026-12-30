@@ -21,7 +21,8 @@
  * serves, follows it. A move's plain folder's `scratch` didn't: an older worker
  * ignores it and lands as it did before. `github.coAuthor` didn't: an older
  * worker never calls it, and a newer one pushes without the co-author when an
- * older server can't answer.
+ * older server can't answer. `inbox.report` and `inbox.waiting` didn't: an
+ * older server refuses a worker's report, which the worker logs once.
  * 32: attached files upload over plain HTTP, and messages carry them by id.
  */
 export const protocol = 32;
