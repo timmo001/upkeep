@@ -1683,6 +1683,7 @@ for (const routes of ["missing", "malformed", "wrong shape"] as const)
     expect(
       warned.filter((line) => line.includes("route didn't answer")),
     ).toEqual([
+      expect.stringContaining("inbox list"),
       expect.stringContaining("inbox projects"),
       expect.stringContaining("inbox agents"),
     ]);
