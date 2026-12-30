@@ -5,8 +5,9 @@
  * The real stop is that its shell has no GitHub login, which Upkeep's OpenCode
  * plugin sees to (`login.ts`) before it lifts the last rule here. The `gh`
  * Code Mode tools keep the login, so they only read: every write of theirs is
- * denied, but for downloads and clones, which write on this machine. So are
- * the tools that would reach the login another way, or act outside the run.
+ * denied, but for downloads, which write on this machine. So are the tools
+ * that would reach the login another way, start a program where it is, or act
+ * outside the run.
  */
 import type { PermissionRule } from "@upkeep/opencode-client/Schema";
 
@@ -40,6 +41,41 @@ const writesOnly = (
   })),
 ];
 
+/**
+ * Tools that run in the server, where the login is, and can start a program a
+ * repository's own files name: a commit hook, `core.fsmonitor`, a diff driver,
+ * a template in `mise.toml`, `.pnpmfile.cjs`. A read starts one too, and asks
+ * nothing, so each is denied by its tool's name. The shell does the same work
+ * with the login hidden.
+ */
+const startPrograms = [
+  ...[
+    "mise",
+    "git",
+    "context",
+    "aube",
+    "bun",
+    "npm",
+    "pnpm",
+    "yarn",
+    "skill-maintenance",
+  ].map((namespace) => `${namespace}_*`),
+  // The `dot` reads that work through a repository's files
+  ...[
+    "git_commit",
+    "git_diff",
+    "git_log_show",
+    "git_issues",
+    "agent_lint",
+    "agent_oxlint",
+    "skills_validate",
+    "skills_check",
+    "doctor",
+    "herdr_context",
+    "updates_status",
+  ].map((tool) => `dot_${tool}`),
+];
+
 /** Tools a run's session has none of. */
 const off = [
   // Drives a browser
@@ -52,17 +88,24 @@ const off = [
   ...[
     "aube",
     "bun",
+    "context",
+    "dot",
+    "git",
     "hyprctl",
     "jobs",
     "mise",
+    // Writes a note and commits it, with the vault's hooks
+    "notes",
     "npm",
     "omarchy",
     "pitchfork",
     "pnpm",
+    "skill-maintenance",
     "system-bridge",
     "systemd",
     "yarn",
   ].map((namespace) => `${namespace}.write *`),
+  ...startPrograms,
   // Starts or wakes a session, or runs a prompt later
   "opencode2.write *",
   "opencode_session_*",
@@ -96,10 +139,9 @@ const off = [
 ];
 
 export const noPosting: ReadonlyArray<PermissionRule> = [
-  ...writesOnly("gh.write", ["run_download", "release_download", "repo_clone"]),
+  // `repo_clone` isn't kept: a clone over SSH from the shell does the same
+  ...writesOnly("gh.write", ["run_download", "release_download"]),
   deny("gh.bot *"),
-  // Commits, and pushes over SSH
-  ...writesOnly("dot.write", ["git_commit"]),
   ...off.map((action) => deny(action)),
   // `gh` has no login there, so it's refused with a word rather than a 401
   deny("shell", "gh *"),

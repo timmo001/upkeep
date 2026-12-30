@@ -957,7 +957,7 @@ A heal never triggers a heal: Runs doesn't emit `automation.failed` for a run fi
 
 A run failed, and the rules couldn't settle why. The finding says which automation, which run, the coordinator it belongs to, the failure text and the repository, if there is one.
 
-Find the cause: read the run's log with `upkeep log read` filtered to that run, and the repository's code that the failure points to. If the cause is obvious and the fix belongs in this repository, make the fix, run the repository's checks and commit. Upkeep pushes it in a push-first repository and holds it for him to review otherwise.
+Find the cause: read the run's log with the `upkeep_log_read` tool filtered to that run, and the repository's code that the failure points to. If the cause is obvious and the fix belongs in this repository, make the fix, run the repository's checks and commit. Upkeep pushes it in a push-first repository and holds it for him to review otherwise.
 
 If you can't fix it, the fix isn't this repository's, or it needs a decision, change nothing and end with `result: "needs-you"` and a question that names the cause and recommends a fix. When the finding has no repository, always do that: there is nothing to change here.
 ```
