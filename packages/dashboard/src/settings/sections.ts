@@ -77,7 +77,7 @@ export const sections: Readonly<Record<SectionId, Section>> = {
   },
   notifications: {
     title: "Notifications",
-    hint: "Devices that get pushes, and which groups",
+    hint: "Devices and computers, and which groups each gets",
     icon: phBell,
   },
 };
@@ -402,8 +402,8 @@ export const settingsOf = (
       ]),
   entry(
     "subscriptions",
-    "Subscribed devices",
-    "The devices that get notifications; unsubscribe one here.",
+    "Devices and computers",
+    "What gets notifications; unsubscribe a device, or turn a computer's pop-ups off.",
     "notifications",
   ),
   ...Object.entries(categoryHelp).map(([category, help]) =>

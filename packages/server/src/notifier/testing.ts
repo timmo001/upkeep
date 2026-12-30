@@ -141,14 +141,15 @@ const handlers = (machine: string, received: Ref.Ref<ReadonlyArray<string>>) =>
     "worker.scanRepos": unused,
   } satisfies Parameters<typeof WorkerRpcs.toLayer>[0]);
 
-/** A connected machine's name and the tools it advertises. */
+/** A machine's name, the tools it advertises and whether it's connected, else yes. */
 export interface Desktop {
   readonly machine: string;
   readonly tools: ReadonlyArray<string>;
+  readonly connected?: boolean;
 }
 
 /**
- * Machines and a Channel over `desktops`, all connected, plus `received`, the
+ * Machines and a Channel over `desktops`, plus `received`, the
  * `machine:title` of each `worker.notify` any of them got (`machine:close
  * title` for a take-back), in order.
  */
@@ -190,7 +191,10 @@ export const desktops = (
             takesSessions: true,
             herdrHome: false,
           },
-          connected: true,
+          // Read each time, so a test can bring one back
+          get connected() {
+            return each.connected ?? true;
+          },
           lastSeen: now,
           startedAt: now,
         });
@@ -213,7 +217,9 @@ export const desktops = (
         connect: unused,
         worker: (machine) =>
           Effect.succeed(Option.fromNullishOr(clients.get(machine))),
-        connected: Effect.succeed(records.map((each) => each.id)),
+        connected: Effect.sync(() =>
+          records.flatMap((each) => (each.connected ? [each.id] : [])),
+        ),
         changes: Stream.empty,
       });
 

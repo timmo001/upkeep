@@ -26,6 +26,8 @@
  * a report's `resolved`, which an older server ignores, or `work.queue` and
  * `work.update`'s `status`, `place` and `session`: an older server ignores the
  * three and doesn't answer the one, and only newer callers ask.
+ * `notifier.computers` and `notifier.setComputer` didn't: only the dashboard,
+ * which the server itself serves, calls them.
  * 32: attached files upload over plain HTTP, and messages carry them by id.
  */
 export const protocol = 32;

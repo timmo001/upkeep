@@ -2973,6 +2973,26 @@ test("each service's handlers refuse the scopes that may not call them", async (
           ),
           scoped.dashboard,
         ),
+        notifierSetComputerAsPlugin: yield* outcome(
+          Effect.flatMap(NotifierService, (notifier) =>
+            notifier.setComputer({
+              machine: MachineId.make("elsewhere"),
+              on: false,
+              categories: [],
+            }),
+          ),
+          scoped.plugin,
+        ),
+        notifierSetComputer: yield* pastScope(
+          Effect.flatMap(NotifierService, (notifier) =>
+            notifier.setComputer({
+              machine: MachineId.make("elsewhere"),
+              on: false,
+              categories: [],
+            }),
+          ),
+          scoped.dashboard,
+        ),
         notifierPublicKey: yield* outcome(
           Effect.flatMap(NotifierService, (notifier) => notifier.publicKey()),
           scoped.worker,
@@ -3132,6 +3152,8 @@ test("each service's handlers refuse the scopes that may not call them", async (
     notifierNotify: "past the scope check",
     notifierSubscribe: "Unauthorized: A cli token can't do this",
     notifierSubscribeAsDashboard: "ok",
+    notifierSetComputerAsPlugin: "Unauthorized: A plugin token can't do this",
+    notifierSetComputer: "past the scope check",
     notifierPublicKey: "ok",
     sessionsLinkAsWorker: "past the scope check",
     sessionsLink: "ok",

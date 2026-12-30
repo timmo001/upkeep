@@ -32,6 +32,7 @@ import {
   AutomationId,
   CoordinatorId,
   type HeldId,
+  MachineId,
   RunId,
 } from "@upkeep/api/ids";
 import type { IssuedToken } from "@upkeep/api/infra/Schema";
@@ -40,6 +41,7 @@ import { LiveChange, LiveItem } from "@upkeep/api/live/Schema";
 import { Service as Log } from "@upkeep/api/log/Service";
 import { Service as MachinesService } from "@upkeep/api/machines/Service";
 import {
+  computerCategories,
   Decision,
   DeviceKind,
   type Notification,
@@ -682,6 +684,129 @@ test("a connected machine with notify-send gets worker.notify, one that fails do
 
   // The phone was still pushed after the broken desktop died.
   expect(sent).toHaveLength(1);
+});
+
+test("a computer turned off, or out of the group, gets no pop-up, a choice for one away counts when it's back, and a take-back still reaches them", async () => {
+  const received = Ref.makeUnsafe<ReadonlyArray<string>>([]);
+
+  const away = {
+    machine: "away",
+    tools: ["notify-send", "gdbus"],
+    connected: false,
+  };
+
+  const machines: ReadonlyArray<Desktop> = [
+    { machine: "on", tools: ["notify-send", "gdbus"] },
+    { machine: "off", tools: ["notify-send", "gdbus"] },
+    { machine: "quiet", tools: ["notify-send", "gdbus"] },
+    away,
+    { machine: "bare", tools: ["gh"] },
+  ];
+
+  const result = await run(
+    [],
+    Effect.gen(function* () {
+      const notifier = yield* Notifier;
+      const before = yield* notifier.computers();
+
+      // Shown before anything was turned off
+      yield* notifier.notify(
+        notification({ key: "early", title: "Early", urgent: true }),
+      );
+
+      yield* ticks;
+
+      for (const [machine, on, categories] of [
+        ["off", false, computerCategories],
+        ["quiet", true, ["decisions"]],
+        ["away", false, computerCategories],
+      ] as const)
+        yield* notifier.setComputer({
+          machine: MachineId.make(machine),
+          on,
+          categories,
+        });
+
+      yield* notifier.notify(
+        notification({
+          key: "p",
+          title: "Allow",
+          category: "permissions",
+          urgent: true,
+        }),
+      );
+
+      yield* ticks;
+
+      // It comes back: what was chosen while it was away is still so
+      away.connected = true;
+
+      yield* notifier.notify(
+        notification({
+          key: "d",
+          title: "Pick",
+          category: "decisions",
+          urgent: true,
+        }),
+      );
+
+      yield* ticks;
+
+      yield* notifier.notify(
+        notification({ key: "early", title: "Early", close: true }),
+      );
+
+      yield* ticks;
+
+      const unknown = yield* notifier
+        .setComputer({
+          machine: MachineId.make("nope"),
+          on: false,
+          categories: [],
+        })
+        .pipe(Effect.flip);
+
+      return {
+        before,
+        after: yield* notifier.computers(),
+        unknown,
+        received: yield* Ref.get(received),
+      };
+    }),
+    { machines: desktops(machines, received) },
+  );
+
+  expect(result.before).toEqual(
+    ["on", "off", "quiet", "away"].map((machine) => ({
+      machine: MachineId.make(machine),
+      on: true,
+      categories: computerCategories,
+    })),
+  );
+
+  expect(result.after.map((each) => [each.machine, each.on])).toEqual([
+    [MachineId.make("on"), true],
+    [MachineId.make("off"), false],
+    [MachineId.make("quiet"), true],
+    [MachineId.make("away"), false],
+  ]);
+
+  expect(result.unknown._tag).toBe("MachineNotFound");
+
+  const shownOn = (title: string) =>
+    result.received.filter((each) => each.endsWith(`:${title}`)).toSorted();
+
+  expect(shownOn("Allow")).toEqual(["on:Allow"]);
+  expect(shownOn("Pick")).toEqual(["on:Pick", "quiet:Pick"]);
+
+  expect(
+    result.received.filter((each) => each.includes(":close ")).toSorted(),
+  ).toEqual([
+    "away:close Early",
+    "off:close Early",
+    "on:close Early",
+    "quiet:close Early",
+  ]);
 });
 
 test("two concurrent notifications with one key send once", async () => {

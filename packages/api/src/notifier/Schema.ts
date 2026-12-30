@@ -123,6 +123,20 @@ export interface SubscriptionRef extends Schema.Schema.Type<
   typeof SubscriptionRef
 > {}
 
+/** The groups a computer's pop-ups can be in: Live Updates only go to phones. */
+export const computerCategories: ReadonlyArray<Category> =
+  Category.literals.filter((category) => category !== "live");
+
+/** A computer that can show pop-ups, and which it's asked to show. */
+export const Computer = Schema.Struct({
+  machine: MachineId,
+  /** Off, it's shown nothing, whatever its groups. */
+  on: Schema.Boolean,
+  categories: Schema.Array(Category),
+});
+
+export interface Computer extends Schema.Schema.Type<typeof Computer> {}
+
 export class SubscriptionNotFound extends Schema.TaggedError<SubscriptionNotFound>()(
   "SubscriptionNotFound",
   { id: Schema.NonEmptyString },

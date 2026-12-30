@@ -1,6 +1,7 @@
 /**
  * The Notifier service's tables, written by S12: push subscriptions, the keys
- * of recent notifications, and the server's VAPID key pair. The store's
+ * of recent notifications, which pop-ups each computer shows, and the
+ * server's VAPID key pair. The store's
  * baseline runs these in its fixed order; no other service reads or writes
  * them.
  */
@@ -18,6 +19,12 @@ export const statements: ReadonlyArray<string> = [
   `CREATE TABLE IF NOT EXISTS notify_keys (
     key TEXT PRIMARY KEY,
     at TEXT NOT NULL
+  ) STRICT`,
+  // A computer with no row is on, with every group
+  `CREATE TABLE IF NOT EXISTS notify_computers (
+    machine TEXT PRIMARY KEY,
+    enabled INTEGER NOT NULL,
+    categories TEXT NOT NULL
   ) STRICT`,
   `CREATE TABLE IF NOT EXISTS vapid (
     id INTEGER PRIMARY KEY CHECK (id = 1),

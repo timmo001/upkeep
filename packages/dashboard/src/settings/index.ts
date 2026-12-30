@@ -63,6 +63,8 @@ import {
   Category,
   DeviceKind,
   type Subscribed,
+  type Computer,
+  computerCategories,
 } from "@upkeep/api/notifier/Schema";
 import * as Notifier from "@upkeep/api/notifier/Service";
 import type { Home } from "@upkeep/api/requests/Schema";
@@ -397,6 +399,7 @@ export class SettingsSheet extends Sheet implements Guard {
     backups: { state: true },
     machines: { state: true },
     subscriptions: { state: true },
+    computers: { state: true },
     running: { state: true },
     deviceName: { state: true },
     issued: { state: true },
@@ -925,6 +928,7 @@ export class SettingsSheet extends Sheet implements Guard {
   declare private backups: ReadonlyArray<Backup>;
   declare private machines: ReadonlyArray<Machine>;
   declare private subscriptions: ReadonlyArray<Subscribed>;
+  declare private computers: ReadonlyArray<Computer>;
   declare private running: string | undefined;
   declare private deviceName: string;
   declare private issued: IssuedToken | undefined;
@@ -1047,6 +1051,7 @@ export class SettingsSheet extends Sheet implements Guard {
     this.backups = [];
     this.machines = [];
     this.subscriptions = [];
+    this.computers = [];
     this.running = undefined;
     this.deviceName = "";
     this.issued = undefined;
@@ -1191,6 +1196,12 @@ export class SettingsSheet extends Sheet implements Guard {
             ),
             (subscriptions) => {
               this.subscriptions = subscriptions;
+            },
+          ),
+          part(
+            Effect.flatMap(Notifier.Service, (service) => service.computers()),
+            (computers) => {
+              this.computers = computers;
             },
           ),
           part(
@@ -3614,9 +3625,12 @@ export class SettingsSheet extends Sheet implements Guard {
   private readDevices() {
     this.call(
       "notifications",
-      Effect.flatMap(Notifier.Service, (service) => service.subscriptions()),
-      (subscriptions) => {
+      Effect.flatMap(Notifier.Service, (service) =>
+        Effect.all([service.subscriptions(), service.computers()]),
+      ),
+      ([subscriptions, computers]) => {
         this.subscriptions = subscriptions;
+        this.computers = computers;
 
         return undefined;
       },
@@ -3673,6 +3687,74 @@ export class SettingsSheet extends Sheet implements Guard {
       },
       () => "That device is no longer subscribed.",
     );
+  }
+
+  /** Saves which pop-ups a computer shows. */
+  private setComputer(computer: Computer) {
+    this.call(
+      "notifications",
+      Effect.flatMap(Notifier.Service, (service) =>
+        service.setComputer(computer),
+      ),
+      (saved) => {
+        this.computers = this.computers.map((each) =>
+          each.machine === saved.machine ? saved : each,
+        );
+
+        return undefined;
+      },
+      () => "That computer is no longer there.",
+    );
+  }
+
+  /** A computer in the list of devices: whether it shows pop-ups, and which. */
+  private computerItem(computer: Computer) {
+    const { on, categories } = computer;
+    const machine = this.machines.find((each) => each.id === computer.machine);
+
+    const save = (change: Partial<Pick<Computer, "on" | "categories">>) =>
+      this.setComputer({
+        machine: computer.machine,
+        on,
+        categories,
+        ...change,
+      });
+
+    return html`<li class="item" data-computer=${computer.machine}>
+      <strong>${this.machineName(computer.machine)}</strong>
+      <span class="muted">Computer</span>
+      ${
+        machine?.connected === false
+          ? html`<span class="muted" data-away>Not connected</span>`
+          : nothing
+      }
+      <gw-switch
+        label="Pop-ups"
+        data-popups
+        .checked=${live(on)}
+        @change=${(event: Event) => save({ on: checkedOf(event) })}
+      ></gw-switch>
+      <div class="categories" data-categories>
+        ${computerCategories.map(
+          (category) =>
+            html`<gw-switch
+              label=${categoryLabels[category]}
+              hint=${categoryHelp[category]}
+              data-category=${category}
+              ?disabled=${!on}
+              .checked=${live(categories.includes(category))}
+              @change=${(event: Event) =>
+                save({
+                  categories: computerCategories.filter((each) =>
+                    each === category
+                      ? checkedOf(event)
+                      : categories.includes(each),
+                  ),
+                })}
+            ></gw-switch>`,
+        )}
+      </div>
+    </li>`;
   }
 
   private notificationsSection() {
@@ -3738,9 +3820,10 @@ export class SettingsSheet extends Sheet implements Guard {
               ${this.deviceGets(subscription)}
             </li>`,
         )}
+        ${this.computers.map((computer) => this.computerItem(computer))}
       </ul>
       ${
-        this.subscriptions.length === 0
+        this.subscriptions.length === 0 && this.computers.length === 0
           ? html`<gw-empty-state heading="No device is subscribed"
               >Subscribe this device above, or another from its own
               dashboard.</gw-empty-state
@@ -4146,7 +4229,7 @@ export class SettingsSheet extends Sheet implements Guard {
       case "backups":
         return this.backups.length;
       case "notifications":
-        return this.subscriptions.length;
+        return this.subscriptions.length + this.computers.length;
       default:
         return undefined;
     }

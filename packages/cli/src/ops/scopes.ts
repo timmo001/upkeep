@@ -65,6 +65,7 @@ export const restricted: Readonly<
   "notifier.subscribe": ["dashboard"],
   "notifier.unsubscribe": ["dashboard"],
   "notifier.setCategories": ["dashboard"],
+  "notifier.setComputer": ["dashboard"],
   "sessions.observe": ["worker"],
   "sessions.failed": ["worker"],
   "sessions.recordMedia": ["worker"],

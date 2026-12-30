@@ -40,7 +40,9 @@ import { expect } from "@anomaly/tear/mbt";
 import { CurrentCaller } from "@upkeep/api/auth";
 import { route } from "@upkeep/api/coordinators/route";
 import { Coordinator } from "@upkeep/api/coordinators/Schema";
-import { RepoSlug } from "@upkeep/api/ids";
+import { MachineId, RepoSlug } from "@upkeep/api/ids";
+import * as Machines from "@upkeep/api/machines/Service";
+import { protocol } from "@upkeep/api/protocol";
 import * as Infra from "@upkeep/api/infra/Service";
 import { Recommendations } from "@upkeep/api/infra/Recommendations";
 import {
@@ -49,7 +51,12 @@ import {
   Profiles,
   Settings,
 } from "@upkeep/api/infra/Schema";
-import { Category, Subscribed } from "@upkeep/api/notifier/Schema";
+import {
+  Category,
+  Computer,
+  computerCategories,
+  Subscribed,
+} from "@upkeep/api/notifier/Schema";
 import * as Notifier from "@upkeep/api/notifier/Service";
 import { roles } from "./settings/form.ts";
 import {
@@ -191,6 +198,22 @@ const seed = Effect.gen(function* () {
 
   yield* infra.revokeToken({ id: gonePhone.token.id });
 
+  // Two computers that can show pop-ups, both away
+  for (const id of ["suite-desktop", "suite-station"])
+    yield* (yield* Machines.Service).hello({
+      machine: MachineId.make(id),
+      protocol,
+      version: "1.0.0",
+      instance: "suite",
+      capabilities: {
+        os: "linux",
+        arch: "x64",
+        runners: [],
+        tools: ["notify-send"],
+        steps: [],
+      },
+    });
+
   // A machine that lists models, so the pickers are shown rather than text
   yield* connect([]);
 }).pipe(Effect.orDie);
@@ -205,6 +228,7 @@ const ServerView = Schema.Struct({
   tokens: Schema.Array(AccessToken),
   backups: Schema.Array(Backup),
   subscriptions: Schema.Array(Subscribed),
+  computers: Schema.Array(Computer),
 });
 
 const observe = Effect.gen(function* () {
@@ -223,6 +247,9 @@ const observe = Effect.gen(function* () {
     backups: Schema.encodeSync(Schema.Array(Backup))(yield* infra.backups()),
     subscriptions: Schema.encodeSync(Schema.Array(Subscribed))(
       yield* (yield* Notifier.Service).subscriptions(),
+    ),
+    computers: Schema.encodeSync(Schema.Array(Computer))(
+      yield* (yield* Notifier.Service).computers(),
     ),
   };
 });
@@ -315,6 +342,14 @@ const ViewSchema = Schema.Struct({
       gets: Schema.NullOr(Schema.String),
     }),
   ),
+  computers: Schema.Array(
+    Schema.Struct({
+      id: Schema.String,
+      on: Schema.Boolean,
+      away: Schema.Boolean,
+      categories: Schema.Record(Schema.String, Schema.Boolean),
+    }),
+  ),
   /** Whether any of the Android app's own controls (Change address, this phone's push switch) is drawn: none outside the app. */
   appControls: Schema.Boolean,
   /** The Machines section's stressed memory field, and whether its limits say they're saved. */
@@ -393,6 +428,13 @@ type DriveAct =
       readonly kind: "category";
       readonly device: string;
       readonly category: string;
+      readonly on: boolean;
+    }
+  | {
+      /** A computer's Pop-ups switch, or one of its groups when `category` is set. */
+      readonly kind: "computer";
+      readonly computer: string;
+      readonly category?: string;
       readonly on: boolean;
     }
   | { readonly kind: "pick"; readonly id: SectionId }
@@ -903,7 +945,7 @@ const expectNavigation = (view: View, server: typeof ServerView.Type) => {
       coordinators: server.coordinators.length,
       access: server.tokens.length,
       backups: server.backups.length,
-      notifications: server.subscriptions.length,
+      notifications: server.subscriptions.length + server.computers.length,
     };
 
     for (const [id, count] of Object.entries(counts))
@@ -1222,6 +1264,24 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
           person: text(li.querySelector("[data-person]")),
           gets: text(li.querySelector(".gets")),
         })),
+        computers: [...(root?.querySelectorAll("li[data-computer]") ?? [])].map(
+          (li) => {
+            const checked = (each: Element | null) =>
+              each !== null && "checked" in each && each.checked === true;
+
+            return {
+              id: li.getAttribute("data-computer") ?? "",
+              on: checked(li.querySelector("[data-popups]")),
+              away: li.querySelector("[data-away]") !== null,
+              categories: Object.fromEntries(
+                [...li.querySelectorAll("[data-category]")].map((each) => [
+                  each.getAttribute("data-category") ?? "",
+                  checked(each),
+                ]),
+              ),
+            };
+          },
+        ),
         appControls:
           root?.querySelector("[data-change-address], [data-phone-push]") !=
           null,
@@ -1546,6 +1606,26 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
           target.dispatchEvent(new Event("change", { bubbles: true }));
         }, action);
 
+      case "computer":
+        return page.evaluate(({ computer, category, on }) => {
+          const control =
+            category === undefined
+              ? "[data-popups]"
+              : `[data-category="${category}"]`;
+
+          const target = document
+            .querySelector("upkeep-app")
+            ?.shadowRoot?.querySelector("upkeep-settings")
+            ?.shadowRoot?.querySelector(
+              `[data-computer="${computer}"] ${control}:not([disabled])`,
+            );
+
+          if (target === null || target === undefined) return;
+
+          Object.assign(target, { checked: on });
+          target.dispatchEvent(new Event("change", { bubbles: true }));
+        }, action);
+
       case "coordinator":
         return nav("coordinator", { coordinator: action.id });
 
@@ -1686,6 +1766,15 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
         for (const category of Category.literals)
           for (const on of [true, false])
             add({ kind: "category", device: device.id, category, on });
+
+    if (view.section === "notifications")
+      for (const computer of view.computers)
+        for (const on of [true, false]) {
+          add({ kind: "computer", computer: computer.id, on });
+
+          for (const category of computerCategories)
+            add({ kind: "computer", computer: computer.id, category, on });
+        }
 
     return out;
   },
@@ -2010,6 +2099,34 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
         view.devices.map((device) => device.id).toSorted(),
         "devices-shown-are-the-servers",
       ).toEqual(server.subscriptions.map((each) => each.id).toSorted());
+
+    if (view.section === "notifications")
+      expect(
+        view.computers.map((computer) => computer.id).toSorted(),
+        "computers-shown-are-the-servers",
+      ).toEqual(server.computers.map((each) => `${each.machine}`).toSorted());
+
+    for (const computer of view.computers) {
+      const held = server.computers.find(
+        (each) => each.machine === computer.id,
+      );
+
+      expect(
+        {
+          on: computer.on,
+          groups: Object.entries(computer.categories)
+            .filter(([, on]) => on)
+            .map(([category]) => category)
+            .toSorted(),
+          away: computer.away,
+        },
+        "a-computers-switches-show-what-the-server-keeps",
+      ).toEqual({
+        on: held?.on === true,
+        groups: held?.categories.toSorted() ?? [],
+        away: true,
+      });
+    }
 
     for (const device of view.devices) {
       const held = server.subscriptions.find((each) => each.id === device.id);

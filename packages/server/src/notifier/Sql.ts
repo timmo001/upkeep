@@ -2,12 +2,13 @@
  * The Notifier service over SQL: phone and desktop pushes from the one pure
  * decider, `decide`. Targets are every phone subscription whose categories
  * include the notification's, and each connected machine that has
- * `notify-send`; phones get a web push, with a dead subscription (a 404 or
- * 410 from the push service) deleted on the spot and any other refusal
- * logged with the status and body the push service gave, and desktops are
- * asked through the worker channel in the background, errors ignored: nothing
- * waits on a desktop. Keys of what was sent are kept so the same key twice
- * inside ten minutes sends once, and swept daily.
+ * `notify-send` and isn't turned off or out of that group; phones get a web
+ * push, with a dead subscription (a 404 or 410 from the push service) deleted
+ * on the spot and any other refusal logged with the status and body the push
+ * service gave, and desktops are asked through the worker channel in the
+ * background, errors ignored: nothing waits on a desktop. Keys of what was
+ * sent are kept so the same key twice inside ten minutes sends once, and
+ * swept daily.
  *
  * A push service can refuse a new address for a few seconds, so one turned on
  * less than a minute ago isn't deleted on a 404 or 410. The notification or
@@ -48,10 +49,13 @@ import { Service as Infra } from "@upkeep/api/infra/Service";
 import { Service as Live } from "@upkeep/api/live/Service";
 import type { LiveItem } from "@upkeep/api/live/Schema";
 import { Service as Log } from "@upkeep/api/log/Service";
+import { MachineNotFound } from "@upkeep/api/machines/Schema";
 import { Service as Machines } from "@upkeep/api/machines/Service";
 import { decide } from "@upkeep/api/notifier/decide";
 import {
   Category,
+  type Computer,
+  computerCategories,
   Decision,
   DeviceKind,
   type Notification,
@@ -118,6 +122,13 @@ interface SubscriptionRow {
   readonly renewed_at: string | null;
 }
 
+/** A computer someone chose for: one with no row is on, with every group. */
+interface ComputerRow {
+  readonly machine: string;
+  readonly enabled: number;
+  readonly categories: string;
+}
+
 /** What a push came to: `refused` is a 404 or 410 to an address too new to drop. */
 type Pushed = "sent" | "refused" | "dropped" | "failed";
 
@@ -147,6 +158,21 @@ const categoriesOf = (row: SubscriptionRow): ReadonlyArray<Category> =>
         decodeCategories(row.categories),
         () => defaultCategories,
       );
+
+const toComputer = (
+  machine: MachineId,
+  row: ComputerRow | undefined,
+): Computer => ({
+  machine,
+  on: row === undefined || row.enabled === 1,
+  categories:
+    row === undefined
+      ? computerCategories
+      : Option.getOrElse(
+          decodeCategories(row.categories),
+          () => computerCategories,
+        ),
+});
 
 const decodeSubscribed = Schema.decodeUnknownSync(
   Schema.Struct({
@@ -372,6 +398,29 @@ export const layerSql = Layer.effectContext(
               .map((machine) => machine.id),
           ),
         );
+
+    const computerRows = sql<ComputerRow>`SELECT * FROM notify_computers`.pipe(
+      Effect.orDie,
+      Effect.map((rows) => new Map(rows.map((row) => [row.machine, row]))),
+    );
+
+    /** The connected computers to show a notification in this group on. */
+    const desktopsFor = Effect.fnUntraced(function* (
+      category: Category | undefined,
+    ) {
+      const chosen = yield* computerRows;
+
+      return (yield* desktopsWith("notify-send")).filter((machine) => {
+        const row = chosen.get(machine);
+
+        // A computer nobody chose for gets everything
+        if (row === undefined) return true;
+
+        const computer = toComputer(machine, row);
+
+        return computer.on && wants(computer.categories, category);
+      });
+    });
 
     /** Asks each desktop in the background: one with no notification service can take over a minute to answer. */
     const popUp = (
@@ -826,7 +875,7 @@ export const layerSql = Layer.effectContext(
         wants(categoriesOf(row), notification.category),
       );
 
-      const machineIds = yield* desktopsWith("notify-send");
+      const machineIds = yield* desktopsFor(notification.category);
 
       const targets: ReadonlyArray<Target> = [
         ...phones.map((row) =>
@@ -1060,6 +1109,33 @@ export const layerSql = Layer.effectContext(
       return toSubscribed(row, (yield* deviceKinds)(row));
     });
 
+    const computers = Effect.fn("Notifier.computers")(function* () {
+      const chosen = yield* computerRows;
+
+      return (yield* machines.list())
+        .filter((machine) => machine.capabilities.tools.includes("notify-send"))
+        .map((machine) => toComputer(machine.id, chosen.get(machine.id)));
+    });
+
+    const setComputer = Effect.fn("Notifier.setComputer")(function* (
+      input: Computer,
+    ) {
+      const { machine } = input;
+
+      if (!(yield* machines.list()).some((each) => each.id === machine))
+        return yield* new MachineNotFound({ machine });
+
+      const categories = JSON.stringify([...new Set(input.categories)]);
+
+      yield* sql`INSERT INTO notify_computers (machine, enabled, categories)
+        VALUES (${machine}, ${input.on ? 1 : 0}, ${categories})
+        ON CONFLICT (machine) DO UPDATE SET enabled = excluded.enabled, categories = excluded.categories`.pipe(
+        Effect.orDie,
+      );
+
+      return toComputer(machine, (yield* computerRows).get(machine));
+    });
+
     const notified = new Set<string>();
 
     const sentBefore = (key: string) =>
@@ -1226,6 +1302,8 @@ export const layerSql = Layer.effectContext(
         unsubscribe,
         subscriptions,
         setCategories,
+        computers,
+        setComputer,
         publicKey,
       }),
     ).pipe(Context.add(TokenPush, tokenPush));

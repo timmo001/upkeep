@@ -382,8 +382,12 @@ happened, its notification is taken back: from the phones it was pushed to, and
 the pop-up from your desktops. A take-back a restart or an unreachable push
 service held up goes out when the server next starts. A desktop only gets
 notifications once its worker sees a display, so a server without one gets
-none. A pop-up shown before the desktop's worker restarted stays until you close
-it, as does one on a desktop that wasn't connected when the item was answered.
+none. A pop-up stays until you close it on a desktop that wasn't connected when
+the item was answered, and on Omarchy after its shell has restarted.
+
+Each computer that can show pop-ups is listed under
+[**Settings > Notifications**](#settings), beside your phones and browsers, where
+you turn its pop-ups off or pick their groups. A new computer starts on.
 
 **Send to Inbox** shows the message the server made for an item, without an
 agent, and sends it only when you press **Send**. Replies to it route back and
@@ -450,7 +454,11 @@ in a toast.
   Bridge and **Rename**. An off machine says when it was last seen. Below the
   cards are the limits for busy and stressed, the lower ones while a machine is
   in use and the least free disk, with **Use defaults**.
-- **Backups**, and **Notifications**, the push subscriptions.
+- **Backups**, and **Notifications**: the phones and browsers that subscribed,
+  and each computer that can show pop-ups, with their groups. **Unsubscribe**
+  removes a device. A computer's **Pop-ups** switch turns them all off, and it
+  says when the computer isn't connected; the choice counts when it's back.
+  Live updates only go to phones and browsers.
 - **Coordinators**: each one's description, remit and the machines its workers
   use, in order. A remit change shows where a sample routes now and after, and
   warns of a clash before saving.
