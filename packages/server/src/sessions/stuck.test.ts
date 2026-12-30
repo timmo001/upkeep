@@ -422,3 +422,27 @@ test("with background work out, a plain note about the wait isn't a report, and 
   ])
     expect(readsAsReport(report)).toBe(true);
 });
+
+test("a tool still running is named before one that finished beside it", () => {
+  const part = (name: string, status: string) => ({
+    type: "tool",
+    name,
+    state: { status },
+  });
+
+  const doing = (parts: Array<ReturnType<typeof part>>) =>
+    lastDoing({
+      id: "m",
+      role: "assistant",
+      text: "",
+      parts,
+      at: DateTime.makeUnsafe(start),
+    });
+
+  expect(
+    doing([part("execute", "running"), part("shell", "completed")]),
+  ).toBe("a execute call (running)");
+  expect(doing([part("execute", "completed"), part("shell", "error")])).toBe(
+    "a shell call (error)",
+  );
+});

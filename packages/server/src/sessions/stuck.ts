@@ -21,6 +21,13 @@ export const waitingStuckAfter = Duration.minutes(10);
 
 export const checkStuckEvery = Duration.minutes(1);
 
+/** A session whose script is stuck again within this is only stopped, and the user told. */
+export const scriptAgainWithin = Duration.minutes(15);
+
+/** What a session is told as its stuck script is stopped. */
+export const scriptStuckText = (seen: string) =>
+  `Stopped a script that was stuck: ${seen}.\n\nUpkeep interrupted your turn to stop it. Find out why it got stuck before running it again, and never run it unchanged.`;
+
 /**
  * How long a background shell or subagent counts as out. One lost in an
  * OpenCode restart never sends its result, so it can't count for ever; two
@@ -204,7 +211,10 @@ export const lastDoing = (message: TranscriptMessage | undefined): string => {
       ? "reading a background result"
       : "reading a system message";
 
-  const tool = partsOf(message).findLast((part) => part.type === "tool");
+  const tools = partsOf(message).filter((part) => part.type === "tool");
+  // One still running is what it's on, whatever finished beside it
+  const tool =
+    tools.findLast((part) => part.state?.status === "running") ?? tools.at(-1);
 
   if (tool !== undefined)
     return `a ${tool.name ?? "tool"} call (${tool.state?.status ?? "unknown"})`;
