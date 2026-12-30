@@ -772,6 +772,55 @@ test("a stuck script is stopped and told why only while it's the one running, wi
   expect(await stop(`${third}:0`, true)).toBe(true);
   expect(fake.handoffs.at(-1)?.resume).toBe(true);
 
+  // A subagent's parent is told in words, and woken
+  const parent = fake.seed({ title: "Parent", directory: root, metadata: {} });
+  const fourth = fake.tool(started.id, "execute", "running");
+
+  waiting().length = 0;
+  fake.sessions.get(started.id)!.busy = false;
+
+  let told = false;
+  const stopping = runtime
+    .runPromise(
+      Effect.flatMap(SessionRunner, (runner) =>
+        runner.stopScript({
+          session: decodeSession(started.id),
+          script: `${fourth}:0`,
+          seen: "5,000 calls",
+          again: false,
+          message: "Stopped a script that was stuck",
+          parent: {
+            session: decodeSession(parent.id),
+            message: "Stopped a script that was stuck in your subagent",
+          },
+        }),
+      ),
+    )
+    .finally(() => {
+      told = true;
+    });
+
+  // The pause for OpenCode to tell the parent runs on the test's clock
+  while (!told) {
+    await runtime.runPromise(TestClock.adjust("1 second"));
+    await Bun.sleep(5);
+  }
+
+  await stopping;
+
+  expect(fake.handoffs.slice(-2)).toEqual([
+    {
+      session: started.id,
+      text: "Stopped a script that was stuck",
+      resume: true,
+    },
+    {
+      session: parent.id,
+      text: "Stopped a script that was stuck in your subagent",
+      resume: true,
+    },
+  ]);
+
   await runtime.dispose();
 });
 

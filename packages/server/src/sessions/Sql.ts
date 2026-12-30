@@ -195,6 +195,7 @@ import {
   runningStuckAfter,
   scriptAgainWithin,
   scriptStuckText,
+  scriptStuckParentText,
   stallOf,
   stuckText,
   isBackgroundResult,
@@ -1198,10 +1199,8 @@ export const layerSql = Layer.effectContext(
 
     // ---- failed turns nothing carried on --------------------------------
 
-    const freshOrLeave = [
-      { id: "fresh", label: "Start fresh" },
-      { id: "leave", label: "Leave it" },
-    ];
+    const leave = [{ id: "leave", label: "Leave it" }];
+    const freshOrLeave = [{ id: "fresh", label: "Start fresh" }, ...leave];
 
     const heldStopped = (session: string) =>
       held
@@ -1232,6 +1231,7 @@ export const layerSql = Layer.effectContext(
       row: Row,
       title: string,
       summary: string,
+      choices = freshOrLeave,
     ) {
       const stopped: Stopped = { message: title, at: yield* DateTime.now };
 
@@ -1248,7 +1248,7 @@ export const layerSql = Layer.effectContext(
         coordinator: decodeCoordinatorId(row.owner_coordinator),
         title,
         summary,
-        choices: freshOrLeave,
+        choices,
         urgent: true,
         about: {
           session: decodeSessionId(row.id),
@@ -6826,6 +6826,18 @@ export const layerSql = Layer.effectContext(
       const again =
         last !== undefined && now - last < Duration.toMillis(scriptAgainWithin);
 
+      // The session that made this OpenCode subagent: one Upkeep started has a
+      // `session_starts` row, whoever its parent is
+      const started =
+        yield* sql`SELECT 1 FROM session_starts WHERE session = ${row.id}`.pipe(
+          Effect.orDie,
+        );
+
+      const parent =
+        row.parent === null || started.length > 0
+          ? undefined
+          : yield* rowOf(row.parent);
+
       // The first time it's told why in the same step that stops it; a second
       // time it's only stopped, so it can't go straight back to it
       const stopped = yield* viaWorker(row.machine, (worker) =>
@@ -6835,6 +6847,13 @@ export const layerSql = Layer.effectContext(
           seen: input.seen,
           again,
           message: scriptStuckText(input.seen, again),
+          ...(parent !== undefined &&
+            parent.state !== "ended" && {
+              parent: {
+                session: decodeSessionId(parent.id),
+                message: scriptStuckParentText(row, input.seen, again),
+              },
+            }),
         }),
       ).pipe(
         Effect.timeoutOrElse({
@@ -6867,7 +6886,9 @@ export const layerSql = Layer.effectContext(
       yield* holdStopped(
         row,
         `${row.title}'s script got stuck again`,
-        `${what}, for the second time in ${Duration.toMinutes(scriptAgainWithin)} minutes: ${input.seen}. ${row.title} wasn't asked to carry on this time. Send it a message, or Start fresh.`,
+        `${what}, for the second time in ${Duration.toMinutes(scriptAgainWithin)} minutes: ${input.seen}. ${row.title} wasn't asked to carry on this time. ${parent === undefined ? "Send it a message, or Start fresh." : `It's a subagent of ${parent.title}, which was told.`}`,
+        // A fresh session would be one its parent can't follow
+        parent === undefined ? freshOrLeave : leave,
       );
     });
 

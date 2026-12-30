@@ -134,6 +134,10 @@ limit, and so is a session waiting on a permission or a question.
   interrupted, left a notice that doesn't wake it, and held as an urgent
   decision. It only carries on if a message of yours is waiting.
 
+An OpenCode subagent is stopped the same way, and OpenCode tells the session that
+started it only that it was cancelled, so Upkeep also tells that session why. Its
+decision offers no Start fresh, as the parent couldn't follow the new session.
+
 An automation's own agent is stopped the same way: the run waits on through the
 first stop, and on the second its step fails, naming the script, in place of a
 decision.

@@ -135,6 +135,13 @@ export const StopScript = Schema.Struct({
   again: Schema.Boolean,
   /** What the session is told. */
   message: Schema.NonEmptyString,
+  /**
+   * For an OpenCode subagent, the session that started it. OpenCode tells it
+   * only that the subagent was cancelled, so it's told why in words.
+   */
+  parent: Schema.optionalKey(
+    Schema.Struct({ session: SessionId, message: Schema.NonEmptyString }),
+  ),
 });
 
 export interface StopScript extends Schema.Schema.Type<typeof StopScript> {}

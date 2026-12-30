@@ -71,6 +71,8 @@ const startsAtOnce = 4;
 const settledWithin = Duration.seconds(15);
 const sendWithin = Duration.seconds(60);
 const afterCommandWithin = Duration.seconds(5);
+/** How long OpenCode is given to tell a parent its subagent was cancelled. */
+const cancelledWithin = Duration.seconds(1);
 
 /** For OpenCode's calls that send one message, all of them together. */
 const inTime = Effect.timeoutOrElse({
@@ -552,7 +554,7 @@ export const layer = Layer.effect(
       // isn't stopped, and no message lands between the interrupt and the reason
       // A second time it's told too, but nothing wakes it to read that,
       // unless a message of the person's own is waiting for it
-      stopScript: ({ session, script, seen, again, message }) =>
+      stopScript: ({ session, script, seen, again, message, parent }) =>
         Effect.andThen(
           settled,
           oneAtATime(session)(
@@ -581,6 +583,13 @@ export const layer = Layer.effect(
               yield* Effect.gen(function* () {
                 yield* oc.interrupt(session);
 
+                // OpenCode cancels a subagent its parent is waiting on, which
+                // drops anything sent before it has
+                if (parent !== undefined) {
+                  yield* oc.wait(session);
+                  yield* Effect.sleep(cancelledWithin);
+                }
+
                 // An interrupt leaves what was queued waiting for a turn
                 const wake =
                   !again ||
@@ -589,6 +598,18 @@ export const layer = Layer.effect(
                   );
 
                 yield* oc.notice(session, message, wake);
+
+                if (parent !== undefined)
+                  yield* oc
+                    .notice(parent.session, parent.message, true)
+                    .pipe(
+                      Effect.catchCause((cause) =>
+                        Effect.logWarning(
+                          `Couldn't tell ${parent.session} about its subagent's stuck script`,
+                          cause,
+                        ),
+                      ),
+                    );
               }).pipe(
                 Effect.onError(() => Effect.sync(() => stops.delete(session))),
                 Effect.ensuring(Deferred.succeed(told, undefined)),

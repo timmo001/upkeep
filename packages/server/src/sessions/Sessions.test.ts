@@ -7716,6 +7716,55 @@ test("a script that ended before it could be stopped isn't noted or counted", as
   expect(result.next.map((each) => each.again)).toEqual([false]);
 });
 
+test("a subagent's stuck script is told to its parent in words, and its card offers no Start fresh", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      yield* ready;
+      const sessions = yield* Service;
+      const parent = yield* begin({ work: (yield* newWork(upkeep)).id });
+
+      const subagent = yield* sessions.link({
+        session: SessionId.make("ses_sub"),
+        machine: parent.machine,
+        runner: "headless",
+        directory: "/work",
+        title: "Look",
+        parent: parent.id,
+      });
+
+      yield* (yield* Fixture).adopt(parent.machine, "ses_sub");
+
+      const report = sessions.scriptStuck({
+        session: subagent.id,
+        script: "msg_a:0",
+        seen: "5,000 calls",
+      });
+
+      yield* sessions.observe({ session: subagent.id, state: "running" });
+      yield* report;
+      yield* report;
+
+      const held = yield* (yield* Held.Service).list({
+        kinds: ["failure"],
+        states: ["open"],
+      });
+
+      return { parent, stops: yield* scriptStops(subagent.id), held };
+    }),
+  );
+
+  expect(result.stops.map((each) => each.parent?.session)).toEqual([
+    result.parent.id,
+    result.parent.id,
+  ]);
+  expect(result.stops[0]?.parent?.message).toContain("your subagent Look");
+  expect(result.stops[0]?.parent?.message).toContain("is carrying on");
+  expect(result.stops[1]?.parent?.message).toContain("no more will come");
+  expect(result.held.map((item) => item.choices)).toEqual([
+    [{ id: "leave", label: "Leave it" }],
+  ]);
+});
+
 /** What a coordinator was woken with about `session`. */
 const toldAbout = (coordinator: string, session: string, saying = "") =>
   Effect.map(

@@ -32,6 +32,18 @@ export const scriptStuckText = (seen: string, again: boolean) =>
       : "Upkeep interrupted your turn to stop it. Find out why it got stuck before running it again, and never run it unchanged."
   }`;
 
+/** What a parent is told about its subagent, which OpenCode only calls cancelled. */
+export const scriptStuckParentText = (
+  subagent: { readonly title: string; readonly id: string },
+  seen: string,
+  again: boolean,
+) =>
+  `Stopped a script that was stuck${again ? " again" : ""} in your subagent ${subagent.title} (${subagent.id}): ${seen}.\n\n${
+    again
+      ? "Upkeep stopped it and didn't ask it to carry on, so no more will come from it: carry on without it, and don't run the same script unchanged."
+      : "OpenCode reports it cancelled because Upkeep interrupted it. It has been told why and is carrying on, so wait for its next result rather than starting another."
+  }`;
+
 /**
  * How long a background shell or subagent counts as out. One lost in an
  * OpenCode restart never sends its result, so it can't count for ever; two
