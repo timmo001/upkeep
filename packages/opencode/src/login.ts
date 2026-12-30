@@ -886,6 +886,31 @@ const unavailable =
   "Refused: bwrap couldn't start, and a run's commands only run with the GitHub login hidden.";
 
 /**
+ * The names a run's shell may have, and what it takes away: every other name in
+ * the environment the command starts with, and any whose value looks like a
+ * GitHub token. A sed script over `env -0`, which gives bwrap's options, so no
+ * value is written down. Git's own names are all kept, as `GIT_CONFIG_KEY_0`
+ * holds the words the others are dropped for.
+ */
+export const unlisted = [
+  String.raw`/^[^=]*=.*(gh[pousr]_[A-Za-z0-9]{20}|github_pat_)/{s/=.*//;s/^/--unsetenv\x00/;b}`,
+  `/^(${[
+    "PATH|HOME|USER|LOGNAME|SHELL|PWD|OLDPWD|SHLVL|_",
+    "TERM|COLORTERM|TZ|TMPDIR|LANG|LANGUAGE|EDITOR|VISUAL|PAGER",
+    "AGENT|AI_AGENT|OPENCODE_SESSION_ID|OPENCODE_TERMINAL",
+    "NO_COLOR|FORCE_COLOR|CLICOLOR|CLICOLOR_FORCE|CI|DEBIAN_FRONTEND",
+    "SSL_CERT_FILE|SSL_CERT_DIR|NODE_EXTRA_CA_CERTS",
+    "http_proxy|https_proxy|no_proxy|HTTP_PROXY|HTTPS_PROXY|NO_PROXY",
+    "NODE_ENV|NODE_OPTIONS|NODE_PATH",
+    "GOPATH|GOROOT|GOBIN|GOCACHE|GOMODCACHE|GOFLAGS|GOPROXY|GOTOOLCHAIN",
+    "CGO_ENABLED|RUSTFLAGS",
+  ].join("|")})=/d`,
+  "/^GIT_/d",
+  "/^(LC|XDG|MISE|BUN|PNPM|npm_config|COREPACK|UV|CARGO|RUSTUP|PLAYWRIGHT)_/{/^[^=]*(TOKEN|SECRET|PASSWORD|AUTH|KEY|BEARER|CREDENTIAL|token|secret|password|auth)/!d}",
+  String.raw`s/=.*//;s/^/--unsetenv\x00/`,
+].join(";");
+
+/**
  * The line that hides them. It looks for the mount only it makes, at the empty
  * folder `gh` is pointed at, so nothing set beforehand skips it. The options go
  * through a file, so the command stays short and their names don't trip the
@@ -916,8 +941,9 @@ export const hiding = (
 
   writeFileSync(file, encoded);
 
-  const args = `9< <(/usr/bin/base64 -d <<<"$upkeep_hide")`;
-  const bwrap = "/usr/bin/bwrap --args 9 --";
+  // The environment's options are read first, so the file's settings stay
+  const args = `8< <(/usr/bin/env -0 | /usr/bin/sed -zE ${quoted(unlisted)}) 9< <(/usr/bin/base64 -d <<<"$upkeep_hide")`;
+  const bwrap = "/usr/bin/bwrap --args 8 --args 9 --";
 
   return `${opening}${marker.replaceAll("'", `'\\''`)} '*) ;; *) upkeep_hide=$(<${quoted(file)}); [ "$(/usr/bin/sha256sum <<<"$upkeep_hide")" = '${hash}  -' ] && ${bwrap} /usr/bin/true ${args} || { echo ${quoted(unavailable)} >&2; exit 126; }; ${bwrap} "\${BASH:-$0}" \${ZSH_VERSION:++o} \${ZSH_VERSION:+nomatch} -c "\${ZSH_EXECUTION_STRING-\${BASH_EXECUTION_STRING:?this shell cannot hide the GitHub login}}" ${args}; exit ;; esac\n`;
 };

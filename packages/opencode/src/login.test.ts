@@ -20,6 +20,7 @@ import { join } from "node:path";
 import { Effect } from "effect";
 import {
   bwrapOptions,
+  unlisted,
   hiding,
   make,
   readRefusal,
@@ -556,6 +557,53 @@ test("a listening agent is hidden wherever it is, and another program's socket i
 
     rmSync(sockets, { recursive: true, force: true });
   }
+});
+
+test("only listed names stay in a run's environment, and no token under any", () => {
+  const token = `ghp_${"a".repeat(36)}`;
+
+  const kept = [
+    "PATH",
+    "HOME",
+    "LC_ALL",
+    "XDG_CACHE_HOME",
+    "GIT_AUTHOR_NAME",
+    "GIT_CONFIG_KEY_0",
+    "MISE_DATA_DIR",
+    "npm_config_cache",
+    "GOPATH",
+    "CI",
+  ];
+
+  const dropped = [
+    "TRIAGE_ADMIN_TOKEN",
+    "MUSIC_ASSISTANT_MCP_TOKEN",
+    "FIGMA_API_KEY",
+    "PLANNOTATOR_PORT",
+    "UPKEEP_ADMIN_TOKEN",
+    "DBUS_SESSION_BUS_ADDRESS",
+    "SSH_AUTH_SOCK",
+    "GOOGLE_API_KEY",
+    "MISE_GITHUB_TOKEN",
+    "CARGO_REGISTRY_TOKEN",
+    "npm_config_//registry.example/:_authToken",
+    "PATHS",
+  ];
+
+  const given = [
+    ...[...kept, ...dropped].map((name) => `${name}=made-up`),
+    // A token under a listed name, and a value whose second line names one
+    `EDITOR=${token}`,
+    "OTHER=one\nPATH=two",
+  ];
+
+  const sed = Bun.spawnSync(["/usr/bin/sed", "-zE", unlisted], {
+    stdin: Buffer.from(given.map((each) => `${each}\0`).join("")),
+  });
+
+  expect(sed.stdout.toString().split("\0").filter(Boolean)).toEqual(
+    [...dropped, "EDITOR", "OTHER"].flatMap((name) => ["--unsetenv", name]),
+  );
 });
 
 test("another session's command is left as it was", async () => {

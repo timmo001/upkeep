@@ -220,6 +220,12 @@ GitHub but not write to it, and nothing about that asks you:
   speak for a coordinator or hand a pull request to Shepherd. The only `dot`
   tool that writes there is the commit.
 - It can't publish: no artifacts, and no writes by the `files` tools.
+- Its shell starts with only the variables a list names: the shell's basics,
+  the locale, `XDG_*`, git's, colour and `CI`, proxies, and what mise, Bun,
+  pnpm, npm, uv, Go, Rust and Playwright need. So no token your OpenCode server
+  holds for something else is there, and a name on the list goes too when its
+  value looks like a GitHub token. A repository's checks that read a variable of
+  their own don't see it in a run.
 - Of Upkeep's own tools it can only read the log, wiki pages and search, work
   and whether a check is fresh, and of Triage's it can only read. It has no
   Home Assistant, Spook or Kestrel tools. So it can't record a check as passed,
