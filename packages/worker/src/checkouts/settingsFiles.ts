@@ -108,7 +108,10 @@ export const shielded = (cwd: string) => {
     return isHeld(path) ? ["--ro-bind", path, path] : [];
   });
 
-  return held.length === 0 || !existsSync(bwrap)
+  // The same switch the plugin has, for a machine where bwrap can't run
+  const without = process.env["UPKEEP_NO_BWRAP"] === "1" || !existsSync(bwrap);
+
+  return held.length === 0 || without
     ? undefined
     : {
         command: bwrap,
