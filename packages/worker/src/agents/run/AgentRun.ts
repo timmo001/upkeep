@@ -2807,10 +2807,14 @@ export const make = Effect.gen(function* () {
 
       if (workspace.worktree !== undefined) {
         yield* settleMise(workspace.path, request.foreign === true);
-        // A kept folder may hold links made before installs copied
-        yield* ownFiles(workspace.path).pipe(
-          Effect.mapError((error) => failed(error.message)),
-        );
+
+        // The pass fails on a folder that keeps changing, so it's left out
+        // where the run's agent, or what it started, may be at work: a folder
+        // taken up again or a resumed builder's, each passed before it started
+        if (request.resume === undefined && Option.isNone(adopted))
+          yield* ownFiles(workspace.path).pipe(
+            Effect.mapError((error) => failed(error.message)),
+          );
       }
 
       const ledger = pickable
