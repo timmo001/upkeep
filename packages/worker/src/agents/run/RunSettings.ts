@@ -176,8 +176,7 @@ export const cover = Effect.fn("RunSettings.cover")(function* (
         hold(path);
       }
 
-      if (!paths.every(isHeld))
-        throw new Error("the placeholders didn't hold");
+      if (!paths.every(isHeld)) throw new Error("the placeholders didn't hold");
     },
     catch: (cause) =>
       refused({

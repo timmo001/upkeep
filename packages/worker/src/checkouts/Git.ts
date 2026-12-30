@@ -8,6 +8,7 @@
 import { Effect, FileSystem, Path, Redacted, Schema, Stream } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { copyingInstalls } from "./ownFiles.ts";
+import { shielded } from "./settingsFiles.ts";
 
 export class GitFailed extends Schema.TaggedError<GitFailed>()("GitFailed", {
   command: Schema.String,
@@ -276,9 +277,7 @@ export const make = Effect.gen(function* () {
     const [stdout, stderr, exitCode] = yield* Effect.scoped(
       Effect.gen(function* () {
         const under =
-          git && options.cwd !== undefined
-            ? shielded(options.cwd)
-            : undefined;
+          git && options.cwd !== undefined ? shielded(options.cwd) : undefined;
 
         const argv = git ? [...flagged(args)] : [...args];
 
@@ -287,27 +286,27 @@ export const make = Effect.gen(function* () {
             under?.command ?? command,
             under === undefined ? argv : [...under.args, command, ...argv],
             {
-            ...(options.cwd !== undefined && { cwd: options.cwd }),
-            stdin:
-              options.stdin === undefined
-                ? "ignore"
-                : Stream.make(new TextEncoder().encode(options.stdin)),
-            detached: true,
-            forceKillAfter: "2 seconds",
-            extendEnv: true,
-            env: {
-              ...options.env,
-              // Every command, as a check or a task can start an install
-              ...copyingInstalls(
-                options.env?.["BUN_OPTIONS"] ?? process.env["BUN_OPTIONS"],
-              ),
-              ...(git && gitEnv()),
-              ...own,
-              ...(options.token !== undefined &&
-                (options.onlyToken === true ? onlyAuthEnv : authEnv)(
-                  options.token,
-                )),
-            },
+              ...(options.cwd !== undefined && { cwd: options.cwd }),
+              stdin:
+                options.stdin === undefined
+                  ? "ignore"
+                  : Stream.make(new TextEncoder().encode(options.stdin)),
+              detached: true,
+              forceKillAfter: "2 seconds",
+              extendEnv: true,
+              env: {
+                ...options.env,
+                // Every command, as a check or a task can start an install
+                ...copyingInstalls(
+                  options.env?.["BUN_OPTIONS"] ?? process.env["BUN_OPTIONS"],
+                ),
+                ...(git && gitEnv()),
+                ...own,
+                ...(options.token !== undefined &&
+                  (options.onlyToken === true ? onlyAuthEnv : authEnv)(
+                    options.token,
+                  )),
+              },
             },
           ),
         );
@@ -408,4 +407,3 @@ export const identityEnv = Effect.fnUntraced(function* (git: Git, cwd: string) {
         GIT_COMMITTER_EMAIL: "upkeep@users.noreply.github.com",
       };
 });
-import { shielded } from "./settingsFiles.ts";

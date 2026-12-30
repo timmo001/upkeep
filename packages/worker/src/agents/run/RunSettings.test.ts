@@ -202,9 +202,9 @@ test("uncovering leaves a folder that can be removed, and no one's files", async
   await covering(scratch);
   expect(held(scratch)).toBe(true);
   await Effect.runPromise(uncover(scratch));
-  expect(
-    settingsNames.some((each) => existsSync(join(scratch, each))),
-  ).toBe(false);
+  expect(settingsNames.some((each) => existsSync(join(scratch, each)))).toBe(
+    false,
+  );
 
   const own = join(root, "own");
 
