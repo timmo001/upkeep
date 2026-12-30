@@ -128,7 +128,8 @@ import {
   rowsOf,
   states,
 } from "./list.ts";
-import { ago, columnsOf, failingIn, filtersOf, outcomeChip } from "./table.ts";
+import { ago, TableRows } from "../shell/table.ts";
+import { columnsOf, failingIn, filtersOf, outcomeChip } from "./table.ts";
 import { inOrder, type Home } from "../shell/order.ts";
 import { homeContext } from "../shell/home.ts";
 import { coalesceWords, triggerWords, whenWords } from "./schedule.ts";
@@ -459,6 +460,7 @@ export class AutomationsSheet extends LitElement {
   private seenTarget: unknown;
 
   private readonly table = createRef<GwTable>();
+  private readonly tableRowsOf = new TableRows(this.table);
 
   /** What the table's cells and menus draw from, and its groups, as last drawn. */
   private entries: ReadonlyMap<string, RowEntry> = new Map();
@@ -1748,42 +1750,13 @@ export class AutomationsSheet extends LitElement {
     this.open.value?.open({ area: "log", params: { automation: id } });
   }
 
-  /** The row's button, which the table draws once the row is in view: else the row Tab reaches, so the focus stays in the list. */
-  private focusRow(id: string) {
-    (this.rowButton(id) ?? this.inTable(`td > .press[tabindex="0"]`))?.focus();
-  }
-
-  private rowButton(id: string) {
-    return this.inTable(`tr[data-key="row:${CSS.escape(id)}"] > td > .press`);
-  }
-
   /** The focus back on a row once the table has drawn, at the scroll the list had. */
-  private async returnFocus(id: string, scroll: number | undefined) {
-    await this.table.value?.updateComplete;
-
-    const scroller = this.scroller();
-
-    if (scroller !== undefined && scroll !== undefined)
-      scroller.scrollTop = scroll;
-
-    // A row not drawn yet needs one frame laid out; a tab in the background gets it on its return
-    if (this.rowButton(id) === undefined)
-      await new Promise((drawn) =>
-        window.requestAnimationFrame(() => window.setTimeout(drawn)),
-      );
-
-    this.focusRow(id);
-  }
-
-  /** An element the table draws in its own shadow root. */
-  private inTable(selector: string) {
-    const found = this.table.value?.shadowRoot?.querySelector(selector);
-
-    return found instanceof HTMLElement ? found : undefined;
+  private returnFocus(id: string, scroll: number | undefined) {
+    return this.tableRowsOf.returnFocus(id, scroll);
   }
 
   private scroller() {
-    return this.inTable(".scroller");
+    return this.tableRowsOf.scroller();
   }
 
   private filter(patch: Partial<Filters>) {

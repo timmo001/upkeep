@@ -14,10 +14,11 @@ import type {
 } from "@timmo001/groundwork-ui/gw-table.ts";
 import type { Automation } from "@upkeep/api/automations/Schema";
 import { DateTime } from "effect";
-import { html, nothing, render, type TemplateResult } from "lit";
+import { html, nothing } from "lit";
 import { live } from "lit/directives/live.js";
 import { since } from "../live/support.ts";
 import { checkedOf } from "../search/sheet.ts";
+import { ago, drawn, line, named } from "../shell/table.ts";
 import {
   groupOf,
   type Item,
@@ -60,12 +61,6 @@ const kindLabel: Record<Kind, string> = {
   hand: "By hand",
 };
 
-export const ago = (at: number, now: number) => {
-  const found = since(at, now);
-
-  return found === "now" ? "just now" : `${found} ago`;
-};
-
 const coming = (at: number, now: number) => {
   const found = since(now, at);
 
@@ -87,37 +82,6 @@ export interface Cells {
   readonly now: () => number;
   readonly setEnabled: (automation: Automation, enabled: boolean) => void;
 }
-
-/** A cell kept from one draw of its row to the next, with Lit changing only what differs. */
-const drawn =
-  (cells: Cells, template: (entry: RowEntry) => TemplateResult) =>
-  (row: TableRow, shown?: Node | string) => {
-    const node =
-      shown instanceof HTMLElement ? shown : document.createElement("span");
-
-    const entry = cells.entry(row);
-
-    render(entry === undefined ? nothing : template(entry), node);
-
-    return node;
-  };
-
-const line =
-  "display:flex;gap:var(--gw-space-2);align-items:center;min-width:0";
-
-const cut =
-  "min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap";
-
-const wrapped = "min-width:0;white-space:normal;overflow-wrap:break-word";
-
-// One line cut off, or on as many as it needs once the table folds, where
-// there's no tooltip to read it by: only the table's `display` says which
-const named = (name: string) =>
-  html`<span style="display:var(--gw-table-if-unfolded, contents)"
-      ><span style=${cut}>${name}</span></span
-    ><span style="display:var(--gw-table-if-folded, none)"
-      ><span style=${wrapped}>${name}</span></span
-    >`;
 
 /** What marks an automation apart from its name. */
 const marks = (item: Item) =>
@@ -177,7 +141,7 @@ export const columnsOf = (
   {
     id: "found",
     header: "On",
-    cell: drawn(cells, ({ item, busy }) => {
+    cell: drawn(cells.entry, ({ item, busy }) => {
       return html`<gw-switch
         label=${item.title}
         label-hidden
@@ -193,7 +157,7 @@ export const columnsOf = (
     header: "Automation",
     rowName: true,
     shrink: true,
-    cell: drawn(cells, nameCell),
+    cell: drawn(cells.entry, nameCell),
   },
   {
     id: "group",
@@ -208,13 +172,13 @@ export const columnsOf = (
     searchable: false,
     shrink: 2.5,
     foldInto: "name",
-    cell: drawn(cells, triggerCell),
+    cell: drawn(cells.entry, triggerCell),
   },
   {
     id: "last",
     header: "Last run",
     searchable: false,
-    cell: drawn(cells, ({ item }) => {
+    cell: drawn(cells.entry, ({ item }) => {
       return html`<span style=${line}
         >${item.at === undefined ? "Never" : ago(item.at, cells.now())}${outcomeChip(item)}</span
       >`;
@@ -225,7 +189,7 @@ export const columnsOf = (
     header: "Next run",
     searchable: false,
     foldInto: "last",
-    cell: drawn(cells, (entry) => {
+    cell: drawn(cells.entry, (entry) => {
       const { nextRun } = entry.item.automation;
 
       return html`<span
