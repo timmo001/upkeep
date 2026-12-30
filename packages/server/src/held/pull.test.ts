@@ -11,6 +11,7 @@ import {
   InboxMessageId,
   InboxThreadId,
   LogEntryId,
+  RepoSlug,
 } from "@upkeep/api/ids";
 import { Sent } from "@upkeep/api/inbox/Schema";
 import { Service as Inbox } from "@upkeep/api/inbox/Service";
@@ -22,7 +23,8 @@ import { SqlClient } from "effect/sql";
 import { layerMemory } from "../settings/testing.ts";
 import { layerTest } from "../store/Config.ts";
 import { claim } from "../tokens/claim.ts";
-import { announce, threadUrl } from "./pull.ts";
+import { announce, threadFor, threadUrl } from "./pull.ts";
+import { harness, Pieces, workThread } from "./testing.ts";
 
 const stands = () => {
   const sent: Array<unknown> = [];
@@ -116,6 +118,45 @@ test("a card's thread opens at its Inbox's full address, once it has one", async
     undefined,
     "https://inbox.example.test/#thread=thr_1",
     undefined,
+  ]);
+});
+
+test("a card nobody named a thread for goes to its work's, or to one of its own", async () => {
+  const card = { repo: RepoSlug.make("acme/site"), title: "Add a change" };
+
+  const found = await Effect.runPromise(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const { threaded, unthreaded } = yield* Pieces;
+      const threadOf = yield* threadFor;
+      const coordinator = CoordinatorId.make("general");
+
+      yield* sql`INSERT INTO inbox_threads (id, subject, door) VALUES (${workThread}, 'The work', 'station')`;
+
+      return [
+        yield* threadOf(
+          { thread: "Named", work: threaded },
+          { owner: { coordinator } },
+          card,
+        ),
+        yield* threadOf({ work: threaded }, { owner: { coordinator } }, card),
+        yield* threadOf(
+          {},
+          { owner: { coordinator, work: threaded } },
+          card,
+        ),
+        yield* threadOf({ work: unthreaded }, { owner: { coordinator } }, card),
+        yield* threadOf({}, { owner: { coordinator } }, card),
+      ];
+    }).pipe(Effect.provide(harness([]))),
+  );
+
+  expect(found).toEqual([
+    "Named",
+    "The work",
+    "The work",
+    "acme/site: Add a change",
+    "acme/site: Add a change",
   ]);
 });
 

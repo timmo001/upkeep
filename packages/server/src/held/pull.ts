@@ -20,12 +20,14 @@ import { Unauthorized } from "@upkeep/api/infra/Schema";
 import { Service as Machines } from "@upkeep/api/machines/Service";
 import type { Session } from "@upkeep/api/sessions/Schema";
 import { Service as Sessions } from "@upkeep/api/sessions/Service";
+import { Service as Works } from "@upkeep/api/work/Service";
 import { Effect, Option, Struct } from "effect";
 import { SqlClient } from "effect/sql";
 import { threadAddresses } from "../inbox/address.ts";
 import { Channel } from "../machines/Channel.ts";
 import { speaker } from "../sessions/speaker.ts";
 import { ServerConfig } from "../store/Config.ts";
+import { threadsOf } from "./place.ts";
 import { pullFace } from "./pull-face.ts";
 
 /** How long the worker has to fetch the base and read the diff. */
@@ -84,6 +86,46 @@ export const threadUrl = Effect.gen(function* () {
     }).pipe(Effect.provideService(SqlClient.SqlClient, sql), Effect.orDie);
 });
 
+/**
+ * The thread that says a card is waiting: the one the agent named, else its
+ * work's, else one of the pull request's own, so the user always hears.
+ */
+export const threadFor = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const works = yield* Works;
+
+  return Effect.fnUntraced(function* (
+    about: NewHeld["about"],
+    session: Pick<Session, "owner">,
+    card: Pick<PullCard, "repo" | "title">,
+  ) {
+    if (about.thread !== undefined) return about.thread;
+
+    const id = about.work ?? session.owner.work;
+
+    const work =
+      id === undefined
+        ? undefined
+        : yield* works
+            .get({ work: id })
+            .pipe(Effect.orElseSucceed(() => undefined));
+
+    const [own] = work === undefined ? [] : threadsOf(work);
+
+    // A thread known only from a reply has its id for a subject
+    const [known] =
+      own === undefined
+        ? []
+        : yield* sql<{
+            readonly subject: string;
+          }>`SELECT subject FROM inbox_threads WHERE id = ${own} AND subject <> id`.pipe(
+            Effect.orDie,
+          );
+
+    return known?.subject ?? `${card.repo}: ${card.title}`;
+  });
+});
+
 /** A card taken back: each open pull request with a blank naming it hears it stays empty. */
 export const sayDropped = Effect.gen(function* () {
   const held = yield* HeldService;
@@ -114,6 +156,7 @@ export const handIn = Effect.gen(function* () {
   const sessions = yield* Sessions;
   const machines = yield* Machines;
   const channel = yield* Channel;
+  const threadOf = yield* threadFor;
 
   return Effect.fn("Held.handInPull")(function* (input: NewHeld, ask: PullAsk) {
     const refuse = (message: string) => new PullRefused({ message });
@@ -194,7 +237,9 @@ export const handIn = Effect.gen(function* () {
 
     const card = { ...read, ...(blanks.length > 0 && { blanks }) };
 
-    return cardItem({ input, ask, session, card, commits, diff });
+    const thread = yield* threadOf(input.about, session, card);
+
+    return cardItem({ input, ask, session, card, commits, diff, thread });
   });
 });
 
@@ -206,6 +251,7 @@ export const cardItem = ({
   card,
   commits,
   diff,
+  thread = input.about.thread,
 }: {
   readonly input: NewHeld;
   readonly ask: PullAsk;
@@ -213,6 +259,7 @@ export const cardItem = ({
   readonly card: PullCard;
   readonly commits: ReadonlyArray<ReviewCommit>;
   readonly diff: string;
+  readonly thread?: string | undefined;
 }) =>
   ({
     ...(input.key !== undefined && { key: input.key }),
@@ -221,6 +268,7 @@ export const cardItem = ({
     ...pullFace(card),
     about: {
       ...input.about,
+      ...(thread !== undefined && { thread }),
       session: session.id,
       repo: card.repo,
       ...(card.number !== undefined && { number: card.number }),

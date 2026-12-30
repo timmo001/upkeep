@@ -51,7 +51,8 @@ export interface Candidates {
   }>;
 }
 
-const threadsOf = (work: Work) => [
+/** The Inbox threads a piece of work names: its own first, then those linked. */
+export const threadsOf = (work: Work) => [
   ...(work.thread === undefined ? [] : [work.thread]),
   ...work.links.flatMap((link) =>
     Link.guards.Thread(link) && link.thread.startsWith("msg_")

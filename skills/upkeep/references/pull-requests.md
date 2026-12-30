@@ -17,7 +17,7 @@ await tools.upkeep_held_hold({
   title: "<title>",
   summary: "",
   choices: [],
-  about: { thread: "<the work's Inbox thread name>", work: "<work id>" },
+  about: { work: "<work id>" },
   pull: {
     repo: "owner/name",
     base: "main",
@@ -33,8 +33,7 @@ await tools.upkeep_held_hold({
 });
 ```
 
-- Upkeep writes the card's title, summary and choices itself. Without
-  `about.thread`, nothing tells the user in the Inbox that it's waiting.
+- Upkeep writes the card's title, summary and choices itself.
 - `headRepo` is the fork holding the branch, when it isn't `repo`. `commit` is
   the folder's `HEAD` unless given. Give `body` or `bodyFile`.
 - `boxes` lists the line, from 1, of each empty box in the text that's the
@@ -50,7 +49,8 @@ await tools.upkeep_held_hold({
 
 The card is the only ask, and only the user's answer from it counts. Send no
 question or guided review for the same change, and no Inbox message about the
-card: Upkeep posts its own in `about.thread`.
+card: Upkeep posts its own, in the work's thread or one named after the pull
+request.
 
 ## Two that link to each other
 

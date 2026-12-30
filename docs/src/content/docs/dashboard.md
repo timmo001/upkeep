@@ -396,9 +396,9 @@ anything is pushed. Its card shows the change, the text and everything
 **Approve** does, and Upkeep then pushes that commit and opens or edits it. It's
 only approved from that card, by a [sign-in that
 counts](/running#sign-ins-that-can-approve), with the boxes as you ticked them:
-never from the Inbox, a shell or another list. The work's thread says a card is
-waiting and links to it, and later what was done. The Log names each pull
-request and the sign-in that approved it.
+never from the Inbox, a shell or another list. The work's thread, or one named
+after the pull request, says a card is waiting and links to it, and later what
+was done. The Log names each pull request and the sign-in that approved it.
 
 Two pull requests that link to each other use named blanks. The text writes
 `{{upkeep:name}}`, and the card says which branch's pull request goes there.
