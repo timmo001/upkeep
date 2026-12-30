@@ -3,9 +3,18 @@
  * hard-linked from a package cache is the same file in every checkout that
  * installed it, so a change in place in one changes them all.
  */
-/* oxlint-disable timmo-effect/prefer-platform-services -- Effect's FileSystem has no `lstat`, so its walk would follow symlinks out of the folder */
+/* oxlint-disable timmo-effect/prefer-platform-services -- Effect's FileSystem has no `lstat` or `O_NOFOLLOW`, so it would follow links an agent planted */
+import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { copyFile, lstat, readdir, rename, rm, utimes } from "node:fs/promises";
+import {
+  copyFile,
+  type FileHandle,
+  lstat,
+  open,
+  readdir,
+  rename,
+  rm,
+} from "node:fs/promises";
 import { Effect, Schema } from "effect";
 
 /**
@@ -34,44 +43,141 @@ export class StillShared extends Schema.TaggedError<StillShared>()(
   { path: Schema.String, message: Schema.String },
 ) {}
 
-const own = async (file: string) => {
-  const found = await lstat(file);
+/** Where a test changes the folder under the pass. */
+export interface Between {
+  /** Before a linked file or a folder inside is opened. */
+  readonly opening?: () => void;
+  /** Before an opened file is copied. */
+  readonly copying?: () => void;
+}
 
-  if (found.nlink < 2) return;
+const { O_DIRECTORY, O_NOFOLLOW, O_NONBLOCK, O_RDONLY } = constants;
 
-  const copy = `${file}.upkeep-own`;
+// The folder may be written while this runs, outside the block, so nothing is
+// reached by a path that could since lead elsewhere: only by a name in a folder
+// that's held open. No link is followed
+const held = (handle: FileHandle) => `/proc/self/fd/${handle.fd}`;
+
+const within = (folder: FileHandle, name: Buffer) =>
+  Buffer.concat([Buffer.from(`${held(folder)}/`), name]);
+
+const openFile = (path: Buffer) =>
+  open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+
+/** What a name that has gone, or is another kind of thing now, fails with. */
+const moved = new Set(["ENOENT", "ELOOP", "ENOTDIR", "EISDIR", "ENXIO"]);
+
+const unlessMoved = (work: Promise<void>) =>
+  work.catch((error: NodeJS.ErrnoException) => {
+    if (!moved.has(error.code ?? "")) throw error;
+  });
+
+const own = async (folder: FileHandle, name: Buffer, between: Between) => {
+  between.opening?.();
+
+  const file = await openFile(within(folder, name));
 
   try {
-    // A reflink where the filesystem has them, so it takes no more room
-    await copyFile(file, copy, constants.COPYFILE_FICLONE);
-    await utimes(copy, found.atime, found.mtime);
-    await rename(copy, file);
+    const found = await file.stat();
+
+    if (!found.isFile() || found.nlink < 2) return;
+
+    between.copying?.();
+
+    const copy = within(folder, Buffer.from(`.upkeep-own-${randomUUID()}`));
+
+    try {
+      // A reflink where the filesystem has them, so it takes no more room
+      await copyFile(
+        held(file),
+        copy,
+        constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE,
+      );
+
+      const made = await openFile(copy);
+
+      try {
+        const its = await made.stat();
+
+        if (!its.isFile() || its.nlink > 1) return;
+
+        await made.chmod(found.mode & 0o777);
+        await made.utimes(found.atime, found.mtime);
+      } finally {
+        await made.close();
+      }
+
+      const now = await lstat(within(folder, name));
+
+      if (
+        now.ino === found.ino &&
+        now.dev === found.dev &&
+        now.size === found.size &&
+        now.mtimeMs === found.mtimeMs
+      )
+        await rename(copy, within(folder, name));
+    } finally {
+      await rm(copy, { force: true });
+    }
   } finally {
-    await rm(copy, { force: true });
+    await file.close();
   }
 };
 
-const walk = async (folder: string): Promise<void> => {
-  const entries = await readdir(folder, { withFileTypes: true });
+/** Names looked at together, so a large folder doesn't run out of handles. */
+const atOnce = 64;
 
-  // One folder's files at a time, so a large tree doesn't run out of handles
-  await Promise.all(
-    entries
-      .filter((entry) => entry.isFile())
-      .map((entry) => own(`${folder}/${entry.name}`)),
-  );
+const walk = async (path: string | Buffer, between: Between) => {
+  const folder = await open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
 
-  for (const entry of entries)
-    if (entry.isDirectory()) await walk(`${folder}/${entry.name}`);
+  try {
+    const names = await readdir(held(folder), { encoding: "buffer" });
+    const folders: Array<Buffer> = [];
+
+    for (let from = 0; from < names.length; from += atOnce) {
+      // All settle before the folder closes: a later one would reach through
+      // a number that's another folder's by then
+      const settled = await Promise.allSettled(
+        names.slice(from, from + atOnce).map((name) =>
+          unlessMoved(
+            (async () => {
+              const found = await lstat(within(folder, name));
+
+              if (found.isDirectory()) folders.push(name);
+              else if (found.isFile() && found.nlink > 1)
+                await own(folder, name, between);
+            })(),
+          ),
+        ),
+      );
+
+      const failed = settled.find((each) => each.status === "rejected");
+
+      if (failed !== undefined) throw failed.reason;
+    }
+
+    for (const name of folders) {
+      between.opening?.();
+      await unlessMoved(walk(within(folder, name), between));
+    }
+  } finally {
+    await folder.close();
+  }
 };
 
 /**
  * Replaces each hard link under a folder with a copy, without following
  * symlinks. For what the settings above don't reach: folders installed before
  * them, and bun's `file:` folders, which it links whatever the backend.
+ *
+ * Only on Linux, which has `/proc` to hold a folder by. macOS has no block to
+ * keep an agent out of the rest either.
  */
-export const ownFiles = (folder: string) =>
-  Effect.tryPromise({
-    try: () => walk(folder),
-    catch: (cause) => new StillShared({ path: folder, message: String(cause) }),
-  });
+export const ownFiles = (folder: string, between: Between = {}) =>
+  process.platform !== "linux"
+    ? Effect.void
+    : Effect.tryPromise({
+        try: () => walk(folder, between),
+        catch: (cause) =>
+          new StillShared({ path: folder, message: String(cause) }),
+      });

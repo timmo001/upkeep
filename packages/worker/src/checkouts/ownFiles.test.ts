@@ -6,7 +6,9 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -120,4 +122,106 @@ test("hard links are replaced by copies, and symlinks are left alone", async () 
   writeFileSync(`${root}/folder/deep/tool`, "changed");
 
   expect(readFileSync(`${root}/elsewhere/tool`, "utf8")).toBe("clean");
+});
+
+test("a name planted where a copy might go is never written through", async () => {
+  mkdirSync(`${root}/folder`);
+  writeFileSync(`${root}/private`, "private");
+  writeFileSync(`${root}/folder/x`, "agent");
+  linkSync(`${root}/folder/x`, `${root}/folder/x-again`);
+  symlinkSync(`${root}/private`, `${root}/folder/x.upkeep-own`);
+
+  await Effect.runPromise(ownFiles(`${root}/folder`));
+
+  expect(readFileSync(`${root}/private`, "utf8")).toBe("private");
+  expect(lstatSync(`${root}/folder/x.upkeep-own`).isSymbolicLink()).toBe(true);
+  expect(statSync(`${root}/folder/x`).nlink).toBe(1);
+  expect(readdirSync(`${root}/folder`).sort()).toEqual([
+    "x",
+    "x-again",
+    "x.upkeep-own",
+  ]);
+});
+
+/** A folder with a linked file, and a private one the pass mustn't reach. */
+const linked = () => {
+  mkdirSync(`${root}/folder/deep`, { recursive: true });
+  mkdirSync(`${root}/private`);
+  writeFileSync(`${root}/cached`, "cached");
+  writeFileSync(`${root}/private/file`, "private");
+  linkSync(`${root}/cached`, `${root}/folder/deep/file`);
+  linkSync(`${root}/private/file`, `${root}/private/again`);
+};
+
+/** Runs `change` the `nth` time the pass gets to a step. */
+const at = (nth: number, change: () => void) => {
+  let times = 0;
+
+  return () => {
+    if (++times === nth) change();
+  };
+};
+
+const swapFolder = () => {
+  renameSync(`${root}/folder/deep`, `${root}/folder/was`);
+  symlinkSync(`${root}/private`, `${root}/folder/deep`);
+};
+
+const swapFile = () => {
+  rmSync(`${root}/folder/deep/file`);
+  symlinkSync(`${root}/private/file`, `${root}/folder/deep/file`);
+};
+
+const untouched = () => {
+  expect(readdirSync(`${root}/private`).sort()).toEqual(["again", "file"]);
+  expect(statSync(`${root}/private/file`).nlink).toBe(2);
+  expect(readFileSync(`${root}/private/file`, "utf8")).toBe("private");
+};
+
+test.each([
+  ["before it's opened", { opening: at(1, swapFolder) }],
+  ["before its file is opened", { opening: at(2, swapFolder) }],
+  ["before its file is copied", { copying: at(1, swapFolder) }],
+])("a folder swapped for a link %s leads the pass nowhere", async (_, seam) => {
+  linked();
+
+  await Effect.runPromise(ownFiles(`${root}/folder`, seam));
+
+  untouched();
+
+  // Held open by then, the folder moved aside still gets its own copy
+  if (lstatSync(`${root}/folder/deep`).isSymbolicLink())
+    expect(readFileSync(`${root}/folder/was/file`, "utf8")).toBe("cached");
+});
+
+test.each([
+  ["before it's opened", { opening: at(2, swapFile) }],
+  ["before it's copied", { copying: at(1, swapFile) }],
+])("a file swapped for a link %s is left, not followed", async (_, seam) => {
+  linked();
+
+  await Effect.runPromise(ownFiles(`${root}/folder`, seam));
+
+  expect(lstatSync(`${root}/folder/deep/file`).isSymbolicLink()).toBe(true);
+  expect(readdirSync(`${root}/folder/deep`)).toEqual(["file"]);
+  untouched();
+});
+
+test("a name that isn't text is copied too", async () => {
+  mkdirSync(`${root}/folder`);
+  writeFileSync(`${root}/cached`, "cached");
+
+  const name = Buffer.concat([
+    Buffer.from(`${root}/folder/bad-`),
+    Buffer.from([0xff]),
+  ]);
+
+  linkSync(`${root}/cached`, name);
+
+  await Effect.runPromise(ownFiles(`${root}/folder`));
+
+  expect([statSync(name).nlink, readFileSync(name, "utf8")]).toEqual([
+    1,
+    "cached",
+  ]);
 });

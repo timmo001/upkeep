@@ -4,6 +4,8 @@
  * a throwaway repository, a scripted builder and reviewer.
  */
 import { afterEach, beforeEach, expect, test } from "bun:test";
+/* oxlint-disable timmo-effect/prefer-platform-services -- the test counts a file's links on disk */
+import { statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { Push } from "@upkeep/api/summary/Schema";
 import { Schema } from "effect";
@@ -65,6 +67,27 @@ test("a small fix is pushed on top, with nothing held and nobody woken", async (
   expect([reply.reviewers, reply.heldOpened, reply.woken.length]).toEqual([
     1, 0, 0,
   ]);
+}, 60_000);
+
+test("an agent starts in a folder that shares no file with another", async () => {
+  const outside = `${app.root}/outside`;
+
+  writeFileSync(outside, "cached");
+  // `mise trust` runs in the folder just before the agent starts
+  writeFileSync(
+    `${app.root}/bin/mise`,
+    `#!/bin/sh
+[ "$1" = trust ] || exit 0
+echo linked >>"$(git rev-parse --git-path info/exclude)"
+ln '${outside}' linked 2>/dev/null
+exit 0
+`,
+  );
+
+  // Held, so the folder is kept and its file is still there to count
+  const reply = await run({ reviewer: "points-and-asks" });
+
+  expect([reply.outcome, statSync(outside).nlink]).toEqual(["held", 1]);
 }, 60_000);
 
 test("with a question, the points are fixed and only the question is held", async () => {
