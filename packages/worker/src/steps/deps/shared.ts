@@ -348,8 +348,17 @@ export const exec = Effect.fnUntraced(function* (
   command: string,
   args: ReadonlyArray<string>,
   env: Readonly<Record<string, string>> = {},
+  writable: ReadonlyArray<string> = [],
 ) {
   const git = yield* Git.make;
+
+  // A repository's own tools run in the block, unless the folder is still clean
+  if (command !== "git")
+    return yield* git.code(command, args, {
+      cwd: path,
+      env: { MISE_TRUSTED_CONFIG_PATHS: path, MISE_YES: "1", CI: "1", ...env },
+      writable,
+    });
 
   return yield* git.exec(command, args, {
     cwd: path,

@@ -4,9 +4,10 @@
  * gets groundwork's pinned Bun even when the worker's `PATH` has no mise
  * shims, as a service started before the session's is.
  */
-import { Effect, Schema, Stream } from "effect";
-import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import { Effect, Schema } from "effect";
 import { StepFailed } from "@upkeep/api/steps";
+import * as Block from "../../checkouts/block.ts";
+import * as Git from "../../checkouts/Git.ts";
 import { Wanted } from "./plan.ts";
 
 /** One repository's entry, as `labels --all` prints it. */
@@ -35,39 +36,27 @@ const failed = (message: string) =>
 export const read = Effect.fn("labels.Manifest.read")(function* (
   directory: string,
 ) {
-  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const git = yield* Git.make;
 
-  const output = yield* Effect.scoped(
-    Effect.gen(function* () {
-      const handle = yield* spawner.spawn(
-        ChildProcess.make(
-          "mise",
-          ["exec", "--", "bun", "run", "src/cli.ts", "labels", "--all"],
-          {
-            cwd: directory,
-            stdin: "ignore",
-            extendEnv: true,
-            env: { MISE_YES: "1" },
-          },
-        ),
-      );
+  const out = yield* git
+    .code(
+      "mise",
+      ["exec", "--", "bun", "run", "src/cli.ts", "labels", "--all"],
+      {
+        cwd: directory,
+        env: {
+          MISE_TRUSTED_CONFIG_PATHS: Block.rootOf(directory),
+          MISE_YES: "1",
+        },
+      },
+    )
+    .pipe(
+      Effect.mapError((error) =>
+        failed(`Couldn't run the labels manifest: ${error.message}`),
+      ),
+    );
 
-      return yield* Effect.all(
-        [
-          handle.stdout.pipe(Stream.decodeText(), Stream.mkString),
-          handle.stderr.pipe(Stream.decodeText(), Stream.mkString),
-          handle.exitCode,
-        ],
-        { concurrency: "unbounded" },
-      );
-    }),
-  ).pipe(
-    Effect.mapError((error) =>
-      failed(`Couldn't run the labels manifest: ${error.message}`),
-    ),
-  );
-
-  const [stdout, stderr, code] = output;
+  const { stdout, stderr, exitCode: code } = out;
 
   if (code !== 0)
     return yield* failed(

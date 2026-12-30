@@ -170,7 +170,7 @@ export const layer = Layer.effect(
           .pipe(Effect.orDie);
 
       const out = yield* git
-        .exec("sh", ["-c", input.command], {
+        .code("sh", ["-c", input.command], {
           cwd: input.worktree.path,
           env: {
             MISE_TRUSTED_CONFIG_PATHS: input.worktree.path,

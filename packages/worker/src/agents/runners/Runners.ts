@@ -47,6 +47,7 @@ import { Guard } from "../../cutoff/Guard.ts";
 import { Attachments, type Prompt } from "./Attachments.ts";
 import * as Catalog from "./Catalog.ts";
 import { onService, onSession, streamOnSession } from "./errors.ts";
+import { agentEntered } from "../../checkouts/block.ts";
 import * as LoadedFolders from "../LoadedFolders.ts";
 import * as Headless from "./Headless.ts";
 import { isCoverLock, isShellLock } from "./posting.ts";
@@ -223,6 +224,9 @@ export const layer = Layer.effect(
       }
 
       const directory = input.spec.directory ?? (yield* scratch(input.key));
+
+      // For good: nothing there runs outside the block again
+      agentEntered(directory);
 
       // Before the session is made, so a file that can't be got leaves none
       const prompt = yield* attachments.prompt(

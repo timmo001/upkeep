@@ -509,6 +509,7 @@ export const act = Effect.fn("ci.act")(function* (
         ref: sha,
         name: "ci",
         run: context.run,
+        outside: "a commit on the default branch",
       });
 
       yield* checkouts.install(worktree);

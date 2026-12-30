@@ -19,7 +19,14 @@ import {
   type StepInput,
   type StepOutcome,
 } from "@upkeep/api/steps";
-import { Effect, Option, Predicate, Schema } from "effect";
+import {
+  Effect,
+  type FileSystem,
+  Option,
+  type Path,
+  Predicate,
+  Schema,
+} from "effect";
 import type { ChildProcessSpawner } from "effect/process";
 import * as Api from "./Github.ts";
 import { Host } from "./Host.ts";
@@ -299,5 +306,9 @@ export const act = Effect.fn("labels.act")(function* (
 
 export const step = defineStep<
   "labels",
-  Host | Held | ChildProcessSpawner.ChildProcessSpawner
+  | Host
+  | Held
+  | ChildProcessSpawner.ChildProcessSpawner
+  | FileSystem.FileSystem
+  | Path.Path
 >({ id: "labels", check, act });

@@ -99,17 +99,19 @@ const labelsHost = Layer.effect(
       config: Effect.succeed(config),
       // The manifest's CLI runs from the checkout, so its packages go in first
       checkout: ({ repo, name }) =>
-        checkouts.worktree({ repo, name }).pipe(
-          Effect.tap((worktree) => checkouts.install(worktree)),
-          Effect.mapError(
-            (error) =>
-              new StepFailed({
-                step: "labels",
-                message: `Couldn't check out ${repo}: ${error.message}`,
-                transient: Predicate.isTagged(error, "GitFailed"),
-              }),
+        checkouts
+          .worktree({ repo, name, outside: "a commit on the default branch" })
+          .pipe(
+            Effect.tap((worktree) => checkouts.install(worktree)),
+            Effect.mapError(
+              (error) =>
+                new StepFailed({
+                  step: "labels",
+                  message: `Couldn't check out ${repo}: ${error.message}`,
+                  transient: Predicate.isTagged(error, "GitFailed"),
+                }),
+            ),
           ),
-        ),
     });
   }),
 );

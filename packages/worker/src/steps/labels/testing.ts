@@ -430,8 +430,15 @@ export const hostLayer = (fake: Fake, recording: Recording) =>
 
           const path = `${dir}/checkout`;
 
+          // A `.git` file, as a worktree has, which says what mise trusts
           yield* git(
-            ["clone", "--quiet", `file://${remotes.dir}/${target.repo}`, path],
+            [
+              "clone",
+              "--quiet",
+              `--separate-git-dir=${dir}/git`,
+              `file://${remotes.dir}/${target.repo}`,
+              path,
+            ],
             undefined,
           );
 

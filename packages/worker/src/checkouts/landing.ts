@@ -1,5 +1,6 @@
 /** Landing commits on a branch's current tip as a patch, again when it moved. */
 import { Effect, FileSystem, Schedule } from "effect";
+import { agentEntered } from "./block.ts";
 import type { Worktree } from "./Checkouts.ts";
 import type * as Git from "./Git.ts";
 
@@ -21,6 +22,7 @@ export const applyPatch = Effect.fnUntraced(function* (
   const file = yield* fs.makeTempFileScoped({ suffix: ".patch" });
 
   yield* fs.writeFileString(file, patch);
+  agentEntered(tree.path);
 
   const applied = yield* git.attempt(["am", "--3way", "--quiet", file], {
     cwd: tree.path,

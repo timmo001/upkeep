@@ -36,6 +36,7 @@ import type { CheckoutsConfig } from "./Config.ts";
 import { resolve } from "./Config.ts";
 import { GitAuth } from "./GitAuth.ts";
 import * as Git from "./Git.ts";
+import * as Block from "./block.ts";
 import { ownFiles } from "./ownFiles.ts";
 import * as Paths from "./paths.ts";
 import * as Porcelain from "./porcelain.ts";
@@ -98,6 +99,11 @@ export interface WorktreeInput {
   readonly ref?: string;
   readonly name: string;
   readonly run?: RunId;
+  /**
+   * Why its code runs outside the block until an agent is in it. Kept only for
+   * a commit on the default branch; inside without it (`block.ts`).
+   */
+  readonly outside?: Block.Outside;
 }
 
 export interface Worktree {
@@ -591,6 +597,7 @@ export const make = (config: CheckoutsConfig) =>
       const directory = Paths.mirror(cfg.mirrors, repo);
 
       yield* unload(target);
+      Block.agentEntered(target);
 
       yield* uncover(target);
 
@@ -741,6 +748,23 @@ export const make = (config: CheckoutsConfig) =>
 
             const admin = yield* adminOf(target);
 
+            // A branch that isn't on the default one could hold anyone's code
+            const onDefault =
+              input.outside !== undefined &&
+              (yield* git.attempt(
+                [
+                  "merge-base",
+                  "--is-ancestor",
+                  resolved.base,
+                  "refs/remotes/origin/HEAD",
+                ],
+                options(directory),
+              )).exitCode === 0;
+
+            if (onDefault && input.outside !== undefined)
+              Block.markClean(target, input.outside);
+            else Block.agentEntered(target);
+
             if (Option.isSome(admin))
               yield* fs
                 .writeFileString(
@@ -841,6 +865,17 @@ export const make = (config: CheckoutsConfig) =>
     const install = Effect.fn("Checkouts.install")(function* (
       target: Worktree,
     ) {
+      // Before the pass over linked files, which a process still writing fails
+      yield* Block.endLeftovers([target.path]).pipe(
+        Effect.mapError(
+          (error) =>
+            new InstallFailed({
+              repo: target.repo,
+              command: "end what a run left running",
+              message: error.message,
+            }),
+        ),
+      );
       yield* checkoutSubmodules(target);
 
       const has = (name: string) => exists(`${target.path}/${name}`);
@@ -859,7 +894,7 @@ export const make = (config: CheckoutsConfig) =>
         const label = [command, ...args].join(" ");
 
         const out = yield* git
-          .exec(command, args, { cwd: target.path, env })
+          .code(command, args, { cwd: target.path, env })
           .pipe(
             Effect.mapError(
               (error) =>
@@ -1168,6 +1203,18 @@ export const make = (config: CheckoutsConfig) =>
         return yield* new InvalidInput({
           message: `Not a usable run id: ${input.run}`,
         });
+
+      // What a run left could still change a file after its check
+      yield* Block.endLeftovers([target.path]).pipe(
+        Effect.mapError(
+          (error) =>
+            new Git.GitFailed({
+              command: "end what a run left running",
+              exitCode: -1,
+              message: error.message,
+            }),
+        ),
+      );
 
       const cwd = options(target.path);
 

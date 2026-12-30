@@ -458,7 +458,7 @@ const land = Effect.fn("skills.land")(function* (
     );
 
   const validated = yield* git
-    .exec("mise", ["run", "validate"], {
+    .code("mise", ["run", "validate"], {
       cwd: built.worktree.path,
       env: environment(built),
     })

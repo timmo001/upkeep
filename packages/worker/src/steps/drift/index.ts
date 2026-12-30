@@ -424,7 +424,12 @@ const actPins = Effect.fn("drift.actPins")(function* (
   return yield* Effect.scoped(
     Effect.gen(function* () {
       const worktree = yield* checkouts
-        .worktree({ repo, name: "drift-pins", run: context.run })
+        .worktree({
+          repo,
+          name: "drift-pins",
+          run: context.run,
+          outside: "a nightly update",
+        })
         .pipe(Effect.mapError(ofCheckouts));
 
       const branch = worktree.branch ?? worktree.ref;
@@ -454,9 +459,13 @@ const actPins = Effect.fn("drift.actPins")(function* (
         }
 
         const ran = yield* git
-          .exec("sh", ["-c", `${data.update} ${quote(data.to)}`], {
+          .code("sh", ["-c", `${data.update} ${quote(data.to)}`], {
             cwd: worktree.path,
-            env: { MISE_YES: "1", CI: "1" },
+            env: {
+              MISE_TRUSTED_CONFIG_PATHS: worktree.path,
+              MISE_YES: "1",
+              CI: "1",
+            },
           })
           .pipe(Effect.mapError((error) => failure(error.message, true)));
 

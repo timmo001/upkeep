@@ -477,6 +477,7 @@ const bumpOne = Effect.fnUntraced(function* (
         repo,
         name: "bump",
         run: context.run,
+        outside: "a nightly update",
       });
 
       const { path } = worktree;

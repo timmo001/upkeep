@@ -224,6 +224,7 @@ const applyIn = Effect.fnUntraced(function* (
         repo,
         name: "deps",
         run: context.run,
+        outside: "a nightly update",
       });
 
       const plan = yield* planned(repo, worktree);

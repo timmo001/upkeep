@@ -660,7 +660,7 @@ const attempt = Effect.fnUntraced(function* (
           ),
         );
 
-        const ran = yield* git.exec("sh", ["-c", command], {
+        const ran = yield* git.code("sh", ["-c", command], {
           cwd: tree.path,
           env,
         });

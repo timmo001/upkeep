@@ -290,6 +290,7 @@
         "@plannotator/sem-jiff": "0.2.6",
         "@timmo001/effect-gh": "1.0.2",
         "@upkeep/api": "workspace:*",
+        "@upkeep/opencode": "workspace:*",
         "@upkeep/opencode-client": "workspace:*",
         "@upkeep/report-page": "workspace:*",
         "effect": "4.2.3",

@@ -63,7 +63,7 @@ export const build = Effect.fn("skills.build")(function* (
   const log = yield* RunLog;
 
   const worktree = yield* checkouts
-    .worktree({ repo, name: "skills", run })
+    .worktree({ repo, name: "skills", run, outside: "a nightly update" })
     .pipe(Effect.mapError(ofCheckouts));
 
   yield* checkouts.install(worktree).pipe(Effect.mapError(ofCheckouts));
@@ -71,7 +71,7 @@ export const build = Effect.fn("skills.build")(function* (
   const built = { worktree, trusted: worktree.path };
 
   const out = yield* git
-    .exec("mise", ["exec", "--", "bun", "run", "build"], {
+    .code("mise", ["exec", "--", "bun", "run", "build"], {
       cwd: worktree.path,
       env: environment(built),
     })
@@ -119,7 +119,7 @@ export const maintain = Effect.fn("skills.maintain")(function* (
   const log = yield* RunLog;
 
   const out = yield* git
-    .exec(built.binary, args, {
+    .code(built.binary, args, {
       cwd: built.worktree.path,
       env: { ...environment(built), ...options.env },
     })

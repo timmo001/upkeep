@@ -213,6 +213,7 @@ const runSync = Effect.fnUntraced(function* (
         .map((each) => each.path)
         .join(":"),
     },
+    apps.map((app) => app.path),
   ).pipe(
     Effect.mapError((error) =>
       stepFailed(id, `groundwork's sync couldn't run: ${error.message}`),
@@ -253,7 +254,12 @@ const open = Effect.fnUntraced(function* (
   );
 
   const groundwork = yield* checkouts
-    .worktree({ repo: source, name: "sync", ...run })
+    .worktree({
+      repo: source,
+      name: "sync",
+      ...run,
+      outside: "a nightly update",
+    })
     .pipe(mapFailure);
 
   yield* checkouts
@@ -265,10 +271,17 @@ const open = Effect.fnUntraced(function* (
     );
 
   const worktrees = yield* Effect.forEach(apps, (repo) =>
-    checkouts.worktree({ repo, name: "sync", ...run }).pipe(
-      mapFailure,
-      Effect.map((worktree) => [repo, worktree] as const),
-    ),
+    checkouts
+      .worktree({
+        repo,
+        name: "sync",
+        ...run,
+        outside: "a nightly update",
+      })
+      .pipe(
+        mapFailure,
+        Effect.map((worktree) => [repo, worktree] as const),
+      ),
   );
 
   return { groundwork, apps: new Map(worktrees) };
@@ -483,6 +496,7 @@ const landApp = Effect.fnUntraced(function* (
         repo,
         name: "sync",
         run: context.run,
+        outside: "a nightly update",
       });
 
       const own = yield* runSync(groundwork, [fresh], false);

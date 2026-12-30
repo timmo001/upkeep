@@ -7,6 +7,7 @@
  */
 import { Effect, FileSystem, Path, Redacted, Schema, Stream } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import * as Block from "./block.ts";
 import { copyingInstalls } from "./ownFiles.ts";
 import { shielded } from "./settingsFiles.ts";
 
@@ -39,6 +40,12 @@ export interface Options {
   readonly onlyToken?: boolean;
   /** Written to the command's stdin, which is otherwise closed. */
   readonly stdin?: string;
+}
+
+export interface CodeOptions extends Options {
+  readonly cwd: string;
+  /** Other worktrees the command writes. */
+  readonly writable?: ReadonlyArray<string>;
 }
 
 /** Every hook event git knows (githooks(5)). */
@@ -203,6 +210,15 @@ export interface Git {
     command: string,
     args: ReadonlyArray<string>,
     options?: Options,
+  ) => Effect.Effect<Output, GitFailed>;
+  /**
+   * Runs a repository's code to its end, inside the block unless its folder is
+   * still one to run outside it (`block.ts`).
+   */
+  readonly code: (
+    command: string,
+    args: ReadonlyArray<string>,
+    options: CodeOptions,
   ) => Effect.Effect<Output, GitFailed>;
   /** `git`, reading its output without failing on a non-zero exit. */
   readonly attempt: (
@@ -392,7 +408,52 @@ export const make = Effect.gen(function* () {
       yield* run(["update-index", "--", ...nested], options);
   });
 
-  return { exec, attempt, run, stage } satisfies Git;
+  const code = Effect.fnUntraced(function* (
+    command: string,
+    args: ReadonlyArray<string>,
+    options: CodeOptions,
+  ) {
+    const label = [command, ...args].join(" ");
+
+    const made = yield* Block.prepare(command, args, options).pipe(
+      Effect.mapError(
+        (error) =>
+          new GitFailed({
+            command: label,
+            exitCode: -1,
+            message: error.message,
+          }),
+      ),
+    );
+
+    // No token goes inside
+    const run: Options = { cwd: options.cwd, env: made.env };
+    const token = made.inside ? undefined : options.token;
+
+    const out = yield* exec(
+      made.command,
+      made.args,
+      token === undefined ? run : { ...run, token },
+    ).pipe(
+      Effect.mapError(
+        (error) =>
+          new GitFailed({
+            command: label,
+            exitCode: error.exitCode,
+            message: error.message,
+          }),
+      ),
+    );
+
+    if (!made.inside || out.exitCode === 0) return out;
+
+    // On the end of the last line, which is what a failure is reported by
+    return out.stderr.trim() === ""
+      ? { ...out, stdout: `${out.stdout.trimEnd()} ${Block.insideNote}` }
+      : { ...out, stderr: `${out.stderr.trimEnd()} ${Block.insideNote}` };
+  });
+
+  return { exec, attempt, run, stage, code } satisfies Git;
 });
 
 /** The committer environment for a rebase or `git am` when the machine has no git identity of its own. */

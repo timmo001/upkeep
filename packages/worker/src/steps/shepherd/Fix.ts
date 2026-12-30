@@ -1225,8 +1225,9 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
           yield* checkouts.install(base).pipe(Effect.ignore);
 
           const formatted = yield* git
-            .exec(formatter.value.command, formatter.value.args, {
+            .code(formatter.value.command, formatter.value.args, {
               cwd: base.path,
+              env: { MISE_TRUSTED_CONFIG_PATHS: base.path, MISE_YES: "1" },
             })
             .pipe(Effect.option);
 
