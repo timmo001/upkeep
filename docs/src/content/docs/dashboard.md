@@ -217,6 +217,17 @@ and fresh verified facts only; a page opens in the wiki sheet), or for an agent
 its state, role, machine, model, work and owner. Editing the description or
 remit is in Settings.
 
+The agents the session started have a card each in the transcript, where they
+started, with three or more started in one place folded into one row. While any
+of them hasn't ended, a line above the message box says how many run, the first
+one's name and what it's doing, and **permission** when one waits on one.
+Press it to open their cards upwards: those waiting on you first, then the
+newest, and they hold their places while the pointer or focus is in them. Press
+it again, press outside it or press Escape to close it. One agent is just its
+card. An agent that ends leaves the line and its transcript card stays; while it
+runs, only the line says what it's doing. On a phone with the keyboard up, the
+line hides while a permission card shows.
+
 ### Coordinators
 
 The left column loads once, then each change touches one row. A session nothing

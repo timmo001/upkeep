@@ -27,7 +27,7 @@
  * of the coordinator its sharing shortcut names, or of the one picked in the
  * picker, which starts on General, and closes any sheet.
  */
-import { choice, expect } from "@anomaly/tear/mbt";
+import { choice, type Choice, expect } from "@anomaly/tear/mbt";
 import {
   CoordinatorId,
   MachineId,
@@ -52,7 +52,7 @@ import {
   switches,
   write,
 } from "./chat/standin.ts";
-import { areaTest, type ChatAction } from "./chat/suite.ts";
+import { areaTest, type ChatAction, type Full } from "./chat/suite.ts";
 import { type Action, launchers, serverView } from "./system-harness.ts";
 
 const session = (id: string) => SessionId.make(id);
@@ -138,6 +138,8 @@ const under = new Map([["ses_sub1", ["ses_sub2"]]]);
 const commands = new Map([
   ["ses_sub2", "mise run check"],
   ["ses_wk", "chat/index.ts"],
+  // What one asks while the page is open
+  ["ses_w1", "bun run build"],
   ["ses_gw", "git status"],
 ]);
 
@@ -205,6 +207,13 @@ export const seed = Effect.gen(function* () {
   yield* link("ses_sub1", "Read the chat", "researcher", { parent: "ses_up" });
   yield* link("ses_sub2", "Check the cards", "quick", { parent: "ses_sub1" });
   yield* link("ses_wk", "Build the cards", "builder", { work: work.id });
+
+  // The clock stands still while seeding: the running line lists the newest first, so they're set apart
+  yield* Effect.flatMap(
+    SqlClient.SqlClient,
+    (sql) =>
+      sql`UPDATE sessions SET started_at = strftime('%Y-%m-%dT%H:%M:%fZ', started_at, CASE id WHEN 'ses_sub1' THEN '+1 seconds' ELSE '+2 seconds' END) WHERE id IN ('ses_sub1', 'ses_wk')`,
+  );
 
   // What the inner subagent and the worker wait on, and what an unrelated session does
   yield* ask("ses_sub2", "Check the cards", "bash: mise run check");
@@ -331,6 +340,8 @@ type Server =
     }
   | { readonly kind: "append"; readonly session: string; readonly id: string }
   | { readonly kind: "end"; readonly session: string }
+  /** A permission the session asks for, which shows in the chats it's under. */
+  | { readonly kind: "ask"; readonly session: string }
   | {
       readonly kind: "observe";
       readonly session: string;
@@ -346,6 +357,12 @@ const act = (change: Server) =>
       yield* Effect.flatMap(SessionsService.Service, (sessions) =>
         sessions.end({ session: session(change.session) }),
       ).pipe(Effect.ignore);
+
+      return;
+    }
+
+    if (change.kind === "ask") {
+      yield* ask(change.session, "A worker", "bash: bun run build");
 
       return;
     }
@@ -527,6 +544,116 @@ const plain = (text: string) =>
 /** How far the scroll position may differ from where it was left: rows measured after the move shift it a little. */
 const slack = 160;
 
+/** The chat at the step before, by world, to hold the next one against. */
+const before = new WeakMap<object, Full["chat"]>();
+
+/**
+ * The line above the box holds every running agent the chat started, waiting
+ * ones first and then the newest, and never covers the thread or moves what's
+ * being read in it. While it's used, its rows keep their places.
+ */
+const checkLine = (
+  w: object,
+  chat: Full["chat"],
+  ended: ReadonlyArray<string>,
+  waits: (id: string) => boolean,
+) => {
+  const last = before.get(w);
+
+  before.set(w, chat);
+
+  // In the order they were started
+  const running = ["ses_w1", "ses_sub1", "ses_wk"].filter(
+    (id) => cards.get(chat.session)?.includes(id) && !ended.includes(id),
+  );
+  const { line, place } = chat;
+
+  if (chat.messages.length > 0 || line !== null)
+    expect(
+      (line?.cards.map((card) => card.id) ?? []).toSorted(),
+      "the-line-holds-every-running-agent-the-chat-started",
+    ).toEqual(running.toSorted());
+
+  for (const card of chat.agents.flatMap((row) => row.cards))
+    if (!ended.includes(card.id))
+      expect(
+        card.doing,
+        `${card.id}-card-leaves-what-it-is-doing-to-the-line`,
+      ).toEqual("");
+
+  expect(place.covered, "the-line-covers-none-of-the-thread").toEqual(false);
+
+  if (!place.away)
+    expect(
+      place.gap <= 1,
+      "the-newest-message-is-in-view-over-the-line",
+    ).toEqual(true);
+
+  if (
+    last !== undefined &&
+    last.session === chat.session &&
+    last.place.away &&
+    place.away &&
+    (last.line === null) !== (line === null)
+  )
+    expect(
+      place.first,
+      "the-line-coming-or-going-moves-nothing-being-read",
+    ).toEqual(last.place.first);
+
+  if (line === null) return;
+
+  const ids = line.cards.map((card) => card.id);
+  const sorted = running
+    .toReversed()
+    .toSorted((a, b) => Number(waits(b)) - Number(waits(a)));
+
+  const held = last?.session === chat.session ? last.line : null;
+
+  if (line.used && held?.used === true) {
+    const were = held.cards.map((card) => card.id);
+
+    expect(
+      ids.filter((id) => were.includes(id)),
+      "a-row-does-not-jump-while-the-line-is-used",
+    ).toEqual(were.filter((id) => ids.includes(id)));
+  }
+
+  if (!line.used)
+    expect(ids, "the-line-lists-waiting-agents-first-then-the-newest").toEqual(
+      sorted,
+    );
+
+  if (ids.length === 1) {
+    expect(line.heading, "one-agent-is-just-its-card").toEqual("");
+
+    return;
+  }
+
+  expect(
+    line.heading.startsWith(`${ids.length} running · `) &&
+      (line.used ||
+        (line.cards[0]?.title.endsWith(
+          line.heading.slice(`${ids.length} running · `.length),
+        ) ??
+          false)),
+    "the-line-says-how-many-run-and-names-the-first",
+  ).toEqual(true);
+
+  const waiting = ids.filter(waits).length;
+
+  expect(
+    line.permission,
+    "the-line-says-when-an-agent-waits-on-a-permission",
+  ).toEqual(
+    waiting === 0
+      ? ""
+      : waiting === 1
+        ? "permission"
+        : `permission ×${waiting}`,
+  );
+};
+
 export default areaTest<Server>({
   id: "chat",
   maxSteps: 16,
@@ -541,7 +668,52 @@ export default areaTest<Server>({
     const quiet = snap.inputs === 0;
     const here = known.includes(chat.session);
 
+    // The running line, pressed and driven, and what changes under it
+    const lineChoices: Array<Choice<Action<ChatAction, Server>>> =
+      chat.line === null
+        ? []
+        : [
+            ...(["press", "keyboard", "outside", "escape"] as const).map(
+              (how) =>
+                choice<Action<ChatAction, Server>>({
+                  page: { kind: "line", how },
+                }),
+            ),
+            ...chat.line.cards.flatMap((card) =>
+              (["right", "key", "hold"] as const).map((via) =>
+                choice<Action<ChatAction, Server>>({
+                  page: {
+                    kind: "agent-menu",
+                    id: card.id,
+                    via,
+                    open: false,
+                    line: true,
+                  },
+                }),
+              ),
+            ),
+          ];
+    const agentChanges: Array<Choice<Action<ChatAction, Server>>> = quiet
+      ? [
+          ...(["ses_w1", "ses_wk", "ses_sub1"] as const).map((id) =>
+            choice<Action<ChatAction, Server>>({
+              server: { kind: "end", session: id },
+            }),
+          ),
+          choice<Action<ChatAction, Server>>({
+            server: { kind: "ask", session: "ses_w1" },
+          }),
+        ]
+      : [];
+
+    // An open line stays open only until something is pressed outside it, so
+    // what changes under it is mostly all that's done meanwhile
+    if (chat.line?.open === true)
+      return [...lineChoices, ...agentChanges, ...agentChanges];
+
     return [
+      ...lineChoices,
+      ...agentChanges,
       choice<Action<ChatAction, Server>>({
         page: { kind: "resize", to: "wide" },
       }),
@@ -682,13 +854,6 @@ export default areaTest<Server>({
           page: { kind: "foot-answer", held: item.id, answer: "allow-once" },
         }),
       ),
-      ...(quiet
-        ? [
-            choice<Action<ChatAction, Server>>({
-              server: { kind: "end", session: "ses_w1" },
-            }),
-          ]
-        : []),
       ...(quiet
         ? (["ses_sub1", "ses_gen"] as const).flatMap((id) =>
             (["running", "idle"] as const).map((state) =>
@@ -1385,7 +1550,7 @@ export default areaTest<Server>({
     }
 
     // A card follows its agent's tool as its row does, as the agent changes it
-    for (const card of started) {
+    for (const card of [...started, ...(chat.line?.cards ?? [])]) {
       const mark = view.marks[card.id];
 
       if (mark === undefined || card.state === "permission") continue;
@@ -1416,6 +1581,8 @@ export default areaTest<Server>({
         card.below !== "",
         `${card.id}-card-says-when-an-agent-under-it-waits`,
       ).toEqual(waitingUnder(card.id) > 0);
+
+    checkLine(w, chat, view.ended, (id) => waiting(id) || waitingUnder(id) > 0);
 
     // A fold counts agents, never prompts, and names the ended ones
     for (const row of chat.agents)

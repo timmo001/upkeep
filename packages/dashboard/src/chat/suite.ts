@@ -56,9 +56,17 @@ export type ChatAction =
       id: string;
       via: "right" | "key" | "hold";
       open: boolean;
+      /** The card in the running line, opened first, rather than the transcript's. */
+      line?: true;
     }
   | { kind: "trip"; id: string }
   | { kind: "fold" }
+  /**
+   * The running line: pressed open or shut, driven by the keys, or opened and
+   * then shut by a press outside or by Escape from the box. Each holds the
+   * transcript's place and says so by throwing.
+   */
+  | { kind: "line"; how: "press" | "keyboard" | "outside" | "escape" }
   | { kind: "foot-answer"; held: string; answer: string }
   | { kind: "attach"; name: string; content: string; image: boolean }
   | { kind: "paste"; name: string }
@@ -252,6 +260,25 @@ const ChatView = Schema.Struct({
   ),
   /** The agent cards drawn, one entry per place they were started. */
   agents: Schema.Array(AgentsRow),
+  /** The running line above the message box, null while there's none. */
+  line: Schema.NullOr(
+    Schema.Struct({
+      open: Schema.Boolean,
+      /** Open with the pointer or focus in it, while its rows hold their places. */
+      used: Schema.Boolean,
+      /** The count and the first agent's name; empty when the line is one agent's card. */
+      heading: Schema.String,
+      permission: Schema.String,
+      cards: Schema.Array(AgentCard),
+    }),
+  ),
+  /** Where the transcript is read: whether it's away from the end and how far, its first row in view and where, and whether the line covers any of it. */
+  place: Schema.Struct({
+    away: Schema.Boolean,
+    gap: Schema.Number,
+    first: Schema.String,
+    covered: Schema.Boolean,
+  }),
   /** What `select-words` selected and what's selected now; null after any other page action. */
   kept: Schema.NullOr(
     Schema.Struct({
@@ -427,6 +454,7 @@ const extraKinds: ReadonlyArray<string> = [
   "agent-menu",
   "trip",
   "fold",
+  "line",
   "foot-answer",
   "attach",
   "paste",
@@ -524,6 +552,135 @@ const select = async (page: Page, key: string) => {
       if (open instanceof HTMLElement) open.click();
     }
   }, key);
+};
+
+/** The line's state and the transcript's place under it. */
+const lineNow = (page: Page) =>
+  page.evaluate(async () => {
+    // Its motion, and the frames that keep the newest message in view
+    await new Promise((done) => setTimeout(done, 500));
+
+    const root = document
+      .querySelector("upkeep-app")
+      ?.shadowRoot?.querySelector("upkeep-chat")?.shadowRoot;
+    const scroller = root?.querySelector("[data-scroller]");
+    const line = root?.querySelector(".running");
+    const expansion = line?.querySelector("gw-expansion");
+    let focused = document.activeElement;
+
+    while (focused?.shadowRoot?.activeElement != null)
+      focused = focused.shadowRoot.activeElement;
+
+    if (scroller == null) return undefined;
+
+    const edge = scroller.getBoundingClientRect().top;
+    const first = [...scroller.querySelectorAll(".row")].find(
+      (row) => row.getBoundingClientRect().bottom > edge + 1,
+    );
+
+    return {
+      open: expansion?.hasAttribute("open") === true,
+      away: root?.querySelector("[data-jump]") != null,
+      gap: scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight,
+      first: `${first?.getAttribute("data-key")}@${Math.round((first?.getBoundingClientRect().top ?? 0) - edge)}`,
+      onSummary: focused?.tagName === "SUMMARY",
+      onCard: focused?.closest(".running .agent") != null,
+      draft:
+        root
+          ?.querySelector("upkeep-composer")
+          ?.shadowRoot?.querySelector<HTMLTextAreaElement>(
+            "textarea[data-composer]",
+          )?.value ?? "",
+    };
+  });
+
+/** Opens or shuts the running line, and holds that the transcript keeps its place. */
+const doLine = async (
+  page: Page,
+  how: Extract<ChatAction, { kind: "line" }>["how"],
+) => {
+  const summary = page.locator("upkeep-chat .running summary");
+
+  if ((await summary.count()) === 0 || !(await summary.isVisible())) return;
+
+  const settled = async (open: boolean, name: string) => {
+    const now = await lineNow(page);
+
+    if (now === undefined) return undefined;
+
+    if (now.open !== open) throw new Error(name);
+
+    if (before !== undefined && before.away && now.first !== before.first)
+      throw new Error("the-line-keeps-the-place-being-read");
+
+    if (before !== undefined && !before.away && now.gap > 1)
+      throw new Error("the-line-never-hides-the-newest-message");
+
+    return now;
+  };
+
+  const before = await lineNow(page);
+
+  if (before === undefined) return;
+
+  if (how === "press") {
+    await summary.click();
+    await settled(
+      !before.open,
+      "pressing-the-line-opens-it-and-again-closes-it",
+    );
+
+    return;
+  }
+
+  if (how === "keyboard") {
+    await summary.focus();
+
+    if (before.open) {
+      await summary.press("Enter");
+      await settled(false, "enter-closes-the-line");
+    }
+
+    await summary.press("Enter");
+    await settled(true, "enter-opens-the-line");
+    await page.keyboard.press("Tab");
+
+    if ((await lineNow(page))?.onCard !== true)
+      throw new Error("tab-goes-from-the-line-to-its-first-card");
+
+    await page.keyboard.press("Escape");
+
+    if ((await settled(false, "escape-closes-the-line"))?.onSummary !== true)
+      throw new Error("escape-gives-focus-back-to-the-line");
+
+    return;
+  }
+
+  if (!before.open) await summary.click();
+
+  await settled(true, "pressing-the-line-opens-it");
+
+  if (how === "outside") {
+    // The thread's own corner, where there's no message to press
+    await page
+      .locator("upkeep-chat [data-scroller]")
+      .click({ position: { x: 2, y: 2 } });
+    await settled(false, "a-press-outside-closes-the-line");
+
+    return;
+  }
+
+  const box = page.locator("upkeep-chat textarea[data-composer]");
+
+  if ((await box.count()) === 0 || !(await box.isEnabled())) return;
+
+  await box.focus();
+  await box.press("Escape");
+
+  const after = await settled(false, "escape-in-the-box-closes-the-line");
+
+  if (after !== undefined && after.draft !== before.draft)
+    throw new Error("escape-that-closes-the-line-leaves-the-draft");
 };
 
 const doChat = async (page: Page, action: ChatAction) => {
@@ -1556,9 +1713,16 @@ const doChat = async (page: Page, action: ChatAction) => {
 
   // A card's menu opens without opening the agent's chat; its Open does, as a press does
   if (action.kind === "agent-menu") {
-    const link = page.locator(`upkeep-chat [data-open-agent="${action.id}"]`);
+    const link = page.locator(
+      `upkeep-chat ${action.line === true ? ".running" : ".frame"} [data-open-agent="${action.id}"]`,
+    );
 
     if ((await link.count()) === 0) return;
+
+    const summary = page.locator("upkeep-chat .running summary");
+
+    if (action.line === true && !(await link.isVisible()))
+      await summary.click();
 
     const worker = () =>
       page.evaluate(
@@ -1650,6 +1814,8 @@ const doChat = async (page: Page, action: ChatAction) => {
       { id: action.id, before, opened, back, forward },
     );
   }
+
+  if (action.kind === "line") return doLine(page, action.how);
 
   if (action.kind === "fold")
     return page.evaluate(() => {
@@ -1847,6 +2013,23 @@ const extra = (page: Page) =>
         ];
       });
 
+    const agentCard = (card: Element) => ({
+      id: card.getAttribute("data-agent") ?? "",
+      title: text(card.querySelector("[data-open-agent]")),
+      href: card.querySelector("[data-open-agent]")?.getAttribute("href") ?? "",
+      state: text(card.querySelector("[data-chip]")).split(" ")[0] ?? "",
+      chip: text(card.querySelector("[data-chip]")),
+      below: text(card.querySelector("[data-below]")),
+      doing: text(card.querySelector("[data-doing]")),
+    });
+
+    const running = chatRoot?.querySelector(".running");
+    const expansion = running?.querySelector("gw-expansion");
+    const edge = scroller?.getBoundingClientRect().top ?? 0;
+    const firstRow = [...(scroller?.querySelectorAll(".row") ?? [])].find(
+      (row) => row.getBoundingClientRect().bottom > edge + 1,
+    );
+
     return {
       chat: {
         session,
@@ -2022,20 +2205,44 @@ const extra = (page: Page) =>
               row
                 .closest(".row")
                 ?.previousElementSibling?.getAttribute("data-key") ?? "",
-            cards: [...row.querySelectorAll("[data-agent]")].map((card) => ({
-              id: card.getAttribute("data-agent") ?? "",
-              title: text(card.querySelector("[data-open-agent]")),
-              href:
-                card.querySelector("[data-open-agent]")?.getAttribute("href") ??
-                "",
-              state:
-                text(card.querySelector("[data-chip]")).split(" ")[0] ?? "",
-              chip: text(card.querySelector("[data-chip]")),
-              below: text(card.querySelector("[data-below]")),
-              doing: text(card.querySelector("[data-doing]")),
-            })),
+            cards: [...row.querySelectorAll("[data-agent]")].map(agentCard),
           }),
         ),
+        line:
+          running == null
+            ? null
+            : {
+                open: expansion?.hasAttribute("open") === true,
+                used:
+                  expansion?.hasAttribute("open") === true &&
+                  running.matches(":hover, :focus-within"),
+                heading: expansion?.getAttribute("heading") ?? "",
+                permission: text(
+                  expansion?.querySelector(":scope > gw-chip[slot='actions']"),
+                ),
+                cards: [...running.querySelectorAll("[data-agent]")].map(
+                  agentCard,
+                ),
+              },
+        place: {
+          away: chatRoot?.querySelector("[data-jump]") != null,
+          gap:
+            scroller == null
+              ? 0
+              : scroller.scrollHeight -
+                scroller.scrollTop -
+                scroller.clientHeight,
+          first:
+            firstRow === undefined
+              ? ""
+              : `${firstRow.getAttribute("data-key")}@${Math.round(firstRow.getBoundingClientRect().top - edge)}`,
+          covered:
+            running != null &&
+            scroller != null &&
+            running.getBoundingClientRect().height > 0 &&
+            running.getBoundingClientRect().top <
+              scroller.getBoundingClientRect().bottom - 1,
+        },
         foot: {
           pinned:
             chatRoot

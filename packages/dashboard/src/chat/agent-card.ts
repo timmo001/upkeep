@@ -3,14 +3,15 @@
  * started: a card per agent on Groundwork's `gw-card`, with its name as the
  * link in the heading (pressing anywhere on the card opens that agent's
  * chat), its state chip in the words the left column uses, its role and how
- * long it ran, and what it's doing now. Three or more started in one place
- * fold into one `gw-expansion` row with a count, which opens to the cards. A
- * card's ⋮, a right-click, a hold and the menu key open its agent's menu.
+ * long it ran, and what it did once it has ended; while it runs, the line
+ * above the message box (agent-line.ts) draws the same card with what it's
+ * doing. Three or more started in one place fold into one `gw-expansion` row
+ * with a count, which opens to the cards. A card's ⋮, a right-click, a hold
+ * and the menu key open its agent's menu.
  */
 import "@timmo001/groundwork-ui/define/gw-card.ts";
 import "@timmo001/groundwork-ui/define/gw-chip.ts";
 import "@timmo001/groundwork-ui/define/gw-expansion.ts";
-import "@timmo001/groundwork-ui/define/gw-spinner.ts";
 import { GwExpansion } from "@timmo001/groundwork-ui/gw-expansion.ts";
 import type { SessionId } from "@upkeep/api/ids";
 import { css, html, nothing, render } from "lit";
@@ -34,12 +35,8 @@ export interface AgentsView {
   readonly drawn: (id: SessionId, card: Element | undefined) => void;
 }
 
-const working = (card: Card) =>
-  card.state === "running" ||
-  card.state === "starting" ||
-  card.state === "compacting";
-
-const cardView = (card: Card, view: AgentsView) =>
+// A card in the transcript leaves what a running agent is doing to the line above the box
+const cardView = (card: Card, view: AgentsView, inLine: boolean) =>
   html`<gw-card
     class="agent"
     level="3"
@@ -62,11 +59,6 @@ const cardView = (card: Card, view: AgentsView) =>
     >
     <span slot="actions" class="state">
       ${
-        working(card) && card.asking === 0
-          ? html`<gw-spinner label="At work"></gw-spinner>`
-          : nothing
-      }
-      ${
         card.below === 0
           ? nothing
           : html`<gw-chip size="xs" tone="danger" data-below
@@ -77,7 +69,7 @@ const cardView = (card: Card, view: AgentsView) =>
       ${moreButton}
     </span>
     ${
-      card.doing === ""
+      card.doing === "" || (!inLine && card.state !== "ended")
         ? nothing
         : html`<p class="doing" data-doing>${card.doing}</p>`
     }
@@ -98,10 +90,11 @@ const onToggle =
  * A list of agents' cards with the one menu their rows share. The menu wraps
  * only the cards, so the chat's own text stays selectable by touch.
  */
-const cardList = (
+export const cardList = (
   key: string | typeof nothing,
   cards: ReadonlyArray<Card>,
   view: AgentsView,
+  inLine = false,
 ) =>
   html`<gw-context-menu
     targets=".agent"
@@ -112,7 +105,7 @@ const cardList = (
       ${repeat(
         cards,
         (card) => card.id,
-        (card) => cardView(card, view),
+        (card) => cardView(card, view, inLine),
       )}
     </div>
   </gw-context-menu>`;
@@ -163,7 +156,6 @@ export const agentStyles = css`
     --gw-card-padding: var(--gw-space-2, 0.5rem) var(--gw-space-3, 0.75rem);
     --gw-card-gap: var(--gw-space-1, 0.25rem);
     --gw-card-shadow: none;
-    --gw-spinner-size: 1rem;
   }
 
   .agent[data-asking] {

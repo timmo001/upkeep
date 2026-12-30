@@ -231,6 +231,32 @@ export const cardOf = (
 /** Whether an agent, or any under it, is on a permission. */
 export const waiting = (card: Card) => card.asking > 0 || card.below > 0;
 
+/**
+ * The running line's cards: those waiting on a permission first, then the
+ * newest. The ones `held` names, the order on screen while it's being used,
+ * stay as they are there and any other goes after them.
+ */
+export const lineOrder = (
+  agents: ReadonlyArray<{ readonly card: Card; readonly at: number }>,
+  held: ReadonlyArray<SessionId> = [],
+): ReadonlyArray<Card> => {
+  const place = (card: Card) => {
+    const index = held.indexOf(card.id);
+
+    return index === -1 ? held.length : index;
+  };
+
+  return agents
+    .toSorted(
+      (a, b) =>
+        Number(waiting(b.card)) - Number(waiting(a.card)) ||
+        b.at - a.at ||
+        a.card.id.localeCompare(b.card.id),
+    )
+    .map((agent) => agent.card)
+    .toSorted((a, b) => place(a) - place(b));
+};
+
 /** What a folded row says of its agents: how many, who is at work, who is on a permission and who has ended. Each counts agents, never prompts. */
 export const summaryOf = (cards: ReadonlyArray<Card>) => {
   const count = (test: (card: Card) => boolean) => cards.filter(test).length;

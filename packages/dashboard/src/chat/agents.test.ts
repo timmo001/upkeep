@@ -15,6 +15,7 @@ import {
   type Card,
   chainOf,
   type Kin,
+  lineOrder,
   parentsOf,
   placeAgents,
   startsOf,
@@ -265,23 +266,31 @@ const cardGen = gen.record({
   below: gen.int({ min: 0, max: 2 }),
 });
 
+const cardsOf = (
+  entries: ReadonlyArray<{
+    readonly state: (typeof states)[number];
+    readonly asking: number;
+    readonly below: number;
+  }>,
+) =>
+  entries.map((entry, index): Card => ({
+    id: ids[index] ?? SessionId.make("s0"),
+    badge: undefined,
+    title: "agent",
+    role: "worker",
+    state: entry.state,
+    chip: entry.state,
+    tone: "neutral",
+    asking: entry.asking,
+    below: entry.below,
+    doing: "",
+    ran: undefined,
+  }));
+
 propTest(
   "a fold counts agents, not prompts, and names the ones that ended",
   property(gen.array(cardGen, { minLength: 0, maxLength: 8 }), (entries) => {
-    const cards = entries.map((entry, index): Card => ({
-      id: ids[index] ?? SessionId.make("s0"),
-      badge: undefined,
-      title: "agent",
-      role: "worker",
-      state: entry.state,
-      chip: entry.state,
-      tone: "neutral",
-      asking: entry.asking,
-      below: entry.below,
-      doing: "",
-      ran: undefined,
-    }));
-
+    const cards = cardsOf(entries);
     const summary = summaryOf(cards);
     const asking = cards.filter((card) => card.asking + card.below > 0).length;
     const ended = cards.filter((card) => card.state === "ended").length;
@@ -297,4 +306,53 @@ propTest(
       asking > 0,
     );
   }),
+);
+
+propTest(
+  "the running line lists waiting agents first, then the newest, and holds the order it's given",
+  property(
+    gen.tuple(
+      gen.array(gen.tuple(cardGen, gen.int(0, 5)), {
+        minLength: 0,
+        maxLength: 8,
+      }),
+      gen.array(gen.constantFrom(...ids), { minLength: 0, maxLength: 8 }),
+    ),
+    ([entries, picked]) => {
+      const cards = cardsOf(entries.map(([entry]) => entry));
+      const agents = cards.map((card, index) => ({
+        card,
+        at: entries[index]?.[1] ?? 0,
+      }));
+      const at = (card: Card) =>
+        agents.find((each) => each.card.id === card.id)?.at ?? 0;
+      const waits = (card: Card) => card.asking + card.below > 0;
+      const sorted = lineOrder(agents);
+
+      expect(sorted.map((card) => card.id).toSorted()).toEqual(
+        cards.map((card) => card.id).toSorted(),
+      );
+
+      sorted.slice(1).forEach((card, index) => {
+        const above = sorted[index] ?? card;
+
+        expect(Number(waits(above))).toBeGreaterThanOrEqual(
+          Number(waits(card)),
+        );
+
+        if (waits(above) === waits(card))
+          expect(at(above)).toBeGreaterThanOrEqual(at(card));
+      });
+
+      // Those on screen stay as they were; any other goes after them, in order
+      const held = [...new Set(picked)];
+      const used = lineOrder(agents, held).map((card) => card.id);
+      const stayed = held.filter((id) => used.includes(id));
+
+      expect(used).toEqual([
+        ...stayed,
+        ...sorted.map((card) => card.id).filter((id) => !held.includes(id)),
+      ]);
+    },
+  ),
 );

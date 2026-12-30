@@ -53,3 +53,13 @@ export const keyboardInset = (
 
   return visible.scale === 1 && covered > 120 ? covered : 0;
 };
+
+/**
+ * Whether a phone's keyboard is up: little more than half its screen is left
+ * to see. It holds where the page is resized for the keyboard, as in the
+ * Android app, and where the keyboard covers it, and pinch-zooming isn't it.
+ */
+export const keyboardUp = (
+  screenHeight: number,
+  visible: { readonly height: number; readonly scale: number },
+) => visible.height * visible.scale < screenHeight * 0.65;

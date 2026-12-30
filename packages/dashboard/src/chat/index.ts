@@ -174,6 +174,7 @@ import type { About } from "./about.ts";
 import type { MoreSelected } from "./menu.ts";
 import type { ShareDialog } from "./share.ts";
 import { agentsRow, agentStyles, type AgentsView } from "./agent-card.ts";
+import { AgentLine, lineStyles } from "./agent-line.ts";
 import { type Attached, sizeLabel } from "./attachments.ts";
 import { fileStrip, fileStripStyles, type StripFile } from "./file-strip.ts";
 import { save, stored, upload } from "./files.ts";
@@ -633,6 +634,7 @@ export class Chat extends LitElement {
     ${workStyles}
 
     ${agentStyles}
+    ${lineStyles}
     .divider {
         display: flex;
         align-items: center;
@@ -760,6 +762,8 @@ export class Chat extends LitElement {
   /** The agents the session has had, so one that turns up later is told apart and fades in. */
   private knownAgents: Set<SessionId> | undefined;
   private readonly freshAgents = new Set<SessionId>();
+
+  private readonly runningLine = new AgentLine(this);
 
   /** The memoised answers to who belongs to the chat that's open, each redone only when its inputs change. */
   private readonly entries = memoised(entriesOf);
@@ -1297,6 +1301,7 @@ export class Chat extends LitElement {
     this.loadingOlder = false;
     this.knownAgents = undefined;
     this.freshAgents.clear();
+    this.runningLine.reset();
 
     if (wanted === undefined) {
       this.view = this.coordinators.size === 0 ? loading : none;
@@ -1416,6 +1421,21 @@ export class Chat extends LitElement {
   });
 
   private watched: Element | undefined;
+
+  /**
+   * Keeps the newest message in view as the thread's own height changes, as
+   * when the running line comes, goes or opens under it.
+   */
+  private readonly resizing = new ResizeObserver(() => {
+    const scroller = this.scroller.value;
+
+    if (scroller === undefined || !this.pinned) return;
+
+    scroller.scrollTop = scroller.scrollHeight;
+    this.top = scroller.scrollTop;
+  });
+
+  private sized: Element | undefined;
 
   private watchRow(row: Element) {
     if (row === this.watched) return;
@@ -2600,6 +2620,12 @@ export class Chat extends LitElement {
 
     if (scroller === undefined) return;
 
+    if (scroller !== this.sized) {
+      this.resizing.disconnect();
+      this.resizing.observe(scroller);
+      this.sized = scroller;
+    }
+
     if (this.restore !== undefined && this.view.status !== "loading") {
       const { restore } = this;
 
@@ -3056,8 +3082,8 @@ export class Chat extends LitElement {
     >`;
   }
 
-  /** The agents the session started where one of them did: a card each, or a fold when there are many. */
-  private agentRow(key: string, ids: ReadonlyArray<SessionId>) {
+  /** The cards of these agents, for where one of them started in the transcript and for the running line. */
+  private cardsOf(ids: ReadonlyArray<SessionId>) {
     const { family, session, repos } = this.view;
 
     const owner = session?.owner.coordinator;
@@ -3066,13 +3092,13 @@ export class Chat extends LitElement {
       (owner === undefined ? undefined : this.coordinators.get(owner)) ??
       this.coordinator;
 
-    if (family === undefined || coordinator === undefined) return nothing;
+    if (family === undefined || coordinator === undefined) return [];
 
     const now = Date.now();
     const asking = this.asking(this.held);
     const parents = this.parents(family, this.adopter);
 
-    const cards = ids.flatMap((id) => {
+    return ids.flatMap((id) => {
       const agent = family.get(id);
 
       return agent === undefined
@@ -3091,8 +3117,38 @@ export class Chat extends LitElement {
             ),
           ];
     });
+  }
 
-    return agentsRow(key, cards, this.agentsView);
+  /** The agents the session started where one of them did: a card each, or a fold when there are many. */
+  private agentRow(key: string, ids: ReadonlyArray<SessionId>) {
+    const cards = this.cardsOf(ids);
+
+    return cards.length === 0
+      ? nothing
+      : agentsRow(key, cards, this.agentsView);
+  }
+
+  /** The line of the agents the session started that are running; `within` are the sessions whose permissions show in this chat, or every one's. */
+  private line(within: ReadonlySet<SessionId> | undefined) {
+    const { family } = this.view;
+
+    const running = this.started(
+      this.following,
+      this.parents(family, this.adopter),
+      family,
+    ).filter((each) => family?.get(each.id)?.state !== "ended");
+
+    const at = new Map(running.map((each) => [each.id, each.at]));
+    const asking = this.asking(this.held);
+
+    return this.runningLine.view(
+      this.cardsOf(running.map((each) => each.id)).map((card) => ({
+        card,
+        at: at.get(card.id) ?? 0,
+      })),
+      this.agentsView,
+      [...asking.keys()].some((id) => within?.has(id) ?? true),
+    );
   }
 
   /** One row of an assistant turn: what it said, with its work in rows between, under a header on the first. */
@@ -3807,15 +3863,22 @@ export class Chat extends LitElement {
       open !== undefined &&
       (open.drawers.includes("right") || open.collapsed.includes("right"));
 
+    const within = away
+      ? undefined
+      : this.chain(
+          this.parents(this.view.family, this.adopter),
+          this.following,
+        );
+
     return html`${this.subtitle(coordinator)} ${this.banner(coordinator)}
       ${this.list()}
       <upkeep-permissions
         foot
         ?pinned=${away}
         .names=${this.names(this.coordinators)}
-        .within=${away ? undefined : this.chain(this.parents(this.view.family, this.adopter), this.following)}
+        .within=${within}
       ></upkeep-permissions>
-      ${this.form(coordinator)} ${this.confirmView()}
+      ${this.line(within)} ${this.form(coordinator)} ${this.confirmView()}
       <upkeep-rename-dialog ${ref(this.renamer)}></upkeep-rename-dialog>
       <upkeep-session-model menu ${ref(this.switcher)}></upkeep-session-model>
       <upkeep-move-dialog ${ref(this.mover)}></upkeep-move-dialog>

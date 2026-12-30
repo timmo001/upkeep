@@ -20,7 +20,7 @@ import {
   setAside,
   type Recall,
 } from "./history.ts";
-import { clock, keyboardInset } from "./lane.ts";
+import { clock, keyboardInset, keyboardUp } from "./lane.ts";
 import {
   abandoned,
   commanded,
@@ -573,6 +573,23 @@ propTest(
       if (scale !== 1) expect(inset).toEqual(0);
 
       if (inset > 0) expect(inset).toEqual(inner - height - offsetTop);
+    },
+  ),
+);
+
+propTest(
+  "a phone's keyboard is up when it takes much of the screen, not for a pinch zoom",
+  property(
+    gen.tuple(gen.int(300, 1000), gen.int(40, 100), gen.int(1, 3)),
+    ([screen, percent, scale]) => {
+      // What's left to see, zoomed in by `scale`, is `percent` of the screen
+      const up = keyboardUp(screen, {
+        height: (screen * percent) / 100 / scale,
+        scale,
+      });
+
+      if (percent <= 60) expect(up).toEqual(true);
+      if (percent >= 70) expect(up).toEqual(false);
     },
   ),
 );
