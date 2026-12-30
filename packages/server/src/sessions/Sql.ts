@@ -2538,13 +2538,18 @@ export const layerSql = Layer.effectContext(
         refused ??
         (cooled.has(modelOf(first)) ? "limit" : unsigned ? "auth" : "context");
 
+      const now = yield* DateTime.now;
+
       yield* saveMoved(id, {
         from: first,
         to: profile,
         reason: why === "blocked" || why === "auth" ? "provider" : why,
         ...(why === "auth" && { signedOut: true }),
-        at: yield* DateTime.now,
-        backAt: yield* returnAt(models.slice(0, position)),
+        at: now,
+        backAt:
+          why === "auth"
+            ? DateTime.addDuration(now, SignedOut.retryAfter)
+            : yield* returnAt(models.slice(0, position)),
         ...(why === "blocked" && { blocked: true }),
       });
       yield* publish(id);
@@ -4493,6 +4498,9 @@ export const layerSql = Layer.effectContext(
 
         yield* coolDown(model, backAt, "limit");
       }
+
+      if (kind === "auth")
+        backAt = DateTime.addDuration(now, SignedOut.retryAfter);
 
       // Runs `choosing` once no switch is under way, with what a saved list
       // still owes settled first, unless the session is off the model that

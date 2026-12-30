@@ -4909,6 +4909,11 @@ test("a model not signed in moves to another provider at once, only on that comp
 
   expect<string>(result.moved.profile).toBe(copilot);
   expect(result.moved.moved).toMatchObject({ signedOut: true });
+  // Back after the few hours, not the hour a limit with no reset waits
+  expect(
+    DateTime.toEpochMillis(result.moved.moved!.backAt!) -
+      DateTime.toEpochMillis(result.moved.moved!.at),
+  ).toBe(4 * 60 * 60 * 1000);
   expect(result.told).toHaveLength(1);
   expect(result.told[0]).toContain(`You're now on ${copilot}`);
   expect<string>(result.there.profile).toBe(copilot);
