@@ -350,7 +350,15 @@ const settlePull = ServerRpcs.toLayerHandler(
 
       const kept = yield* held.detail({ held: input.held });
 
-      if (kept?.machine !== undefined) yield* requireMachine(kept.machine);
+      // Another machine's card may name this one's: its blanks are filled from
+      // here, with a number the server checks
+      const outcome =
+        input.step !== undefined ||
+        input.done !== undefined ||
+        input.again !== undefined;
+
+      if (kept?.machine !== undefined && (outcome || input.filled === undefined))
+        yield* requireMachine(kept.machine);
 
       const item = yield* held.settlePull(input);
 
@@ -362,9 +370,20 @@ const settlePull = ServerRpcs.toLayerHandler(
   }),
 );
 
+const pullFills = ServerRpcs.toLayerHandler(
+  "held.pullFills",
+  Effect.gen(function* () {
+    const held = yield* Service;
+
+    return (input) =>
+      requireScope("worker").pipe(Effect.andThen(held.pullFills(input)));
+  }),
+);
+
 export const layer = Layer.mergeAll(
   hold,
   settlePull,
+  pullFills,
   get,
   list,
   answer,

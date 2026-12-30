@@ -9,6 +9,7 @@ import {
   type PullAsk,
   PullRefused,
 } from "@upkeep/api/held/Schema";
+import { blankProblem } from "@upkeep/api/held/pull";
 import { Service as Inbox } from "@upkeep/api/inbox/Service";
 import { Unauthorized } from "@upkeep/api/infra/Schema";
 import { Service as Machines } from "@upkeep/api/machines/Service";
@@ -102,7 +103,38 @@ export const handIn = Effect.gen(function* () {
     if (Option.isNone(gathered))
       return yield* refuse(`The worker took longer than ${gatherBudget}`);
 
-    const { card, commits, diff } = gathered.value;
+    const { card: read, commits, diff } = gathered.value;
+    const asked = ask.blanks ?? [];
+
+    if (asked.length > 0 && ask.number !== undefined)
+      return yield* refuse(
+        "Blanks only go in a pull request that's being opened",
+      );
+
+    const wrong = blankProblem(
+      read.title,
+      read.body,
+      asked.map((blank) => blank.name),
+    );
+
+    if (wrong !== undefined) return yield* refuse(wrong);
+
+    const blanks = asked.map((blank) => ({
+      ...blank,
+      headRepo: blank.headRepo ?? blank.repo,
+    }));
+
+    if (
+      blanks.some(
+        (blank) =>
+          blank.repo === read.repo &&
+          blank.headRepo === read.headRepo &&
+          blank.branch === read.branch,
+      )
+    )
+      return yield* refuse("A blank can't name its own pull request");
+
+    const card = { ...read, ...(blanks.length > 0 && { blanks }) };
 
     return {
       ...(input.key !== undefined && { key: input.key }),

@@ -19,6 +19,7 @@ import type {
   NewHeld,
   ReviewDetail,
   SettlePull,
+  PullFills,
   WithdrawHeld,
 } from "./Schema.ts";
 
@@ -30,6 +31,10 @@ export interface Interface {
    * holds a new card for it and answers with that.
    */
   readonly settlePull: (input: SettlePull) => Effect.Effect<Held, HeldNotFound>;
+  /** The blanks a worker needs as it settles that pull request's card. */
+  readonly pullFills: (
+    input: HeldRef,
+  ) => Effect.Effect<PullFills, HeldNotFound>;
   readonly get: (input: HeldRef) => Effect.Effect<Held, HeldNotFound>;
   /** In the pure held order: urgent, then oldest asks, then the rest. */
   readonly list: (input: HeldFilter) => Effect.Effect<ReadonlyArray<Held>>;

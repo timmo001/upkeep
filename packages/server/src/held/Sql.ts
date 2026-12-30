@@ -40,6 +40,7 @@ import type {
   WithdrawHeld,
 } from "@upkeep/api/held/Schema";
 import { pullFace } from "./pull-face.ts";
+import { type Card, fillsFor, known } from "./blanks.ts";
 import { seenOf } from "@upkeep/api/held/pull";
 import { ServerConfig } from "../store/Config.ts";
 import { workCoordinator } from "@upkeep/api/coordinators/Schema";
@@ -307,7 +308,37 @@ export const layerSql = Layer.effect(
       return log.append(entry);
     };
 
-    const hold = Effect.fn("Held.hold")(function* (input: NewHeld) {
+    /** Every pull request card, oldest first. */
+    const pullCards = Effect.gen(function* () {
+      const rows = yield* sql<
+        Row & { readonly detail: string }
+      >`SELECT held.*, held_details.detail AS detail FROM held
+        JOIN held_details ON held_details.held = held.id
+        WHERE json_extract(held_details.detail, '$.pull') IS NOT NULL
+        ORDER BY held.rowid`.pipe(Effect.catchTag("SqlError", Effect.die));
+
+      return rows.flatMap((row): Array<Card> => {
+        const { pull } = decodeDetail(JSON.parse(row.detail));
+
+        return pull === undefined ? [] : [{ item: toHeld(row), pull }];
+      });
+    });
+
+    /** A card's blanks whose pull requests are already open are shown with them. */
+    const withBlanks = Effect.fnUntraced(function* (input: NewHeld) {
+      const detail = input.detail;
+      const card = detail?.pull;
+
+      if (detail === undefined || card?.blanks === undefined) return input;
+
+      const pull = { ...card, blanks: known(yield* pullCards, card.blanks) };
+
+      return { ...input, ...pullFace(pull), detail: { ...detail, pull } };
+    });
+
+    const hold = Effect.fn("Held.hold")(function* (handed: NewHeld) {
+      const input = yield* withBlanks(handed);
+
       const outcome = yield* lock
         .withPermit(
           Effect.gen(function* () {
@@ -789,12 +820,67 @@ export const layerSql = Layer.effect(
         }),
       );
 
+    const signedBy = (item: Held) =>
+      item.answer?.device === undefined
+        ? "on the dashboard"
+        : `with the sign-in “${item.answer.device}”`;
+
+    const pullFills = Effect.fn("Held.pullFills")(function* (input: HeldRef) {
+      yield* get(input);
+
+      return fillsFor(yield* pullCards, input.held);
+    });
+
     const settlePull = Effect.fn("Held.settlePull")(function* (
       input: SettlePull,
     ) {
       const item = yield* get(input);
       const kept = yield* stored(item.id);
       const card = kept?.pull;
+
+      // Only a number Upkeep itself has for that blank is taken
+      const written = (
+        pull: PullCard,
+        cards: ReadonlyArray<Card>,
+        filled: ReadonlyArray<{
+          readonly name: string;
+          readonly number: number;
+        }>,
+      ) =>
+        known(cards, pull.blanks ?? []).map((blank, index) =>
+          filled.some(
+            (each) =>
+              each.name === blank.name && each.number === blank.number,
+          )
+            ? { ...blank, filled: true }
+            : (pull.blanks?.[index] ?? blank),
+        );
+
+      // Written into one already open, once its blanks' pull request was
+      if (input.filled !== undefined) {
+        const cards = yield* pullCards;
+        const { filled } = input;
+
+        if (card?.outcome?._tag !== "Done") return item;
+
+        yield* record(item, (pull) => ({
+          blanks: written(pull, cards, filled),
+        }));
+
+        for (const { name, number } of filled)
+          if (
+            card.blanks?.some(
+              (blank) => blank.name === name && blank.filled !== true,
+            )
+          )
+            yield* note(
+              item,
+              `Filled the blank ${name} of ${card.repo}#${card.outcome.number} with #${number}, approved ${signedBy(item)}`,
+              { notable: true, data: { held: item.id } },
+            );
+
+        return item;
+      }
 
       // Once only: the first outcome stands
       if (
@@ -823,21 +909,22 @@ export const layerSql = Layer.effect(
       }
 
       const { done, again } = input;
-      const signIn =
-        item.answer.device === undefined
-          ? "on the dashboard"
-          : `with the sign-in “${item.answer.device}”`;
 
       if (done !== undefined) {
         const at = yield* DateTime.now;
+        const { filled, ...opened } = done;
+        const cards = filled === undefined ? [] : yield* pullCards;
 
-        yield* record(item, () => ({
-          outcome: PullOutcome.cases.Done.make({ ...done, at }),
+        yield* record(item, (pull) => ({
+          outcome: PullOutcome.cases.Done.make({ ...opened, at }),
+          ...(filled !== undefined && {
+            blanks: written(pull, cards, filled),
+          }),
         }));
 
         yield* note(
           item,
-          `${card.number === undefined ? "Opened" : "Edited"} ${card.repo}#${done.number}, approved ${signIn}: ${done.url}${done.note === undefined ? "" : `. ${done.note}`}`,
+          `${card.number === undefined ? "Opened" : "Edited"} ${card.repo}#${done.number}, approved ${signedBy(item)}: ${done.url}${done.note === undefined ? "" : `. ${done.note}`}`,
           {
             notable: true,
             warn: done.note !== undefined,
@@ -990,6 +1077,7 @@ export const layerSql = Layer.effect(
       withdraw,
       detail,
       settlePull,
+      pullFills,
       inboxPayload,
       markSent,
       changes: () => Stream.fromPubSub(changes),

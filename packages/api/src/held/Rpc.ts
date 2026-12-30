@@ -21,6 +21,7 @@ import {
   PullRefused,
   ReviewDetail,
   SettlePull,
+  PullFills,
   WithdrawHeld,
 } from "./Schema.ts";
 import { Service } from "./Service.ts";
@@ -34,6 +35,11 @@ export class Rpcs extends RpcGroup.make(
   Rpc.make("held.settlePull", {
     payload: SettlePull,
     success: Held,
+    error: HeldNotFound,
+  }),
+  Rpc.make("held.pullFills", {
+    payload: HeldRef,
+    success: PullFills,
     error: HeldNotFound,
   }),
   Rpc.make("held.get", {
@@ -92,6 +98,7 @@ export const layerRemote = Layer.effect(
       answer: (input) => call(client["held.answer"](input)),
       withdraw: (input) => call(client["held.withdraw"](input)),
       detail: (input) => call(client["held.detail"](input)),
+      pullFills: (input) => call(client["held.pullFills"](input)),
       inboxPayload: (input) => call(client["held.inboxPayload"](input)),
       markSent: (input) => call(client["held.markSent"](input)),
       changes: () => stream(client["held.changes"]()),
