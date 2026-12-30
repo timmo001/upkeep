@@ -18,6 +18,7 @@ import type {
 } from "@upkeep/opencode-client/Errors";
 import { Context, Effect, Layer, Match, Schema } from "effect";
 import * as LoadedFolders from "../LoadedFolders.ts";
+import { RunsServer } from "../runners/RunsServer.ts";
 
 /** `unavailable`: no service or no answer. `gone`: the session isn't there. `rejected`: the service refused. */
 export class OpenCodeProblem extends Schema.TaggedError<OpenCodeProblem>()(
@@ -112,6 +113,7 @@ export const layer = Layer.effect(
   OpenCodeAccess,
   Effect.gen(function* () {
     const oc = yield* OpenCode;
+    const runsServer = yield* RunsServer;
     const scope = yield* Effect.scope;
 
     return OpenCodeAccess.of({
@@ -198,8 +200,10 @@ export const layer = Layer.effect(
             Effect.forkIn(LoadedFolders.afterSession(oc, session), scope),
           ),
         ),
+      // Outages waits on this, and a run's agent needs the runs server too
       available: () =>
         oc.active().pipe(
+          Effect.andThen(runsServer.ready),
           Effect.as(true),
           Effect.orElseSucceed(() => false),
         ),

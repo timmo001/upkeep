@@ -47,6 +47,10 @@ export const RunnersConfig = Schema.Struct({
       ),
     }),
   ),
+  /** A second OpenCode server, where the agents that automations' runs start go. */
+  runsServer: Schema.optionalKey(
+    Schema.Struct({ registration: Schema.NonEmptyString }),
+  ),
 });
 
 export const prefix = "upkeep-";

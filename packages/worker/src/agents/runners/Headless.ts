@@ -66,7 +66,7 @@ export const scratchDirectory = (key: string) =>
  * is among the newest.
  */
 export const findByKey = (
-  oc: OpenCode["Service"],
+  oc: Pick<OpenCode["Service"], "list">,
   key: string,
 ): Effect.Effect<Option.Option<Wire.SessionInfo>, CallError> => {
   const named = (all: ReadonlyArray<Wire.SessionInfo>) =>
