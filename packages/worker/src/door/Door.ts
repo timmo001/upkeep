@@ -14,16 +14,20 @@
  * and a changed pick takes the old id's place); a thread or message the
  * Inbox no longer has is success. A thread he archived by hand gets no line
  * (it is read first), and one he archives between that read and the line is
- * archived again, as the line brings it back. When the withdraw closes its
- * thread's last card the thread is marked read and archived after the line
- * (`plannotator inbox threads read` and `archive`; `resolve_message` in an
- * Inbox without them), and only an answer of `archived` counts: anything else
- * is logged and tried again, without a second line. A thread of other work is
- * marked read and stays (`read`, the thread's permission cards) when the
- * agents' messages new to him, as the window's thread route counts them
- * (`GET /api/inbox/threads/<id>`), are all those cards and the lines that
- * closed them, and nothing there waits on him; a route that doesn't answer
- * leaves it unread. The command missing, failing or the Inbox not running is
+ * archived again, as the line brings it back, while the line is still its
+ * newest message. When the withdraw closes its thread's last card the thread
+ * is marked read and archived after the line (`plannotator inbox threads read`
+ * and `archive`; `resolve_message` in an Inbox without them), and only an
+ * answer of `archived` counts: anything else is logged and tried again,
+ * without a second line. A thread of other work is marked read and stays
+ * (`read`, the thread's permission cards) when the closing line is its newest
+ * message and the agents' messages new to him, as the window's thread route
+ * counts them (`GET /api/inbox/threads/<id>`), are all those cards and the
+ * lines that closed them; a route that doesn't answer leaves it unread. A
+ * thread where a question or action item waits on him, other than the card
+ * being closed in its own thread, is neither archived nor marked read. A line
+ * already there is only taken as written when it's Upkeep's and the card is no
+ * longer open. The command missing, failing or the Inbox not running is
  * `InboxUnreachable`.
  *
  * A send for a held review item that has a saved diff goes as a guided
@@ -125,15 +129,29 @@ const Done = Schema.Json;
 
 const decodeSent = Schema.decodeUnknownEffect(InboxSentSchema);
 
-/** A thread as a read of its newest messages shows it: when he archived it, and those messages. */
+const Questions = Schema.Array(
+  Schema.Struct({
+    state: Schema.String,
+    message_id: Schema.optionalKey(Schema.String),
+  }),
+);
+
+/** A thread as a read of its newest messages shows it: when he archived it, those messages, and the questions still open on older ones. */
 const Thread = Schema.Struct({
   thread: Schema.Struct({
     resolved_at: Schema.optionalKey(Schema.NullOr(Schema.String)),
+    open_questions: Schema.optionalKey(Questions),
     messages: Schema.Array(
       Schema.Struct({
         id: Schema.String,
         created_at: Schema.optionalKey(Schema.NullOr(Schema.String)),
-        author: Schema.optionalKey(Schema.Struct({ kind: Schema.String })),
+        author: Schema.optionalKey(
+          Schema.Struct({
+            kind: Schema.String,
+            name: Schema.optionalKey(Schema.NullOr(Schema.String)),
+          }),
+        ),
+        questions: Schema.optionalKey(Questions),
         reply_to: Schema.optionalKey(Schema.NullOr(Schema.String)),
         body: Schema.optionalKey(Schema.NullOr(Schema.String)),
       }),
@@ -152,25 +170,32 @@ interface ThreadState {
     readonly id: string;
     readonly at: number;
     readonly person: boolean;
+    /** Who the Inbox says wrote it. */
+    readonly name: string | undefined;
     readonly replyTo: string | undefined;
     readonly body: string | undefined;
   }>;
+  /** The messages with a question, or an action item, that waits on him. */
+  readonly open: ReadonlyArray<string>;
 }
+
+/** Whether something in the thread waits on him, in any message but `card`. */
+const waits = ({ open }: ThreadState, card?: string) =>
+  open.some((id) => id !== card);
 
 /** Whether nothing was written since it was archived. */
 const archived = ({ resolvedAt, messages }: ThreadState) =>
   resolvedAt !== undefined && resolvedAt >= (messages.at(-1)?.at ?? NaN);
 
-/** Whether it was archived just before this line was written, which brought it back. */
+/** Whether it was archived just before this line was written, which brought it back, and nothing is newer than the line. */
 const broughtBack = ({ resolvedAt, messages }: ThreadState, line: string) => {
-  const at = messages.findIndex((each) => each.id === line);
-  const before = messages[at - 1];
-  const written = messages[at];
+  const before = messages.at(-2);
+  const written = messages.at(-1);
 
   return (
     resolvedAt !== undefined &&
     before !== undefined &&
-    written !== undefined &&
+    written?.id === line &&
     resolvedAt >= before.at &&
     resolvedAt < written.at
   );
@@ -181,16 +206,9 @@ const Changed = Schema.Struct({
   thread: Schema.Struct({ state: Schema.String }),
 });
 
-/** A thread as the Inbox's window shows it: how many of the agents' newest messages are new to him, what waits on him, and the messages. */
+/** A thread as the Inbox's window shows it: how many of the agents' newest messages are new to him, and the messages. */
 const Shown = Schema.Struct({
-  row: Schema.Struct({
-    unseen: Schema.Int,
-    questions: Schema.Struct({
-      open: Schema.Int,
-      picked: Schema.Int,
-      actions: Schema.optionalKey(Schema.Int),
-    }),
-  }),
+  row: Schema.Struct({ unseen: Schema.Int }),
   thread: Schema.Struct({
     messages: Schema.Array(
       Schema.Struct({
@@ -304,9 +322,21 @@ export const layer = Layer.effect(
             id: each.id,
             at: Date.parse(each.created_at ?? ""),
             person: each.author?.kind === "person",
+            name: each.author?.name ?? undefined,
             replyTo: each.reply_to ?? undefined,
             body: each.body?.trim(),
           })),
+          open: [
+            ...found.messages.flatMap((each) =>
+              (each.questions ?? []).map(({ state }) => ({
+                state,
+                message_id: each.id,
+              })),
+            ),
+            ...(found.open_questions ?? []),
+          ].flatMap((question) =>
+            openStates.has(question.state) ? [question.message_id ?? ""] : [],
+          ),
         })),
       );
 
@@ -636,31 +666,33 @@ export const layer = Layer.effect(
           ),
         );
 
-      // A thread of other work is marked read, and stays, only when all that's
-      // new to him is these cards and the lines that closed them. Anything it
-      // can't tell leaves it unread
-      const readOver = (cards: ReadonlyArray<string>) =>
+      // A thread of other work is marked read, and stays, only when the closing
+      // line is its newest message and all that's new to him is these cards
+      // and the lines that closed them. Anything it can't tell leaves it unread
+      const readOver = (cards: ReadonlyArray<string>, closing: string) =>
         Effect.gen(function* () {
           const before = yield* shown(input.thread, Shown);
 
           if (Option.isNone(before)) return;
 
           const { row, thread } = before.value;
-          const { open, picked, actions = 0 } = row.questions;
-          const settled = ofCards(cards);
 
-          const counted = thread.messages
-            .filter(
-              (each) =>
-                each.author.kind === "agent" && each.alert_held_until == null,
-            )
-            .toSorted((left, right) => left.seq - right.seq);
+          const messages = thread.messages.toSorted(
+            (left, right) => left.seq - right.seq,
+          );
+
+          const newest = messages.at(-1);
+
+          const counted = messages.filter(
+            (each) =>
+              each.author.kind === "agent" && each.alert_held_until == null,
+          );
 
           if (
+            newest?.id !== closing ||
             row.unseen === 0 ||
             row.unseen > counted.length ||
-            open + picked + actions > 0 ||
-            !counted.slice(-row.unseen).every(settled)
+            !counted.slice(-row.unseen).every(ofCards(cards))
           )
             return;
 
@@ -668,15 +700,11 @@ export const layer = Layer.effect(
 
           // One written in between was marked read with them
           const after = yield* shown(input.thread, Shown);
-          const known = new Set(thread.messages.map((each) => each.id));
 
           if (
             Option.isSome(after) &&
             after.value.thread.messages.some(
-              (each) =>
-                each.author.kind === "agent" &&
-                !known.has(each.id) &&
-                !settled(each),
+              (each) => each.author.kind === "agent" && each.seq > newest.seq,
             )
           )
             yield* change("unread");
@@ -694,7 +722,8 @@ export const layer = Layer.effect(
       // The thread was the last card's: it's archived after the line that
       // closes it. One of other work stays where it is, marked read when
       // there's nothing else new in it, unless he archived it between the read
-      // and the line, which then brings it back
+      // and the line, which then brings it back. A question still waiting on
+      // him keeps either as it is, unread
       const settle = (
         closing: string,
       ): Effect.Effect<void, InboxUnreachable | PlannotatorFailed> =>
@@ -702,14 +731,18 @@ export const layer = Layer.effect(
           Effect.flatMap((now) => {
             const again = now.resolvedAt !== undefined;
 
-            if (input.archive === true)
-              return archived(now) ? Effect.void : putAway(again);
+            const own = input.archive === true;
+
+            // The card being closed may not stop its own thread going away
+            if (waits(now, own ? input.message : undefined)) return Effect.void;
+
+            if (own) return archived(now) ? Effect.void : putAway(again);
 
             if (broughtBack(now, closing)) return putAway(again);
 
             return input.read === undefined
               ? Effect.void
-              : tried("marked read", readOver(input.read));
+              : tried("marked read", readOver(input.read, closing));
           }),
         );
 
@@ -735,17 +768,21 @@ export const layer = Layer.effect(
       // A thread he archived by hand stays archived: it gets no line, as its
       // questions are closed already, and nothing is archived again. A line
       // written on an earlier try isn't written twice: after a picked card its
-      // key was another, and the Inbox would post this one as new
+      // key was another, and the Inbox would post this one as new. It's only
+      // taken as written when it's Upkeep's and the card is no longer open
       return stateOf(input.thread).pipe(
         Effect.flatMap((before) => {
           if (archived(before)) return Effect.void;
 
-          const written = before.messages.find(
-            (each) =>
-              !each.person &&
-              each.replyTo === input.message &&
-              each.body === note.body.trim(),
-          );
+          const written = before.open.includes(input.message)
+            ? undefined
+            : before.messages.find(
+                (each) =>
+                  !each.person &&
+                  each.name === sender &&
+                  each.replyTo === input.message &&
+                  each.body === note.body.trim(),
+              );
 
           return written === undefined ? close : settle(written.id);
         }),

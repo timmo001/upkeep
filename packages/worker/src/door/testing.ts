@@ -105,6 +105,7 @@ const CallInput = Schema.Struct({
   review: Schema.optionalKey(Schema.Boolean),
   attachments: Schema.optionalKey(Schema.Array(Schema.String)),
   approval: Schema.optionalKey(Schema.String),
+  agent_name: Schema.optionalKey(Schema.String),
 });
 
 type CallInput = typeof CallInput.Type;
@@ -154,6 +155,8 @@ export interface FakeMessage {
   readonly key: string | undefined;
   /** The session an agent message was written as, with the Inbox's own tool. */
   readonly session?: string;
+  /** Who the message is from, as the caller named itself. */
+  readonly name?: string;
   /** For his verdict on a guided review: the review's message and the verdict, as a full read shows it. */
   verdict?: { readonly of: string; readonly verdict: string };
   /** The press of Tidy a thread's copy of it came from: the Inbox's note, listed as no reply. */
@@ -331,16 +334,8 @@ export class FakeInbox {
 
     if (messages === undefined) return undefined;
 
-    const count = (state: QuestionState) =>
-      messages
-        .flatMap((message) => message.questions)
-        .filter((question) => question.state === state).length;
-
     const value = {
-      row: {
-        unseen: this.unseen(thread).length,
-        questions: { open: count("open"), picked: count("picked") },
-      },
+      row: { unseen: this.unseen(thread).length },
       thread: {
         messages: messages.map((message) => ({
           id: message.id,
@@ -963,6 +958,7 @@ export class FakeInbox {
         stamp: this.next(),
         questions: [],
         key,
+        ...(input.agent_name !== undefined && { name: input.agent_name }),
         ...(session !== undefined && { session }),
         ...(asks !== undefined && { asks }),
       };
@@ -1110,6 +1106,7 @@ export class FakeInbox {
             id: message.id,
             author: {
               kind: message.author,
+              name: message.name ?? null,
               ...(full && { session: message.session ?? null }),
             },
             created_at: new Date(this.timeOf(message)).toISOString(),
@@ -1139,16 +1136,26 @@ export class FakeInbox {
           })),
           // As the live Inbox does: the questions of messages the window
           // leaves out, each with the id of the message that asked it.
-          ...(thread.some((message) => !inline.has(message.id)) && {
-            questions: thread.flatMap((message) =>
-              inline.has(message.id)
-                ? []
-                : message.questions.map((question) => ({
-                    message_id: message.id,
-                    ...wire(question),
-                  })),
-            ),
-          }),
+          // The ones still open are also listed as `open_questions`, which is
+          // all 0.29.62 lists them as
+          ...(thread.some((message) => !inline.has(message.id)) &&
+            (() => {
+              const outside = thread.flatMap((message) =>
+                inline.has(message.id)
+                  ? []
+                  : message.questions.map((question) => ({
+                      message_id: message.id,
+                      ...wire(question),
+                    })),
+              );
+
+              return {
+                questions: outside,
+                open_questions: outside.filter(
+                  ({ state }) => state === "open" || state === "picked",
+                ),
+              };
+            })()),
         },
       });
 

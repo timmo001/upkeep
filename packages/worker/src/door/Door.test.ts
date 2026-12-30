@@ -718,6 +718,70 @@ test("marking a thread of other work read is tried again with one closing line, 
   await runtime.dispose();
 });
 
+test("a thread is left as it is when something landed after the closing line or another question waits, and another agent's words aren't taken as the closing line", async () => {
+  const runtime = open();
+
+  const withdraw = (
+    sent: InboxSent,
+    extra: { archive?: boolean; read?: Array<unknown> } = {},
+  ) =>
+    Effect.flatMap(Door, (door) =>
+      door.withdraw(
+        decodeWithdraw({
+          thread: sent.thread,
+          message: sent.message,
+          reason: "No longer needed",
+          ...extra,
+        }),
+      ),
+    );
+
+  // He archived it just before the line, and a message landed before the try
+  // that would have put it away again
+  const late = await otherWork(runtime, "late");
+
+  inbox.beforeClosing.push(() => inbox.archiveByHand(late.thread));
+  inbox.archiveFaults.push("refused");
+  await runtime.runPromiseExit(withdraw(late.card));
+  inbox.scriptIn(late.thread, "One more thing");
+  await runtime.runPromise(withdraw(late.card, { read: [late.card.message] }));
+
+  expect(inbox.archived.has(late.thread)).toBe(false);
+  expect(inbox.unread.has(late.thread)).toBe(true);
+
+  // Another agent asked something in the permission's own thread
+  const own = await runtime.runPromise(sendNew("own"));
+  const thread = String(own.thread);
+
+  inbox.ask(thread, "card");
+  inbox.scriptIn(thread, "And which branch?");
+  inbox.ask(thread, "branch");
+  await runtime.runPromise(withdraw(own, { archive: true }));
+
+  expect(inbox.archived.has(thread)).toBe(false);
+  expect(inbox.unread.has(thread)).toBe(true);
+  expect(
+    inbox.threads
+      .get(thread)
+      ?.flatMap((message) => message.questions)
+      .map((question) => [question.key, question.state]),
+  ).toEqual([
+    ["card", "replaced"],
+    ["branch", "open"],
+  ]);
+
+  // Another agent answered the card with the words the line would have
+  const echoed = await otherWork(runtime, "echoed");
+
+  inbox.postIn(echoed.thread, "ses_other", "No longer needed");
+  await runtime.runPromise(withdraw(echoed.card));
+
+  expect(closingLines(echoed.thread)).toBe(1);
+  expect(inbox.asking(echoed.thread)).toBe(false);
+
+  await runtime.dispose();
+});
+
 test("an Inbox without the threads commands is archived with resolve_message", async () => {
   const runtime = open();
 
