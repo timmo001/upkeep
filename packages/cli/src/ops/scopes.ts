@@ -78,6 +78,8 @@ export const restricted: Readonly<
   "summary.record": ["worker"],
   "inbox.ingest": ["worker"],
   "inbox.markHandled": workerAndCli,
+  "inbox.report": ["worker"],
+  "inbox.waiting": ["dashboard", "cli", "plugin"],
 };
 
 /** The scopes that may call this tag. */

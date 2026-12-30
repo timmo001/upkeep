@@ -49,7 +49,7 @@ import {
 } from "@upkeep/api/held/Schema";
 import type { Interface as HeldInterface } from "@upkeep/api/held/Service";
 import { Service as HeldService } from "@upkeep/api/held/Service";
-import type { IncomingReply } from "@upkeep/api/inbox/Schema";
+import type { IncomingReply, ReportWaiting } from "@upkeep/api/inbox/Schema";
 import { Routed } from "@upkeep/api/inbox/Schema";
 import type { Interface as InboxInterface } from "@upkeep/api/inbox/Service";
 import { Service as InboxService } from "@upkeep/api/inbox/Service";
@@ -1197,6 +1197,9 @@ export class FakeInbox {
 
   /** What the Inbox's window routes (`/api/inbox/projects`, `/api/inbox/threads`) answer with; when they don't give an answer the door can use, it asks the command. */
   routes: "answer" | "missing" | "malformed" | "wrong shape" = "answer";
+  /** The threads the window's list holds, by section, and the computers it names. */
+  readonly sections: Array<Schema.Json> = [];
+  readonly computers: Array<Schema.Json> = [];
   /** The port the Inbox's registry names, which the HTTP side answers on. */
   port = 41234;
   /** Whether `plannotator inbox --background` brings a stopped Inbox up. */
@@ -1261,7 +1264,8 @@ export class FakeInbox {
             agents: [{ id: "ses_ended", session: "ses_ended", live: false }],
           },
         ],
-        sections: [],
+        sections: this.sections,
+        machines: this.computers,
       });
 
     return { status: 404, type: "application/json", text: "{}" };
@@ -1571,6 +1575,8 @@ export class Server {
   /** How many wakes still fail. */
   failWake = 0;
   readonly ingested: Array<Ingested> = [];
+  /** Each list of what waits the watcher sent. */
+  readonly reports: Array<ReportWaiting> = [];
   /** The held items the door may read, by id: the item and its stored change. */
   readonly held = new Map<
     string,
@@ -1615,6 +1621,8 @@ export class Server {
             return Effect.succeed(routed);
           }),
         markHandled: () => Effect.die("not used"),
+        report: (input) => Effect.sync(() => void this.reports.push(input)),
+        waiting: () => Effect.die("not used"),
         threads: (filter) =>
           Effect.sync(() => {
             this.addresses.push(filter.answeredAt?.url);

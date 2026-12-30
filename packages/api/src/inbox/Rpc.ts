@@ -15,6 +15,7 @@ import {
   InboxUnreachable,
   Marked,
   MarkHandled,
+  ReportWaiting,
   Routed,
   Send,
   SendHeld,
@@ -22,6 +23,7 @@ import {
   Thread,
   ThreadFilter,
   ThreadNotFound,
+  Waiting,
   Withdraw,
 } from "./Schema.ts";
 import { Service } from "./Service.ts";
@@ -53,6 +55,8 @@ export class Rpcs extends RpcGroup.make(
     payload: ThreadFilter,
     success: Schema.Array(Thread),
   }),
+  Rpc.make("inbox.report", { payload: ReportWaiting }),
+  Rpc.make("inbox.waiting", { success: Waiting }),
 ) {}
 
 export const layerRemote = Layer.effect(
@@ -69,6 +73,8 @@ export const layerRemote = Layer.effect(
       ingest: (input) => call(client["inbox.ingest"](input)),
       markHandled: (input) => call(client["inbox.markHandled"](input)),
       threads: (input) => call(client["inbox.threads"](input)),
+      report: (input) => call(client["inbox.report"](input)),
+      waiting: () => call(client["inbox.waiting"]()),
     });
   }),
 );

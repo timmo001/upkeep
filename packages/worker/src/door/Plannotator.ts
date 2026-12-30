@@ -32,6 +32,7 @@ import {
 } from "effect";
 import { HttpClient, HttpClientRequest } from "effect/http";
 import * as Git from "../checkouts/Git.ts";
+import { Listing } from "./waiting.ts";
 
 export class PlannotatorFailed extends Schema.TaggedError<PlannotatorFailed>()(
   "PlannotatorFailed",
@@ -535,7 +536,19 @@ export const make = (project: string | undefined) =>
         "leaves a thread of other work unread",
       );
 
-    return { call, command: cli, projects, watched, shown };
+    /** Every thread the Inbox lists, which no command gives as the window does; reading it marks nothing read. */
+    const listing = route(
+      "inbox list",
+      "/api/inbox/threads?machines=1&archived=include",
+      Listing,
+      Effect.fail(
+        new PlannotatorFailed({ message: "the Inbox's list didn't answer" }),
+      ),
+      (list) => list,
+      "doesn't know what waits on the user",
+    );
+
+    return { call, command: cli, listing, projects, watched, shown };
   });
 
 const live = ({ agents }: typeof Agents.Type) =>

@@ -15,6 +15,7 @@ import type {
   InboxUnreachable,
   Marked,
   MarkHandled,
+  ReportWaiting,
   Routed,
   Send,
   SendHeld,
@@ -22,6 +23,7 @@ import type {
   Thread,
   ThreadFilter,
   ThreadNotFound,
+  Waiting,
   Withdraw,
 } from "./Schema.ts";
 
@@ -46,6 +48,10 @@ export interface Interface {
   readonly threads: (
     input: ThreadFilter,
   ) => Effect.Effect<ReadonlyArray<Thread>>;
+  /** A door's list of what waits on the user, kept in memory only. */
+  readonly report: (input: ReportWaiting) => Effect.Effect<void>;
+  /** What waits on the user, from one door's last list. */
+  readonly waiting: () => Effect.Effect<Waiting>;
 }
 
 export class Service extends Context.Service<Service, Interface>()(

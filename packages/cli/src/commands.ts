@@ -10,7 +10,7 @@
 import { MachineId } from "@upkeep/api/ids";
 import { protocol } from "@upkeep/api/protocol";
 import { importCommand } from "@upkeep/migrate/main";
-import { serve, version } from "@upkeep/server";
+import { serve, ServerMachine, version } from "@upkeep/server";
 import { work } from "@upkeep/worker";
 import {
   WorkerConfig,
@@ -73,7 +73,20 @@ const serveCommand = Command.make(
       Flag.withDefault(7272),
     ),
   },
-  (options) => serve(options),
+  Effect.fnUntraced(function* (options) {
+    // The Inbox's waiting list is read from this machine's worker first
+    const paired = yield* loadFile.pipe(Effect.orElseSucceed(Option.none));
+
+    const machine = Option.flatMap(paired, (file) =>
+      Option.fromNullishOr(file.machine),
+    );
+
+    return yield* Option.match(machine, {
+      onNone: () => serve(options),
+      onSome: (own) =>
+        serve(options).pipe(Effect.provideService(ServerMachine, own)),
+    });
+  }),
 ).pipe(Command.withDescription("Run the server: the dashboard and its API"));
 
 const workerCommand = Command.make(

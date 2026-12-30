@@ -170,14 +170,22 @@ token of the wrong kind gets 403 and an unknown one 401, with the reason under
 
 ### The status document
 
-| Field          | Is                                                                                                                |
-| -------------- | ----------------------------------------------------------------------------------------------------------------- |
-| `version`      | The server's version                                                                                              |
-| `open`         | What waits on you: each item's `id`, `kind`, `urgent`, `coordinator` and `area`, never what it's about            |
-| `working`      | How many `agents` and `runs` are working                                                                          |
-| `machines`     | Each one's `id`, `name`, `version`, `os`, `arch`, `connected` and `working`. An absent one keeps its last details |
-| `coordinators` | The active ones: `id`, `name`, `working` for its own session and `agents` for the others working under it         |
-| `backup`       | When the newest intact backup was made; left out if there's none                                                  |
+| Field            | Is                                                                                                                |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `version`        | The server's version                                                                                              |
+| `open`           | What waits on you: each item's `id`, `kind`, `urgent`, `coordinator` and `area`, never what it's about            |
+| `working`        | How many `agents` and `runs` are working                                                                          |
+| `machines`       | Each one's `id`, `name`, `version`, `os`, `arch`, `connected` and `working`. An absent one keeps its last details |
+| `coordinators`   | The active ones: `id`, `name`, `working` for its own session and `agents` for the others working under it         |
+| `backup`         | When the newest intact backup was made; left out if there's none                                                  |
+| `inboxQuestions` | How many wait in the Plannotator Inbox, leaving out what `open` holds, or `null` when that's unknown              |
+
+`inboxQuestions` counts each open question, and one for a thread that waits for
+something else, such as a plan. Each worker's door reads its Inbox's list, linked
+computers' threads too, every 30 seconds, and the server keeps the last in
+memory: its own machine's, or another's while that one is away, and `null` with
+none from the last two minutes. A plain report, a snoozed thread and a guided
+review with no question don't count.
 
 `/api/home/events` sends `event: status` with the whole document as its data,
 when it connects and then when something changes, at most once every 5 seconds,

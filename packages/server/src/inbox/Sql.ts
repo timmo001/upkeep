@@ -112,6 +112,7 @@ import {
   type SentRef,
   Target,
 } from "./route.ts";
+import { make as makeWaiting } from "./waiting.ts";
 
 interface ThreadRow {
   readonly id: string;
@@ -308,6 +309,7 @@ export const layerSql = Layer.effect(
     const work = yield* Work.Service;
     const sessions = yield* Sessions.Service;
     const held = yield* HeldService.Service;
+    const waitingLists = yield* makeWaiting(sql, held);
 
     const sending = yield* Semaphore.make(1);
 
@@ -2041,6 +2043,8 @@ export const layerSql = Layer.effect(
       ingest,
       markHandled,
       threads,
+      report: waitingLists.report,
+      waiting: waitingLists.waiting,
     });
   }),
 );

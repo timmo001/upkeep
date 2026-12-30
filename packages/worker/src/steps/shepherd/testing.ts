@@ -942,6 +942,8 @@ const inboxLayer = (world: World) =>
       withdraw: () => Effect.die("unused"),
       ingest: () => Effect.die("unused"),
       markHandled: () => Effect.die("unused"),
+      report: () => Effect.die("unused"),
+      waiting: () => Effect.die("unused"),
       threads: () => Effect.die("unused"),
     }),
   );

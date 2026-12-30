@@ -173,6 +173,59 @@ export const Withdraw = Schema.Struct({
 
 export interface Withdraw extends Schema.Schema.Type<typeof Withdraw> {}
 
+const count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
+
+/** A thread with something waiting on the user, as a door's Inbox lists it. */
+export const WaitingThread = Schema.Struct({
+  thread: InboxThreadId,
+  /** The computer whose Inbox holds it, this door's or one linked to it, by the name the Inbox gives it. */
+  computer: Schema.String,
+  project: Schema.String,
+  title: Schema.String,
+  /** Questions and action items open or answered but not sent; 0 when it waits for something else, such as a plan. */
+  questions: count,
+  /** An agent stopped on it. */
+  stopped: Schema.Boolean,
+  since: Instant,
+});
+
+export interface WaitingThread extends Schema.Schema.Type<
+  typeof WaitingThread
+> {}
+
+/** Everything waiting on the user as one door's Inbox listed it just now, its linked computers' threads too. */
+export const ReportWaiting = Schema.Struct({
+  door: MachineId,
+  threads: Schema.Array(WaitingThread),
+});
+
+export interface ReportWaiting extends Schema.Schema.Type<
+  typeof ReportWaiting
+> {}
+
+export const WaitingItem = Schema.Struct({
+  ...WaitingThread.fields,
+  /** How many it counts as: one for each question, or one for the thread. */
+  count,
+  /** How many of those are cards Upkeep posted for items still open in Decisions. */
+  decisions: count,
+  work: Schema.optionalKey(WorkId),
+});
+
+export interface WaitingItem extends Schema.Schema.Type<typeof WaitingItem> {}
+
+/** The last list a door sent, or `Unknown` with none from the last two minutes: never an empty list for that. */
+export const Waiting = Schema.TaggedUnion({
+  Unknown: {},
+  Known: {
+    door: MachineId,
+    at: Instant,
+    threads: Schema.Array(WaitingItem),
+  },
+});
+
+export type Waiting = typeof Waiting.Type;
+
 export const ThreadFilter = Schema.Struct({
   coordinator: Schema.optionalKey(CoordinatorId),
   work: Schema.optionalKey(WorkId),

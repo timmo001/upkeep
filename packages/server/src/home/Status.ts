@@ -2,10 +2,13 @@
  * The status document Home Assistant shows: what waits on the user, what's
  * working, the machines, the active coordinators and the last good backup.
  * Its token may not read the user's work, so an item carries no title,
- * summary, why, repository, work id or machine.
+ * summary, why, repository, work id or machine. What waits in the Inbox is a
+ * number only.
  */
 import * as Coordinators from "@upkeep/api/coordinators/Service";
 import * as Held from "@upkeep/api/held/Service";
+import { Waiting } from "@upkeep/api/inbox/Schema";
+import * as Inbox from "@upkeep/api/inbox/Service";
 import * as Infra from "@upkeep/api/infra/Service";
 import { LiveItem } from "@upkeep/api/live/Schema";
 import * as Live from "@upkeep/api/live/Service";
@@ -20,6 +23,15 @@ const working = (items: ReadonlyArray<LiveItem>) => {
   return { agents, runs };
 };
 
+/** How many wait in the Inbox, leaving out what Decisions counts, or null when that's unknown. */
+const questions = (waiting: Waiting) =>
+  Waiting.guards.Known(waiting)
+    ? waiting.threads.reduce(
+        (sum, each) => sum + each.count - each.decisions,
+        0,
+      )
+    : null;
+
 /** Takes the services, and gives the read that makes the document as it is now. */
 export const reader = Effect.gen(function* () {
   const held = yield* Held.Service;
@@ -27,6 +39,7 @@ export const reader = Effect.gen(function* () {
   const machines = yield* Machines.Service;
   const coordinators = yield* Coordinators.Service;
   const infra = yield* Infra.Service;
+  const inbox = yield* Inbox.Service;
   const version = yield* Guard.RunningVersion;
 
   return Effect.gen(function* () {
@@ -47,6 +60,7 @@ export const reader = Effect.gen(function* () {
         coordinator,
         area,
       })),
+      inboxQuestions: questions(yield* inbox.waiting()),
       working: working(items),
       machines: (yield* machines.list()).map((machine) => ({
         id: machine.id,

@@ -1,0 +1,63 @@
+/** Which of the Inbox's threads wait on the user, read from its list. */
+import { expect, test } from "bun:test";
+import { Schema } from "effect";
+import { Listing, waitingIn } from "./waiting.ts";
+
+const row = (
+  id: string,
+  section: string,
+  extra: Readonly<Record<string, Schema.Json>> = {},
+) => ({
+  thread_id: id,
+  subject: id,
+  section,
+  machine: "ibx_self",
+  project: { name: "upkeep" },
+  questions: { open: 0, picked: 0, stopped: false },
+  waiting_on_person: true,
+  waiting_since: null,
+  last_at: "2026-12-30T12:00:00.000Z",
+  ...extra,
+});
+
+const asked = (open: number, picked = 0) => ({
+  questions: { open, picked, stopped: false },
+});
+
+test("a thread waits by where the Inbox puts it, not by `waiting_on_person`", () => {
+  const list = Schema.decodeUnknownSync(Listing)({
+    machines: [
+      { id: "ibx_self", name: "station" },
+      { id: "ibx_lap", name: "laptop" },
+    ],
+    sections: [
+      {
+        threads: [
+          row("stopped", "stopped", asked(1)),
+          row("linked", "waiting", { ...asked(2), machine: "ibx_lap" }),
+          row("plan", "waiting"),
+          row("unsent", "new", { ...asked(0, 2), answered_not_sent: true }),
+          row("report", "quiet"),
+          row("news", "new"),
+          row("reasked", "sent", asked(1)),
+          row("snoozed", "waiting", {
+            ...asked(1),
+            snoozed: { until: "2026-12-31T00:00:00Z" },
+          }),
+        ],
+      },
+    ],
+  });
+
+  expect(
+    waitingIn(list, "desk").map(
+      ({ thread, computer, questions, stopped }) =>
+        `${thread} ${computer} ${questions}${stopped ? " stopped" : ""}`,
+    ),
+  ).toEqual([
+    "stopped station 1 stopped",
+    "linked laptop 2",
+    "plan station 0",
+    "unsent station 2",
+  ]);
+});

@@ -13,6 +13,11 @@
  * mark moves only after every reply before it was ingested, so a thread that
  * can't be read, or an ingest that fails, is looked at again on the next pass.
  *
+ * Each pass also sends the server what waits on the user (`waiting.ts`). A
+ * list that can't be read sends nothing, so the server holds it as unknown
+ * two minutes on, and an older server that knows no `inbox.report` fails that
+ * call alone.
+ *
  * Threads are read in full, so a verdict on a guided review (`review_verdict`,
  * `approved` or `changes_requested`) rides on his reply as an answer keyed
  * `<review message>/verdict`, and a choice picked on a card is passed with the
@@ -94,6 +99,7 @@ import {
 } from "./Plannotator.ts";
 import { due } from "./schedule.ts";
 import { mergeTidies } from "./tidy.ts";
+import { waitingIn } from "./waiting.ts";
 
 export const every = Duration.seconds(30);
 
@@ -355,7 +361,7 @@ export const make = Effect.gen(function* () {
   const identity = yield* Identity;
   const config = yield* WorkerConfig;
   const { project } = yield* config.section("door", DoorConfig);
-  const { call, projects, watched } = yield* makePlannotator(project);
+  const { call, listing, projects, watched } = yield* makePlannotator(project);
   const inbox = yield* InboxService;
   const sessions = yield* Sessions.Service;
   const coordinators = yield* Coordinators;
@@ -1401,8 +1407,17 @@ export const make = Effect.gen(function* () {
         yield* tellCurrent(coordinator, held);
   });
 
+  const reportWaiting = Effect.gen(function* () {
+    yield* inbox.report({
+      door: identity.machine,
+      threads: waitingIn(yield* listing, identity.machine),
+    });
+  }).pipe(Effect.catchCause(() => Effect.void));
+
   const pass = Effect.gen(function* () {
     const now = yield* Clock.currentTimeMillis;
+
+    yield* reportWaiting;
 
     // Threads the server has only because a reply created them belong to the
     // sessions' side, which looks at them while their session is watched

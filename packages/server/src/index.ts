@@ -31,6 +31,8 @@ export interface ServeOptions {
   readonly port: number;
 }
 
+export { ServerMachine } from "./inbox/waiting.ts";
+
 /** Runs the server until it's interrupted, over the store `ServerConfig` names. */
 export const serve = (options: ServeOptions) =>
   Layer.mergeAll(

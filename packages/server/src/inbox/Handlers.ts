@@ -103,6 +103,29 @@ const threads = ServerRpcs.toLayerHandler(
   }),
 );
 
+const report = ServerRpcs.toLayerHandler(
+  "inbox.report",
+  Effect.gen(function* () {
+    const inbox = yield* Service;
+
+    return (input) =>
+      requireMachine(input.door).pipe(Effect.andThen(inbox.report(input)));
+  }),
+);
+
+// It has the user's thread titles
+const waiting = ServerRpcs.toLayerHandler(
+  "inbox.waiting",
+  Effect.gen(function* () {
+    const inbox = yield* Service;
+
+    return () =>
+      requireScope("dashboard", "cli", "plugin").pipe(
+        Effect.andThen(inbox.waiting()),
+      );
+  }),
+);
+
 export const layer = Layer.mergeAll(
   doors,
   setPrimary,
@@ -112,4 +135,6 @@ export const layer = Layer.mergeAll(
   ingest,
   markHandled,
   threads,
+  report,
+  waiting,
 );

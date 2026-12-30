@@ -18,6 +18,8 @@ import {
   AutomationId,
   CheckId,
   CoordinatorId,
+  InboxThreadId,
+  Instant,
   MachineId,
   RepoSlug,
   RunId,
@@ -27,6 +29,8 @@ import {
 import { DateTime, Effect, Fiber, Layer, Ref, Schema, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { events, reader } from "./Status.ts";
+import { Waiting } from "@upkeep/api/inbox/Schema";
+import * as Inbox from "@upkeep/api/inbox/Service";
 
 const at = "2026-12-23T03:00:00.000Z";
 const later = "2026-12-23T04:00:00.000Z";
@@ -142,8 +146,12 @@ const backup = (id: string, made: string, integrity: "ok" | "failed") =>
     integrity,
   });
 
-const services = (open: Ref.Ref<ReadonlyArray<typeof held>>) =>
+const services = (
+  open: Ref.Ref<ReadonlyArray<typeof held>>,
+  waiting: Waiting = Waiting.cases.Unknown.make({}),
+) =>
   Layer.mergeAll(
+    Layer.mock(Inbox.Service)({ waiting: () => Effect.succeed(waiting) }),
     Layer.mock(Held.Service)({ list: () => Ref.get(open) }),
     Layer.mock(Live.Service)({ snapshot: () => Effect.succeed(items) }),
     Layer.mock(Machines.Service)({
@@ -207,6 +215,43 @@ test("the document counts what's working and carries nothing private", async () 
     { id: "general", name: "General", working: true, agents: 2 },
   ]);
   expect(document.backup).toBe(at);
+});
+
+test("the Inbox is a number, without what Decisions counts, and null when unknown", async () => {
+  const thread = {
+    thread: InboxThreadId.make("t_private"),
+    computer: "private",
+    project: "private",
+    title: "private",
+    questions: 2,
+    stopped: false,
+    since: Schema.decodeSync(Instant)(at),
+    work: WorkId.make("work_private"),
+  };
+
+  const read = (waiting?: Waiting) =>
+    Effect.gen(function* () {
+      const open = yield* Ref.make<ReadonlyArray<typeof held>>([held]);
+
+      return yield* Effect.flatten(reader).pipe(
+        Effect.provide(services(open, waiting)),
+      );
+    }).pipe(Effect.runPromise);
+
+  const some = await read(
+    Waiting.cases.Known.make({
+      door: MachineId.make("workshop"),
+      at: thread.since,
+      threads: [
+        { ...thread, count: 2, decisions: 1 },
+        { ...thread, count: 1, decisions: 0 },
+      ],
+    }),
+  );
+
+  expect(some.inboxQuestions).toBe(2);
+  expect(JSON.stringify(some)).not.toContain("private");
+  expect((await read()).inboxQuestions).toBeNull();
 });
 
 test("a document follows only when something in it changed", async () => {
