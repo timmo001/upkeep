@@ -309,7 +309,9 @@ export class OpenCode extends Context.Service<
       const path = yield* Path.Path;
       const cached = yield* Ref.make(Option.none<Registration.Registration>());
 
-      const read = Registration.read.pipe(
+      const reading = yield* Registration.Source;
+
+      const read = reading.pipe(
         Effect.provideService(FileSystem.FileSystem, fs),
         Effect.provideService(Path.Path, path),
       );
@@ -859,6 +861,15 @@ export class OpenCode extends Context.Service<
       });
     }),
   );
+
+  /**
+   * A client of its own for the service whose registration `reading` reads,
+   * which `layer` would otherwise share.
+   */
+  static readonly layerReading = (reading: typeof Registration.read) =>
+    Layer.fresh(OpenCode.layer).pipe(
+      Layer.provide(Layer.succeed(Registration.Source, reading)),
+    );
 
   /**
    * A machine without OpenCode: every call fails with `OpenCodeUnavailable`,
