@@ -100,7 +100,7 @@ import {
 } from "./Plannotator.ts";
 import { due } from "./schedule.ts";
 import { mergeTidies } from "./tidy.ts";
-import { waitingIn } from "./waiting.ts";
+import { finishedIn, waitingIn } from "./waiting.ts";
 
 export const every = Duration.seconds(30);
 
@@ -362,7 +362,10 @@ export const make = Effect.gen(function* () {
   const identity = yield* Identity;
   const config = yield* WorkerConfig;
   const { project } = yield* config.section("door", DoorConfig);
-  const { call, listing, projects, watched } = yield* makePlannotator(project);
+
+  const { call, listing, everything, projects, watched } =
+    yield* makePlannotator(project);
+
   const inbox = yield* InboxService;
   const sessions = yield* Sessions.Service;
   const coordinators = yield* Coordinators;
@@ -1423,6 +1426,9 @@ export const make = Effect.gen(function* () {
   /** Whether the last list wasn't read or taken, so a failure that lasts is told once. */
   let unreported = false;
 
+  /** When the finished threads were last reported. */
+  let finishedAt: number | undefined;
+
   const reportWaiting = Effect.gen(function* () {
     const { threads, unread, unknown } = waitingIn(
       yield* listing,
@@ -1441,7 +1447,25 @@ export const make = Effect.gen(function* () {
         `The Inbox's list has open questions in a section the door doesn't know, "${section}", and they aren't counted`,
       );
 
-    yield* inbox.report({ door: identity.machine, threads });
+    const now = yield* Clock.currentTimeMillis;
+
+    // Read apart and now and then: it's far larger, and what waits matters more
+    const resolved =
+      finishedAt === undefined ||
+      now - finishedAt >= Duration.toMillis(wideEvery)
+        ? yield* everything.pipe(
+            Effect.map((list) => Option.some(finishedIn(list))),
+            Effect.catch(() => Effect.succeedNone),
+          )
+        : Option.none();
+
+    yield* inbox.report({
+      door: identity.machine,
+      threads,
+      ...(Option.isSome(resolved) && { resolved: resolved.value }),
+    });
+
+    if (Option.isSome(resolved)) finishedAt = now;
   }).pipe(
     Effect.matchCauseEffect({
       onFailure: (cause) => {

@@ -83,6 +83,7 @@ import * as Sessions from "@upkeep/api/sessions/Service";
 import * as Work from "@upkeep/api/work/Service";
 import {
   Clock,
+  Context,
   DateTime,
   Duration,
   Effect,
@@ -112,7 +113,7 @@ import {
   type SentRef,
   Target,
 } from "./route.ts";
-import { make as makeWaiting } from "./waiting.ts";
+import { Finished, make as makeWaiting } from "./waiting.ts";
 
 interface ThreadRow {
   readonly id: string;
@@ -298,8 +299,7 @@ const sourceWords = (from: string) =>
     Match.orElse((other) => other),
   );
 
-export const layerSql = Layer.effect(
-  Service,
+export const layerSql = Layer.effectContext(
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const log = yield* Log.Service;
@@ -2034,17 +2034,20 @@ export const layerSql = Layer.effect(
         Effect.forkScoped,
       );
 
-    return Service.of({
-      doors,
-      setPrimary,
-      send,
-      sendHeld,
-      withdraw,
-      ingest,
-      markHandled,
-      threads,
-      report: waitingLists.report,
-      waiting: waitingLists.waiting,
-    });
+    return Context.make(
+      Service,
+      Service.of({
+        doors,
+        setPrimary,
+        send,
+        sendHeld,
+        withdraw,
+        ingest,
+        markHandled,
+        threads,
+        report: waitingLists.report,
+        waiting: waitingLists.waiting,
+      }),
+    ).pipe(Context.add(Finished, waitingLists.finished));
   }),
 );

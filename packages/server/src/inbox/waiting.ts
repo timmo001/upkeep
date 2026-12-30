@@ -24,6 +24,20 @@ export const ServerMachine = Context.Reference<string>(
 /** How long a list is taken as what waits: a door sends one every pass. */
 export const freshFor = Duration.minutes(2);
 
+/** How long a door's finished threads are kept: it sends them every ten minutes. */
+const finishedFor = Duration.minutes(30);
+
+/** Every finished thread a door's Inbox last listed, by when it was finished. */
+export class Finished extends Context.Service<
+  Finished,
+  Effect.Effect<ReadonlyMap<InboxThreadId, DateTime.Utc>>
+>()("@upkeep/server/inbox/Finished") {}
+
+interface Resolved {
+  readonly at: number;
+  readonly threads: ReadonlyMap<InboxThreadId, DateTime.Utc>;
+}
+
 interface Listed {
   readonly at: number;
   readonly threads: ReadonlyArray<WaitingThread>;
@@ -36,6 +50,8 @@ export const make = (sql: SqlClient.SqlClient, held: Held.Interface) =>
     const own = yield* ServerMachine;
 
     const lists = new Map<ReportWaiting["door"], Listed>();
+
+    const resolved = new Map<ReportWaiting["door"], Resolved>();
 
     /**
      * By thread, the cards Upkeep posted that a list arriving now can hold:
@@ -77,12 +93,32 @@ export const make = (sql: SqlClient.SqlClient, held: Held.Interface) =>
     const report = Effect.fnUntraced(function* ({
       door,
       threads,
+      resolved: ended,
     }: ReportWaiting) {
+      const at = yield* Clock.currentTimeMillis;
+
       lists.set(door, {
-        at: yield* Clock.currentTimeMillis,
+        at,
         threads,
         cards: yield* cards(threads.map((each) => each.thread)),
       });
+
+      if (ended !== undefined)
+        resolved.set(door, {
+          at,
+          threads: new Map(ended.map((each) => [each.thread, each.at])),
+        });
+    });
+
+    const finished = Effect.gen(function* () {
+      const now = yield* Clock.currentTimeMillis;
+      const found = new Map<InboxThreadId, DateTime.Utc>();
+
+      for (const list of resolved.values())
+        if (now - list.at <= Duration.toMillis(finishedFor))
+          for (const [thread, at] of list.threads) found.set(thread, at);
+
+      return found;
     });
 
     const latest = Effect.gen(function* () {
@@ -140,5 +176,5 @@ export const make = (sql: SqlClient.SqlClient, held: Held.Interface) =>
       });
     });
 
-    return { report, waiting };
+    return { report, waiting, finished };
   });

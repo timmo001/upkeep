@@ -1,7 +1,7 @@
 /** Which of the Inbox's threads wait on the user, read from its list. */
 import { expect, test } from "bun:test";
 import { Schema } from "effect";
-import { Listing, waitingIn } from "./waiting.ts";
+import { finishedIn, Listing, waitingIn } from "./waiting.ts";
 
 const row = (
   id: string,
@@ -40,6 +40,7 @@ test("a thread waits by where the Inbox puts it, not by `waiting_on_person`", ()
           row("report", "quiet"),
           row("news", "new"),
           row("reasked", "sent", asked(1)),
+          row("tagged", "tagged"),
           row("snoozed", "waiting", {
             ...asked(1),
             snoozed: { until: "2026-12-31T00:00:00Z" },
@@ -59,6 +60,26 @@ test("a thread waits by where the Inbox puts it, not by `waiting_on_person`", ()
     "linked laptop 2",
     "plan station 0",
     "unsent station 2",
+    "tagged station 0",
+  ]);
+});
+
+test("a finished thread is listed by when it was, and a row without a time isn't one", () => {
+  const list = Schema.decodeUnknownSync(Listing)({
+    sections: [
+      {
+        threads: [
+          row("done", "quiet", { resolved_at: "2026-12-30T12:00:00.000Z" }),
+          row("open", "quiet", { resolved_at: null }),
+          row("bare", "quiet"),
+          "nothing",
+        ],
+      },
+    ],
+  });
+
+  expect(finishedIn(list).map(({ thread }) => String(thread))).toEqual([
+    "done",
   ]);
 });
 

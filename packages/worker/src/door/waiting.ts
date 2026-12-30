@@ -1,7 +1,8 @@
 /**
  * What waits on the user, from the Inbox's own list: a thread it puts in
- * Stopped on you, Holding up work or Waiting on you (open questions, action
- * items, files to approve, a plan), and one answered but not sent. Its
+ * Stopped on you, Holding up work, Waiting on you (open questions, action
+ * items, files to approve, a plan) or Tagged you, and one answered but not
+ * sent. Its
  * `waiting_on_person` isn't used: it's true of every open thread an agent wrote
  * last in, a plain report too. A snoozed thread doesn't count, as the user put
  * it off, and nor does a guided review with no question, which the Inbox
@@ -48,10 +49,27 @@ const Place = Schema.Struct({
   snoozed: Schema.optionalKey(Schema.Unknown),
 });
 
+const Finished = Schema.Struct({
+  thread_id: InboxThreadId,
+  resolved_at: Instant,
+});
+
+const decodeFinished = Schema.decodeUnknownOption(Finished);
 const decodeRow = Schema.decodeUnknownOption(Row);
 const decodePlace = Schema.decodeUnknownOption(Place);
 
-const asking = new Set(["stopped", "holding", "waiting"]);
+/** The finished threads of a list that holds them; a row without a time isn't one. */
+export const finishedIn = ({ sections }: typeof Listing.Type) =>
+  sections
+    .flatMap((section) => section.threads)
+    .flatMap((value) =>
+      Option.match(decodeFinished(value), {
+        onNone: () => [],
+        onSome: (row) => [{ thread: row.thread_id, at: row.resolved_at }],
+      }),
+    );
+
+const asking = new Set(["stopped", "holding", "waiting", "tagged"]);
 
 /** The Inbox's sections where nothing waits, bar an unsent answer in `new`. */
 const passing = new Set(["new", "sent", "quiet"]);

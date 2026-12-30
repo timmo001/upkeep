@@ -555,13 +555,28 @@ export const make = (project: string | undefined) =>
       );
 
     /** Every thread the Inbox lists, which no command gives as the window does; reading it marks nothing read. Its failures are the caller's to tell. */
-    const listing = read(
-      "/api/inbox/threads?machines=1&archived=exclude",
-      Listing,
-      listTimeout,
-    ).pipe(Effect.mapError(unreachable("inbox list")));
+    const list = (archived: "exclude" | "include") =>
+      read(
+        `/api/inbox/threads?machines=1&archived=${archived}`,
+        Listing,
+        listTimeout,
+      ).pipe(Effect.mapError(unreachable("inbox list")));
 
-    return { call, command: cli, listing, projects, watched, shown };
+    /** The open threads. */
+    const listing = list("exclude");
+
+    /** The finished ones too, many times the size. */
+    const everything = list("include");
+
+    return {
+      call,
+      command: cli,
+      listing,
+      everything,
+      projects,
+      watched,
+      shown,
+    };
   });
 
 const live = ({ agents }: typeof Agents.Type) =>

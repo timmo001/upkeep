@@ -8,7 +8,7 @@ import { Effect, Layer, Schema, type Scope } from "effect";
 import { TestClock } from "effect/testing";
 import { serverHooks } from "../machines/testing.ts";
 import { attachDoor, layer, machineId, threadId } from "./testing.ts";
-import { ServerMachine } from "./waiting.ts";
+import { Finished, ServerMachine } from "./waiting.ts";
 
 /** A server running on machine `a`. */
 const run = <A, E>(
@@ -57,6 +57,41 @@ const known = Effect.gen(function* () {
         threads: waiting.threads.map((each) => String(each.thread)),
       }
     : undefined;
+});
+
+test("finished threads are kept between the reports that carry them, for half an hour", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const inbox = yield* Inbox;
+      const read = yield* Finished;
+
+      const finished = Effect.map(read, (found) =>
+        [...found.keys()].map(String),
+      );
+
+      yield* inbox.report({
+        door: machineId("a"),
+        threads: [],
+        resolved: [
+          {
+            thread: threadId("done"),
+            at: Schema.decodeSync(Instant)("2026-12-30T12:00:00Z"),
+          },
+        ],
+      });
+      yield* TestClock.adjust("10 minutes");
+      // Most reports carry none
+      yield* inbox.report({ door: machineId("a"), threads: [] });
+
+      const kept = yield* finished;
+
+      yield* TestClock.adjust("21 minutes");
+
+      return { kept, later: yield* finished };
+    }),
+  );
+
+  expect(result).toEqual({ kept: [String(threadId("done"))], later: [] });
 });
 
 test("what waits is unknown until a list arrives and two minutes after the last, never empty for that", async () => {

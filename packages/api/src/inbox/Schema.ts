@@ -197,6 +197,10 @@ export interface WaitingThread extends Schema.Schema.Type<
 export const ReportWaiting = Schema.Struct({
   door: MachineId,
   threads: Schema.Array(WaitingThread),
+  /** Every finished thread it lists. Sent every few minutes, not every time. */
+  resolved: Schema.optionalKey(
+    Schema.Array(Schema.Struct({ thread: InboxThreadId, at: Instant })),
+  ),
 });
 
 export interface ReportWaiting extends Schema.Schema.Type<
