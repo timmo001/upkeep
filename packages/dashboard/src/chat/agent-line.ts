@@ -26,10 +26,11 @@ import { type Card, lineOrder, summaryOf } from "./agents.ts";
 import { keyboardUp } from "./lane.ts";
 
 /**
- * Whether focus is on a wrapper round the line, the body or a `main` that
- * takes focus, as after a press on nothing, rather than on a control.
+ * Whether a press left focus nowhere: on a wrapper round the line, the body or
+ * a `main` that takes focus, or still on a card that is closing, as when what
+ * was pressed stops the focus moving.
  */
-const tookFocusFrom = (line: Element) => {
+const leftNowhere = (line: Element) => {
   let focused = document.activeElement;
 
   while (focused?.shadowRoot?.activeElement != null)
@@ -42,7 +43,7 @@ const tookFocusFrom = (line: Element) => {
   )
     if (node === focused) return true;
 
-  return focused === null;
+  return focused === null || line.contains(focused);
 };
 
 export class AgentLine implements ReactiveController {
@@ -149,16 +150,21 @@ export class AgentLine implements ReactiveController {
 
     this.set(false);
 
+    if (!held) return;
+
     // A press on nothing takes focus from the cards: it goes back to the
     // heading, once the press has moved it
-    if (held)
+    const done = new AbortController();
+
+    for (const type of ["pointerup", "pointercancel"])
       window.addEventListener(
-        "mouseup",
+        type,
         () => {
-          if (tookFocusFrom(line))
-            this.heading()?.focus({ preventScroll: true });
+          done.abort();
+
+          if (leftNowhere(line)) this.heading()?.focus({ preventScroll: true });
         },
-        { capture: true, once: true },
+        { capture: true, signal: done.signal },
       );
   };
 
@@ -310,6 +316,9 @@ export const lineStyles = css`
   }
 
   .running .stack {
+    /* Room inside the scrolling box for a focused card's ring */
+    margin: -0.25rem;
+    padding: 0.25rem;
     overflow-y: auto;
     overscroll-behavior: contain;
   }
