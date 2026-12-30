@@ -11,12 +11,15 @@ import {
   PullRefused,
 } from "@upkeep/api/held/Schema";
 import { blankProblem } from "@upkeep/api/held/pull";
+import { remoteThread } from "@upkeep/api/held/links";
 import { Service as HeldService } from "@upkeep/api/held/Service";
 import { Service as Inbox } from "@upkeep/api/inbox/Service";
 import { Unauthorized } from "@upkeep/api/infra/Schema";
 import { Service as Machines } from "@upkeep/api/machines/Service";
 import { Service as Sessions } from "@upkeep/api/sessions/Service";
 import { Effect, Option } from "effect";
+import { SqlClient } from "effect/sql";
+import { inboxAddress, threadDoor } from "../inbox/address.ts";
 import { Channel } from "../machines/Channel.ts";
 import { speaker } from "../sessions/speaker.ts";
 import { ServerConfig } from "../store/Config.ts";
@@ -52,6 +55,25 @@ export const announce = Effect.gen(function* () {
             ),
             Effect.asVoid,
           );
+});
+
+/** Where a thread by its name can be opened, when the Inbox has a full address. */
+export const threadUrl = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+
+  return (subject: string) =>
+    Effect.gen(function* () {
+      const [thread] = yield* sql<{ readonly id: string }>`SELECT id FROM inbox_threads
+        WHERE subject = ${subject} ORDER BY id DESC LIMIT 1`;
+
+      if (thread === undefined) return undefined;
+
+      const door = yield* threadDoor(thread.id);
+
+      const address = door === undefined ? undefined : yield* inboxAddress(door);
+
+      return address === undefined ? undefined : remoteThread(address, thread.id);
+    }).pipe(Effect.provideService(SqlClient.SqlClient, sql), Effect.orDie);
 });
 
 /** A card taken back: each open pull request with a blank naming it hears it stays empty. */

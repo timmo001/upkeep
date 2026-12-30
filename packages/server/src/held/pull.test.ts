@@ -22,11 +22,12 @@ import { Service as Log } from "@upkeep/api/log/Service";
 import { Service as Machines } from "@upkeep/api/machines/Service";
 import { Service as Sessions } from "@upkeep/api/sessions/Service";
 import { DateTime, Effect, Layer, Option } from "effect";
+import { SqlClient } from "effect/sql";
 import { Channel } from "../machines/Channel.ts";
 import { layerMemory } from "../settings/testing.ts";
 import { layerTest } from "../store/Config.ts";
 import { claim } from "../tokens/claim.ts";
-import { announce, handIn } from "./pull.ts";
+import { announce, handIn, threadUrl } from "./pull.ts";
 
 const stands = () => {
   const sent: Array<unknown> = [];
@@ -171,6 +172,28 @@ test("what the agent explained is kept where the card reads it", async () => {
   expect(saidOf(held.detail ?? {})).toBe(
     "Narrows one type.\n\nTypecheck passed; the browser suites weren't run.\n\n**The type**\n\nOne union.",
   );
+});
+
+test("a card's thread opens at its Inbox's full address, once it has one", async () => {
+  const found = await Effect.runPromise(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const addressOf = yield* threadUrl;
+
+      yield* sql`INSERT INTO inbox_threads (id, subject, door) VALUES ('thr_1', 'Add a change', 'station')`;
+      const before = yield* addressOf("Add a change");
+
+      yield* sql`INSERT INTO inbox_addresses (door, url) VALUES ('station', 'https://inbox.example.test/')`;
+
+      return [before, yield* addressOf("Add a change"), yield* addressOf("Another")];
+    }).pipe(Effect.provide(layerMemory)),
+  );
+
+  expect(found).toEqual([
+    undefined,
+    "https://inbox.example.test/#thread=thr_1",
+    undefined,
+  ]);
 });
 
 test("the thread hears a card is waiting, with its link and nothing to answer", async () => {

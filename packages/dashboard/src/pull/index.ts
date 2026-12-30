@@ -1003,6 +1003,17 @@ export class Pull extends Sheet {
         outcome?._tag === "Done"
           ? html`<footer>
               <div class="buttons">
+                ${
+                  detail.threadUrl === undefined
+                    ? nothing
+                    : html`<gw-button
+                        appearance="outlined"
+                        variant="neutral"
+                        href=${detail.threadUrl}
+                        data-thread
+                        >Open the thread</gw-button
+                      >`
+                }
                 <gw-button appearance="accent" variant="brand" href=${outcome.url}
                   >Open on GitHub</gw-button
                 >

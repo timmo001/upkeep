@@ -31,7 +31,7 @@ import { Effect, Layer } from "effect";
 import { live, speaker } from "../sessions/speaker.ts";
 import { requireMachine, requireScope } from "../tokens/scope.ts";
 import { place } from "./place.ts";
-import { announce, handIn, sayDropped } from "./pull.ts";
+import { announce, handIn, sayDropped, threadUrl } from "./pull.ts";
 
 const writers = ["worker", "plugin", "cli"] as const;
 
@@ -308,8 +308,18 @@ const detail = ServerRpcs.toLayerHandler(
   "held.detail",
   Effect.gen(function* () {
     const held = yield* Service;
+    const addressOf = yield* threadUrl;
 
-    return (input) => held.detail(input);
+    return Effect.fn("Held.handlers.detail")(function* (input) {
+      const kept = yield* held.detail(input);
+
+      if (kept?.pull === undefined) return kept;
+
+      const { about } = yield* held.get(input);
+      const url = about.thread === undefined ? undefined : yield* addressOf(about.thread);
+
+      return url === undefined ? kept : { ...kept, threadUrl: url };
+    });
   }),
 );
 

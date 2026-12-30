@@ -619,6 +619,8 @@ export const ReviewDetail = Schema.Struct({
   heldBecause: Schema.optionalKey(Schema.String),
   reason: Schema.optionalKey(Schema.String),
   agentSummary: Schema.optionalKey(Schema.String),
+  /** Where the pull request's thread opens, added as the card is read. */
+  threadUrl: Schema.optionalKey(Schema.String),
   reviewNotes: Schema.optionalKey(Schema.String),
   /** The kept worktree, on `machine`. */
   worktree: Schema.optionalKey(Schema.NonEmptyString),
