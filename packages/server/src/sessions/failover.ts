@@ -8,7 +8,8 @@
 import type { Failed, ModelRef, Profile } from "@upkeep/api/sessions/Schema";
 import { DateTime, Duration } from "effect";
 
-export type Kind = "limit" | "context" | "provider" | "blocked" | "other";
+export type Kind =
+  "limit" | "context" | "provider" | "blocked" | "auth" | "other";
 
 export type Said = Pick<
   Failed,
@@ -51,7 +52,32 @@ const blockedType = "provider.content-filter";
 const blockedWords =
   /blocked the response|content.?filter|safeguards flagged|content policy/i;
 
-/** What a failed turn was: blocked by the provider's safeguards, a limit (429, usage, spend, the weekly limit), the context too big for the window, a provider error (5xx, overloaded, a dropped or cut-off request), or anything else, which moves nothing. */
+/** The type OpenCode gives a provider's 401 and 403, and a sign-in it needs again. */
+const authType = "provider.auth";
+
+// Claude Code's own, which OpenCode types `provider.unknown`: `Claude Code is
+// not logged in. Run \`claude auth login\` …`, `… is not installed …` and
+// `Failed to authenticate: this login reached its time limit … Run \`claude
+// auth login\` …`
+const signedOutWords = /\bnot logged in\b|claude auth login/i;
+
+/**
+ * Whether the model isn't signed in on that computer. A 403 is more often about
+ * access than about the sign-in, so it needs the words. A refused start carries
+ * no type, and its status is OpenCode's own, not the provider's.
+ */
+const signedOut = (failure: Said, text: string): boolean => {
+  if (failure.type !== "" && !failure.type.startsWith("provider."))
+    return false;
+
+  if (signedOutWords.test(text)) return true;
+
+  if (failure.type === authType) return failure.status !== 403;
+
+  return failure.type !== "" && failure.status === 401;
+};
+
+/** What a failed turn was: blocked by the provider's safeguards, the model not signed in, a limit (429, usage, spend, the weekly limit), the context too big for the window, a provider error (5xx, overloaded, a dropped or cut-off request), or anything else, which moves nothing. */
 export const classify = (failure: Said): Kind => {
   const text = `${failure.message}\n${failure.body ?? ""}`;
   const { status } = failure;
@@ -61,6 +87,8 @@ export const classify = (failure: Said): Kind => {
     (failure.type === "" && blockedWords.test(text))
   )
     return "blocked";
+
+  if (signedOut(failure, text)) return "auth";
 
   if (
     limitTypes.test(failure.type) ||
@@ -132,6 +160,10 @@ export const unknownProfile = "unknown/unknown";
 /** The model a profile names, without its variant: a limit is the model's, whichever reasoning effort it ran at. */
 export const modelOf = (profile: string): string => profile.split("#")[0] ?? "";
 
+/** The provider of the model a profile names. */
+export const providerOf = (profile: string): string =>
+  profile.split("/")[0] ?? "";
+
 /** A profile as the model ref a switch takes. */
 export const refOf = (profile: Profile): ModelRef => {
   const [model = "", variant] = profile.split("#");
@@ -189,6 +221,8 @@ export interface Options {
   readonly from: number;
   /** Models skipped until their reset, by `<provider>/<id>`. */
   readonly cooled: ReadonlySet<string>;
+  /** Providers not signed in on the session's computer. */
+  readonly signedOut?: ReadonlySet<string> | undefined;
   readonly limits: Limits;
   /** Tokens the session needs room for, when known. */
   readonly need?: number | undefined;
@@ -211,6 +245,8 @@ export const choose = (pick: Options): Chosen | undefined => {
     const model = modelOf(profile);
 
     if (pick.cooled.has(model) || model === pick.leaving) continue;
+
+    if (pick.signedOut?.has(providerOf(model)) === true) continue;
 
     if (!holds(pick.limits, profile, pick.need)) continue;
 

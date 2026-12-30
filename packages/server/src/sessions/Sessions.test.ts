@@ -4751,6 +4751,7 @@ test("a review-settle run started by hand keeps the builder it settles for", asy
 
 const opus = "claude-agent/opus#high";
 const copilot = "github-copilot/claude-opus-5.5#high";
+const sonnet = "claude-agent/sonnet#high";
 const gemini = "github-copilot/gemini-4-neon#high";
 
 /** Gives builders this list and the stand-in worker these model windows. */
@@ -4813,6 +4814,171 @@ const blocked = {
   type: "provider.content-filter",
   message: "Cyber safeguards flagged this message",
 };
+
+const notLoggedIn = {
+  type: "provider.unknown",
+  message:
+    "Claude Code is not logged in. Run `claude auth login` in a terminal.",
+};
+
+const openCards = Effect.flatMap(Held.Service, (held) =>
+  held.list({ kinds: ["failure"], states: ["open"] }),
+);
+
+/** Runs against another instance of Sessions over the same store, as after a restart. */
+const afterRestart = <A, E>(body: Effect.Effect<A, E, Service>) =>
+  Effect.gen(function* () {
+    const context = yield* Effect.context<Services>();
+
+    return yield* Effect.scoped(
+      Layer.build(Layer.fresh(layerSql)).pipe(
+        Effect.provideContext(context),
+        Effect.flatMap((fresh) => body.pipe(Effect.provide(fresh))),
+      ),
+    );
+  });
+
+test("a model not signed in moves to another provider at once, only on that computer, over a server restart, until it answers there or OpenCode restarts", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const sessions = yield* Service;
+      const held = yield* Held.Service;
+
+      yield* fixture.connect("beta");
+      yield* fixture.runsOpenCode("alpha", "a/1");
+      yield* listed([opus, sonnet, copilot]);
+
+      const work = (yield* newWork(upkeep)).id;
+      const worker = yield* begin({ work, machine: alpha });
+
+      yield* failedWith(worker.id, notLoggedIn);
+
+      const moved = yield* sessions.get({ session: worker.id });
+      const told = (yield* fixture.delivered).map((each) => each.message);
+      const there = yield* begin({ title: "There", machine: alpha });
+      const elsewhere = yield* begin({ title: "Elsewhere", machine: beta });
+      const [card] = yield* openCards;
+      const restarted = yield* afterRestart(
+        begin({ title: "Restarted", machine: alpha }),
+      );
+
+      yield* held.withdraw({ held: card!.id, by: "him" });
+      yield* TestClock.adjust("5 hours");
+      yield* fixture.connect("alpha");
+      yield* fixture.runsOpenCode("alpha", "a/1");
+
+      const later = yield* begin({ title: "Later", machine: alpha });
+
+      yield* failedWith(later.id, notLoggedIn);
+
+      const afterDismiss = yield* openCards;
+
+      yield* fixture.runsOpenCode("alpha", "a/2");
+
+      const reopened = yield* begin({ title: "Reopened", machine: alpha });
+
+      yield* failedWith(reopened.id, notLoggedIn);
+      yield* TestClock.adjust("1 second");
+      yield* Ref.set(fixture.transcript, [
+        {
+          id: "m",
+          role: "assistant",
+          text: "Done",
+          model: "claude-agent/opus",
+          at: yield* DateTime.now,
+        },
+      ]);
+      yield* sessions.observe({ session: reopened.id, state: "idle" });
+
+      return {
+        moved,
+        told,
+        there,
+        elsewhere,
+        card,
+        restarted,
+        later,
+        afterDismiss,
+        reopened,
+        worked: yield* begin({ title: "Worked", machine: alpha }),
+        log: yield* logged,
+      };
+    }),
+  );
+
+  expect<string>(result.moved.profile).toBe(copilot);
+  expect(result.moved.moved).toMatchObject({ signedOut: true });
+  expect(result.told).toHaveLength(1);
+  expect(result.told[0]).toContain(`You're now on ${copilot}`);
+  expect<string>(result.there.profile).toBe(copilot);
+  expect<string>(result.elsewhere.profile).toBe(opus);
+  expect<string>(result.restarted.profile).toBe(copilot);
+  expect(result.card).toMatchObject({
+    title: "Claude isn't signed in on alpha",
+    urgent: false,
+    choices: [],
+  });
+  expect(result.card?.summary).toContain("claude auth login");
+  expect<string>(result.later.profile).toBe(opus);
+  expect(result.afterDismiss).toHaveLength(0);
+  expect<string>(result.reopened.profile).toBe(opus);
+  expect<string>(result.worked.profile).toBe(opus);
+  expect(result.log.join("\n")).toContain("not signed in there");
+});
+
+test("a card for a provider that answers again is withdrawn, and with nothing on the list signed in the session stops with the provider's words", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const sessions = yield* Service;
+
+      const own = yield* coordinatorOf(upkeep);
+
+      yield* sessions.observe({ session: own.id, state: "idle" });
+      yield* listed([opus, sonnet]);
+
+      const work = (yield* newWork(upkeep)).id;
+      const worker = yield* begin({ work });
+
+      yield* failedWith(worker.id, notLoggedIn);
+
+      const stopped = yield* sessions.get({ session: worker.id });
+      const carded = yield* openCards;
+      const refused = yield* Effect.flip(begin({ title: "Next" }));
+      const woken = (yield* fixture.delivered).filter(
+        (each) => each.session === own.id,
+      );
+
+      yield* TestClock.adjust("1 second");
+      yield* Ref.set(fixture.transcript, [
+        {
+          id: "m",
+          role: "assistant",
+          text: "Done",
+          model: "claude-agent/opus",
+          at: yield* DateTime.now,
+        },
+      ]);
+      yield* sessions.observe({ session: worker.id, state: "idle" });
+
+      return {
+        stopped,
+        carded,
+        refused,
+        woken,
+        after: yield* openCards,
+      };
+    }),
+  );
+
+  expect(result.stopped.stopped?.message).toBe(notLoggedIn.message);
+  expect(result.refused._tag).toBe("NoRunner");
+  expect(result.woken).toHaveLength(1);
+  expect(result.woken[0]?.message).toContain("Claude Code is not logged in");
+  expect(result.carded).toHaveLength(1);
+  expect(result.after).toHaveLength(0);
+});
 
 test("a blocked reply moves to the next model at once with no cooldown, and with nothing left the coordinator is woken with the provider's words", async () => {
   const result = await run(
@@ -5257,9 +5423,9 @@ test("a provider error is tried once more on the same model and then moves down 
       };
 
       yield* failedWith(worker.id, {
-        type: "provider.auth",
-        message: "bad key",
-        status: 401,
+        type: "provider.invalid-request",
+        message: "bad request",
+        status: 400,
       });
 
       const ignored = yield* sessions.get({ session: worker.id });
@@ -5315,7 +5481,9 @@ test("a limit with nothing left in the list leaves the session where it is and s
   expect(result.row.moved).toBeUndefined();
   expect(
     result.log.some((text) =>
-      text.includes("every model in its list is cooled down or too small"),
+      text.includes(
+        "every model in its list is cooled down, not signed in there or too small",
+      ),
     ),
   ).toBe(true);
 });

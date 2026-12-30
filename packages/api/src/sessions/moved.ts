@@ -38,9 +38,11 @@ export const reasonText: Record<MoveReason, string> = {
   provider: "provider error",
 };
 
-/** Why a session moved, in words: a saved list, a blocked reply, else its reason. */
+/** Why a session moved, in words: a saved list, a signed-out provider, a blocked reply, else its reason. */
 export const movedReason = (moved: Moved): string => {
   if (moved.listed === true) return "model list changed";
+
+  if (moved.signedOut === true) return "not signed in there";
 
   return moved.blocked === true
     ? "blocked by the provider"

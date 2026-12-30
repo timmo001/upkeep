@@ -133,6 +133,11 @@ export class Fixture extends Context.Service<
       machine: string,
       options?: ConnectOptions,
     ) => Effect.Effect<void>;
+    /** The machine reports the OpenCode service it runs, as its load does. */
+    readonly runsOpenCode: (
+      machine: string,
+      registration: string,
+    ) => Effect.Effect<void>;
     /** Drops the machine's link, `awayFor` ago: just now by default, saying why when it could. */
     readonly disconnect: (
       machine: string,
@@ -856,6 +861,38 @@ export const standIns = Layer.effectContext(
             }),
           );
           yield* PubSub.publish(changes, { machine: id, connected: true });
+        }),
+      runsOpenCode: (machine, registration) =>
+        Effect.gen(function* () {
+          const now = yield* DateTime.now;
+          const none = { total: 0, used: 0 };
+
+          yield* Ref.update(connections, (all) => {
+            const next = new Map(all);
+            const known = next.get(machine);
+
+            if (known !== undefined)
+              next.set(machine, {
+                ...known,
+                machine: {
+                  ...known.machine,
+                  load: {
+                    state: "calm",
+                    since: now,
+                    reading: {
+                      at: now,
+                      memory: none,
+                      swap: none,
+                      loadAverage: 0,
+                      threads: 1,
+                      opencode: registration,
+                    },
+                  },
+                },
+              });
+
+            return next;
+          });
         }),
       disconnect: (machine, awayFor = Duration.zero, reason) =>
         Effect.gen(function* () {

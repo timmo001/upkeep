@@ -99,7 +99,6 @@ test("each failure OpenCode has reported sorts into its class", () => {
       type: "provider.unknown",
       message: "Claude Code process exited with code 143",
     },
-    { type: "provider.auth", message: "bad key", status: 401 },
   ])
     expect(classify(other)).toBe("other");
 
@@ -114,6 +113,60 @@ test("each failure OpenCode has reported sorts into its class", () => {
   expect(classify({ type: "unknown", message: "content policy" })).toBe(
     "other",
   );
+});
+
+test("a model that isn't signed in is a kind of its own, and a 403 or a tool's own 401 isn't", () => {
+  for (const signedOut of [
+    // Claude Code's, as claude-agent turns failed with them
+    {
+      type: "provider.unknown",
+      message:
+        "Claude Code is not logged in. Run `claude auth login` in a terminal.",
+    },
+    {
+      type: "provider.unknown",
+      message:
+        'Claude Code is not logged in. Run `CLAUDE_CONFIG_DIR="/x" claude auth login` in a terminal.',
+    },
+    {
+      type: "provider.unknown",
+      message:
+        "Failed to authenticate: this login reached its time limit and cannot be renewed. Run `claude auth login` to sign in again, or use `claude setup-token` and set CLAUDE_CODE_OAUTH_TOKEN for unattended jobs",
+    },
+    {
+      type: "provider.unknown",
+      message:
+        "Claude Code is not installed. Install it, then run `claude auth login`.",
+    },
+    // OpenCode's own for a provider's 401, which is how Copilot's arrives
+    {
+      type: "provider.auth",
+      message: "unauthorized: token expired",
+      status: 401,
+    },
+    { type: "provider.auth", message: "Sign in again" },
+    {
+      type: "provider.invalid-request",
+      message: "Unauthorized",
+      status: 401,
+    },
+    refusedOf(
+      "OpenCode refused (500): Claude Code is not logged in. Run `claude auth login` in a terminal.",
+    ),
+  ])
+    expect(classify(signedOut)).toBe("auth");
+
+  for (const other of [
+    {
+      type: "provider.auth",
+      message: "Access to this endpoint is forbidden",
+      status: 403,
+    },
+    { type: "unknown", message: "the server answered 401", status: 401 },
+    { type: "unknown", message: "gh: you are not logged in" },
+    refusedOf("OpenCode refused (401): Unauthorized"),
+  ])
+    expect(classify(other)).toBe("other");
 });
 
 test("a refused start is sorted from the worker's words, status included", () => {

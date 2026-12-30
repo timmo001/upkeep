@@ -30,7 +30,9 @@
  * A turn that fails on its model's provider is sorted (`failover.ts`): a
  * limit cools the model down until its reset and moves the session to the
  * next model in its list, too much context is compacted and then moved to a
- * bigger window, a provider error is retried once and then moved, and
+ * bigger window, a model that isn't signed in moves to another provider's and
+ * its computer skips that provider for a while (`signedOut.ts`), a provider
+ * error is retried once and then moved, and
  * anything else changes nothing. Starts and fresh sessions skip cooled-down
  * models and those too small for what they carry, and each move is a Log row
  * and the session's `moved`. `model_cooldowns` is its table too.
@@ -148,6 +150,7 @@ import { Channel, type WorkerClient } from "../machines/Channel.ts";
 import { canTakeWork } from "../machines/load.ts";
 import { place } from "../machines/place.ts";
 import { placedAs, whyNot } from "./runAgent.ts";
+import * as SignedOut from "./signedOut.ts";
 import { Files } from "../requests/Files.ts";
 import { deferredFixSubject } from "../runs/Sql.ts";
 import { ServerConfig } from "../store/Config.ts";
@@ -162,6 +165,7 @@ import {
   type Kind,
   type Limits,
   modelOf,
+  providerOf,
   refOf,
   refusedOf,
   unknownProfile,
@@ -539,6 +543,7 @@ export const layerSql = Layer.effectContext(
     const copies = yield* Snapshots;
     const config = yield* ServerConfig;
     const requestFiles = yield* Files;
+    const signedOut = yield* SignedOut.make;
 
     const pubsub = yield* Effect.acquireRelease(
       PubSub.unbounded<Session>(),
@@ -2233,7 +2238,7 @@ export const layerSql = Layer.effectContext(
     const skipped = (profile: Profile, position: number) =>
       position === 0
         ? ""
-        : ` (on ${profile}: the first ${position} in its list ${position === 1 ? "is" : "are"} cooled down or too small)`;
+        : ` (on ${profile}: the first ${position} in its list ${position === 1 ? "is" : "are"} cooled down, not signed in there or too small)`;
 
     /**
      * Picks a machine for a session and reserves its place there. A
@@ -2353,6 +2358,7 @@ export const layerSql = Layer.effectContext(
             models,
             from,
             cooled: yield* cooledNow(),
+            signedOut: yield* signedOut.skipped(placed),
             limits,
             need,
             larger,
@@ -2432,6 +2438,11 @@ export const layerSql = Layer.effectContext(
 
             from = pick.index + 1;
             retry = true;
+          } else if (kind === "auth") {
+            yield* signedOut.record(placed, providerOf(model), said.message);
+
+            from = pick.index + 1;
+            retry = true;
           } else if (kind === "provider" && retry) {
             retry = false;
           } else {
@@ -2447,7 +2458,7 @@ export const layerSql = Layer.effectContext(
       }).pipe(Effect.onError(() => machines.release(placed)));
 
     const noModel = (title: string) =>
-      `Couldn't start ${title}: every model in its list is cooled down or too small`;
+      `Couldn't start ${title}: every model in its list is cooled down, not signed in there or too small`;
 
     /** A start its caller is waiting on: anything that makes no session is `NoRunner`. */
     const startOn = (
@@ -2519,12 +2530,19 @@ export const layerSql = Layer.effectContext(
       if (position === 0 || first === undefined) return;
 
       const cooled = yield* cooledNow();
-      const why = refused ?? (cooled.has(modelOf(first)) ? "limit" : "context");
+      const row = yield* rowOf(id);
+      const unsigned =
+        row !== undefined &&
+        (yield* signedOut.skipped(row.machine)).has(providerOf(first));
+      const why =
+        refused ??
+        (cooled.has(modelOf(first)) ? "limit" : unsigned ? "auth" : "context");
 
       yield* saveMoved(id, {
         from: first,
         to: profile,
-        reason: why === "blocked" ? "provider" : why,
+        reason: why === "blocked" || why === "auth" ? "provider" : why,
+        ...(why === "auth" && { signedOut: true }),
         at: yield* DateTime.now,
         backAt: yield* returnAt(models.slice(0, position)),
         ...(why === "blocked" && { blocked: true }),
@@ -3029,8 +3047,14 @@ export const layerSql = Layer.effectContext(
       const models = yield* profileFor(input.role, subagentOwner(owner));
 
       const cooled = yield* cooledNow();
+      const unsigned =
+        parent === undefined
+          ? new Set<string>()
+          : yield* signedOut.skipped(parent.machine);
 
-      return models.filter((each) => !cooled.has(modelOf(each)));
+      return models.filter(
+        (each) => !cooled.has(modelOf(each)) && !unsigned.has(providerOf(each)),
+      );
     });
 
     const link = Effect.fn("Sessions.link")(function* (input: Link) {
@@ -3915,6 +3939,7 @@ export const layerSql = Layer.effectContext(
 
       const message = looked.value?.message;
       const cooled = yield* cooledNow();
+      const unsigned = yield* signedOut.skipped(row.machine);
 
       /** Records that it's back at, or nearer, the top of its list. */
       const wentUp = Effect.fnUntraced(function* (index: number, to: Profile) {
@@ -3928,7 +3953,11 @@ export const layerSql = Layer.effectContext(
             : {
                 from: models[0],
                 to,
-                reason: cooled.has(modelOf(models[0])) ? "limit" : "context",
+                ...(cooled.has(modelOf(models[0]))
+                  ? { reason: "limit" as const }
+                  : unsigned.has(providerOf(models[0]))
+                    ? { reason: "provider" as const, signedOut: true }
+                    : { reason: "context" as const }),
                 at: now,
                 backAt: yield* returnAt(models.slice(0, index)),
               },
@@ -3974,7 +4003,7 @@ export const layerSql = Layer.effectContext(
 
       if (Option.isNone(read)) return;
 
-      const next = chooseAgain(row, models, cooled, read.value);
+      const next = chooseAgain(row, models, cooled, unsigned, read.value);
 
       if (next === undefined || next.index >= position) {
         yield* saveMoved(id, {
@@ -4024,6 +4053,7 @@ export const layerSql = Layer.effectContext(
       row: Row,
       models: ReadonlyArray<Profile>,
       cooled: ReadonlySet<string>,
+      unsigned: ReadonlySet<string>,
       limits: Limits,
     ) => {
       const own = limits.get(modelOf(toSession(row).profile));
@@ -4033,6 +4063,7 @@ export const layerSql = Layer.effectContext(
         models,
         from: 0,
         cooled,
+        signedOut: unsigned,
         limits,
         need:
           row.context_pct === null || capacity === undefined
@@ -4142,7 +4173,13 @@ export const layerSql = Layer.effectContext(
 
       if (Option.isNone(read)) return false;
 
-      const next = chooseAgain(row, models, yield* cooledNow(), read.value);
+      const next = chooseAgain(
+        row,
+        models,
+        yield* cooledNow(),
+        yield* signedOut.skipped(row.machine),
+        read.value,
+      );
 
       if (next === undefined) return false;
 
@@ -4378,11 +4415,12 @@ export const layerSql = Layer.effectContext(
       const moved: Moved = {
         from,
         to: next.profile,
-        reason: why === "blocked" ? "provider" : why,
+        reason: why === "blocked" || why === "auth" ? "provider" : why,
         at: now,
         // With no time of the provider's, it tries the model again an hour on
         backAt: backAt ?? DateTime.addDuration(now, defaultCooldown),
         ...(why === "blocked" && { blocked: true }),
+        ...(why === "auth" && { signedOut: true }),
       };
 
       yield* saveMoved(row.id, moved);
@@ -4415,7 +4453,8 @@ export const layerSql = Layer.effectContext(
      * nothing else: a limit cools the model down and moves to the next entry
      * now; a blocked reply moves to the next entry with no retry and no
      * cooldown, as the same conversation is blocked again and the model isn't
-     * limited; too much context is compacted first, and if it fails again soon
+     * limited; a model that isn't signed in skips its provider on that
+     * computer and moves the same way; too much context is compacted first, and if it fails again soon
      * moves to the next entry with a bigger window; a provider error is tried
      * once more on the same model and then moves. Any other error, a session
      * Upkeep didn't start, or a list with nothing usable left changes nothing.
@@ -4428,6 +4467,14 @@ export const layerSql = Layer.effectContext(
 
       const session = toSession(row);
       const { models } = session;
+
+      // Whatever the session, as the next one there needs to know
+      if (kind === "auth")
+        yield* signedOut.record(
+          row.machine,
+          providerOf(session.profile),
+          failure.message,
+        );
 
       if (models === undefined) return false;
 
@@ -4472,7 +4519,12 @@ export const layerSql = Layer.effectContext(
           row,
           kind === "blocked"
             ? `Your last reply was blocked by ${current}'s provider. You're now on ${on}. Carry on with the rest of your work. If the blocked step was the task itself, leave that step and report it rather than keep trying.`
-            : `Your last turn failed on ${current} (${gist(failure)}). You're now on ${on}. Carry on from where you were.`,
+            : `Your last turn failed on ${current} (${gist(failure)}). You're now on ${on}. Carry on from where you were.${
+                // A worker from before this asks a failed turn for its outcome block
+                row.owner_run === null
+                  ? ""
+                  : " If you were asked for your outcome block since, that was only because the turn failed: do the work first, then end with the block."
+              }`,
         );
 
       // Switched meanwhile, by a saved list, by hand or on its way back up
@@ -4554,6 +4606,7 @@ export const layerSql = Layer.effectContext(
             models: list,
             from: (position ?? -1) + 1,
             cooled: yield* cooledNow(),
+            signedOut: yield* signedOut.skipped(latest.machine),
             limits,
             need,
             leaving: model,
@@ -4572,7 +4625,7 @@ export const layerSql = Layer.effectContext(
         // A blocked reply's Log row is the one saying it stopped
         if (kind !== "blocked")
           yield* note(
-            `Couldn't move ${row.title} off ${current}: every model in its list is cooled down or too small`,
+            `Couldn't move ${row.title} off ${current}: every model in its list is cooled down, not signed in there or too small`,
             row,
             "warn",
           );
@@ -4929,6 +4982,32 @@ export const layerSql = Layer.effectContext(
       if (!(yield* claimKey(`fresh-check:${row.id}:${day}`, row.id))) return;
 
       yield* startCheckpoint(coordinator, "age");
+    });
+
+    /** A turn that ended well on a provider this computer said wasn't signed in: it is now. */
+    const providerAnswered = Effect.fnUntraced(function* (row: Row) {
+      const failedAt = yield* signedOut.failedAt(row.machine);
+
+      if (failedAt.size === 0) return;
+
+      const read = yield* viaWorker(row.machine, (worker) =>
+        worker["worker.transcript"]({
+          session: decodeSessionId(row.id),
+          limit: 3,
+        }),
+      ).pipe(Effect.option);
+
+      const reply = Option.getOrUndefined(read)?.messages.find(
+        (each) => each.role === "assistant",
+      );
+
+      if (reply?.model === undefined || reply.error !== undefined) return;
+
+      const provider = providerOf(reply.model);
+      const since = failedAt.get(provider);
+
+      if (since !== undefined && DateTime.isGreaterThan(reply.at, since))
+        yield* signedOut.works(row.machine, provider);
     });
 
     /** The session's newest message and its activity time; nothing when its machine can't be asked. */
@@ -5362,6 +5441,9 @@ export const layerSql = Layer.effectContext(
 
     const observe = Effect.fn("Sessions.observe")(function* (input: Observed) {
       const before = yield* requireRow(input.session);
+
+      // Before an ended session is passed over: a run's may end before its idle is seen
+      if (input.state !== "running") yield* providerAnswered(before);
 
       // An ended session stays ended: a turn in one, as after a fresh start, mustn't bring it back
       if (before.state === "ended" && input.state !== "ended")

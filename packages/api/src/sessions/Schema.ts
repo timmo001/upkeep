@@ -88,6 +88,8 @@ export const Moved = Schema.Struct({
   blocked: Schema.optionalKey(Schema.Boolean),
   /** A save changed its list; nothing failed. Its `reason` stays `provider`, as above. */
   listed: Schema.optionalKey(Schema.Boolean),
+  /** The model's provider isn't signed in on the session's computer. Its `reason` stays `provider`, as above. */
+  signedOut: Schema.optionalKey(Schema.Boolean),
 });
 
 export interface Moved extends Schema.Schema.Type<typeof Moved> {}

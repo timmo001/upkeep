@@ -18,7 +18,8 @@
  * machine with room: what it was asked with, and the key and machine of the
  * attempt under way, so one cut short by a restart isn't started twice. Its
  * `sessions` row has `queued` set till it launches or ends.
- * `model_cooldowns` holds each limited model, by
+ * `provider_signouts` holds each provider not signed in on a computer
+ * (`signedOut.ts`). `model_cooldowns` holds each limited model, by
  * `<provider>/<id>`, until its reset: every start and move skips it till then.
  */
 import type { Column } from "../store/baseline.ts";
@@ -100,6 +101,15 @@ export const statements: ReadonlyArray<string> = [
     until TEXT NOT NULL,
     reason TEXT NOT NULL,
     at TEXT NOT NULL
+  ) STRICT`,
+  `CREATE TABLE IF NOT EXISTS provider_signouts (
+    machine TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    since TEXT NOT NULL,
+    at TEXT NOT NULL,
+    until TEXT NOT NULL,
+    opencode TEXT,
+    PRIMARY KEY (machine, provider)
   ) STRICT`,
 ];
 
