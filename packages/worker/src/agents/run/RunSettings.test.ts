@@ -112,6 +112,8 @@ test("a covered worktree stays covered through git, and commits none of it", asy
   }
 
   write(folder, "code.txt", "two\n");
+  expect((await workerGit(folder, "clean", "-fdq")).exitCode).toBe(0);
+  expect(held(folder)).toBe(true);
   git(folder, "add", "--all");
   git(folder, "commit", "--quiet", "--message=mine");
 

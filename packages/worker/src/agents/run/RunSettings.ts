@@ -21,6 +21,7 @@ import { Effect, Layer, Option, Schema, Semaphore } from "effect";
 import * as Git from "../../checkouts/Git.ts";
 import {
   fileNames,
+  folderName,
   hold,
   isHeld,
   settingsNames,
@@ -51,7 +52,13 @@ const ignoring = (own: string, theirs: string) => {
   mkdirSync(join(own, "info"), { recursive: true });
   writeFileSync(
     join(own, "info", "upkeep-ignore"),
-    [kept, ...fileNames.map((name) => `/${name}`), ""].join("\n"),
+    [
+      kept,
+      ...fileNames.map((name) => `/${name}`),
+      // Or `git clean` fails on the locked folder
+      `/${folderName}/`,
+      "",
+    ].join("\n"),
   );
 
   return join(own, "info", "upkeep-ignore");
