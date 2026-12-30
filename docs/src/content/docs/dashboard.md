@@ -405,7 +405,8 @@ Two pull requests that link to each other use named blanks. The text writes
 Upkeep writes its `owner/repo#number` once it has opened that one from an
 approved card, and changes nothing else. Until then the place is empty. It stays
 empty if the other is dropped or taken back, or if the text was edited on GitHub
-in the meantime, and the thread says so.
+in the meantime, and the thread says so. While one that didn't open is only
+asked again, the other's thread stays quiet, as its blank can still be filled.
 
 **Send to Inbox** shows the message the server made for an item, without an
 agent, and sends it only when you press **Send**. Replies to it route back and
