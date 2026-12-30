@@ -8,6 +8,7 @@
  * so neither may rely on the other's version.
  */
 /* oxlint-disable timmo-effect/prefer-platform-services -- the options are made from what's on disk as a command is, with plain Bun, as the plugin imports nothing from Upkeep */
+import { createHash } from "node:crypto";
 import {
   accessSync,
   constants,
@@ -501,6 +502,28 @@ const sharedCaches = (env: Environment, cache: string) => {
 };
 
 /**
+ * What a run keeps that can hold a program, or says what's trusted: a folder for
+ * each repository, which all its worktrees share, or for the folder itself with
+ * none. Under `runState`, where only the folders bound from it can be written.
+ */
+const keptFolder = (env: Environment, keptBy: string) => {
+  const name = createHash("sha256").update(keptBy).digest("hex").slice(0, 32);
+  const folder = `${runState(env)}/repos/${name}`;
+
+  mkdirSync(folder, { recursive: true });
+
+  return realpathSync(folder);
+};
+
+/** Each bound by itself, so none can be moved aside for a link to another's. */
+const keptPrograms = (state: string) =>
+  ["mise-data", "hutch", "go"].flatMap((name) => {
+    const folder = madeUnder(state, name);
+
+    return folder ? [["--bind", folder, folder]] : [];
+  });
+
+/**
  * A run's `mise` state, with what's trusted read-only inside it: the user's own,
  * or an empty folder where they have none. Bound by itself from a folder no run
  * can write, so none can move it aside and leave the next command without that.
@@ -682,7 +705,15 @@ export const reach = (env: Environment, directory: string | undefined) => {
     ),
   ];
 
-  return { roots, writable, sealed, crowded, gitDir: git?.own };
+  return {
+    roots,
+    writable,
+    sealed,
+    crowded,
+    gitDir: git?.own,
+    // What a run's own tools are kept by: its repository, or else its folder
+    keptBy: git?.common ?? own ?? resolve(directory ?? home),
+  };
 };
 
 /** An environment variable that holds Upkeep's or OpenCode's login. */
@@ -787,9 +818,14 @@ export const bwrapOptions = (
   mkdirSync(cache, { recursive: true });
   mkdirSync(runState(env), { recursive: true });
 
-  const state = realpathSync(runState(env));
   const { folders, sockets, files } = secrets(env);
-  const { roots, writable, sealed, crowded, gitDir } = reach(env, directory);
+
+  const { roots, writable, sealed, crowded, gitDir, keptBy } = reach(
+    env,
+    directory,
+  );
+
+  const state = keptFolder(env, keptBy);
 
   // Not in `secrets`, or `grep` would refuse a folder for a socket it can't print
   const masked = new Set([
@@ -821,10 +857,11 @@ export const bwrapOptions = (
     // pnpm before 11 reads the first, and since then the second
     ["npm_config_store_dir", `${cache}/pnpm`],
     ["pnpm_config_store_dir", `${cache}/pnpm`],
-    // The checksum database is under GOPATH, not the module cache
-    ["GOPATH", `${cache}/go`],
+    // The checksum database is under GOPATH, not the module cache, and
+    // `go install` puts programs there
+    ["GOPATH", `${state}/go`],
     ["GOMODCACHE", `${cache}/go/pkg/mod`],
-    ["HUTCH_HOME", `${cache}/hutch`],
+    ["HUTCH_HOME", `${state}/hutch`],
     ["TEMP", hutchTemp],
     [
       "PLAYWRIGHT_BROWSERS_PATH",
@@ -833,7 +870,7 @@ export const bwrapOptions = (
     // A version the user hasn't got installs into the run's own folder, and
     // the ones they have are read from theirs
     ["MISE_CACHE_DIR", `${cache}/mise`],
-    ["MISE_DATA_DIR", `${cache}/mise-data`],
+    ["MISE_DATA_DIR", `${state}/mise-data`],
     ["MISE_STATE_DIR", `${state}/mise-state`],
     [
       "MISE_SHARED_INSTALL_DIRS",
@@ -855,6 +892,7 @@ export const bwrapOptions = (
     ...sealed.map((path) => ["--ro-bind", path, path]),
     // Before what's hidden, so a link in the caches can't put one over that
     ...sharedCaches(env, realpathSync(cache)),
+    ...keptPrograms(state),
     ...miseState(env, state),
     ...bloodState(env),
     // `mise install` rewrites the links beside the user's installs, and fails

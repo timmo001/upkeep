@@ -4,7 +4,13 @@
  */
 import { expect, test } from "bun:test";
 /* oxlint-disable timmo-effect/prefer-platform-services -- the test lays out a home on disk for bwrap to look at */
-import { existsSync, mkdirSync, rmSync, symlinkSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { Effect } from "effect";
 import { bwrapOptions } from "./block";
@@ -49,7 +55,9 @@ test.skipIf(!canStart)(
       `700 ${user}`,
       "written",
       "/tmp",
-      `${home}/.cache/upkeep/run-cache/hutch`,
+      expect.stringMatching(
+        `^${home}/.cache/upkeep/run-state/repos/[0-9a-f]{32}/hutch$`,
+      ),
     ]);
   },
 );
@@ -101,12 +109,40 @@ test.skipIf(!canStart)(
     mkdirSync(bare, { recursive: true });
 
     expect(
-      run(
-        `ls -A "$MISE_STATE_DIR/trusted-configs"; ${trust}`,
-        undefined,
-        { HOME: bare },
-      ),
+      run(`ls -A "$MISE_STATE_DIR/trusted-configs"; ${trust}`, undefined, {
+        HOME: bare,
+      }),
     ).toBe("refused");
+  },
+);
+
+test.skipIf(!canStart)(
+  "a tool one repository's run leaves isn't another's to use or write",
+  () => {
+    const [one, two, tree] = ["one", "two", "tree"].map((name) =>
+      join(home, name),
+    );
+
+    const linked = `${one}/.git/worktrees/tree`;
+
+    mkdirSync(linked, { recursive: true });
+    mkdirSync(`${two}/.git`, { recursive: true });
+    mkdirSync(`${tree}`, { recursive: true });
+    writeFileSync(`${linked}/gitdir`, `${tree}/.git\n`);
+    writeFileSync(`${linked}/commondir`, "../..\n");
+    writeFileSync(`${tree}/.git`, `gitdir: ${linked}\n`);
+
+    const kept = '"$MISE_DATA_DIR" "$MISE_STATE_DIR" "$HUTCH_HOME" "$GOPATH"';
+    const leave = `for at in ${kept}; do mkdir -p "$at/bin" && touch "$at/bin/left"; done; echo ${kept}`;
+    const look = `for at in ${kept}; do ls "$at/bin" 2>/dev/null; done`;
+    const theirs = run(leave, one).split(" ");
+
+    expect(theirs).toHaveLength(4);
+    expect(run(look, tree).split("\n")).toHaveLength(4);
+    expect(run(look, two)).toBe("");
+
+    for (const folder of theirs)
+      expect(run(`touch ${folder}/made || echo refused`, two)).toBe("refused");
   },
 );
 
@@ -122,7 +158,6 @@ test("a run caches beside the user's caches, and reads theirs without writing th
   for (const [from = ""] of own) mkdirSync(from, { recursive: true });
 
   const trusted = join(home, ".local/state/mise/trusted-configs");
-  const state = join(home, ".cache/upkeep/run-state/mise-state");
 
   mkdirSync(trusted, { recursive: true });
   rmSync(cache, { recursive: true, force: true });
@@ -133,16 +168,15 @@ test("a run caches beside the user's caches, and reads theirs without writing th
   for (const [from, over] of own)
     expect(made).toContain(`--ro-bind ${from} ${over}`);
 
+  const state = /--setenv MISE_STATE_DIR (\S+)/.exec(made)?.[1];
+
   expect(made).toContain(
     `--bind ${state} ${state} --ro-bind ${trusted} ${state}/trusted-configs`,
   );
-  expect(made).toContain(`--setenv MISE_STATE_DIR ${state}`);
 
   for (const [name, value] of [
     ["pnpm_config_store_dir", "pnpm"],
-    ["GOPATH", "go"],
     ["GOMODCACHE", "go/pkg/mod"],
-    ["MISE_DATA_DIR", "mise-data"],
   ])
     expect(made).toContain(`--setenv ${name} ${cache}/${value}`);
 
@@ -208,6 +242,8 @@ test("nothing outside the block reads run-cache, and ~/.hutch is never a run's t
     expect(failed.message).toBe(writeRefusal);
   }
 
-  // What a command runs with when it isn't in the block names neither
-  expect(withoutLogin(marker, "true")).not.toMatch(/run-cache|HUTCH_HOME/);
+  // What a command runs with when it isn't in the block names none of them
+  expect(withoutLogin(marker, "true")).not.toMatch(
+    /run-cache|run-state|HUTCH_HOME/,
+  );
 });
