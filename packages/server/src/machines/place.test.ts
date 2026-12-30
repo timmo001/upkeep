@@ -128,7 +128,7 @@ const candidates = (req: PlaceRequest, machines: ReadonlyArray<Machine>) =>
       m.connected &&
       (req.machine === undefined || m.id === req.machine) &&
       (req.kind === "run"
-        ? m.placement.takesRuns
+        ? req.machine !== undefined || m.placement.takesRuns
         : m.placement.takesSessions) &&
       (req.runner === undefined ||
         m.capabilities.runners.includes(req.runner)) &&

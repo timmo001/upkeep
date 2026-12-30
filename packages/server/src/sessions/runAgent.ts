@@ -1,6 +1,7 @@
 /**
  * A run's own agent is part of the run: the machine that has the run takes it
- * whether or not it takes sessions. An agent that can't be placed says why.
+ * whether or not it takes sessions, and still does once it takes no more runs.
+ * An agent that can't be placed says why.
  */
 import type { Machine, PlaceRequest } from "@upkeep/api/machines/Schema";
 import type { Run } from "@upkeep/api/runs/Schema";
@@ -27,14 +28,12 @@ export const whyNot = (
   const reason =
     machine?.connected !== true
       ? "it isn't connected"
-      : kind === "run" && !machine.placement.takesRuns
-        ? "it takes no runs"
-        : kind === "session" && !machine.placement.takesSessions
-          ? "it takes no sessions"
-          : spec.runner !== undefined &&
-              !machine.capabilities.runners.includes(spec.runner)
-            ? `it has no ${spec.runner === "headless" ? "OpenCode" : "Herdr"}`
-            : undefined;
+      : kind === "session" && !machine.placement.takesSessions
+        ? "it takes no sessions"
+        : spec.runner !== undefined &&
+            !machine.capabilities.runners.includes(spec.runner)
+          ? `it has no ${spec.runner === "headless" ? "OpenCode" : "Herdr"}`
+          : undefined;
 
   return reason === undefined
     ? undefined

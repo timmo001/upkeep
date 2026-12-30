@@ -100,7 +100,7 @@ const refusal = (why: string) => `alpha can't run the agent: ${why}`;
 
 for (const takesRuns of [true, false])
   for (const takesSessions of [true, false])
-    test(`with takesRuns ${takesRuns} and takesSessions ${takesSessions}, a run's own agent starts by takesRuns and anything else by takesSessions`, async () => {
+    test(`with takesRuns ${takesRuns} and takesSessions ${takesSessions}, a run's own agent starts and anything else goes by takesSessions`, async () => {
       const result = await run(
         Effect.gen(function* () {
           const { own, elsewhere, waiting } = yield* placedWith({
@@ -122,7 +122,7 @@ for (const takesRuns of [true, false])
         : refusal("it takes no sessions");
 
       expect(result).toEqual({
-        own: takesRuns ? "on alpha" : refusal("it takes no runs"),
+        own: "on alpha",
         another: bySessions,
         waiting: bySessions,
         ordinary: takesSessions ? "on alpha" : "NoRunner",

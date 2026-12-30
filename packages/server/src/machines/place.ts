@@ -3,7 +3,8 @@
  * as they stand: only a connected machine that takes this kind of work and
  * has the runner, every tool and the step is a candidate, and with a `prefer`
  * list only the machines on it, unless the request names one. A named machine
- * takes it however loaded. Otherwise one that's full, stressed or held back is
+ * takes it however loaded, and a run's step or agent even when it takes no
+ * runs, as it already has the run. Otherwise one that's full, stressed or held back is
  * passed over, and so is one just given as many sessions as it has lanes (one
  * while in use). A Herdr runner prefers the `herdrHome` machine. Then the
  * list's order; without one, a machine that reports its load before one that
@@ -34,7 +35,7 @@ const accepts = (request: PlaceRequest, machine: Machine) =>
     ? listed(request).length === 0 || listed(request).includes(machine.id)
     : machine.id === request.machine) &&
   (request.kind === "run"
-    ? machine.placement.takesRuns
+    ? request.machine !== undefined || machine.placement.takesRuns
     : machine.placement.takesSessions) &&
   (request.runner === undefined ||
     machine.capabilities.runners.includes(request.runner)) &&

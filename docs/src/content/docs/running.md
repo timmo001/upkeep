@@ -289,8 +289,9 @@ names a machine goes to it however it is, and so does a coordinator's session
 when no machine with room can run it.
 
 Whether a machine takes sessions is about agents from outside its runs, such as a
-coordinator's workers. A run's own agent starts on the machine running it as long
-as that machine takes runs, and if it can't, the run says why.
+coordinator's workers. A run's own agent starts on the machine running it, and if
+it can't, the run says why. Switching a machine to take no runs stops new ones
+only: a run already there still starts its agent and finishes.
 
 A new worker's session that names no machine, with none able to take it, waits
 rather than fails: `sessions start` returns it at once as `waiting` with
