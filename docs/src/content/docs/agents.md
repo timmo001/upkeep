@@ -132,8 +132,11 @@ limit, and so is a session waiting on a permission or a question.
   you sent while the script ran is read along with it. Nothing is pushed to you.
 - **A second time within 15 minutes**, or when the first didn't stop it, it's
   interrupted, left a notice that doesn't wake it, and held as an urgent
-  decision. It only carries on if a message of yours is waiting. An automation's
-  run reports its own failure instead.
+  decision. It only carries on if a message of yours is waiting.
+
+An automation's own agent is stopped the same way: the run waits on through the
+first stop, and on the second its step fails, naming the script, in place of a
+decision.
 
 A session that's starting for 5 minutes, running for 30 with no new message or
 tool activity, or waiting on a permission for 10 is flagged to its coordinator.

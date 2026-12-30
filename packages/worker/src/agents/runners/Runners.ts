@@ -27,6 +27,8 @@ import {
 import * as ModelState from "@upkeep/opencode-client/ModelState";
 import type * as Wire from "@upkeep/opencode-client/Schema";
 import {
+  Clock,
+  Deferred,
   Duration,
   Effect,
   Exit,
@@ -56,6 +58,7 @@ import { inert } from "./inert.ts";
 import { markingOfSession, withTitle } from "./meta.ts";
 import { rankModels } from "./models.ts";
 import { messageOf, stillRunning } from "./script.ts";
+import { StuckStops } from "./StuckStops.ts";
 import * as Transcript from "./Transcript.ts";
 
 /** The most message keys remembered. */
@@ -80,6 +83,12 @@ const inTime = Effect.timeoutOrElse({
 
 const decodeSession = Schema.decodeUnknownSync(SessionIdSchema);
 
+/** How long a script had run, in words. */
+const ranFor = (millis: number) =>
+  millis < 120_000
+    ? `${Math.round(millis / 1000)} seconds`
+    : `${Math.round(millis / 60_000)} minutes`;
+
 /** For a command OpenCode may have run without saying so. */
 const unsure = (name: string) =>
   new RunnerFailed({
@@ -91,6 +100,7 @@ export const layer = Layer.effect(
   Effect.gen(function* () {
     const oc = yield* OpenCode;
     const guard = yield* Guard;
+    const stops = yield* StuckStops;
     const scope = yield* Effect.scope;
     const identity = yield* Identity;
     const config = yield* WorkerConfig;
@@ -542,7 +552,7 @@ export const layer = Layer.effect(
       // isn't stopped, and no message lands between the interrupt and the reason
       // A second time it's told too, but nothing wakes it to read that,
       // unless a message of the person's own is waiting for it
-      stopScript: ({ session, script, again, message }) =>
+      stopScript: ({ session, script, seen, again, message }) =>
         Effect.andThen(
           settled,
           oneAtATime(session)(
@@ -554,17 +564,35 @@ export const layer = Layer.effect(
               if (asking > 0) return false;
 
               const found = yield* oc.message(session, messageOf(script));
+              const started = stillRunning(found, script);
 
-              if (Option.isNone(stillRunning(found, script))) return false;
+              if (Option.isNone(started)) return false;
 
-              yield* oc.interrupt(session);
+              const now = yield* Clock.currentTimeMillis;
+              const told = yield* Deferred.make<void>();
 
-              // An interrupt leaves what was queued waiting for a turn
-              const wake =
-                !again ||
-                (yield* oc.inbox(session)).some((item) => item.type === "user");
+              // Recorded before the interrupt, which wakes whoever waits
+              stops.set(session, {
+                again,
+                reason: `The agent's execute script was stuck${again ? " a second time" : ""} (${seen}), after running for ${ranFor(now - (started.value ?? now))}`,
+                told,
+              });
 
-              yield* oc.notice(session, message, wake);
+              yield* Effect.gen(function* () {
+                yield* oc.interrupt(session);
+
+                // An interrupt leaves what was queued waiting for a turn
+                const wake =
+                  !again ||
+                  (yield* oc.inbox(session)).some(
+                    (item) => item.type === "user",
+                  );
+
+                yield* oc.notice(session, message, wake);
+              }).pipe(
+                Effect.onError(() => Effect.sync(() => stops.delete(session))),
+                Effect.ensuring(Deferred.succeed(told, undefined)),
+              );
 
               return true;
             }).pipe(onSession(session), inTime),

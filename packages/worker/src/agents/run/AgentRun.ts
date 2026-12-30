@@ -37,6 +37,7 @@ import {
   Cause,
   Clock,
   Context,
+  Deferred,
   DateTime,
   Duration,
   Effect,
@@ -72,6 +73,7 @@ import { commandsFor, sameRepo } from "../../steps/deps/shared.ts";
 import { sizeIn } from "../../steps/shepherd/rows.ts";
 import { branchMoved } from "../../steps/drift/Problem.ts";
 import { noteRun } from "../runners/care.ts";
+import { StuckStops } from "../runners/StuckStops.ts";
 import * as Handoffs from "./Handoff.ts";
 import { tellLanded, tellNoticeable } from "./Landed.ts";
 import * as Moved from "./Moved.ts";
@@ -459,6 +461,7 @@ export const make = Effect.gen(function* () {
   const log = yield* Log;
   const runLog = yield* RunLog;
   const opencode = yield* OpenCodeAccess;
+  const stops = yield* StuckStops;
   const outages = yield* Outages;
   const workspaces = yield* Workspaces.make;
   const handoffs = yield* Handoffs.make;
@@ -561,13 +564,26 @@ export const make = Effect.gen(function* () {
       return false;
     });
 
-    return yield* opencode
-      .wait(session)
-      .pipe(
-        Effect.as(true),
-        Effect.mapError(problem),
-        Effect.raceFirst(outOfTime),
-      );
+    // Quiet for its own reasons: a stuck script's first stop only puts the
+    // turn off, and a second one ends the step
+    const quiet = Effect.gen(function* () {
+      for (;;) {
+        yield* opencode.wait(session).pipe(Effect.mapError(problem));
+
+        const stop = stops.get(session);
+
+        if (stop === undefined) return true;
+
+        stops.delete(session);
+        yield* Deferred.await(stop.told);
+
+        if (stop.again) return yield* failed(stop.reason);
+
+        yield* runLog.info(`${stop.reason}, so it was stopped and told why`);
+      }
+    });
+
+    return yield* quiet.pipe(Effect.raceFirst(outOfTime));
   });
 
   /** Waits for the session to be idle; at the time-box it gets one warning turn and two more minutes, then is interrupted. */
