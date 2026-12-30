@@ -7,11 +7,13 @@ import { css } from "lit";
 
 export const pullStyles = css`
   :host {
+    container-type: inline-size;
     display: flex;
     flex-direction: column;
     gap: var(--gw-space-3);
     min-width: 0;
     overflow-wrap: anywhere;
+    padding: var(--gw-space-3) var(--gw-space-4) 0;
   }
   h2,
   h3,
@@ -76,6 +78,8 @@ export const pullStyles = css`
   .rows {
     position: sticky;
     top: 0;
+    max-height: calc(100dvh - 16rem);
+    overflow-y: auto;
     display: flex;
     flex-direction: column;
     gap: var(--gw-space-1);
@@ -91,6 +95,7 @@ export const pullStyles = css`
     cursor: pointer;
   }
   .rows button {
+    flex: none;
     display: flex;
     flex-direction: column;
     align-items: start;
@@ -257,6 +262,9 @@ export const pullStyles = css`
     display: list-item;
     align-content: center;
   }
+  gw-alert a {
+    color: var(--gw-color-link);
+  }
   pre {
     white-space: pre-wrap;
   }
@@ -267,9 +275,11 @@ export const pullStyles = css`
     display: flex;
     flex-direction: column;
     gap: var(--gw-space-2);
-    background: var(--gw-color-surface-default);
+    background: var(--gw-color-surface-overlay);
     border-block-start: 1px solid var(--gw-color-border-quiet);
-    padding-block: var(--gw-space-3);
+    margin-inline: calc(-1 * var(--gw-space-4));
+    padding: var(--gw-space-3) var(--gw-space-4)
+      calc(var(--gw-space-3) + env(safe-area-inset-bottom, 0px));
     font-size: var(--gw-font-size-s);
   }
   .boxes,
@@ -286,11 +296,31 @@ export const pullStyles = css`
   }
   .buttons {
     display: flex;
+    flex-wrap: wrap;
     gap: var(--gw-space-2);
     justify-content: space-between;
     flex: none;
   }
+  /* The answers stay at the sheet's foot, however little there is above */
+  :host {
+    box-sizing: border-box;
+    min-block-size: calc(100dvh - 3.5rem);
+  }
+  footer {
+    margin-block-start: auto;
+  }
   @media (max-width: 599px) {
+    :host {
+      min-block-size: calc(90dvh - 4rem);
+    }
+    footer p,
+    .boxes span {
+      font-size: var(--gw-font-size-xs);
+    }
+    /* "Approve, 5 empty" fits beside Send feedback */
+    .word {
+      display: none;
+    }
     .split {
       display: block;
     }
@@ -304,6 +334,12 @@ export const pullStyles = css`
       flex-direction: column;
       align-items: stretch;
       gap: var(--gw-space-2);
+    }
+  }
+  /* Narrow for its text, so large text on a phone: held at the foot, the answers would cover the card */
+  @container (max-width: 20em) {
+    footer {
+      position: static;
     }
   }
 `;

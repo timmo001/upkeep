@@ -228,12 +228,6 @@ export const hiddenPlain = ({ hidden }: PullCard) =>
   hidden.invisible.length === 0 &&
   hidden.mentions.length === 0;
 
-/** The words on Approve: how many of the user's boxes are still empty. */
-export const approveLabel = (boxes: number, ticked: number) =>
-  boxes === ticked
-    ? "Approve"
-    : `Approve, ${boxes - ticked} ${boxes - ticked === 1 ? "box" : "boxes"} empty`;
-
 /** Each thing Approve does, with when it was done. */
 export const stepsOf = (card: PullCard) => {
   const edit = card.number !== undefined;

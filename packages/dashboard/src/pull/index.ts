@@ -15,7 +15,7 @@ import "@timmo001/groundwork-ui/define/gw-segmented.ts";
 import "@timmo001/groundwork-ui/define/gw-skeleton.ts";
 import { GwCheckbox } from "@timmo001/groundwork-ui/gw-checkbox.ts";
 import * as Coordinators from "@upkeep/api/coordinators/Service";
-import { approveLine, seenOf, tick } from "@upkeep/api/held/pull";
+import { approveLine, changed, seenOf, tick } from "@upkeep/api/held/pull";
 import type { Held, PullCard, PullNote, ReviewDetail } from "@upkeep/api/held/Schema";
 import * as HeldService from "@upkeep/api/held/Service";
 import type { HeldId } from "@upkeep/api/ids";
@@ -32,7 +32,6 @@ import { movingContext } from "../shell/moves.ts";
 import type { Remote } from "../shell/remote.ts";
 import { pullStyles } from "./styles.ts";
 import {
-  approveLabel,
   blocksOf,
   filled,
   githubText,
@@ -746,8 +745,8 @@ export class Pull extends Sheet {
         ${
           sameWords
             ? html`<p>
-                The other ${lines.length - this.ticked.size} lines of the text stay exactly as they
-                are.
+                The other ${lines.length - (this.ticked.size || card.boxes.length)} lines of the
+                text stay exactly as they are.
               </p>`
             : nothing
         }
@@ -808,12 +807,8 @@ export class Pull extends Sheet {
     const boxes = card.boxes.length;
     const empty = boxes - this.ticked.size;
     const comments = this.typed().length;
-    const nothingTicked =
-      edit &&
-      this.ticked.size === 0 &&
-      card.before?.body === card.body &&
-      card.before.title === card.title &&
-      card.before.base === card.base;
+    const unchanged = card.before !== undefined && changed(card.before, card).length === 0;
+    const nothingTicked = edit && this.ticked.size === 0 && unchanged;
 
     return html`<footer>
       ${
@@ -862,7 +857,15 @@ export class Pull extends Sheet {
           : html`<p class="failed" role="alert" data-failed>${this.failure}</p>`
       }
       <div class="bar">
-        <p data-line-approve>Approve: ${approveLine(card)}.</p>
+        ${
+          edit && unchanged
+            ? html`<p data-line-approve>
+                Approve writes this text on
+                <strong>${card.repo}#${card.number}</strong>, only if GitHub still has the "before".
+                Nothing is pushed.
+              </p>`
+            : html`<p data-line-approve>Approve: ${approveLine(card)}.</p>`
+        }
         <div class="buttons">
           <gw-button
             appearance=${comments > 0 ? "accent" : "outlined"}
@@ -885,9 +888,11 @@ export class Pull extends Sheet {
             >${
               nothingTicked
                 ? "Tick a box to approve"
-                : edit
+                : edit || empty === 0
                   ? "Approve"
-                  : approveLabel(boxes, this.ticked.size)
+                  : html`Approve, ${empty}
+                      <span class="word">${empty === 1 ? "box" : "boxes"}</span>
+                      empty`
             }</gw-button
           >
         </div>
