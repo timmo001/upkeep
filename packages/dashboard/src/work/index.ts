@@ -1849,7 +1849,7 @@ export class WorkSheet extends Sheet {
       pressable-rows
       current-row=${this.md.selected ?? ""}
       search="always"
-      search-label="Title, who, kind, repo or id"
+      search-label="Title, who, kind, repo, id"
       filters-label="Work filters"
       count-label="{count} pieces"
       clear-label="Clear filters"
