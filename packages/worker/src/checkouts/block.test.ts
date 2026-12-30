@@ -34,6 +34,19 @@ const starts =
   existsSync("/usr/bin/bwrap") &&
   Bun.spawnSync(["/usr/bin/bwrap", "--dev-bind", "/", "/", "true"]).success;
 
+// Ubuntu, and so CI, can start bwrap but refuse a mount made by what's inside it
+const mountsInside =
+  starts &&
+  Bun.spawnSync([
+    "/usr/bin/bwrap",
+    "--dev-bind",
+    "/",
+    "/",
+    "sh",
+    "-c",
+    "unshare -Ur -m mount -t tmpfs tmpfs /tmp",
+  ]).success;
+
 const root = realpathSync(mkdtempSync(`${tmpdir()}/upkeep-block-`));
 const home = `${root}/home`;
 const folder = `${root}/worktree`;
@@ -167,7 +180,7 @@ const worktree = (name: string) => {
   return path;
 };
 
-test.skipIf(!starts)(
+test.skipIf(!mountsInside)(
   "a leftover with a mount of its own making isn't taken for the worker's block",
   async () => {
     const marker = `${root}/marker`;
@@ -185,9 +198,12 @@ test.skipIf(!starts)(
       "-c",
       `setsid unshare -Ur -m sh -c 'mount -t tmpfs tmpfs "$1" && exec sleep 64.5' sh "${spoofed}" >/dev/null 2>&1 &`,
     ]);
-    await Bun.sleep(200);
 
     try {
+      // It mounts before it sleeps, which a busy machine takes a while over
+      for (let waited = 0; waited < 20 && !running("64.5").length; waited++)
+        await Bun.sleep(100);
+
       expect(running("64.5")).toHaveLength(1);
 
       await Effect.runPromise(endLeftovers([own]));
