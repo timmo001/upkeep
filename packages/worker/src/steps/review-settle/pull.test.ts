@@ -11,7 +11,8 @@ import { pullFace } from "@upkeep/server/held/pull-face";
 import { layer as heldLayer } from "@upkeep/server/held/testing";
 import { Service as GitHubData } from "@upkeep/api/github/Service";
 import { Service as Held } from "@upkeep/api/held/Service";
-import type { AnswerHeld, PullAsk } from "@upkeep/api/held/Schema";
+import type { AnswerHeld, PullAsk, PullCard } from "@upkeep/api/held/Schema";
+import { seenOf } from "@upkeep/api/held/pull";
 import { ShepherdPr } from "@upkeep/api/github/Schema";
 import { Sent } from "@upkeep/api/inbox/Schema";
 import {
@@ -134,8 +135,13 @@ const newGitHub = (root: string) => {
           : reply({ object: { sha } });
       }
 
-      if (path === "pulls" && request.method === "GET")
-        return reply(pulls.toReversed());
+      if (path === "pulls" && request.method === "GET") {
+        const branch = url.searchParams.get("head")?.split(":")[1];
+
+        return reply(
+          pulls.filter((pull) => pull.head.ref === branch).toReversed(),
+        );
+      }
 
       if (path === "pulls") {
         if (cut.before) return Effect.die("cut off before it opened");
@@ -293,7 +299,7 @@ const open = async () => {
   const ask = { ...bare, bodyFile, boxes: [5, 6] };
 
   /** Hands it in as the server does, from what the worker read. */
-  const hand = (given: PullAsk = ask) =>
+  const hand = (given: PullAsk = ask, blanks?: PullCard["blanks"]) =>
     runtime.runPromise(
       Effect.gen(function* () {
         const { card, commits, diff } = yield* gather(given);
@@ -312,7 +318,7 @@ const open = async () => {
             patch: diff,
             diff,
             handler: "pull",
-            pull: { ...card, folder },
+            pull: { ...card, folder, ...(blanks && { blanks }) },
           },
         });
       }),
@@ -320,14 +326,18 @@ const open = async () => {
 
   const answer = (id: HeldId, more: Partial<AnswerHeld> = {}) =>
     runtime.runPromise(
-      Effect.flatMap(Held, (held) =>
-        held.answer({
+      Effect.gen(function* () {
+        const held = yield* Held;
+        const card = (yield* held.detail({ held: id }))?.pull;
+
+        return yield* held.answer({
           held: id,
           choice: "approve",
           from: "dashboard",
+          ...(card !== undefined && { seen: seenOf(card), ticked: [] }),
           ...more,
-        }),
-      ),
+        });
+      }),
     );
 
   const settle = (id: HeldId, choice = "approve") =>
@@ -436,6 +446,92 @@ test("Approve pushes the card's commit and sends its text with only the ticks ch
 
   await world.settle(item.id);
   expect(world.github.pulls).toHaveLength(1);
+});
+
+const linked = (name: string, branch: string) => ({
+  name,
+  repo,
+  headRepo: repo,
+  branch,
+});
+
+const two = async () => ({
+  code: await world.hand(
+    { ...world.bare, body: "- [ ] Docs\nDocs: {{upkeep:docs}}", boxes: [1] },
+    [linked("docs", "docs")],
+  ),
+  docs: await world.hand(
+    {
+      ...world.bare,
+      branch: "docs",
+      title: "Document it",
+      body: "For {{upkeep:code}}",
+    },
+    [linked("code", "feature")],
+  ),
+});
+
+test("two pull requests that name each other get each other's numbers", async () => {
+  const { code, docs } = await two();
+
+  await world.answer(code.id);
+  await world.settle(code.id);
+
+  expect(world.github.pulls[0]?.body).toBe("- [ ] Docs\nDocs: ");
+  expect(world.said[0]).toContain(
+    `The blank docs is empty until Upkeep opens the pull request from ${repo}:docs`,
+  );
+
+  // Ticked on GitHub meanwhile: it stays ticked
+  const [first] = world.github.pulls;
+  if (first !== undefined) first.body = "- [x] Docs\nDocs: ";
+
+  await world.answer(docs.id);
+  await world.settle(docs.id);
+
+  expect(world.github.pulls.map((pull) => pull.body)).toEqual([
+    `- [x] Docs\nDocs: ${repo}#2`,
+    `For ${repo}#1`,
+  ]);
+  expect(world.said).toContain(`Filled in the blank docs in ${repo}#1.`);
+  expect((await world.card(code.id))?.pull?.blanks).toMatchObject([
+    { number: 2, filled: true },
+  ]);
+
+  // Once: another run writes nothing more
+  const written = world.github.sent.length;
+  await world.settle(code.id);
+  await world.settle(docs.id);
+  expect(world.github.sent).toHaveLength(written);
+});
+
+test("a blank stays empty when the other is dropped, or the text was edited", async () => {
+  const { code, docs } = await two();
+
+  await world.answer(code.id);
+  await world.settle(code.id);
+  await world.answer(docs.id, { choice: "drop" });
+  await world.settle(docs.id, "drop");
+
+  expect(world.said.at(-1)).toBe(
+    `The blank docs in ${repo}#1 stays empty: its pull request was dropped.`,
+  );
+
+  const [first] = world.github.pulls;
+  if (first !== undefined) first.body = "Rewritten";
+
+  const again = await world.hand({
+    ...world.bare,
+    branch: "docs",
+    title: "Document it again",
+    body: "",
+  });
+
+  await world.answer(again.id);
+  await world.settle(again.id);
+
+  expect(world.github.pulls[0]?.body).toBe("Rewritten");
+  expect(world.said.at(-1)).toContain("stays empty: the text was edited");
 });
 
 test("sent back or dropped, nothing is pushed and the thread hears it", async () => {

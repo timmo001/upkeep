@@ -12,11 +12,13 @@ import { Service as Inbox } from "@upkeep/api/inbox/Service";
 import { Service as Sessions } from "@upkeep/api/sessions/Service";
 import type {
   Held as HeldItem,
+  PullBlank,
   PullCard,
+  PullFill,
   PullGathered,
   SettlePull,
 } from "@upkeep/api/held/Schema";
-import { tick } from "@upkeep/api/held/pull";
+import { fillBlanks, refill, tick } from "@upkeep/api/held/pull";
 import { StepFailed, type StepOutcome } from "@upkeep/api/steps";
 import { Api, GitHub } from "@timmo001/effect-gh";
 import {
@@ -63,6 +65,7 @@ const open = Effect.fnUntraced(function* (
   item: HeldItem,
   card: PullCard,
   body: string,
+  blanks: ReadonlyArray<PullBlank>,
 ) {
   const git = yield* Git.make;
   const github = yield* asUser;
@@ -81,12 +84,20 @@ const open = Effect.fnUntraced(function* (
       ? 0
       : DateTime.toEpochMillis(item.answer.at) - skew;
 
+  // A blank's number may have come in since a run that was cut off opened it
+  const unfilled = (text: string) =>
+    blanks.reduce(
+      (rest, { repo, number }) =>
+        number === undefined ? rest : rest.replaceAll(`${repo}#${number}`, ""),
+      text,
+    );
+
   // The one this approval opened, when a run was cut off after it did
   const mine = Effect.gen(function* () {
     return (yield* github.from(card.repo, card.headRepo, card.branch)).find(
       (pull) =>
         pull.title === card.title &&
-        (pull.body ?? "") === body &&
+        unfilled(pull.body ?? "") === unfilled(body) &&
         pull.base.ref === card.base &&
         Date.parse(pull.created_at) >= answered,
     );
@@ -95,6 +106,14 @@ const open = Effect.fnUntraced(function* (
   const done = (pull: Pull): Done => ({
     number: pull.number,
     url: pull.html_url,
+    ...(blanks.length > 0 && {
+      filled:
+        (pull.body ?? "") === body
+          ? blanks.flatMap(({ name, number }) =>
+              number === undefined ? [] : [{ name, number }],
+            )
+          : [],
+    }),
     ...(pull.head.sha !== commit && {
       note: `The branch moved as it opened: it shows ${pull.head.sha.slice(0, 8)}, not ${commit.slice(0, 8)}`,
     }),
@@ -287,6 +306,30 @@ const edit = Effect.fnUntraced(function* (
   return done;
 });
 
+/**
+ * Writes blanks into an open pull request: false, with nothing written, when its
+ * text was changed since Upkeep wrote it.
+ */
+const writeBlanks = Effect.fnUntraced(function* (fill: PullFill) {
+  const github = yield* asUser;
+  const current = (yield* github.pull(fill.repo, fill.number)).body ?? "";
+  const next = refill(current, fill.sent, fill.text);
+
+  if (next === undefined) return false;
+
+  if (next !== current)
+    yield* Api.json(
+      {
+        endpoint: `repos/${fill.repo}/pulls/${fill.number}`,
+        method: "PATCH",
+        body: { body: next },
+      },
+      Pull,
+    ).pipe(Effect.provideService(GitHub, github.client));
+
+  return true;
+});
+
 const outcome = (summary: string): StepOutcome => ({
   outcome: "done",
   summary,
@@ -339,9 +382,70 @@ export const settlePull = Effect.fn("review-settle.pull")(function* (
             ),
           );
 
+  const failed = (message: string) =>
+    new StepFailed({ step: "review-settle", message, transient: true });
+
+  /** Writes what's now known into open pull requests, and says what stays empty. */
+  const fillOpen = Effect.gen(function* () {
+    const { fills } = yield* held
+      .pullFills({ held: item.id })
+      .pipe(Effect.mapError((each) => failed(why(each))));
+
+    for (const fill of fills) {
+      const at = `${fill.repo}#${fill.number}`;
+
+      const inThread = (body: string) =>
+        fill.thread === undefined
+          ? Effect.void
+          : inbox
+              .send({
+                subject: fill.thread,
+                standing: true,
+                coordinator: fill.coordinator,
+                body,
+              })
+              .pipe(
+                Effect.catchCause((cause) =>
+                  runLog.warn(`Couldn't say so in the thread: ${String(cause)}`),
+                ),
+              );
+
+      if (fill.dropped.length > 0)
+        yield* inThread(
+          `The blank ${fill.dropped.join(", ")} in ${at} stays empty: its pull request was dropped.`,
+        );
+
+      if (fill.filled.length === 0) continue;
+
+      const names = fill.filled.map((blank) => blank.name).join(", ");
+
+      yield* writeBlanks(fill).pipe(
+        Effect.flatMap((written) =>
+          written
+            ? held
+                .settlePull({ held: fill.held, filled: fill.filled })
+                .pipe(
+                  Effect.andThen(
+                    inThread(`Filled in the blank ${names} in ${at}.`),
+                  ),
+                )
+            : inThread(
+                `The blank ${names} in ${at} stays empty: the text was edited on GitHub after Upkeep wrote it.`,
+              ),
+        ),
+        Effect.catch((error) =>
+          inThread(
+            `The blank ${names} in ${at} stays empty: it couldn't be written (${why(error)}).`,
+          ),
+        ),
+      );
+    }
+  });
+
   if (choice === "drop") {
     yield* tell(`The user dropped ${named}. Nothing was pushed or changed.`);
     yield* say(`Dropped ${named}. Nothing was pushed or changed.`);
+    yield* fillOpen;
 
     return outcome("Dropped");
   }
@@ -363,9 +467,6 @@ export const settlePull = Effect.fn("review-settle.pull")(function* (
     return outcome("Sent back to the agent");
   }
 
-  const failed = (message: string) =>
-    new StepFailed({ step: "review-settle", message, transient: true });
-
   return yield* oneAtATime.withPermit(
     Effect.gen(function* () {
       // Read again in turn: another run of this may have just finished
@@ -375,15 +476,24 @@ export const settlePull = Effect.fn("review-settle.pull")(function* (
 
       const now = detail?.pull;
 
-      if (detail === null || now === undefined || now.outcome !== undefined)
+      if (detail === null || now === undefined || now.outcome !== undefined) {
+        // A run cut off after it was recorded may not have filled them yet
+        if (now?.outcome?._tag === "Done") yield* fillOpen;
+
         return outcome("Already done");
+      }
 
       const ticked = item.answer?.ticked ?? [];
-      const body = tick(now.body, ticked);
+
+      const { blanks } = yield* held
+        .pullFills({ held: item.id })
+        .pipe(Effect.mapError((each) => failed(why(each))));
+
+      const body = fillBlanks(tick(now.body, ticked), blanks);
 
       const result = yield* (
         now.number === undefined
-          ? open(item, now, body)
+          ? open(item, now, body, blanks)
           : edit(now, now.number, body)
       ).pipe(Effect.result);
 
@@ -436,7 +546,15 @@ export const settlePull = Effect.fn("review-settle.pull")(function* (
 
       const unticked = now.boxes.filter((box) => !ticked.includes(box.line));
 
-      const said = `${now.number === undefined ? "Opened" : "Edited"} ${link}, as approved.${unticked.length === 0 ? "" : ` Left unticked: ${unticked.map((box) => box.label).join("; ")}.`}${done.note === undefined ? "" : ` ${done.note}.`}`;
+      const empty = blanks
+        .filter((blank) => blank.number === undefined)
+        .map(
+          (blank) =>
+            ` The blank ${blank.name} is empty until Upkeep opens the pull request from ${blank.headRepo}:${blank.branch}.`,
+        )
+        .join("");
+
+      const said = `${now.number === undefined ? "Opened" : "Edited"} ${link}, as approved.${unticked.length === 0 ? "" : ` Left unticked: ${unticked.map((box) => box.label).join("; ")}.`}${done.note === undefined ? "" : ` ${done.note}.`}${empty}`;
 
       // Told before it's recorded: a run cut off here says it again, never not at all
       yield* tell(said);
@@ -446,6 +564,8 @@ export const settlePull = Effect.fn("review-settle.pull")(function* (
       yield* held
         .settlePull({ held: item.id, done })
         .pipe(Effect.mapError((each) => failed(why(each))));
+
+      yield* fillOpen;
 
       return outcome(said);
     }),
