@@ -215,9 +215,7 @@ const start = () => {
 
     await press("Send", () => one(prompt(), 'gw-button[value="send"]'));
     await until("failed send", () =>
-      roots().some((root) =>
-        root.textContent?.includes("Couldn't send it to"),
-      ),
+      roots().some((root) => root.textContent?.includes("Couldn't send it to")),
     );
 
     const unsent = await close();

@@ -105,6 +105,7 @@ const start = () => {
   const note = (what: string) => {
     const asks = part("discard-keep")?.checkVisibility() === true;
     const field = title();
+
     const text =
       sheet() === "work"
         ? ` ${field !== undefined && "value" in field ? String(field.value) : ""}`
@@ -145,9 +146,7 @@ const start = () => {
 
   const type = async (text: string) => {
     if (title() === undefined)
-      await press("new work button", () =>
-        inArea("upkeep-work", "[data-new]"),
-      );
+      await press("new work button", () => inArea("upkeep-work", "[data-new]"));
 
     await until("title field", () => title() !== undefined);
 
@@ -155,9 +154,7 @@ const start = () => {
 
     if (field !== undefined) Object.assign(field, { value: text });
 
-    field?.dispatchEvent(
-      new Event("input", { bubbles: true, composed: true }),
-    );
+    field?.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
     await wait(300);
   };
 

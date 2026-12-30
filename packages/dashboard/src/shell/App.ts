@@ -1448,7 +1448,6 @@ export class App extends LitElement {
     if (!this.asking(reload)) reload();
   };
 
-
   private keepSheet(name: string) {
     return (element: Element | undefined) => {
       if (element instanceof GwSheet) this.sheets.set(name, element);
