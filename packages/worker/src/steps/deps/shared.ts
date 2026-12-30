@@ -297,10 +297,17 @@ const Tasks = Schema.Struct({
 
 const decodeTasks = Schema.decodeUnknownOption(Tasks);
 
-/** The mise tasks a worktree's `mise.toml` defines, none without one. */
+/** The tasks a worktree's `mise.toml` defines, and those that are files under `mise-tasks/`. */
 export const miseTasks = Effect.fnUntraced(function* (path: string) {
   const fs = yield* FileSystem.FileSystem;
   const paths = yield* Path.Path;
+
+  // As mise names them, without the extension
+  const files = (yield* fs
+    .readDirectory(paths.join(path, "mise-tasks"))
+    .pipe(Effect.orElseSucceed((): Array<string> => []))).map(
+    (file) => paths.parse(file).name,
+  );
 
   for (const name of ["mise.toml", ".mise.toml"]) {
     const file = paths.join(path, name);
@@ -318,12 +325,12 @@ export const miseTasks = Effect.fnUntraced(function* (path: string) {
     );
 
     return Option.match(parsed, {
-      onNone: () => [],
-      onSome: ({ tasks }) => Object.keys(tasks ?? {}),
+      onNone: () => files,
+      onSome: ({ tasks }) => [...Object.keys(tasks ?? {}), ...files],
     });
   }
 
-  return [];
+  return files;
 });
 
 /**
