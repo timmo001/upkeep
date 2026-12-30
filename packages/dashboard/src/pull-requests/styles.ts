@@ -77,9 +77,11 @@ export const rowStyles = css`
     color: var(--gw-color-text-secondary);
   }
 
+  /* An open pull request's icon shares its class with the row's button */
   .linked .state {
     inline-size: 13px;
     block-size: 13px;
+    min-height: 0;
   }
 
   .linked-text {
@@ -425,6 +427,7 @@ export const detailStyles = css`
   }
 
   .link-card > .state {
+    min-height: 0;
     margin-block-start: 2px;
   }
 
