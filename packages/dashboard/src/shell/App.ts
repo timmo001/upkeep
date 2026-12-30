@@ -412,6 +412,11 @@ export class App extends LitElement {
        by side (the width the panes turn into pages below), so a window narrower than that gets it whole. The one place
        the width is set, so every wide sheet sits the same; its panes run to the sheet's edges, and the outer inset is
        set here too */
+    /* The Reload bar is pinned over the window's bottom, where a phone's sheet asks */
+    gw-sheet[data-name="sheet"]::part(discard) {
+      padding-block-end: var(--upkeep-reload-size, 0);
+    }
+
     gw-sheet[data-wide] {
       --gw-sheet-width: clamp(min(100vw, 60rem), 75vw, 100rem);
     }
@@ -1439,6 +1444,11 @@ export class App extends LitElement {
 
   private readonly reload = createRef<Reload>();
 
+  private readonly leaveForReload = (reload: () => void) => {
+    if (!this.asking(reload)) reload();
+  };
+
+
   private keepSheet(name: string) {
     return (element: Element | undefined) => {
       if (element instanceof GwSheet) this.sheets.set(name, element);
@@ -1643,7 +1653,10 @@ export class App extends LitElement {
             : nothing
         }
       </div>
-      <upkeep-reload ${ref(this.reload)}></upkeep-reload>
+      <upkeep-reload
+        ${ref(this.reload)}
+        .leave=${this.leaveForReload}
+      ></upkeep-reload>
       ${sides.map((side) =>
         this.drawers.includes(side)
           ? html`<gw-sheet

@@ -65,10 +65,17 @@ export class Reload extends LitElement {
   declare message: string;
   declare running: string | undefined;
 
+  /** The page's say before it reloads: it calls `proceed` once nothing typed would be lost. */
+  leave: (proceed: () => void) => void = (proceed) => proceed();
+
   private readonly bar = createRef<HTMLDivElement>();
 
   private readonly size = new ResizeObserver(([entry]) => {
-    this.style.blockSize = `${entry?.target.getBoundingClientRect().height ?? 0}px`;
+    const height = `${entry?.target.getBoundingClientRect().height ?? 0}px`;
+
+    this.style.blockSize = height;
+    // A bottom sheet's discard question stays above the bar (App's styles)
+    document.documentElement.style.setProperty("--upkeep-reload-size", height);
   });
 
   constructor() {
@@ -138,7 +145,7 @@ export class Reload extends LitElement {
           slot="actions"
           size="small"
           data-reload
-          @click=${() => void reload()}
+          @click=${() => this.leave(() => void reload())}
           >Reload</gw-button
         >
       </gw-banner>
