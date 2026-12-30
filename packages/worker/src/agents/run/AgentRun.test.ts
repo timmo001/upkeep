@@ -230,6 +230,7 @@ const stuckRun = async (again: boolean) => {
       asking: () => Effect.succeed(false),
       prompt: () => Effect.sync(() => void calls.push("prompt")),
       interrupt: () => Effect.void,
+      lastTurn: () => Effect.succeed({ id: "msg_done" }),
       lastAssistantText: () =>
         Effect.succeed(
           calls.filter((call) => call === "wait").length > 1
