@@ -409,7 +409,7 @@ test("what a run leaves in its repository opens nothing and stops nothing", () =
   expect(many).not.toContain(join(trees, "many-"));
 });
 
-test("browsers, the Inbox and the relay are hidden, and mise's folders are made", async () => {
+test("browsers, the Inbox and the relay are hidden", async () => {
   const folders = [
     ".plannotator",
     ".config/plannotator",
@@ -430,12 +430,6 @@ test("browsers, the Inbox and the relay are hidden, and mise's folders are made"
   for (const program of ["plannotator", "browse"])
     writeFileSync(join(home, ".local", "bin", program), "");
 
-  rmSync(join(home, ".local", "state", "mise"), {
-    recursive: true,
-    force: true,
-  });
-  hiding(folder, env);
-
   const options = bwrapOptions(folder, env, work).join(" ");
 
   for (const hidden of folders) expect(options).toContain(`--tmpfs ${hidden}`);
@@ -444,12 +438,6 @@ test("browsers, the Inbox and the relay are hidden, and mise's folders are made"
     expect(options).toContain(
       `/dev/null ${join(home, ".local", "bin", program)}`,
     );
-
-  for (const made of ["task-sources", "task-auto-outputs"]) {
-    const path = join(home, ".local", "state", "mise", made);
-
-    expect(options).toContain(`--bind ${path} ${path}`);
-  }
 });
 
 test("a run gets no SSH key and no agent, and signs nothing", () => {

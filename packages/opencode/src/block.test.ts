@@ -4,7 +4,7 @@
  */
 import { expect, test } from "bun:test";
 /* oxlint-disable timmo-effect/prefer-platform-services -- the test lays out a home on disk for bwrap to look at */
-import { existsSync, mkdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { Effect } from "effect";
 import { bwrapOptions } from "./block";
@@ -53,6 +53,58 @@ test.skipIf(!canStart)(
     ]);
   },
 );
+
+test("a run caches beside the user's caches, and reads theirs without writing them", () => {
+  const cache = join(home, ".cache", "upkeep", "run-cache");
+
+  const own = [
+    [".cache/mise/aqua-registry", "mise/aqua-registry"],
+    [".cache/hk", "hk"],
+    [".cache/pkl", "pkl"],
+    [".local/state/mise/trusted-configs", "mise-state/trusted-configs"],
+  ].map(([from = "", over = ""]) => [join(home, from), join(cache, over)]);
+
+  for (const [from = ""] of own) mkdirSync(from, { recursive: true });
+
+  rmSync(cache, { recursive: true, force: true });
+
+  const options = () => bwrapOptions(marker, env).join(" ");
+  const made = options();
+
+  for (const [from, over] of own)
+    expect(made).toContain(`--ro-bind ${from} ${over}`);
+
+  for (const [name, value] of [
+    ["pnpm_config_store_dir", "pnpm"],
+    ["GOPATH", "go"],
+    ["GOMODCACHE", "go/pkg/mod"],
+    ["MISE_DATA_DIR", "mise-data"],
+    ["MISE_STATE_DIR", "mise-state"],
+  ])
+    expect(made).toContain(`--setenv ${name} ${cache}/${value}`);
+
+  expect(made).toContain(
+    `--setenv MISE_SHARED_INSTALL_DIRS ${join(home, ".local/share/mise/installs")}`,
+  );
+  expect(made).toContain(
+    `--bind ${join(home, ".cache/upkeep/run-state/blood")} ${join(home, ".local/state/blood")}`,
+  );
+
+  // What a command writes beside the user's installs is dropped with it
+  const installs = join(home, ".local/share/mise/installs");
+
+  mkdirSync(installs, { recursive: true });
+
+  expect(options()).toContain(
+    `--overlay-src ${installs} --tmp-overlay ${installs}`,
+  );
+
+  // A link a run leaves in its caches puts nothing of the user's anywhere else
+  rmSync(join(cache, "hk"), { recursive: true, force: true });
+  symlinkSync(join(home, ".config"), join(cache, "hk"));
+
+  expect(options()).not.toContain(join(home, ".cache/hk"));
+});
 
 test("nothing outside the block reads run-cache, and ~/.hutch is never a run's to write", async () => {
   const hutch = join(home, ".hutch");

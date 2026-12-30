@@ -434,20 +434,87 @@ const repository = (folder: string, home: string) => {
   return undefined;
 };
 
+const userCache = (env: Environment) =>
+  env["XDG_CACHE_HOME"] || `${env["HOME"] ?? "/"}/.cache`;
+
 /** Where tools cache for a run, in place of the user's own caches. */
-const runCache = (env: Environment) =>
-  `${env["XDG_CACHE_HOME"] || `${env["HOME"] ?? "/"}/.cache`}/upkeep/run-cache`;
+const runCache = (env: Environment) => `${userCache(env)}/upkeep/run-cache`;
 
 /**
- * Where mise notes which tasks are up to date, without which `mise run` stops.
- * The rest of its state, what it trusts among it, stays read-only.
+ * Where a run's state goes that's bound over a folder of the user's. Beside
+ * `runCache`, not in it: a run can't move a folder here, so none can put a link
+ * in its place, which bwrap would follow and open for writing.
  */
-const taskState = (env: Environment) => {
-  const state =
-    env["MISE_STATE_DIR"] ||
-    `${env["XDG_STATE_HOME"] || `${env["HOME"] ?? "/"}/.local/state`}/mise`;
+const runState = (env: Environment) => `${userCache(env)}/upkeep/run-state`;
 
-  return [`${state}/task-sources`, `${state}/task-auto-outputs`];
+const userState = (env: Environment) =>
+  env["XDG_STATE_HOME"] || `${env["HOME"] ?? "/"}/.local/state`;
+
+/** Where mise keeps the user's installs, state and downloads. */
+const miseFolders = (env: Environment) => ({
+  data:
+    env["MISE_DATA_DIR"] ||
+    `${env["XDG_DATA_HOME"] || `${env["HOME"] ?? "/"}/.local/share`}/mise`,
+  state: env["MISE_STATE_DIR"] || `${userState(env)}/mise`,
+  cache: env["MISE_CACHE_DIR"] || `${userCache(env)}/mise`,
+});
+
+/**
+ * A folder under `root`, made as needed, or nothing where a run has left a link
+ * or a file in the way.
+ */
+const madeUnder = (root: string, names: string) => {
+  let at = root;
+
+  for (const name of names.split("/")) {
+    at = `${at}/${name}`;
+
+    try {
+      mkdirSync(at);
+    } catch {
+      // There already, or not to be made
+    }
+
+    if (!isFolder(at)) return undefined;
+  }
+
+  return at;
+};
+
+/**
+ * The user's own, read-only over the run's caches where they have them: without
+ * these a run downloads them again, and offline it fails. What mise trusts is
+ * among them, so a run can't add to it.
+ */
+const sharedCaches = (env: Environment, cache: string) => {
+  const mise = miseFolders(env);
+
+  return [
+    [`${mise.cache}/aqua-registry`, "mise/aqua-registry"],
+    [env["HK_CACHE_DIR"] || `${userCache(env)}/hk`, "hk"],
+    [`${userCache(env)}/pkl`, "pkl"],
+    [`${mise.state}/trusted-configs`, "mise-state/trusted-configs"],
+  ].flatMap(([own = "", name = ""]) => {
+    const [source] = existing([own]);
+    const over = source === undefined ? undefined : madeUnder(cache, name);
+
+    return source && over ? [["--ro-bind", source, over]] : [];
+  });
+};
+
+/** `blood` keeps state under the home, whatever it's told about caches. */
+const bloodState = (env: Environment) => {
+  const state = `${userState(env)}/blood`;
+  const own = `${runState(env)}/blood`;
+
+  try {
+    mkdirSync(state, { recursive: true });
+    mkdirSync(own, { recursive: true });
+  } catch {
+    return [];
+  }
+
+  return isFolder(own) ? [["--bind", own, realpathSync(state)]] : [];
 };
 
 /**
@@ -565,14 +632,7 @@ export const reach = (env: Environment, directory: string | undefined) => {
 
   const writable = [
     ...new Set(
-      existing([
-        own,
-        git?.common,
-        worktrees,
-        git?.own,
-        runCache(env),
-        ...taskState(env),
-      ]),
+      existing([own, git?.common, worktrees, git?.own, runCache(env)]),
     ),
   ];
 
@@ -703,8 +763,7 @@ export const bwrapOptions = (
 ) => {
   const cache = runCache(env);
 
-  for (const made of [cache, ...taskState(env)])
-    mkdirSync(made, { recursive: true });
+  mkdirSync(cache, { recursive: true });
 
   const { folders, sockets, files } = secrets(env);
   const { roots, writable, sealed, crowded, gitDir } = reach(env, directory);
@@ -736,13 +795,28 @@ export const bwrapOptions = (
     ["XDG_CACHE_HOME", cache],
     ["BUN_INSTALL_CACHE_DIR", `${cache}/bun`],
     ["npm_config_cache", `${cache}/npm`],
+    // pnpm before 11 reads the first, and since then the second
     ["npm_config_store_dir", `${cache}/pnpm`],
+    ["pnpm_config_store_dir", `${cache}/pnpm`],
+    // The checksum database is under GOPATH, not the module cache
+    ["GOPATH", `${cache}/go`],
+    ["GOMODCACHE", `${cache}/go/pkg/mod`],
     ["HUTCH_HOME", `${cache}/hutch`],
     ["TEMP", hutchTemp],
     [
       "PLAYWRIGHT_BROWSERS_PATH",
-      env["PLAYWRIGHT_BROWSERS_PATH"] ??
-        `${env["XDG_CACHE_HOME"] || `${env["HOME"] ?? "/"}/.cache`}/ms-playwright`,
+      env["PLAYWRIGHT_BROWSERS_PATH"] ?? `${userCache(env)}/ms-playwright`,
+    ],
+    // A version the user hasn't got installs into the run's own folder, and
+    // the ones they have are read from theirs
+    ["MISE_CACHE_DIR", `${cache}/mise`],
+    ["MISE_DATA_DIR", `${cache}/mise-data`],
+    ["MISE_STATE_DIR", `${cache}/mise-state`],
+    [
+      "MISE_SHARED_INSTALL_DIRS",
+      [`${miseFolders(env).data}/installs`, env["MISE_SHARED_INSTALL_DIRS"]]
+        .filter(Boolean)
+        .join(":"),
     ],
   ];
 
@@ -756,6 +830,17 @@ export const bwrapOptions = (
     ...(crowded ? [["--ro-bind", crowded, crowded]] : []),
     ...(crowded && gitDir ? [["--bind", gitDir, gitDir]] : []),
     ...sealed.map((path) => ["--ro-bind", path, path]),
+    // Before what's hidden, so a link in the caches can't put one over that
+    ...sharedCaches(env, realpathSync(cache)),
+    ...bloodState(env),
+    // `mise install` rewrites the links beside the user's installs, and fails
+    // on a read-only one. Each command writes those into memory of its own
+    ...existing([`${miseFolders(env).data}/installs`]).map((installs) => [
+      "--overlay-src",
+      installs,
+      "--tmp-overlay",
+      installs,
+    ]),
     ["--tmpfs", marker],
     ...sshDropIns(marker),
     ...[...folders, ...sockets].map((folder) => ["--tmpfs", folder]),
