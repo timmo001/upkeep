@@ -430,7 +430,8 @@ export const make = (config: CheckoutsConfig) =>
 
       const checked = yield* git.attempt(
         ["--git-dir", directory, "rev-parse", "--git-dir"],
-        options(undefined),
+        // In the mirror, not wherever the worker was started
+        options(directory),
       );
 
       if (checked.exitCode === 0) return true;
