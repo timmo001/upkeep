@@ -20,6 +20,7 @@ import {
   Effect,
   Exit,
   FileSystem,
+  Path,
   Layer,
   Scope,
   Stream,
@@ -183,7 +184,7 @@ export const io = <A, E>(
   effect: Effect.Effect<
     A,
     E,
-    FileSystem.FileSystem | ChildProcessSpawner.ChildProcessSpawner
+    FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner
   >,
 ) => Effect.runPromise(effect.pipe(Effect.provide(BunServices.layer)));
 
