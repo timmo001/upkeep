@@ -730,6 +730,33 @@ test("a head branch that's gone since the card asks again, and then makes it", a
   expect(world.github.pulls).toHaveLength(1);
 });
 
+test("a base that moved under the change asks again with what it would show now", async () => {
+  await world.commit("second.txt");
+  const item = await world.hand();
+
+  // Part of the change lands before Approve
+  sh(world.folder, ["push", "--quiet", "origin", `${world.first}:main`]);
+
+  await world.answer(item.id);
+  await world.settle(item.id);
+
+  expect(tipOn(world.root, repo, "feature")).toBeUndefined();
+  expect(world.github.pulls).toHaveLength(0);
+
+  const [again] = await world.waiting();
+
+  if (again === undefined) throw new Error("not asked again");
+
+  expect(again.summary).toContain("main has moved");
+  expect(
+    (await world.card(again.id))?.pull?.files?.map((file) => file.path),
+  ).toEqual(["second.txt"]);
+
+  await world.answer(again.id);
+  await world.settle(again.id);
+  expect(world.github.pulls).toHaveLength(1);
+});
+
 test("an edit is written only while GitHub still has what the card showed", async () => {
   const first = await world.hand();
   await world.answer(first.id);
