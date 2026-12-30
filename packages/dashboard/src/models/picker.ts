@@ -216,6 +216,8 @@ export class ModelPicker extends LitElement {
       color: var(--gw-color-text-secondary, GrayText);
       font-size: var(--gw-font-size-s, 0.875rem);
       overflow-wrap: anywhere;
+      /* The chat header's menu hands down nowrap */
+      white-space: normal;
     }
 
     .note[data-problem] {
