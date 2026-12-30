@@ -78,7 +78,9 @@ export const make = (sql: SqlClient.SqlClient, held: Held.Interface) =>
       const rows = yield* sql<{
         readonly thread: string;
       }>`SELECT thread FROM inbox_sent
-          WHERE withdrawn = 0 AND ${sql.in("message", open)}`.pipe(Effect.orDie);
+          WHERE withdrawn = 0 AND ${sql.in("message", open)}`.pipe(
+        Effect.orDie,
+      );
 
       for (const row of rows)
         found.set(row.thread, (found.get(row.thread) ?? 0) + 1);
