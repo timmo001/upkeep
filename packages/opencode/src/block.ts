@@ -24,6 +24,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
+import { heldSettings } from "./settings";
 
 /** The user's own login, which OpenCode's launcher sets for its GitHub server. */
 export const launcherToken = "DOT_GH_MCP_BEARER";
@@ -897,6 +898,7 @@ export const bwrapOptions = (
     ...(crowded ? [["--ro-bind", crowded, crowded]] : []),
     ...(crowded && gitDir ? [["--bind", gitDir, gitDir]] : []),
     ...sealed.map((path) => ["--ro-bind", path, path]),
+    ...heldSettings(directory).map((path) => ["--ro-bind", path, path]),
     // Before what's hidden, so a link in the caches can't put one over that
     ...sharedCaches(env, realpathSync(cache)),
     ...keptPrograms(state),

@@ -6,6 +6,7 @@
  * stays open on it), and for the next attempt after a hand-back or a failure.
  */
 import type { RepoSlug, RunId } from "@upkeep/api/ids";
+import { uncover } from "./RunSettings.ts";
 import { StepFailed } from "@upkeep/api/steps";
 import {
   Clock,
@@ -138,6 +139,7 @@ export const make = Effect.gen(function* () {
         Effect.gen(function* () {
           if (yield* Ref.get(kept)) return;
 
+          yield* uncover(found.path);
           yield* fs.remove(found.path, { recursive: true, force: true });
         }).pipe(Effect.ignore),
       );
@@ -207,6 +209,7 @@ export const make = Effect.gen(function* () {
         Effect.gen(function* () {
           if (yield* Ref.get(kept)) return;
 
+          yield* uncover(directory);
           yield* fs.remove(directory, { recursive: true, force: true });
         }).pipe(Effect.ignore),
     );

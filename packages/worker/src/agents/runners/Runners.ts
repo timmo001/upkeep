@@ -49,7 +49,7 @@ import * as Catalog from "./Catalog.ts";
 import { onService, onSession, streamOnSession } from "./errors.ts";
 import * as LoadedFolders from "../LoadedFolders.ts";
 import * as Headless from "./Headless.ts";
-import { isShellLock } from "./posting.ts";
+import { isCoverLock, isShellLock } from "./posting.ts";
 import * as Herdr from "./Herdr.ts";
 import { inert } from "./inert.ts";
 import { markingOfSession, withTitle } from "./meta.ts";
@@ -263,17 +263,21 @@ export const layer = Layer.effect(
                 Effect.catchTag("NotRunningHere", lost),
               );
 
-              // Only a plugin that keeps the GitHub login from a run lifts this
+              // Only a plugin that keeps the GitHub login and a project's
+              // OpenCode settings from a run lifts these
               if (input.spec.run !== undefined) {
                 const made = yield* oc
                   .get(info.id)
                   .pipe(onSession(id), Effect.catchTag("NotRunningHere", lost));
 
-                if (made.permissions?.some(isShellLock)) {
-                  const failed = new RunnerFailed({
-                    message:
-                      "OpenCode's upkeep plugin here left the run without a shell: update it",
-                  });
+                const locked = made.permissions?.some(isShellLock)
+                  ? "OpenCode's upkeep plugin here left the run without a shell: update it, or see its log"
+                  : made.permissions?.some(isCoverLock)
+                    ? "OpenCode's upkeep plugin here didn't keep the project's OpenCode settings out of the run: update it, or see its log"
+                    : undefined;
+
+                if (locked !== undefined) {
+                  const failed = new RunnerFailed({ message: locked });
 
                   // The server keeps only that no session started
                   yield* Effect.logWarning(failed.message);

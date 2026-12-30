@@ -48,6 +48,7 @@ import {
 import type { HttpClient } from "effect/http";
 import type { ChildProcessSpawner } from "effect/process";
 import { RpcServer } from "effect/rpc";
+import * as RunSettings from "../agents/run/RunSettings.ts";
 import * as AgentRun from "../agents/run/AgentRun.ts";
 import * as CheckRunner from "../agents/run/Checks.ts";
 import * as OpenCodeAccess from "../agents/run/OpenCodeAccess.ts";
@@ -192,7 +193,7 @@ export const layerOn = <E, EL>(
                   token: options.token,
                 }),
           ).pipe(
-            Layer.provide(OpenCode.layer),
+            Layer.provide(RunSettings.layer),
             Layer.provide(
               options.server === undefined
                 ? Attachments.layerNone
@@ -218,7 +219,9 @@ export const layerOn = <E, EL>(
     Effect.gen(function* () {
       const tools = yield* toolsOf(yield* WorkerConfig);
 
-      return tools.includes("opencode") ? OpenCode.layer : OpenCode.layerNone;
+      return tools.includes("opencode")
+        ? RunSettings.layer
+        : OpenCode.layerNone;
     }),
   );
 
@@ -255,7 +258,7 @@ export const layerOn = <E, EL>(
         ? AgentRun.layer.pipe(
             Layer.provide(Outages.layer),
             Layer.provide(OpenCodeAccess.layer),
-            Layer.provide(OpenCode.layer),
+            Layer.provide(RunSettings.layer),
           )
         : AgentRun.layerNone;
     }),
@@ -269,7 +272,7 @@ export const layerOn = <E, EL>(
 
       return tools.includes("opencode")
         ? SessionMovers.layer.pipe(
-            Layer.provide(OpenCode.layer),
+            Layer.provide(RunSettings.layer),
             Layer.provide(
               options.server === undefined
                 ? Transfers.layerNone

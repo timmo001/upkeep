@@ -26,6 +26,17 @@ export const isShellLock = (rule: PermissionRule) =>
   rule.resource === shellLock.resource &&
   rule.effect === shellLock.effect;
 
+/**
+ * Held until the plugin has seen that the run's folder has no OpenCode settings.
+ * An older plugin leaves it, and the worker then starts no run.
+ */
+export const coverLock = deny("run-settings");
+
+export const isCoverLock = (rule: PermissionRule) =>
+  rule.action === coverLock.action &&
+  rule.resource === coverLock.resource &&
+  rule.effect === coverLock.effect;
+
 /** Denies a namespace's write tools but those named, which stay listed. */
 const writesOnly = (
   action: string,
@@ -115,6 +126,8 @@ const off = [
   ...startPrograms,
   // Starts or wakes a session, or runs a prompt later
   "opencode2.write *",
+  // Its reads load another folder's settings
+  "opencode2_*",
   ...["create", "update", "resume", "pause", "delete"].map(
     (tool) => `automation_${tool}`,
   ),
@@ -207,4 +220,5 @@ export const noPosting: ReadonlyArray<PermissionRule> = [
     "*.config/github-bot*",
   ].map((resource) => deny("*", resource)),
   shellLock,
+  coverLock,
 ];

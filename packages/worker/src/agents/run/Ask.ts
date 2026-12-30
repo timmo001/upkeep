@@ -9,6 +9,7 @@
 import {
   Effect,
   FileSystem,
+  Path,
   Context,
   Layer,
   Option,
@@ -20,6 +21,7 @@ import { modelsFor } from "@upkeep/api/infra/models";
 import { Service as Infra } from "@upkeep/api/infra/Service";
 import { RunLog } from "../../runtime/RunLog.ts";
 import { CurrentRun } from "../../runtime/Steps.ts";
+import { scratchDirectory } from "../runners/Headless.ts";
 import { OpenCodeAccess } from "./OpenCodeAccess.ts";
 
 export class AskFailed extends Schema.TaggedError<AskFailed>()("AskFailed", {
@@ -79,6 +81,7 @@ export const layer = Layer.effect(
     const infra = yield* Infra;
     const runLog = yield* RunLog;
     const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
 
     const decide = Effect.fn("Ask.decide")(function* <S extends AskSchema>(
       input: Question<S>,
@@ -110,17 +113,22 @@ export const layer = Layer.effect(
 
       return yield* Effect.scoped(
         Effect.gen(function* () {
-          const directory = yield* fs
-            .makeTempDirectoryScoped({ prefix: "upkeep-ask-" })
-            .pipe(
-              Effect.mapError(
-                (error) =>
-                  new AskFailed({
-                    reason: "unavailable",
-                    message: error.message,
-                  }),
-              ),
-            );
+          // Not under /tmp, where a run could leave OpenCode settings above it
+          const directory = yield* scratchDirectory("ask").pipe(
+            Effect.provideService(FileSystem.FileSystem, fs),
+            Effect.provideService(Path.Path, path),
+            Effect.andThen((parent) =>
+              fs.makeTempDirectoryScoped({ directory: parent, prefix: "ask-" }),
+            ),
+
+            Effect.mapError(
+              (error) =>
+                new AskFailed({
+                  reason: "unavailable",
+                  message: error.message,
+                }),
+            ),
+          );
 
           const session = yield* opencode.create({
             title: "Upkeep ask",

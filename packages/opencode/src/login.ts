@@ -37,6 +37,7 @@ import {
   unlisted,
   within,
 } from "./block";
+import { covered, inSettings, settingsRefusal } from "./settings";
 
 /** The rule the worker adds to a run's session, as `posting.ts` has it. */
 export const shellLock = {
@@ -124,6 +125,13 @@ export const searchRefusal =
 
 const patched = /^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+?)\s*$/gm;
 
+/** Kept by the worker until this lifts it, once the run's folder is covered. */
+export const coverLock = {
+  action: "run-settings",
+  resource: "*",
+  effect: "deny",
+} as const satisfies Rule;
+
 /** The refusal for a file tool's call, if it reaches where it mustn't. */
 const fileRefusal = (
   tool: string,
@@ -168,6 +176,9 @@ const fileRefusal = (
   }
 
   const { roots, writable, sealed, crowded, gitDir } = reach(env, directory);
+
+  if (targets.some((target) => inSettings(target, directory)))
+    return settingsRefusal;
 
   const refused = targets.some(
     (target) =>
@@ -307,10 +318,10 @@ export interface Sessions<Id, E> {
   ) => Effect.Effect<unknown, E>;
 }
 
-const locked = (rule: Rule) =>
-  rule.action === shellLock.action &&
-  rule.resource === shellLock.resource &&
-  rule.effect === shellLock.effect;
+const is = (lock: Rule) => (rule: Rule) =>
+  rule.action === lock.action &&
+  rule.resource === lock.resource &&
+  rule.effect === lock.effect;
 
 export const make = <Id, E>(
   sessions: Sessions<Id, E>,
@@ -456,11 +467,21 @@ export const make = <Id, E>(
         const session = yield* sessions.get(sessionID);
         const rules = session.permissions ?? [];
 
-        if (isMarked(session.metadata) && rules.some(locked))
-          yield* sessions.allow(
-            sessionID,
-            rules.filter((rule) => !locked(rule)),
+        const shell = rules.some(is(shellLock));
+        const cover = rules.some(is(coverLock));
+
+        if (!isMarked(session.metadata) || !(shell || cover)) return;
+
+        // Both stay where the folder isn't covered, and the worker stops the run
+        if (cover && !covered(session.location?.directory))
+          return yield* Effect.logError(
+            `upkeep: a run's folder could still give it OpenCode settings: ${session.location?.directory}`,
           );
+
+        yield* sessions.allow(
+          sessionID,
+          rules.filter((rule) => !is(shellLock)(rule) && !is(coverLock)(rule)),
+        );
       }).pipe(
         Effect.catchCause((cause) =>
           Effect.logError(

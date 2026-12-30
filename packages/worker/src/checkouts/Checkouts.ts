@@ -29,6 +29,7 @@ import {
   type Scope,
   Semaphore,
 } from "effect";
+import { uncover } from "../agents/run/RunSettings.ts";
 import * as LoadedFolders from "../agents/LoadedFolders.ts";
 import { RunLog } from "../runtime/RunLog.ts";
 import type { CheckoutsConfig } from "./Config.ts";
@@ -590,6 +591,8 @@ export const make = (config: CheckoutsConfig) =>
       const directory = Paths.mirror(cfg.mirrors, repo);
 
       yield* unload(target);
+
+      yield* uncover(target);
 
       const removed = yield* git.attempt(
         ["worktree", "remove", "--force", target],
@@ -1950,6 +1953,7 @@ export const make = (config: CheckoutsConfig) =>
             if (held.has(target)) return;
 
             yield* unload(target);
+            yield* uncover(target);
 
             const removed = yield* git.attempt(
               ["worktree", "remove", "--force", target],
