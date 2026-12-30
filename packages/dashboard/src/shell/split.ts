@@ -30,6 +30,7 @@ export class Split extends LitElement {
   static override readonly properties = {
     page: { reflect: true },
     storageKey: { attribute: "storage-key" },
+    listDefault: { type: Number, attribute: "list-default" },
     width: { state: true },
   };
 
@@ -98,6 +99,8 @@ export class Split extends LitElement {
   /** Which of the two fills the sheet; none while they sit side by side. */
   declare page: "list" | "detail" | undefined;
   declare storageKey: string | undefined;
+  /** The list's width in rem until its handle is used, for a list wider than most. */
+  declare listDefault: number | undefined;
   /** The list's width in pixels, as its handle set it; none while it is at its default. */
   declare private width: number | undefined;
 
@@ -107,6 +110,7 @@ export class Split extends LitElement {
     super();
     this.page = undefined;
     this.storageKey = undefined;
+    this.listDefault = undefined;
     this.width = undefined;
   }
 
@@ -154,12 +158,17 @@ export class Split extends LitElement {
   override willUpdate() {
     this.style.setProperty(
       "--list-width",
-      this.width === undefined ? "" : `${this.width}px`,
+      this.width !== undefined
+        ? `${this.width}px`
+        : this.listDefault === undefined
+          ? ""
+          : `${this.listDefault}rem`,
     );
   }
 
   override render() {
     const { rem } = this;
+    const fallback = this.listDefault ?? listRem.fallback;
 
     return html`
       <div class="pane list"><slot name="list"></slot></div>
@@ -170,8 +179,8 @@ export class Split extends LitElement {
               grow="end"
               min=${listRem.min * rem}
               max=${listRem.max * rem}
-              default-value=${listRem.fallback * rem}
-              .value=${this.width ?? listRem.fallback * rem}
+              default-value=${fallback * rem}
+              .value=${this.width ?? fallback * rem}
               @input=${this.onInput}
               @change=${this.onChange}
               @cancel=${this.onCancel}

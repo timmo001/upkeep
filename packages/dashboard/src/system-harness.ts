@@ -438,7 +438,9 @@ export const openRowMenu = (
         return;
 
       const picked = () =>
-        root.querySelector(":is(li, button.cell, .item)[aria-current=true]");
+        root.querySelector(
+          ":is(li, button.cell, .item, tr)[aria-current=true]",
+        );
 
       const before = picked();
       const at = element.getBoundingClientRect();
@@ -450,7 +452,11 @@ export const openRowMenu = (
           new MouseEvent("contextmenu", { ...bubbles, ...point }),
         );
       else if (via === "key") {
-        const focus = element.querySelector("[data-open]") ?? element;
+        // A table's row has its button in a cell of its own
+        const focus =
+          element.querySelector("[data-open]") ??
+          element.closest("tr")?.querySelector("button.press") ??
+          element;
 
         if (focus instanceof HTMLElement) focus.focus();
 

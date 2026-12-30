@@ -1,11 +1,9 @@
 /**
- * What the Automations list shows, a pure module: each automation as one row
+ * What the Automations table shows, a pure module: each automation as one row
  * (its trigger kinds, its last outcome from the run ends the Log holds and
- * the runs that end while the sheet is open, whether it is parked), the
- * filter bar's search, coordinator, state chips and trigger kinds with the
- * counts each would leave, the groups by coordinator, the one grid a
- * coordinator's `machine-<machine>-<stage>` automations make, and where an
- * arrow key goes from a row or a grid cell.
+ * the runs that end while the sheet is open, whether it is parked), the group
+ * each is in (its coordinator's, or its machine's for one named
+ * `machine-<machine>-<stage>`), their order, and which groups are folded.
  */
 import type { Automation, Trigger } from "@upkeep/api/automations/Schema";
 import type { Entry } from "@upkeep/api/log/Schema";
@@ -175,6 +173,7 @@ export const statesOf = (row: Row): ReadonlyArray<State> =>
     }
   });
 
+/** What the filter bar keeps picked: the search, and the choices of each set. */
 export interface Filters {
   readonly query: string;
   /** One coordinator's automations, or all. */
@@ -192,280 +191,115 @@ export const noFilters: Filters = {
   kinds: [],
 };
 
-type Facet = "owner" | "states" | "kinds";
+/** The filters as the table says they are now, their choices in the sets' order. */
+export const filtersFrom = (
+  query: string,
+  picked: Readonly<Record<string, ReadonlyArray<string>>>,
+): Filters => ({
+  query,
+  owner: picked["coordinator"]?.[0],
+  states: states.filter((state) => picked["state"]?.includes(state)),
+  kinds: kinds.filter((kind) => picked["trigger-kind"]?.includes(kind)),
+});
 
-/** Whether a row passes the filters, leaving one facet out when counting what it would add. */
-const passes = (row: Row, filters: Filters, except?: Facet) => {
-  const words = filters.query.toLowerCase().split(/\s+/).filter(Boolean);
-  const text = `${row.title} ${row.id}`.toLowerCase();
+/** Whether anything narrows the list, so every group with a match is open. */
+export const filtering = (filters: Filters) =>
+  filters.query.trim() !== "" ||
+  filters.owner !== undefined ||
+  filters.states.length > 0 ||
+  filters.kinds.length > 0;
 
-  return (
-    words.every((word) => text.includes(word)) &&
-    (except === "owner" ||
-      filters.owner === undefined ||
-      row.owner === filters.owner) &&
-    (except === "states" ||
-      filters.states.length === 0 ||
-      statesOf(row).some((state) => filters.states.includes(state))) &&
-    (except === "kinds" ||
-      filters.kinds.length === 0 ||
-      row.kinds.some((kind) => filters.kinds.includes(kind)))
-  );
-};
+/** The group of the repositories parked as a whole. */
+export const parksGroup = "parks";
 
-export const filtered = <T extends Row>(
-  rows: ReadonlyArray<T>,
-  filters: Filters,
-) => rows.filter((row) => passes(row, filters));
+const machinePrefix = "machine:";
 
-export interface Counts {
-  readonly owners: Readonly<Record<string, number>>;
-  readonly states: Readonly<Record<State, number>>;
-  readonly kinds: Readonly<Record<Kind, number>>;
-}
+/** The group a row is in: its machine's for a stage, else its coordinator's. */
+export const groupOf = (row: Row) =>
+  row.stage === undefined ? row.owner : `${machinePrefix}${row.stage.machine}`;
 
-/** How many each option would show given the rest of the filters. */
-export const countsOf = (
-  rows: ReadonlyArray<Row>,
-  filters: Filters,
-): Counts => {
-  const owners: Record<string, number> = {};
+/** The machine of a machine's group. */
+export const machineOf = (group: string) =>
+  group.startsWith(machinePrefix)
+    ? group.slice(machinePrefix.length)
+    : undefined;
 
-  for (const row of rows)
-    if (passes(row, filters, "owner"))
-      owners[row.owner] = (owners[row.owner] ?? 0) + 1;
-
-  const ofStates = rows.filter((row) => passes(row, filters, "states"));
-  const ofKinds = rows.filter((row) => passes(row, filters, "kinds"));
-
-  return {
-    owners,
-    states: {
-      on: ofStates.filter((row) => statesOf(row).includes("on")).length,
-      off: ofStates.filter((row) => statesOf(row).includes("off")).length,
-      imported: ofStates.filter((row) => row.imported).length,
-      failing: ofStates.filter((row) => statesOf(row).includes("failing"))
-        .length,
-      parked: ofStates.filter((row) => row.parked).length,
-    },
-    kinds: {
-      schedule: ofKinds.filter((row) => row.kinds.includes("schedule")).length,
-      event: ofKinds.filter((row) => row.kinds.includes("event")).length,
-      hand: ofKinds.filter((row) => row.kinds.includes("hand")).length,
-    },
-  };
-};
-
-export interface Grid<T extends Row> {
-  /** The columns: every machine the coordinator has stages on, shown or not, so they hold still while filtering. */
-  readonly machines: ReadonlyArray<string>;
-  readonly stages: ReadonlyArray<{
-    readonly stage: string;
-    readonly cells: ReadonlyArray<T | undefined>;
-  }>;
-}
-
-export interface Group<T extends Row> {
-  readonly owner: string;
-  readonly label: string;
-  readonly count: number;
-  /** The rows that stand alone, by title. */
-  readonly rows: ReadonlyArray<T>;
-  readonly grid: Grid<T> | undefined;
-}
-
-const byText = (a: string, b: string) => a.localeCompare(b);
+/** Whether a group is folded until someone opens it: the machines' and the parked repositories'. */
+const foldedAtStart = (group: string) =>
+  group === parksGroup || machineOf(group) !== undefined;
 
 /**
- * The shown rows by coordinator, in the order of their names with the
- * repository-routed ones last. A coordinator with two or more
- * `machine-<machine>-<stage>` automations (counted among all, so the layout
- * doesn't change as filters narrow) draws them as one grid: a row for each
- * stage, a column for each machine.
+ * Turns the groups someone folded or opened, away from how they start, into
+ * the ones folded now, and back again: it is its own inverse.
  */
-export const groupsOf = <T extends Row>(
-  shown: ReadonlyArray<T>,
-  all: ReadonlyArray<T>,
-  labelOf: (owner: string) => string,
+export const flipped = (
+  chosen: ReadonlyArray<string>,
+  groups: ReadonlyArray<string>,
+): ReadonlyArray<string> => {
+  const start = new Set(groups.filter(foldedAtStart));
+
+  return [
+    ...chosen.filter((group) => !start.has(group)),
+    ...[...start].filter((group) => !chosen.includes(group)),
+  ];
+};
+
+/** "stage-name" as "Stage name". */
+const stageWords = (stage: string) => {
+  const words = stage.replaceAll("-", " ");
+
+  return words.charAt(0).toUpperCase() + words.slice(1);
+};
+
+/** What a row is called in the list: a machine's by its job, as its group says the machine. */
+export const nameOf = (row: Row) =>
+  row.stage === undefined ? row.title : stageWords(row.stage.stage);
+
+export interface Order {
+  readonly labelOf: (owner: string) => string;
   /** Where an owner goes before names are compared, lowest first. */
-  placeOf: (owner: string) => number = () => 0,
-): ReadonlyArray<Group<T>> => {
-  const owners = [...new Set(shown.map((row) => row.owner))].toSorted(
-    (a, b) =>
-      Number(a === "by-repo") - Number(b === "by-repo") ||
-      placeOf(a) - placeOf(b) ||
-      byText(labelOf(a), labelOf(b)),
-  );
-
-  return owners.map((owner): Group<T> => {
-    const own = shown.filter((row) => row.owner === owner);
-
-    const machines = [
-      ...new Set(
-        all.flatMap((row) =>
-          row.owner === owner && row.stage !== undefined
-            ? [row.stage.machine]
-            : [],
-        ),
-      ),
-    ].toSorted(byText);
-
-    const gridded =
-      all.filter((row) => row.owner === owner && row.stage !== undefined)
-        .length >= 2;
-
-    const staged = gridded ? own.filter((row) => row.stage !== undefined) : [];
-
-    const stages = [
-      ...new Set(staged.flatMap((row) => (row.stage ? [row.stage.stage] : []))),
-    ].toSorted(byText);
-
-    return {
-      owner,
-      label: labelOf(owner),
-      count: own.length,
-      rows: own
-        .filter((row) => !gridded || row.stage === undefined)
-        .toSorted((a, b) => byText(a.title, b.title)),
-      grid: gridded
-        ? {
-            machines,
-            stages: stages.map((stage) => ({
-              stage,
-              cells: machines.map((machine) =>
-                staged.find(
-                  (row) =>
-                    row.stage?.stage === stage && row.stage.machine === machine,
-                ),
-              ),
-            })),
-          }
-        : undefined,
-    };
-  });
-};
-
-/** A place the keys reach: a row, or a cell of a coordinator's grid. */
-export interface Stop {
-  readonly id: string;
-  /** The coordinator whose grid it is in, for a cell. */
-  readonly grid: string | undefined;
-  readonly row: number;
-  readonly col: number;
+  readonly placeOf: (owner: string) => number;
+  /** The machines' ids in the order the server lists them. */
+  readonly machines: ReadonlyArray<string>;
 }
 
-/** Every stop in the order they're drawn, leaving out the groups that are folded. */
-export const stopsOf = <T extends Row>(
-  groups: ReadonlyArray<Group<T>>,
-  folded: ReadonlyArray<string>,
-): ReadonlyArray<Stop> =>
-  groups
-    .filter((group) => !folded.includes(group.owner))
-    .flatMap((group) => [
-      ...group.rows.map((row): Stop => ({
-        id: row.id,
-        grid: undefined,
-        row: -1,
-        col: -1,
-      })),
-      ...(group.grid?.stages.flatMap((stage, row) =>
-        stage.cells.flatMap((cell, col) =>
-          cell === undefined
-            ? []
-            : [{ id: cell.id, grid: group.owner, row, col }],
-        ),
-      ) ?? []),
-    ]);
-
-export type Key =
-  "ArrowUp" | "ArrowDown" | "ArrowLeft" | "ArrowRight" | "Home" | "End";
-
-/** The nearest cell of a grid's row to a column. */
-const nearest = (
-  stops: ReadonlyArray<Stop>,
-  grid: string,
-  row: number,
-  col: number,
-) =>
-  stops
-    .filter((stop) => stop.grid === grid && stop.row === row)
-    .toSorted((a, b) => Math.abs(a.col - col) - Math.abs(b.col - col))[0];
-
-/** A stop a key lands on from outside a grid: its row is entered at its first cell. */
-const entered = (stops: ReadonlyArray<Stop>, stop: Stop | undefined) =>
-  stop?.grid === undefined
-    ? stop
-    : stops
-        .filter((each) => each.grid === stop.grid && each.row === stop.row)
-        .toSorted((a, b) => a.col - b.col)[0];
-
 /**
- * Where a key takes the focus from a stop: up and down along a grid's column
- * and then out of it, left and right along a grid's row, home and end to the
- * first and last. Nowhere (`undefined`) when there's nowhere to go; with no
- * stop to start from, down and home land on the first and the rest on the last.
+ * The rows as the table takes them, which makes its groups' order: the
+ * coordinators by their place and name with the repository-routed ones last,
+ * then each machine's, and by name inside a group.
  */
-export const moved = (
-  stops: ReadonlyArray<Stop>,
-  from: string | undefined,
-  key: Key,
-): string | undefined => {
-  const at = stops.findIndex((stop) => stop.id === from);
-  const here = stops[at];
+export const ordered = <T extends Row>(
+  rows: ReadonlyArray<T>,
+  { labelOf, placeOf, machines }: Order,
+): ReadonlyArray<T> => {
+  const machinePlace = (machine: string) => {
+    const at = machines.indexOf(machine);
 
-  if (key === "Home") return stops[0]?.id;
+    return at === -1 ? machines.length : at;
+  };
 
-  if (key === "End") return stops.at(-1)?.id;
+  const byGroup = (a: T, b: T) => {
+    const first = a.stage?.machine;
+    const second = b.stage?.machine;
 
-  if (here === undefined)
-    return (key === "ArrowDown" ? stops[0] : stops.at(-1))?.id;
+    if (first !== undefined && second !== undefined)
+      return (
+        machinePlace(first) - machinePlace(second) ||
+        first.localeCompare(second)
+      );
 
-  switch (key) {
-    case "ArrowLeft":
-    case "ArrowRight": {
-      const step = key === "ArrowLeft" ? -1 : 1;
+    if (first !== undefined || second !== undefined)
+      return first === undefined ? -1 : 1;
 
-      return stops
-        .filter(
-          (stop) =>
-            here.grid !== undefined &&
-            stop.grid === here.grid &&
-            stop.row === here.row &&
-            Math.sign(stop.col - here.col) === step,
-        )
-        .toSorted((a, b) => step * (a.col - b.col))[0]?.id;
-    }
+    return (
+      Number(a.owner === "by-repo") - Number(b.owner === "by-repo") ||
+      placeOf(a.owner) - placeOf(b.owner) ||
+      labelOf(a.owner).localeCompare(labelOf(b.owner)) ||
+      a.owner.localeCompare(b.owner)
+    );
+  };
 
-    case "ArrowDown": {
-      const below =
-        here.grid === undefined
-          ? undefined
-          : nearest(stops, here.grid, here.row + 1, here.col);
-
-      if (below !== undefined) return below.id;
-
-      const last =
-        here.grid === undefined
-          ? at
-          : stops.findLastIndex((stop) => stop.grid === here.grid);
-
-      return entered(stops, stops[last + 1])?.id;
-    }
-
-    case "ArrowUp": {
-      const above =
-        here.grid === undefined
-          ? undefined
-          : nearest(stops, here.grid, here.row - 1, here.col);
-
-      if (above !== undefined) return above.id;
-
-      const first =
-        here.grid === undefined
-          ? at
-          : stops.findIndex((stop) => stop.grid === here.grid);
-
-      return first === 0 ? undefined : entered(stops, stops[first - 1])?.id;
-    }
-  }
+  return rows.toSorted(
+    (a, b) => byGroup(a, b) || nameOf(a).localeCompare(nameOf(b)),
+  );
 };

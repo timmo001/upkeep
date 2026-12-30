@@ -3,17 +3,17 @@
  * three quarters of the window up to a cap) still over the page: a list on the left and the one picked on the right, and on a
  * narrow screen the list alone, with the one picked as a page of its own.
  *
- * The list holds every automation from `automations.list` in a row (its
- * switch, title, trigger in a few words, last run as an age with its outcome,
- * and next run), grouped by coordinator under headings that stay in view and
- * fold. A coordinator's `machine-<machine>-<stage>` automations are one grid
- * instead: a row for each stage, a column for each machine. Above it are a
- * search, the coordinator, state chips (On, Off, Imported, Failing, Parked)
- * and trigger kinds, each with how many it would show, kept on this device;
- * the repositories parked as a whole show with the Parked chip. A row's last
+ * The list is one `gw-table` (`table.ts`): each automation's switch, name,
+ * trigger in a few words, last run as an age with its outcome, next run and a
+ * menu, grouped by coordinator, then a group for each machine holding its
+ * `machine-<machine>-<stage>` automations, named by their job and folded at
+ * the start. The table's own bar has the search, the coordinator, the states
+ * (On, Off, Imported, Failing, Parked) and the trigger kinds, each with how
+ * many it would show; what's picked is kept on this device, and while
+ * anything filters every group with a match is open. The repositories parked
+ * as a whole are a group of their own, folded at the start. A row's last
  * outcome comes from the run ends the Log holds, and from every run that ends
- * while the sheet is open (`runs.changes`). The arrow keys move through the
- * rows and grid cells, Enter picks one.
+ * while the sheet is open (`runs.changes`). Pressing a row opens it.
  *
  * The picked automation's side has its switch, a run by hand and Try it, its
  * triggers in words, `when`, coalescing, live state, source (imports land
@@ -37,7 +37,7 @@
  * The one picked is in the address (`automation`), as the Reports sheet's is.
  * On a narrow screen picking one adds a history entry, so Back, the chevron
  * and Escape return to the list with the focus on its row; on a wide one it
- * writes over the entry, so the arrow keys never add one.
+ * writes over the entry, so picking one after another adds none.
  */
 import { ContextConsumer } from "@lit/context";
 import type { Coordinator } from "@upkeep/api/coordinators/Schema";
@@ -67,11 +67,9 @@ import "@timmo001/groundwork-ui/define/gw-alert.ts";
 import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-checkbox.ts";
 import "@timmo001/groundwork-ui/define/gw-chip.ts";
-import "@timmo001/groundwork-ui/define/gw-dot.ts";
 import "@timmo001/groundwork-ui/define/gw-empty-state.ts";
 import "@timmo001/groundwork-ui/define/gw-facts.ts";
 import "@timmo001/groundwork-ui/define/gw-input.ts";
-import "@timmo001/groundwork-ui/define/gw-select.ts";
 import "@timmo001/groundwork-ui/define/gw-skeleton.ts";
 import { pushRow } from "../shell/entry.ts";
 import { splitNarrowQuery } from "../shell/split.ts";
@@ -86,11 +84,12 @@ import {
   Schema,
   Stream,
 } from "effect";
-import { css, html, LitElement, nothing, type PropertyValues } from "lit";
+import { css, html, LitElement, nothing } from "lit";
 import { live } from "lit/directives/live.js";
-import { repeat } from "lit/directives/repeat.js";
-import { measureLayout } from "@timmo001/groundwork-ui/motion.ts";
-import { phCaretDown, phCaretLeft, phCaretRight } from "../icons.ts";
+import type { MenuItem } from "@timmo001/groundwork-ui/gw-menu-button.ts";
+import type { GwTable, TableRow } from "@timmo001/groundwork-ui/gw-table.ts";
+import { createRef, ref } from "lit/directives/ref.js";
+import { phCaretLeft } from "../icons.ts";
 import {
   Clock,
   follow,
@@ -103,43 +102,40 @@ import {
 import { checkedOf, sheetStyles, valueOf } from "../search/sheet.ts";
 import { openContext, remoteContext } from "../shell/contexts.ts";
 import { movingContext } from "../shell/moves.ts";
-import {
-  moreButton,
-  moreStyles,
-  type RowAction,
-  RowMenu,
-} from "../row-menu.ts";
-import { namesOf } from "../sessions/moves.ts";
+import type { RowAction } from "../row-menu.ts";
+import { machineLabel, namesOf, type Names } from "../sessions/moves.ts";
 import type { Machine } from "@upkeep/api/machines/Schema";
 import type { Remote } from "../shell/remote.ts";
 import {
-  countsOf,
-  filtered,
-  groupsOf,
+  filtering,
   type Filters,
+  filtersFrom,
+  flipped,
   type Item,
   itemOf,
   kinds,
-  type Kind,
-  type Key,
   lastOf,
   type Last,
-  moved,
+  machineOf,
   noFilters,
-  type Outcome,
+  type Order,
+  ordered,
   outcomeOf,
+  parksGroup,
   states,
-  type State,
-  stopsOf,
 } from "./list.ts";
+import {
+  ago,
+  columnsOf,
+  type Entry as TableEntry,
+  failingIn,
+  filtersOf,
+  outcomeChip,
+  rowsOf,
+} from "./table.ts";
 import { inOrder, type Home } from "../shell/order.ts";
 import { homeContext } from "../shell/home.ts";
-import {
-  coalesceWords,
-  shortTriggerWords,
-  triggerWords,
-  whenWords,
-} from "./schedule.ts";
+import { coalesceWords, triggerWords, whenWords } from "./schedule.ts";
 import { targetBindings } from "./target.ts";
 import {
   decidingStep,
@@ -219,12 +215,11 @@ const storedFilters = (): Filters => {
 
   return Option.isNone(found)
     ? noFilters
-    : {
-        ...noFilters,
-        owner: found.value.owner,
-        states: found.value.states ?? [],
-        kinds: found.value.kinds ?? [],
-      };
+    : filtersFrom("", {
+        coordinator: found.value.owner === undefined ? [] : [found.value.owner],
+        state: found.value.states ?? [],
+        "trigger-kind": found.value.kinds ?? [],
+      });
 };
 
 const storedFolded = () =>
@@ -245,64 +240,7 @@ const pushedByList = () =>
     )(history.state),
   );
 
-const outcomeLabel: Record<Outcome, string> = {
-  ok: "ok",
-  failed: "failed",
-  held: "held",
-  cancelled: "stopped",
-};
-
-const outcomeTone = {
-  ok: "success",
-  failed: "danger",
-  held: "warning",
-  cancelled: "neutral",
-} as const satisfies Record<Outcome, string>;
-
-const stateLabel: Record<State, string> = {
-  on: "On",
-  off: "Off",
-  imported: "Imported",
-  failing: "Failing",
-  parked: "Parked",
-};
-
-const kindLabel: Record<Kind, string> = {
-  schedule: "Schedule",
-  event: "Event",
-  hand: "By hand",
-};
-
-const arrowKeys: ReadonlyArray<string> = [
-  "ArrowUp",
-  "ArrowDown",
-  "ArrowLeft",
-  "ArrowRight",
-  "Home",
-  "End",
-];
-
-const isKey = (key: string): key is Key => arrowKeys.includes(key);
-
-const capital = (text: string) =>
-  text === "" ? text : text.charAt(0).toUpperCase() + text.slice(1);
-
 const noMachines: ReadonlyArray<Machine> = [];
-
-/** "stage-name" as "Stage name". */
-const stageWords = (stage: string) => capital(stage.replaceAll("-", " "));
-
-const ago = (at: number, now: number) => {
-  const found = since(at, now);
-
-  return found === "now" ? "just now" : `${found} ago`;
-};
-
-const coming = (at: number, now: number) => {
-  const found = since(now, at);
-
-  return found === "now" ? "soon" : `in ${found}`;
-};
 
 /** The fields the steps bind from a firing, which a by-hand run has to be given. */
 const bound = (automation: Automation): ReadonlyArray<string> =>
@@ -332,8 +270,8 @@ export class AutomationsSheet extends LitElement {
     last: { state: true },
     filters: { state: true },
     folded: { state: true },
+    peeked: { state: true },
     selected: { state: true },
-    cursor: { state: true },
     narrow: { state: true },
     rows: { state: true },
     forms: { state: true },
@@ -342,7 +280,6 @@ export class AutomationsSheet extends LitElement {
 
   static override readonly styles = [
     sheetStyles,
-    moreStyles,
     css`
       :host {
         display: flex;
@@ -366,298 +303,19 @@ export class AutomationsSheet extends LitElement {
         flex: 1;
       }
 
+      /* The table takes the pane's height, so its rows scroll under its bar and headings */
       .list {
-        container-type: inline-size;
         display: flex;
         flex-direction: column;
+        box-sizing: border-box;
         block-size: 100%;
         min-height: 0;
+        padding: var(--gw-space-2);
       }
 
-      .bar {
-        display: flex;
-        flex: none;
-        flex-direction: column;
-        gap: var(--gw-space-2);
-        padding: var(--gw-space-2) var(--gw-space-3);
-        border-block-end: var(--gw-border-width) solid
-          var(--gw-color-border-quiet);
-      }
-
-      .bar .row {
-        display: flex;
-        flex-wrap: wrap;
-        gap: var(--gw-space-2);
-        align-items: center;
-      }
-
-      .bar gw-input {
-        flex: 1 1 10rem;
-        min-width: 0;
-      }
-
-      /* The state chips and the trigger kinds are two sets: the gap between them is wider than inside one, and a set wraps whole instead of clipping */
-      .bar .chips {
-        gap: var(--gw-space-2) var(--gw-space-4);
-      }
-
-      .bar .chipset {
-        display: flex;
-        flex-wrap: wrap;
-        gap: var(--gw-space-2);
-        align-items: center;
-      }
-
-      .groups {
+      gw-table {
         flex: 1;
         min-height: 0;
-        overflow: hidden auto;
-        overscroll-behavior: contain;
-      }
-
-      /* The group heading and the machine names under it share one opaque surface, so rows scrolling beneath never show through */
-      .group {
-        --heading-size: var(--gw-target-min, 2.25rem);
-        --sheet-surface: var(
-          --gw-sheet-background,
-          var(--gw-color-surface-overlay)
-        );
-      }
-
-      .group > .heading {
-        position: sticky;
-        inset-block-start: 0;
-        z-index: 2;
-        display: flex;
-        gap: var(--gw-space-2);
-        align-items: center;
-        box-sizing: border-box;
-        width: 100%;
-        min-height: var(--heading-size);
-        padding: var(--gw-space-1) var(--gw-space-2);
-        font: inherit;
-        font-weight: var(--gw-font-weight-strong);
-        color: var(--gw-color-text-secondary);
-        text-align: start;
-        cursor: pointer;
-        background: var(--sheet-surface);
-        border: 0;
-        border-block-end: var(--gw-border-width) solid
-          var(--gw-color-border-quiet);
-        --gw-icon-size: 1.25em;
-      }
-
-      /* The hover tint is translucent, so it goes over the opaque surface rather than replacing it */
-      .group > .heading:hover {
-        color: var(--gw-color-text-primary);
-        background:
-          linear-gradient(
-            var(--gw-color-fill-neutral-hovered),
-            var(--gw-color-fill-neutral-hovered)
-          ),
-          var(--sheet-surface);
-      }
-
-      .group > .heading:focus-visible {
-        outline: var(--gw-focus-width) solid var(--gw-color-focus);
-        outline-offset: calc(-1 * var(--gw-focus-width));
-      }
-
-      .heading svg {
-        flex: none;
-        width: 1em;
-        height: 1em;
-        fill: var(--gw-color-accent);
-      }
-
-      .group ul,
-      .group ol {
-        margin: 0;
-        padding: 0;
-        list-style: none;
-      }
-
-      .item {
-        display: grid;
-        grid-template-columns: auto minmax(0, 1fr) auto auto;
-        grid-template-areas:
-          "switch title last more"
-          "switch trigger next more";
-        column-gap: var(--gw-space-3);
-        align-items: center;
-        padding: var(--gw-space-1) var(--gw-space-3) var(--gw-space-1)
-          var(--gw-space-2);
-        cursor: pointer;
-        border-block-end: var(--gw-border-width) solid
-          var(--gw-color-border-quiet);
-      }
-
-      @container (width >= 34rem) {
-        .item {
-          grid-template-columns:
-            auto minmax(8rem, 1.1fr) minmax(0, 1fr) minmax(7rem, 9rem)
-            minmax(5rem, 6.5rem) auto;
-          grid-template-areas: "switch title trigger last next more";
-        }
-      }
-
-      .item > [data-menu-trigger] {
-        grid-area: more;
-      }
-
-      .item:hover {
-        background: var(--gw-color-fill-neutral-hovered);
-      }
-
-      .item[aria-current="true"] {
-        background: var(--gw-color-fill-accent-quiet);
-      }
-
-      .item:has(.open:focus-visible),
-      .cell:focus-visible {
-        outline: var(--gw-focus-width) solid var(--gw-color-focus);
-        outline-offset: calc(-1 * var(--gw-focus-width));
-      }
-
-      .item .switch {
-        grid-area: switch;
-      }
-
-      .open {
-        display: flex;
-        grid-area: title;
-        gap: var(--gw-space-2);
-        align-items: center;
-        min-width: 0;
-        min-height: var(--gw-target-min, 2.25rem);
-        padding: 0;
-        font: inherit;
-        color: var(--gw-color-text-strong);
-        text-align: start;
-        cursor: pointer;
-        background: none;
-        border: 0;
-      }
-
-      .open:focus-visible {
-        outline: none;
-      }
-
-      .title {
-        min-width: 0;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-      }
-
-      .trigger,
-      .last,
-      .next {
-        min-width: 0;
-        overflow: hidden;
-        font-size: var(--gw-font-size-xs);
-        color: var(--gw-color-text-secondary);
-        text-overflow: ellipsis;
-        white-space: nowrap;
-      }
-
-      .trigger {
-        grid-area: trigger;
-      }
-
-      .last {
-        display: flex;
-        grid-area: last;
-        gap: var(--gw-space-2);
-        align-items: center;
-        justify-content: end;
-      }
-
-      .next {
-        grid-area: next;
-        text-align: end;
-      }
-
-      @container (width >= 34rem) {
-        .last {
-          justify-content: start;
-        }
-
-        .next {
-          text-align: start;
-        }
-      }
-
-      .parks .item {
-        cursor: default;
-      }
-
-      .grid {
-        padding-inline: var(--gw-space-2);
-        --machine-columns: minmax(5.5rem, 1fr)
-          repeat(var(--machines), minmax(3.5rem, 1fr));
-      }
-
-      .head,
-      .cells {
-        display: grid;
-        grid-template-columns: var(--machine-columns);
-      }
-
-      /* The machine names stay under the group heading while its stages scroll past */
-      .head {
-        position: sticky;
-        inset-block-start: var(--heading-size);
-        z-index: 1;
-        background: var(--sheet-surface);
-      }
-
-      .grid :is(.head, .cells) > * {
-        display: flex;
-        gap: var(--gw-space-1);
-        align-items: center;
-        justify-content: center;
-        min-width: 0;
-        padding: var(--gw-space-1);
-        border-block-end: var(--gw-border-width) solid
-          var(--gw-color-border-quiet);
-      }
-
-      .grid .stage {
-        justify-content: start;
-        font-size: var(--gw-font-size-s);
-        color: var(--gw-color-text-strong);
-        overflow-wrap: anywhere;
-      }
-
-      .grid .machine {
-        font-size: var(--gw-font-size-xs);
-        font-weight: var(--gw-font-weight-strong);
-        color: var(--gw-color-text-secondary);
-      }
-
-      .cell {
-        flex-wrap: wrap;
-        min-height: var(--gw-target-min, 2.25rem);
-        font: inherit;
-        color: inherit;
-        cursor: pointer;
-        background: none;
-        border: 0;
-        border-block-end: var(--gw-border-width) solid
-          var(--gw-color-border-quiet);
-      }
-
-      .cells > .cell:hover {
-        background: var(--gw-color-fill-neutral-hovered);
-      }
-
-      .cells > .cell[aria-current="true"] {
-        background: var(--gw-color-fill-accent-quiet);
-      }
-
-      .cells > .none {
-        color: var(--gw-color-text-disabled);
       }
 
       .back {
@@ -749,11 +407,12 @@ export class AutomationsSheet extends LitElement {
   /** What each automation's latest run came to, from the Log and from runs that end while it's open. */
   declare private last: Readonly<Record<string, Last>>;
   declare private filters: Filters;
+  /** The groups someone folded, or opened where they start folded. */
   declare private folded: ReadonlyArray<string>;
+  /** The groups folded since the last change of the filters, while anything filters. */
+  declare private peeked: ReadonlyArray<string>;
   /** The automation whose side is shown, which is the address's `automation`. */
   declare private selected: AutomationId | undefined;
-  /** The row or cell the keys last reached, which a Tab into the list lands on. */
-  declare private cursor: string | undefined;
   declare private narrow: boolean;
   declare private rows: Readonly<Record<string, RowState>>;
   declare private forms: Readonly<Record<string, Form>>;
@@ -766,10 +425,13 @@ export class AutomationsSheet extends LitElement {
   private readonly trials = new Map<string, Fiber.Fiber<void>>();
   private seenTarget: unknown;
 
-  /** What a change to the list slides from, taken before it's drawn. */
-  private slide: (() => void) | undefined;
+  private readonly table = createRef<GwTable>();
 
-  /** The row to put the focus back on once the list is shown again, and the list's scroll to restore. */
+  /** What the table's cells and menus draw from, and its groups, as last drawn. */
+  private entries: ReadonlyMap<string, TableEntry> = new Map();
+  private groups: ReadonlyArray<string> = [];
+
+  /** The row to put the focus back on once its detail closes, and the list's scroll to restore. */
   private returnTo: string | undefined;
   private listScroll = 0;
   private focusBack = false;
@@ -808,50 +470,77 @@ export class AutomationsSheet extends LitElement {
     );
   }
 
-  /** The list as the filters leave it: rows, groups, the keys' stops and the chips' counts, only when something they read changes. */
+  /** The automations as items, and how their owners are named and ordered, only when something they read changes. */
   private readonly view = memoised(
     (
       automations: ReadonlyArray<Automation>,
       last: Readonly<Record<string, Last>>,
       parks: ReadonlyArray<Park>,
-      filters: Filters,
       names: Readonly<Record<string, string>>,
-      folded: ReadonlyArray<string>,
+      machines: ReadonlyArray<Machine>,
     ) => {
       const items = automations.map((automation) =>
         itemOf(automation, last[automation.definition.id], parks),
       );
 
-      const labelOf = (owner: string) =>
-        owner === "by-repo" ? "By repository" : (names[owner] ?? owner);
-
       // `names` is keyed in the page's order; an owner that's no coordinator goes last
-      const order = Object.keys(names);
+      const keys = Object.keys(names);
 
-      const placeOf = (owner: string) => {
-        const at = order.indexOf(owner);
+      const order: Order = {
+        labelOf: (owner) =>
+          owner === "by-repo" ? "By repository" : (names[owner] ?? owner),
+        placeOf: (owner) => {
+          const at = keys.indexOf(owner);
 
-        return at === -1 ? order.length : at;
+          return at === -1 ? keys.length : at;
+        },
+        machines: machines.map((machine) => machine.id),
       };
 
-      const groups = groupsOf(
-        filtered(items, filters),
-        items,
-        labelOf,
-        placeOf,
-      );
-
-      return {
-        items,
-        groups,
-        labelOf,
-        placeOf,
-        stops: stopsOf(groups, folded),
-        counts: countsOf(items, filters),
-        shown: groups.reduce((sum, group) => sum + group.count, 0),
-      };
+      return { items: ordered(items, order), order };
     },
   );
+
+  private viewNow() {
+    return this.view(
+      this.automations,
+      this.last,
+      this.parks,
+      this.names,
+      this.moving.value?.machines ?? noMachines,
+    );
+  }
+
+  /** The table's rows, again when an automation, what's under way or the time they say changes. */
+  private readonly tableRows = memoised(
+    (
+      items: ReadonlyArray<Item>,
+      parks: ReadonlyArray<Park>,
+      busy: Readonly<Record<string, RowState>>,
+      names: Names,
+      _quarter: number,
+    ) =>
+      rowsOf(
+        items,
+        parks,
+        (id) => busy[id]?.busy,
+        (machine) => machineLabel(names, machine),
+      ),
+  );
+
+  private readonly groupsIn = memoised((rows: ReadonlyArray<TableRow>) => [
+    ...new Set(rows.map((row) => String(row["group"]))),
+  ]);
+
+  private readonly filterSets = memoised(filtersOf);
+
+  private readonly filterValues = memoised((filters: Filters) => ({
+    coordinator: filters.owner === undefined ? [] : [filters.owner],
+    state: filters.states,
+    "trigger-kind": filters.kinds,
+  }));
+
+  private readonly foldedOf = memoised(flipped);
 
   /** The definition's issues as the page parses it, again only when the text or path changes. */
   private readonly issuesOf = memoised(
@@ -874,8 +563,8 @@ export class AutomationsSheet extends LitElement {
     this.filters = storedFilters();
     this.folded = storedFolded();
     this.selected = this.addressed();
-    this.cursor = undefined;
     this.narrow = this.screen.matches;
+    this.peeked = [];
     this.rows = {};
     this.forms = {};
     this.editor = undefined;
@@ -1100,7 +789,7 @@ export class AutomationsSheet extends LitElement {
       if (id === undefined) {
         this.returnTo = this.selected;
       } else {
-        this.listScroll = this.found(".groups")?.scrollTop ?? this.listScroll;
+        this.listScroll = this.scroller()?.scrollTop ?? this.listScroll;
       }
 
       this.focusBack = id !== undefined;
@@ -1111,7 +800,7 @@ export class AutomationsSheet extends LitElement {
     if (id !== undefined) this.loadRuns(id);
   }
 
-  /** A row or cell is picked: its detail shows, with an entry of its own to go back through on a narrow screen. */
+  /** A row is picked: its detail shows, with an entry of its own to go back through on a narrow screen. */
   private pick(id: AutomationId) {
     if (id === this.selected) return;
 
@@ -1140,6 +829,8 @@ export class AutomationsSheet extends LitElement {
 
     url.searchParams.delete("automation");
     history.replaceState(history.state, "", url);
+    // Beside the table, the detail's Close hands the focus back to its row
+    this.returnTo = this.selected;
     this.show(undefined);
   }
 
@@ -1741,17 +1432,6 @@ export class AutomationsSheet extends LitElement {
     </div>`;
   }
 
-  private outcomeChip(item: Item) {
-    return item.outcome === undefined
-      ? nothing
-      : html`<gw-chip
-          size="xs"
-          tone=${outcomeTone[item.outcome]}
-          data-outcome=${item.outcome}
-          >${outcomeLabel[item.outcome]}</gw-chip
-        >`;
-  }
-
   /** The picked automation's side: its switch, what runs it by hand, and everything about it. */
   private detail(item: Item, now: number) {
     const { automation } = item;
@@ -1795,6 +1475,18 @@ export class AutomationsSheet extends LitElement {
           @change=${(event: Event) =>
             this.setEnabled(automation, checkedOf(event))}
         ></gw-switch>
+        ${
+          this.narrow
+            ? nothing
+            : html`<gw-button
+                size="small"
+                appearance="plain"
+                variant="neutral"
+                data-action="close"
+                @click=${() => this.back()}
+                >Close</gw-button
+              >`
+        }
       </div>
       <p class="muted">${definition.description}</p>
       <div class="actions">
@@ -1891,7 +1583,7 @@ export class AutomationsSheet extends LitElement {
               ${
                 item.at === undefined
                   ? "Never run"
-                  : html`${ago(item.at, now)} ${this.outcomeChip(item)}`
+                  : html`${ago(item.at, now)} ${outcomeChip(item)}`
               }
             </dd>
             <dt>Next run</dt>
@@ -1903,9 +1595,7 @@ export class AutomationsSheet extends LitElement {
               }
             </dd>
             <dt>Coordinator</dt>
-            <dd>
-              ${this.view(this.automations, this.last, this.parks, this.filters, this.names, this.folded).labelOf(definition.coordinator)}
-            </dd>
+            <dd>${this.viewNow().order.labelOf(definition.coordinator)}</dd>
             ${
               definition.machine === undefined
                 ? nothing
@@ -1961,29 +1651,7 @@ export class AutomationsSheet extends LitElement {
     </div>`;
   }
 
-  private marks(item: Item) {
-    return html`${
-      item.imported
-        ? html`<gw-chip size="xs" tone="warning">Imported</gw-chip>`
-        : nothing
-    }${
-      item.parked
-        ? html`<gw-chip size="xs" tone="warning">Parked</gw-chip>`
-        : nothing
-    }`;
-  }
-
-  private readonly rowMenu = new RowMenu((row) => {
-    const id = row.getAttribute("data-row");
-
-    const found = this.automations.find((each) => each.definition.id === id);
-
-    return found === undefined
-      ? undefined
-      : { name: found.definition.title, actions: this.menuOf(found) };
-  });
-
-  /** A row's or cell's menu: the detail's switch and buttons. */
+  /** A row's menu: the detail's switch and buttons. */
   private menuOf(automation: Automation): ReadonlyArray<RowAction> {
     const id = automation.definition.id;
     const busy = this.rows[id]?.busy;
@@ -2049,195 +1717,20 @@ export class AutomationsSheet extends LitElement {
     this.open.value?.open({ area: "log", params: { automation: id } });
   }
 
-  private itemRow(item: Item, now: number, tabbable: boolean) {
-    const { automation } = item;
-    const { definition } = automation;
-    const picked = this.selected === item.id;
-
-    return html`<li
-      class="item"
-      data-row=${item.id}
-      data-title=${item.title}
-      data-enabled=${automation.enabled}
-      data-busy=${this.rows[item.id]?.busy ?? ""}
-      data-source=${definition.source ?? ""}
-      data-coordinator=${definition.coordinator}
-      data-parked=${item.parked}
-      data-outcome=${item.outcome ?? ""}
-      data-next=${automation.nextRun === undefined ? "" : DateTime.formatIso(automation.nextRun)}
-      data-last=${automation.lastRun === undefined ? "" : DateTime.formatIso(automation.lastRun)}
-      aria-current=${picked ? "true" : nothing}
-      @click=${(event: Event) => this.pressed(event, item.automation)}
-    >
-      <gw-switch
-        class="switch"
-        label=${item.title}
-        label-hidden
-        .checked=${live(automation.enabled)}
-        ?disabled=${this.rows[item.id]?.busy === "switch"}
-        @change=${(event: Event) =>
-          this.setEnabled(automation, checkedOf(event))}
-      ></gw-switch>
-      <button
-        type="button"
-        class="open"
-        data-open=${item.id}
-        tabindex=${tabbable ? 0 : -1}
-      >
-        <span class="title">${item.title}</span>${this.marks(item)}
-      </button>
-      <span
-        class="trigger"
-        title=${definition.triggers.map(triggerWords).join("; ")}
-        >${shortTriggerWords(definition.triggers)}</span
-      >
-      <span class="last"
-        >${
-          item.at === undefined ? "Never" : ago(item.at, now)
-        }${this.outcomeChip(item)}</span
-      >
-      <span
-        class="next"
-        title=${automation.nextRun === undefined ? "" : DateTime.toDate(automation.nextRun).toLocaleString()}
-        >${
-          automation.nextRun === undefined
-            ? "No next run"
-            : coming(DateTime.toEpochMillis(automation.nextRun), now)
-        }</span
-      >
-      ${moreButton}
-    </li>`;
+  /** The row's button, which the table draws once the row is in view. */
+  private focusRow(id: string) {
+    this.inTable(`tr[data-key="row:${CSS.escape(id)}"] > td > .press`)?.focus();
   }
 
-  /** A press on a row picks it, unless it was on the row's own switch. */
-  private pressed(event: Event, automation: Automation) {
-    if (
-      event
-        .composedPath()
-        .some(
-          (each) => each instanceof Element && each.localName === "gw-switch",
-        )
-    )
-      return;
+  /** An element the table draws in its own shadow root. */
+  private inTable(selector: string) {
+    const found = this.table.value?.shadowRoot?.querySelector(selector);
 
-    this.pick(automation.definition.id);
+    return found instanceof HTMLElement ? found : undefined;
   }
 
-  private cell(item: Item, now: number, tabbable: boolean) {
-    const { automation } = item;
-    const picked = this.selected === item.id;
-
-    return html`<button
-      type="button"
-      class="cell"
-      data-cell
-      data-row=${item.id}
-      data-title=${item.title}
-      data-enabled=${automation.enabled}
-      data-source=${automation.definition.source ?? ""}
-      data-coordinator=${automation.definition.coordinator}
-      data-parked=${item.parked}
-      data-outcome=${item.outcome ?? ""}
-      data-open=${item.id}
-      aria-label=${`${item.title}: ${automation.enabled ? "on" : "off"}${item.parked ? ", parked" : ""}${item.outcome === undefined ? "" : `, ${outcomeLabel[item.outcome]}`}${item.at === undefined ? "" : ` ${ago(item.at, now)}`}`}
-      aria-current=${picked ? "true" : nothing}
-      tabindex=${tabbable ? 0 : -1}
-      @click=${() => this.pick(automation.definition.id)}
-    >
-      <gw-dot
-        tone=${automation.enabled ? "success" : "neutral"}
-        label=${automation.enabled ? "On" : "Off"}
-      ></gw-dot>
-      ${
-        item.parked
-          ? html`<gw-chip size="xs" tone="warning">Parked</gw-chip>`
-          : this.outcomeChip(item)
-      }
-    </button>`;
-  }
-
-  private group(
-    group: ReturnType<typeof this.view>["groups"][number],
-    now: number,
-    tabbable: string | undefined,
-  ) {
-    const open = !this.folded.includes(group.owner);
-
-    return html`<section
-      class="group"
-      data-group=${group.owner}
-      data-key=${group.owner}
-    >
-      <button
-        type="button"
-        class="heading"
-        data-fold=${group.owner}
-        aria-expanded=${open}
-        @click=${() => this.fold(group.owner)}
-      >
-        <svg viewBox="0 0 24 24" aria-hidden="true">
-          <path d=${open ? phCaretDown : phCaretRight}></path>
-        </svg>
-        <span>${group.label}</span>
-        <gw-chip size="xs">${group.count}</gw-chip>
-      </button>
-      ${
-        open
-          ? html`<ul>
-                ${repeat(
-                  group.rows,
-                  (item) => item.id,
-                  (item) => this.itemRow(item, now, item.id === tabbable),
-                )}
-              </ul>
-              ${group.grid === undefined ? nothing : this.grid(group.grid, now, tabbable)}`
-          : nothing
-      }
-    </section>`;
-  }
-
-  /** A coordinator's per-machine stages: a row for each stage, a column for each machine. */
-  private grid(
-    grid: NonNullable<ReturnType<typeof this.view>["groups"][number]["grid"]>,
-    now: number,
-    tabbable: string | undefined,
-  ) {
-    return html`<div
-      class="grid"
-      role="group"
-      aria-label="Stages on each machine"
-      data-grid
-      style=${`--machines: ${grid.machines.length}`}
-    >
-      <div class="head">
-        <span></span>
-        ${grid.machines.map(
-          (machine) =>
-            html`<span class="machine" data-machine=${machine}
-              >${this.machineNames(this.moving.value?.machines ?? noMachines).get(machine) ?? capital(machine)}</span
-            >`,
-        )}
-      </div>
-      <div class="cells">
-        ${grid.stages.map(
-          (stage) =>
-            html`<span class="stage" data-stage=${stage.stage}
-                >${stageWords(stage.stage)}</span
-              >${stage.cells.map((cell) =>
-                cell === undefined
-                  ? html`<span class="none" aria-hidden="true">-</span>`
-                  : this.cell(cell, now, cell.id === tabbable),
-              )}`,
-        )}
-      </div>
-    </div>`;
-  }
-
-  private fold(owner: string) {
-    this.folded = this.folded.includes(owner)
-      ? this.folded.filter((each) => each !== owner)
-      : [...this.folded, owner];
-    storage.set(foldedKey, this.folded.length === 0 ? undefined : this.folded);
+  private scroller() {
+    return this.inTable(".scroller");
   }
 
   private filter(patch: Partial<Filters>) {
@@ -2249,257 +1742,173 @@ export class AutomationsSheet extends LitElement {
     });
   }
 
-  private toggled<T extends string>(chosen: ReadonlyArray<T>, option: T) {
-    return chosen.includes(option)
-      ? chosen.filter((each) => each !== option)
-      : [...chosen, option];
-  }
+  /** The table's search, filters and folding are its own: what stays of them is kept here. */
+  private readonly onTableChange = (event: Event) => {
+    const table = this.table.value;
 
-  /** The bar over the list: search, coordinator, the state chips and trigger kinds, each with what it would show. */
-  private bar(view: ReturnType<typeof this.view>) {
-    const { filters } = this;
-    const { counts, items } = view;
+    // A switch's or select's `change` comes through the table too
+    if (table === undefined || event.composedPath()[0] !== table) return;
 
-    const owners = [...new Set(items.map((item) => item.owner))].toSorted(
-      (a, b) =>
-        view.placeOf(a) - view.placeOf(b) ||
-        view.labelOf(a).localeCompare(view.labelOf(b)),
-    );
+    const next = filtersFrom(table.query, table.filterValues);
 
-    const repoParks = this.parks.filter(
-      (park) => park.automation === undefined,
-    );
+    if (JSON.stringify(next) !== JSON.stringify(this.filters)) {
+      this.peeked = [];
+      this.filter(next);
 
-    return html`<div
-      class="bar"
-      role="group"
-      aria-label="Automation filters"
-      data-bar
-    >
-      <div class="row">
-        <gw-input
-          type="search"
-          size="small"
-          label="Search"
-          label-hidden
-          placeholder="Search title or id"
-          data-filter="query"
-          .value=${filters.query}
-          @input=${(event: Event) => this.filter({ query: valueOf(event) })}
-        ></gw-input>
-        <gw-select
-          size="small"
-          label="Coordinator"
-          label-hidden
-          data-filter="coordinator"
-          .value=${filters.owner ?? ""}
-          .options=${[
-            { value: "", label: `Every coordinator` },
-            ...owners.map((owner) => ({
-              value: owner,
-              label: `${view.labelOf(owner)} (${counts.owners[owner] ?? 0})`,
-            })),
-          ]}
-          @change=${(event: Event) => {
-            const value = valueOf(event);
-
-            this.filter({ owner: value === "" ? undefined : value });
-          }}
-        ></gw-select>
-        <gw-chip size="small" data-count
-          >${view.shown} of ${items.length}</gw-chip
-        >
-      </div>
-      <div class="row chips">
-        <div class="chipset" role="group" aria-label="State">
-          ${states.map(
-            (state) =>
-              html`<gw-button
-                size="small"
-                appearance="outlined"
-                variant="neutral"
-                toggle
-                data-filter-state=${state}
-                ?pressed=${filters.states.includes(state)}
-                @click=${() =>
-                  this.filter({ states: this.toggled(filters.states, state) })}
-                >${stateLabel[state]}
-                ${counts.states[state] + (state === "parked" ? repoParks.length : 0)}</gw-button
-              >`,
-          )}
-        </div>
-        <div class="chipset" role="group" aria-label="Trigger">
-          ${kinds.map(
-            (kind) =>
-              html`<gw-button
-                size="small"
-                appearance="outlined"
-                variant="neutral"
-                toggle
-                data-filter-kind=${kind}
-                ?pressed=${filters.kinds.includes(kind)}
-                @click=${() =>
-                  this.filter({ kinds: this.toggled(filters.kinds, kind) })}
-                >${kindLabel[kind]} ${counts.kinds[kind]}</gw-button
-              >`,
-          )}
-        </div>
-      </div>
-    </div>`;
-  }
-
-  /** The keys move the focus along the rows and grid cells; Enter and Space are the button's own. */
-  private readonly onListKey = (event: KeyboardEvent) => {
-    if (
-      !isKey(event.key) ||
-      event.altKey ||
-      event.ctrlKey ||
-      event.metaKey ||
-      event.shiftKey
-    )
       return;
+    }
 
-    const from = event
-      .composedPath()
-      .find(
-        (each): each is HTMLElement =>
-          each instanceof HTMLElement && each.dataset["open"] !== undefined,
-      )?.dataset["open"];
+    if (filtering(this.filters)) {
+      this.peeked = table.toggledGroups;
 
-    if (from === undefined) return;
+      return;
+    }
 
-    const { stops } = this.view(
-      this.automations,
-      this.last,
-      this.parks,
-      this.filters,
-      this.names,
-      this.folded,
-    );
-
-    const to = moved(stops, from, event.key);
-
-    event.preventDefault();
-
-    if (to === undefined) return;
-
-    this.cursor = to;
-    this.focusOpen(to);
+    this.folded = flipped(table.toggledGroups, this.groups);
+    storage.set(foldedKey, this.folded.length === 0 ? undefined : this.folded);
   };
 
-  private focusOpen(id: string) {
-    const found = this.found(`[data-open="${CSS.escape(id)}"]`);
+  private readonly onRowPress = (event: CustomEvent<{ value: string }>) => {
+    const entry = this.entries.get(event.detail.value);
 
-    found?.focus();
-    found?.scrollIntoView({ block: "nearest" });
+    if (entry !== undefined && "item" in entry)
+      this.pick(entry.item.automation.definition.id);
+  };
+
+  private readonly onRowMenu = (
+    event: CustomEvent<{ value: string; item: string }>,
+  ) => {
+    const entry = this.entries.get(event.detail.value);
+
+    if (entry !== undefined && "item" in entry)
+      this.menuOf(entry.item.automation)
+        .find((action) => action.value === event.detail.item)
+        ?.run();
+  };
+
+  /** A row's menu, which the table asks for as it needs it. */
+  private readonly menu = (row: TableRow): ReadonlyArray<MenuItem> => {
+    const entry = this.entries.get(String(row["id"]));
+
+    return entry !== undefined && "item" in entry
+      ? this.menuOf(entry.item.automation).map(({ run: _run, ...item }) => item)
+      : [];
+  };
+
+  private readonly columns = columnsOf(
+    {
+      entry: (row) => this.entries.get(String(row["id"])),
+      now: () => Date.now(),
+      setEnabled: (automation, enabled) => this.setEnabled(automation, enabled),
+    },
+    (group) => this.groupLabel(group),
+    (rows, shown) => this.failing(rows, shown),
+  );
+
+  private groupLabel(group: string) {
+    const machine = machineOf(group);
+
+    if (machine !== undefined)
+      return machineLabel(
+        this.machineNames(this.moving.value?.machines ?? noMachines),
+        machine,
+      );
+
+    if (group === parksGroup) return "Parked repositories";
+
+    return group === "by-repo" ? "By repository" : (this.names[group] ?? group);
   }
 
-  private readonly onFocus = (event: FocusEvent) => {
-    const id = event
-      .composedPath()
-      .find(
-        (each): each is HTMLElement =>
-          each instanceof HTMLElement && each.dataset["open"] !== undefined,
-      )?.dataset["open"];
+  /** What a folded group says beside its name: how many of its rows failed. */
+  private failing(rows: ReadonlyArray<TableRow>, shown?: Node | string) {
+    const count = failingIn(rows);
+    const group = String(rows[0]?.["group"] ?? "");
 
-    if (id !== undefined && id !== this.cursor) this.cursor = id;
-  };
+    if (count === 0 || !this.foldedNow().includes(group)) return undefined;
+
+    const chip =
+      shown instanceof HTMLElement ? shown : document.createElement("gw-chip");
+
+    chip.setAttribute("size", "xs");
+    chip.setAttribute("tone", "danger");
+    chip.textContent = `${count} failing`;
+
+    return chip;
+  }
+
+  /** The groups folded now: while anything filters, only those folded since. */
+  private foldedNow() {
+    return filtering(this.filters)
+      ? this.peeked
+      : this.foldedOf(this.folded, this.groups);
+  }
+
+  private tableView(view: ReturnType<typeof this.view>, now: number) {
+    const { rows, entries } = this.tableRows(
+      view.items,
+      this.parks,
+      this.rows,
+      this.machineNames(this.moving.value?.machines ?? noMachines),
+      Math.floor(now / 15_000),
+    );
+
+    this.entries = entries;
+    this.groups = this.groupsIn(rows);
+
+    return html`<gw-table
+      ${ref(this.table)}
+      label="Automations"
+      row-key="id"
+      group="group"
+      contained
+      fill
+      pressable-rows
+      current-row=${this.selected ?? ""}
+      menu-trigger="always"
+      search="always"
+      search-label="Search title or id"
+      filters-label="Automation filters"
+      count-label="{count} automations"
+      clear-label="Clear filters"
+      empty-label="No automations"
+      no-match-label="No automation matches"
+      no-filter-match-label="No automation matches"
+      .columns=${this.columns}
+      .rows=${rows}
+      .menu=${this.menu}
+      .filters=${this.filterSets(view.items, view.order)}
+      .filterValues=${this.filterValues(this.filters)}
+      .query=${this.filters.query}
+      .toggledGroups=${this.foldedNow()}
+      @change=${this.onTableChange}
+      @row-press=${this.onRowPress}
+      @menu-select=${this.onRowMenu}
+    ></gw-table>`;
+  }
 
   private list(view: ReturnType<typeof this.view>, now: number) {
-    const tabbable =
-      view.stops.find((stop) => stop.id === this.cursor)?.id ??
-      view.stops.find((stop) => stop.id === this.selected)?.id ??
-      view.stops[0]?.id;
+    if (view.items.length > 0 || this.parks.length > 0)
+      return this.tableView(view, now);
 
-    const repoParks = this.parks.filter(
-      (park) => park.automation === undefined,
-    );
-
-    if (view.groups.length === 0 && !this.filters.states.includes("parked")) {
-      return this.load === "loading"
-        ? html`<gw-skeleton-lines
-            lines="6"
-            data-empty
-            aria-busy="true"
-          ></gw-skeleton-lines>`
-        : html`<gw-empty-state
-            class="empty"
-            data-empty
-            heading=${view.items.length === 0 ? "No automations" : "No automation matches"}
-            >${
-              view.items.length === 0
-                ? "Definitions in the wiki show here."
-                : html`<gw-button
-                    size="small"
-                    appearance="outlined"
-                    variant="neutral"
-                    data-action="clear-filters"
-                    @click=${() => this.filter({ ...noFilters, query: "" })}
-                    >Clear the filters</gw-button
-                  >`
-            }</gw-empty-state
-          >`;
-    }
-
-    return html`${
-        this.filters.states.includes("parked") && repoParks.length > 0
-          ? html`<section class="group parks" data-group="parks">
-              <h3 class="heading">Parked repositories</h3>
-              <ul>
-                ${repoParks.map(
-                  (park) =>
-                    html`<li class="item" data-row=${`park:${park.repo}:`}>
-                      <span class="title">${park.repo}</span>
-                      <span class="trigger">${park.reason}</span>
-                    </li>`,
-                )}
-              </ul>
-            </section>`
-          : nothing
-      }<gw-context-menu
-        targets="li.item, button.cell"
-        @open=${this.rowMenu.open}
-        @select=${this.rowMenu.select}
-      >
-        ${view.groups.map((group) => this.group(group, now, tabbable))}
-      </gw-context-menu>`;
-  }
-
-  override willUpdate(changed: PropertyValues) {
-    // Groups that fold or filter away slide the rest to their new places
-    if (
-      changed.has("folded") ||
-      changed.has("filters") ||
-      changed.has("automations")
-    ) {
-      const list = this.found(".groups > gw-context-menu");
-
-      if (list !== undefined)
-        this.slide = measureLayout(list, {
-          key: (item) => item.getAttribute("data-key"),
-        });
-    }
+    return this.load === "loading"
+      ? html`<gw-skeleton-lines
+          lines="6"
+          data-empty
+          aria-busy="true"
+        ></gw-skeleton-lines>`
+      : html`<gw-empty-state class="empty" data-empty heading="No automations"
+          >Definitions in the wiki show here.</gw-empty-state
+        >`;
   }
 
   override render() {
     const now = Date.now();
-
-    const view = this.view(
-      this.automations,
-      this.last,
-      this.parks,
-      this.filters,
-      this.names,
-      this.folded,
-    );
-
+    const view = this.viewNow();
     const item = view.items.find((found) => found.id === this.selected);
 
-    const page = this.narrow
-      ? this.selected === undefined
-        ? "list"
-        : "detail"
-      : undefined;
+    // With nothing open the table has the sheet's width, as each page does when narrow
+    const page =
+      this.selected === undefined ? "list" : this.narrow ? "detail" : undefined;
 
     return html`
       ${
@@ -2509,26 +1918,18 @@ export class AutomationsSheet extends LitElement {
             >`
           : nothing
       }
-      <upkeep-split page=${page ?? nothing} storage-key=${widthKey}>
+      <upkeep-split
+        page=${page ?? nothing}
+        storage-key=${widthKey}
+        list-default="48"
+      >
         <div class="list" slot="list" data-pane="list">
-          ${this.bar(view)}
-          <div
-            class="groups"
-            @keydown=${this.onListKey}
-            @focusin=${this.onFocus}
-          >
-            ${this.list(view, now)}
-          </div>
+          ${this.list(view, now)}
         </div>
         <div slot="detail" data-pane="detail">
           ${
             this.selected === undefined
-              ? html`<gw-empty-state
-                  class="empty"
-                  heading="Pick an automation"
-                  data-empty="detail"
-                  >Its switch, runs and definition show here.</gw-empty-state
-                >`
+              ? nothing
               : item === undefined
                 ? this.load === "loading"
                   ? html`<gw-skeleton-lines
@@ -2561,25 +1962,12 @@ export class AutomationsSheet extends LitElement {
     this.dataset["owner"] = this.filters.owner ?? "";
     this.dataset["states"] = this.filters.states.join(",");
     this.dataset["kinds"] = this.filters.kinds.join(",");
-    this.dataset["folded"] = this.folded.join(",");
-    this.dataset["groups"] = this.view(
-      this.automations,
-      this.last,
-      this.parks,
-      this.filters,
-      this.names,
-      this.folded,
-    )
-      .groups.map((group) => group.owner)
-      .join(",");
+    this.dataset["folded"] = this.foldedNow().join(",");
     this.dataset["page"] = this.narrow
       ? this.selected === undefined
         ? "list"
         : "detail"
       : "split";
-
-    this.slide?.();
-    this.slide = undefined;
 
     // Edit from a row's menu: the editor sits below the fold of the detail
     if (this.reveal !== undefined) {
@@ -2593,19 +1981,24 @@ export class AutomationsSheet extends LitElement {
       }
     }
 
-    // The list was hidden behind the detail: its scroll and its row come back with it
-    if (
-      this.narrow &&
-      this.selected === undefined &&
-      this.returnTo !== undefined
-    ) {
-      const list = this.found(".groups");
+    // The detail closed: the focus goes back to its row, at the scroll the list had
+    if (this.selected === undefined && this.returnTo !== undefined) {
+      const id = this.returnTo;
+      const scroll = this.narrow ? this.listScroll : undefined;
 
-      if (list !== undefined) list.scrollTop = this.listScroll;
-
-      this.cursor = this.returnTo;
-      this.focusOpen(this.returnTo);
       this.returnTo = undefined;
+
+      // The split and the table draw after this, and the row only once it shows
+      window.requestAnimationFrame(() =>
+        window.requestAnimationFrame(() => {
+          const scroller = this.scroller();
+
+          if (scroller !== undefined && scroll !== undefined)
+            scroller.scrollTop = scroll;
+
+          window.requestAnimationFrame(() => this.focusRow(id));
+        }),
+      );
     }
 
     // The detail's own page holds the focus, so Escape reaches it

@@ -1,30 +1,31 @@
 /**
  * The right column's Automations browser suite, on the sheet opened at
  * `?sheet=automations`, a wide sheet with the list on the left and
- * the picked automation on the right (a page of its own on a phone). The
- * server starts with automations across coordinators (one imported and so
- * off, one that needs a repository, one review like Bugbot that needs a
- * repository and a target, one that runs on a schedule, one that needs
- * nothing), a coordinator's stages on two machines (drawn as a grid), their
- * wiki pages for the editor, and a parked repository; mid-trial a worker
- * claims the open runs and ends them held. The page can filter (search, state
- * chips, trigger kinds), fold a group, pick a row or a grid cell with a press
- * or the keys, go back from a phone's detail page, switch an automation, fill
- * the repository and target, run it by hand, try it, edit its definition
+ * `?sheet=automations`, a wide sheet with a table of the automations and
+ * the picked one beside it (a page of its own on a phone). The server
+ * starts with automations across coordinators (one imported and so off, one
+ * that needs a repository, one review like Bugbot that needs a repository and
+ * a target, one that runs on a schedule, one that needs nothing), a
+ * coordinator's stages on two machines (a group for each machine, folded),
+ * their wiki pages for the editor, and a parked repository; mid-trial a
+ * worker claims the open runs and ends them held. The page can filter
+ * (search, states, trigger kinds), fold and open a group, pick a row, close
+ * it or go back from its page, switch an automation from its row or its menu,
+ * fill the repository and target, run it by hand, try it, edit its definition
  * (fine or broken), check it on the server and save it.
  *
- * Invariants: every automation the filters leave shows with its state as the
- * server has it, the imported one with its source and off to begin with, and
- * none the filters rule out shows; a coordinator's stages are in its grid and
- * not in its list; the repositories parked as a whole show with the Parked
- * chip and nowhere else; the picked automation, and only it, has its details;
- * the gate's refusals are the server's (an off automation refused by hand, a
- * parked repository refused); Try it shows the run waiting until a worker ends
- * it, then every output held, whether an agent started and the step that
- * decided; the open runs listed are the server's; a definition's inline
- * issues and the server's check agree; a save that fails keeps the text and
- * says why. The suite's server has no wiki checkout, so a save can't land and
- * "a saved edit shows in the list" is not checked here.
+ * Invariants: every automation the filters leave shows, unless its group is
+ * folded, with its state as the server has it, the imported one with its
+ * source and off to begin with, and none the filters rule out shows; a stage
+ * is in its machine's group and named by its job; the repositories parked as a
+ * whole show in a group of their own; the picked automation, and only it, has
+ * its details; the gate's refusals are the server's (an off automation refused
+ * by hand, a parked repository refused); Try it shows the run waiting until a
+ * worker ends it, then every output held, whether an agent started and the
+ * step that decided; the open runs listed are the server's; a definition's
+ * inline issues and the server's check agree; a save that fails keeps the
+ * text and says why. The suite's server has no wiki checkout, so a save can't
+ * land and "a saved edit shows in the list" is not checked here.
  */
 import * as Automations from "@upkeep/api/automations/Service";
 import { Trigger } from "@upkeep/api/automations/Schema";
@@ -55,8 +56,17 @@ const stages = [
 const ids = ["pins", "bugbot", "quiet", "imported", "nightly", ...stages];
 
 const queries = ["", "bug", "machine-", "zzz"];
-const stateChips = ["on", "off", "imported", "failing", "parked"];
-const kindChips = ["schedule", "event", "hand"];
+const stateChips = ["On", "Off", "Imported", "Failing", "Parked"];
+const kindChips = ["Schedule", "Event", "By hand"];
+
+/** What the heading of a group of the table says. */
+const headingOf = (group: string) => {
+  if (group === "parks") return "Parked repositories";
+
+  const name = group.replace("machine:", "");
+
+  return name.charAt(0).toUpperCase() + name.slice(1);
+};
 
 type Act = { kind: "work"; n: number };
 
@@ -296,19 +306,15 @@ export default rightTest<never, Act>({
               choice<Action<never, Act>>({
                 page: {
                   kind: "press",
-                  selector: `upkeep-automations [data-open="${id}"]`,
+                  selector: `upkeep-automations tr[data-key="row:${id}"] > td > .press`,
                 },
               }),
-              ...(rows.find((row) => row.row === id)?.data["cell"] === undefined
-                ? [
-                    choice<Action<never, Act>>({
-                      page: {
-                        kind: "press",
-                        selector: `upkeep-automations [data-row="${id}"] input[role="switch"]`,
-                      },
-                    }),
-                  ]
-                : []),
+              choice<Action<never, Act>>({
+                page: {
+                  kind: "press",
+                  selector: `upkeep-automations tr[data-key="row:${id}"] input[role="switch"]`,
+                },
+              }),
             ]
           : [],
       ),
@@ -316,49 +322,52 @@ export default rightTest<never, Act>({
         choice<Action<never, Act>>({
           page: {
             kind: "fill",
-            selector: `upkeep-automations [data-filter="query"] input`,
+            selector: `upkeep-automations gw-filter-bar input`,
             value,
           },
         }),
       ),
-      ...stateChips.map((state) =>
+      ...[...stateChips, ...kindChips].map((label) =>
         choice<Action<never, Act>>({
           page: {
             kind: "press",
-            selector: `upkeep-automations [data-filter-state="${state}"]`,
+            selector: `upkeep-automations gw-filter-bar gw-button.choice:has-text("${label}")`,
           },
         }),
       ),
-      ...kindChips.map((kind) =>
+      ...[
+        ...new Set([
+          ...rows.flatMap((row) => row.data["group"] ?? []),
+          ...words(host["folded"]),
+        ]),
+      ].map((group) =>
         choice<Action<never, Act>>({
           page: {
             kind: "press",
-            selector: `upkeep-automations [data-filter-kind="${kind}"]`,
+            selector: `upkeep-automations [part~="group"]:has-text("${headingOf(group)}") [aria-expanded]`,
           },
         }),
       ),
-      ...words(host["groups"]).map((owner) =>
-        choice<Action<never, Act>>({
-          page: {
-            kind: "press",
-            selector: `upkeep-automations [data-fold="${owner}"]`,
-          },
-        }),
-      ),
-      ...(words(host["groups"]).length === 0 &&
-      !words(host["states"]).includes("parked")
+      ...(rows.every((row) => row.data["title"] === undefined)
         ? [
             choice<Action<never, Act>>({
               page: {
                 kind: "press",
-                selector: `upkeep-automations [data-action="clear-filters"]`,
+                selector: `upkeep-automations [part~="none-clear"]`,
               },
             }),
           ]
         : []),
-      ...["ArrowDown", "ArrowUp", "ArrowRight", "ArrowLeft", "Home", "End"].map(
-        (key) => choice<Action<never, Act>>({ page: { kind: "key", key } }),
-      ),
+      ...(host["page"] === "split" && (host["selected"] ?? "") !== ""
+        ? [
+            choice<Action<never, Act>>({
+              page: {
+                kind: "press",
+                selector: `upkeep-automations [data-action="close"]`,
+              },
+            }),
+          ]
+        : []),
       ...(host["page"] === "detail"
         ? [
             choice<Action<never, Act>>({
@@ -487,7 +496,11 @@ export default rightTest<never, Act>({
     };
 
     const shown = rows.filter((row) => row.data["title"] !== undefined);
-    const cells = shown.filter((row) => row.data["cell"] !== undefined);
+
+    const groupOf = (id: string) =>
+      id.startsWith("machine-")
+        ? `machine:${id.split("-")[1]}`
+        : (view.automations[id]?.coordinator ?? "");
 
     // What the filters rule out, from what the page knows: the server's state, and the page's own parks and outcomes
     const passes = (id: string, row?: (typeof shown)[number]) => {
@@ -552,20 +565,17 @@ export default rightTest<never, Act>({
         "it-is-grouped-by-its-coordinator",
       ).toEqual(found?.coordinator);
       expect(
-        filters.folded.includes(row.data["coordinator"] ?? ""),
+        filters.folded.includes(row.data["group"] ?? ""),
         "a-folded-group-shows-no-rows",
       ).toEqual(false);
     }
 
     // With nothing hiding a row, every automation the filters leave is there
+    // With nothing hiding a row, every automation the filters leave is there
     for (const id of Object.keys(view.automations)) {
       const left = passes(id);
 
-      if (
-        left.leaves &&
-        left.decided &&
-        !filters.folded.includes(view.automations[id]?.coordinator ?? "")
-      )
+      if (left.leaves && left.decided && !filters.folded.includes(groupOf(id)))
         expect(
           shown.some((row) => row.row === id),
           "every-automation-the-filters-leave-shows",
@@ -578,19 +588,24 @@ export default rightTest<never, Act>({
         "an-imported-one-starts-off",
       ).toEqual("false");
 
-    // A coordinator's stages are in its grid, and its grid only has stages
-    for (const row of shown)
-      expect(
-        row.row.startsWith("machine-"),
-        "a-stage-is-in-the-grid-not-the-list",
-      ).toEqual(row.data["cell"] !== undefined);
+    // A stage is in its machine's group, named by its job, and the rest in their coordinator's
+    for (const row of shown) {
+      const stage = row.row.startsWith("machine-");
 
-    expect(
-      cells.every((cell) => stages.includes(cell.row)),
-      "a-grid-cell-is-a-stage",
-    ).toEqual(true);
+      expect(row.data["group"], "it-is-in-its-group").toEqual(
+        stage
+          ? `machine:${row.row.split("-")[1]}`
+          : view.automations[row.row]?.coordinator,
+      );
 
-    // The parked repository is shown as parked, with the chip that asks for it
+      if (stage)
+        expect(
+          row.text.toLowerCase().startsWith(row.row.split("-")[2] ?? ""),
+          "a-stage-is-named-by-its-job",
+        ).toEqual(true);
+    }
+
+    // The repositories parked as a whole are a group of their own
     expect(
       rows
         .filter((row) => row.row.startsWith("park:"))
@@ -598,7 +613,13 @@ export default rightTest<never, Act>({
         .toSorted(),
       "parks-are-the-servers",
     ).toEqual(
-      filters.states.includes("parked") ? [...view.parks].toSorted() : [],
+      !filters.folded.includes("parks") &&
+        filters.owner === "" &&
+        filters.kinds.length === 0 &&
+        (filters.states.length === 0 || filters.states.includes("parked")) &&
+        filters.query.every((word) => parkedRepo.includes(word))
+        ? [...view.parks].toSorted()
+        : [],
     );
 
     // Only the picked automation has its details

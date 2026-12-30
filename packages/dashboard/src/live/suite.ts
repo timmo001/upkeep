@@ -326,7 +326,14 @@ const pageFor = (sheet: string | undefined, tab: string | undefined) =>
           if (action.pick !== undefined) {
             // What the entry asks of the server, checked on the next look once its answer has landed
             await found.evaluate((row) => {
-              const root = row.getRootNode();
+              let root = row.getRootNode();
+
+              // A table's row is one shadow root further in than its area
+              if (
+                root instanceof ShadowRoot &&
+                root.host.localName === "gw-table"
+              )
+                root = root.host.getRootNode();
 
               if (
                 root instanceof ShadowRoot &&
@@ -484,9 +491,16 @@ const pageFor = (sheet: string | undefined, tab: string | undefined) =>
 
           const rows = names.flatMap((tag) => {
             const area = find(tag);
+            const shadow = area?.shadowRoot;
 
+            // A table draws its cells in its own shadow root
             const elements = [
-              ...(area?.shadowRoot?.querySelectorAll("[data-row]") ?? []),
+              ...(shadow?.querySelectorAll("[data-row]") ?? []),
+              ...[...(shadow?.querySelectorAll("gw-table") ?? [])].flatMap(
+                (table) => [
+                  ...(table.shadowRoot?.querySelectorAll("[data-row]") ?? []),
+                ],
+              ),
             ];
 
             // The right column moving to or from its sheet starts its areas again, so their rows are followed afresh

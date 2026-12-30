@@ -1,9 +1,9 @@
 /**
- * What the Automations list shows, as property tests: a filter's count is
- * what picking it would show, every shown row is in exactly one place of one
- * group, a grid has each stage on its machine, the arrow keys only ever land
- * on a stop and up and down undo each other along a plain list, and a run's
- * end becomes the automation's outcome, the latest of its ends.
+ * What the Automations table shows, as property tests: rows come in an order
+ * that keeps each group together, coordinators before machines and the
+ * repository-routed ones last among them; the machines' groups start folded
+ * and keeping what someone chose is its own inverse; and a run's end becomes
+ * the automation's outcome, the latest of its ends.
  */
 import { expect, test } from "bun:test";
 import { gen, property } from "@anomaly/tear/pbt";
@@ -12,259 +12,129 @@ import { AutomationId, LogEntryId, RunId } from "@upkeep/api/ids";
 import type { Entry } from "@upkeep/api/log/Schema";
 import { DateTime } from "effect";
 import {
-  countsOf,
-  filtered,
-  groupsOf,
-  type Filters,
-  type Key,
-  kinds,
+  filtering,
+  flipped,
+  groupOf,
   lastOf,
-  moved,
+  machineOf,
   noFilters,
+  ordered,
   outcomeOf,
-  type Outcome,
+  parksGroup,
   type Row,
-  states,
-  stopsOf,
 } from "./list.ts";
 
 const owners = ["pins", "general", "machines", "by-repo"] as const;
 const machines = ["desktop", "laptop", "station"] as const;
 const stageNames = ["clean", "gh", "tools", "repos"] as const;
 
-const outcomes: ReadonlyArray<Outcome | undefined> = [
-  undefined,
-  "ok",
-  "failed",
-  "held",
-  "cancelled",
-];
-
-const rowGen = gen.record({
-  owner: gen.constantFrom(...owners),
-  enabled: gen.bool(),
-  imported: gen.bool(),
-  parked: gen.bool(),
-  kinds: gen.array(gen.constantFrom(...kinds), { maxLength: 3 }),
-  outcome: gen.constantFrom(...outcomes),
-  machine: gen.constantFrom(...machines),
-  stage: gen.constantFrom(...stageNames),
-  staged: gen.bool(),
-  word: gen.constantFrom("alpha", "beta", "gamma"),
-});
-
 const rowsGen = gen
-  .array(rowGen, { maxLength: 24 })
-  .map((made): ReadonlyArray<Row> => {
-    const seen = new Set<string>();
-
-    return made.flatMap((each, at): ReadonlyArray<Row> => {
-      const stage = each.staged
+  .array(
+    gen.record({
+      owner: gen.constantFrom(...owners),
+      machine: gen.constantFrom(...machines),
+      stage: gen.constantFrom(...stageNames),
+      staged: gen.bool(),
+    }),
+    { maxLength: 24 },
+  )
+  .map((made): ReadonlyArray<Row> =>
+    made.map((each, at): Row => ({
+      id: `row-${at}`,
+      title: `row ${at}`,
+      owner: each.owner,
+      enabled: true,
+      imported: false,
+      kinds: [],
+      outcome: undefined,
+      at: undefined,
+      parked: false,
+      stage: each.staged
         ? { machine: each.machine, stage: each.stage }
-        : undefined;
+        : undefined,
+    })),
+  );
 
-      const id =
-        stage === undefined
-          ? `${each.word}-${at}`
-          : `machine-${stage.machine}-${stage.stage}`;
+const order = {
+  labelOf: (owner: string) => owner,
+  placeOf: (owner: string) => (owner === "machines" ? 0 : 1),
+  machines: ["station", "laptop"],
+};
 
-      if (seen.has(id)) return [];
+/** The groups in the order they start, each as often as it starts again. */
+const runsOfGroups = (rows: ReadonlyArray<Row>) =>
+  rows.flatMap((row, at) => {
+    const before = rows[at - 1];
 
-      seen.add(id);
-
-      return [
-        {
-          id,
-          title: `${each.word} ${id}`,
-          owner: each.owner,
-          enabled: each.enabled,
-          imported: each.imported,
-          kinds: [...new Set(each.kinds)],
-          outcome: each.outcome,
-          at: each.outcome === undefined ? undefined : at,
-          parked: each.parked,
-          stage,
-        },
-      ];
-    });
+    return before !== undefined && groupOf(before) === groupOf(row)
+      ? []
+      : [groupOf(row)];
   });
 
-const filtersGen = gen.record({
-  query: gen.constantFrom("", "alpha", "beta machine", "zzz"),
-  owner: gen.constantFrom(undefined, ...owners),
-  states: gen.array(gen.constantFrom(...states), { maxLength: 3 }),
-  kinds: gen.array(gen.constantFrom(...kinds), { maxLength: 2 }),
-});
-
-const labelOf = (owner: string) => owner;
-
 propTest(
-  "no filters shows every row",
+  "ordering keeps every row and each group together",
   property(rowsGen, (rows) => {
-    expect(filtered(rows, noFilters).length).toEqual(rows.length);
-  }),
-);
+    const sorted = ordered(rows, order);
 
-propTest(
-  "a state's count is what choosing it would show",
-  property(gen.tuple(rowsGen, filtersGen), ([rows, filters]) => {
-    const counts = countsOf(rows, filters);
-
-    for (const state of states) {
-      const only: Filters = { ...filters, states: [state] };
-
-      expect(counts.states[state]).toEqual(filtered(rows, only).length);
-    }
-  }),
-);
-
-propTest(
-  "a trigger kind's count is what choosing it would show",
-  property(gen.tuple(rowsGen, filtersGen), ([rows, filters]) => {
-    const counts = countsOf(rows, filters);
-
-    for (const kind of kinds)
-      expect(counts.kinds[kind]).toEqual(
-        filtered(rows, { ...filters, kinds: [kind] }).length,
-      );
-  }),
-);
-
-propTest(
-  "a coordinator's count is what choosing it would show",
-  property(gen.tuple(rowsGen, filtersGen), ([rows, filters]) => {
-    const counts = countsOf(rows, filters);
-
-    for (const owner of owners)
-      expect(counts.owners[owner] ?? 0).toEqual(
-        filtered(rows, { ...filters, owner }).length,
-      );
-  }),
-);
-
-propTest(
-  "every shown row is in one place, in the group of its coordinator",
-  property(gen.tuple(rowsGen, filtersGen), ([rows, filters]) => {
-    const shown = filtered(rows, filters);
-    const groups = groupsOf(shown, rows, labelOf);
-
-    const placed = groups.flatMap((group) => [
-      ...group.rows.map((row) => ({ owner: group.owner, id: row.id })),
-      ...(group.grid?.stages.flatMap((stage) =>
-        stage.cells.flatMap((cell) =>
-          cell === undefined ? [] : [{ owner: group.owner, id: cell.id }],
-        ),
-      ) ?? []),
-    ]);
-
-    expect(placed.length).toEqual(shown.length);
-    expect(new Set(placed.map((each) => each.id)).size).toEqual(shown.length);
-    expect(groups.reduce((sum, group) => sum + group.count, 0)).toEqual(
-      shown.length,
+    expect(sorted.map((row) => row.id).toSorted()).toEqual(
+      rows.map((row) => row.id).toSorted(),
     );
 
-    for (const each of placed)
-      expect(rows.find((row) => row.id === each.id)?.owner).toEqual(each.owner);
+    const groups = runsOfGroups(sorted);
+
+    expect(new Set(groups).size).toEqual(groups.length);
   }),
 );
 
 propTest(
-  "a grid has each stage on its machine, and the by-repository group is last",
-  property(gen.tuple(rowsGen, filtersGen), ([rows, filters]) => {
-    const groups = groupsOf(filtered(rows, filters), rows, labelOf);
+  "the machines' groups come last, in the machines' order, after by repository",
+  property(rowsGen, (rows) => {
+    const groups = runsOfGroups(ordered(rows, order));
+    const first = groups.findIndex((group) => machineOf(group) !== undefined);
+    const coordinators = first === -1 ? groups : groups.slice(0, first);
+    const found = first === -1 ? [] : groups.slice(first).map(machineOf);
 
-    for (const group of groups)
-      for (const stage of group.grid?.stages ?? [])
-        stage.cells.forEach((cell, at) => {
-          if (cell === undefined) return;
+    expect(found).toEqual(
+      ["station", "laptop", "desktop"].filter((machine) =>
+        found.includes(machine),
+      ),
+    );
 
-          expect(cell.stage?.stage).toEqual(stage.stage);
-          expect(cell.stage?.machine).toEqual(group.grid?.machines[at]);
-        });
+    const byRepo = coordinators.indexOf("by-repo");
 
-    const at = groups.findIndex((group) => group.owner === "by-repo");
-
-    if (at !== -1) expect(at).toEqual(groups.length - 1);
+    if (byRepo !== -1) expect(byRepo).toEqual(coordinators.length - 1);
   }),
 );
 
-const keys: ReadonlyArray<Key> = [
-  "ArrowUp",
-  "ArrowDown",
-  "ArrowLeft",
-  "ArrowRight",
-  "Home",
-  "End",
-];
+const groupsGen = gen
+  .array(gen.constantFrom("pins", "general", "machine:station", parksGroup), {
+    maxLength: 6,
+  })
+  .map((groups) => [...new Set(groups)]);
 
 propTest(
-  "a key only ever lands on a stop, and folded groups have none",
-  property(
-    gen.tuple(
-      rowsGen,
-      gen.array(gen.constantFrom(...owners), { maxLength: 2 }),
-      gen.constantFrom(...keys),
-      gen.int({ min: 0, max: 30 }),
-    ),
-    ([rows, folded, key, pick]) => {
-      const stops = stopsOf(groupsOf(rows, rows, labelOf), folded);
-      const from = stops[pick % Math.max(stops.length, 1)]?.id;
-      const to = moved(stops, from, key);
-
-      if (to !== undefined) expect(stops.map((stop) => stop.id)).toContain(to);
-
-      for (const stop of stops)
-        expect(
-          rows.find((row) => row.id === stop.id)?.owner,
-        ).not.toBeUndefined();
-
-      expect(
-        stops.every((stop) => {
-          const owner = rows.find((row) => row.id === stop.id)?.owner;
-
-          return owner !== undefined && !new Set<string>(folded).has(owner);
-        }),
-      ).toEqual(true);
-    },
-  ),
-);
-
-propTest(
-  "down then up along a plain list comes back",
-  property(gen.tuple(rowsGen, gen.int({ min: 0, max: 30 })), ([made, pick]) => {
-    const rows = made.map((row) => ({ ...row, stage: undefined }));
-    const stops = stopsOf(groupsOf(rows, rows, labelOf), []);
-
-    if (stops.length < 2) return;
-
-    const at = pick % (stops.length - 1);
-    const down = moved(stops, stops[at]?.id, "ArrowDown");
-
-    expect(down).toEqual(stops[at + 1]?.id);
-    expect(moved(stops, down, "ArrowUp")).toEqual(stops[at]?.id);
+  "keeping what someone folded and opened comes back the same",
+  property(gen.tuple(groupsGen, groupsGen), ([chosen, groups]) => {
+    expect(flipped(flipped(chosen, groups), groups).toSorted()).toEqual(
+      chosen.toSorted(),
+    );
   }),
 );
 
-test("Home and End go to the first and the last stop", () => {
-  const rows: ReadonlyArray<Row> = ["a", "b", "c"].map((id) => ({
-    id,
-    title: id,
-    owner: "pins",
-    enabled: true,
-    imported: false,
-    kinds: [],
-    outcome: undefined,
-    at: undefined,
-    parked: false,
-    stage: undefined,
-  }));
+test("the machines' groups and the parked repositories start folded", () => {
+  expect(flipped([], ["pins", "machine:station", parksGroup])).toEqual([
+    "machine:station",
+    parksGroup,
+  ]);
+});
 
-  const stops = stopsOf(groupsOf(rows, rows, labelOf), []);
-
-  expect(moved(stops, "b", "Home")).toEqual("a");
-  expect(moved(stops, "b", "End")).toEqual("c");
-  expect(moved(stops, undefined, "ArrowDown")).toEqual("a");
-  expect(moved(stops, undefined, "ArrowUp")).toEqual("c");
+test("any choice or words filter the list", () => {
+  expect(filtering(noFilters)).toEqual(false);
+  expect(filtering({ ...noFilters, query: " " })).toEqual(false);
+  expect(filtering({ ...noFilters, query: "a" })).toEqual(true);
+  expect(filtering({ ...noFilters, owner: "pins" })).toEqual(true);
+  expect(filtering({ ...noFilters, states: ["on"] })).toEqual(true);
+  expect(filtering({ ...noFilters, kinds: ["hand"] })).toEqual(true);
 });
 
 const ended = (
