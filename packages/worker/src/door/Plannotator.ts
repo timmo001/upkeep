@@ -458,6 +458,7 @@ export const make = (project: string | undefined) =>
       schema: S,
       fallback: Effect.Effect<B, PlannotatorFailed>,
       use: (value: S["Type"]) => B,
+      instead = "asks the plannotator command instead",
     ): Effect.Effect<B, PlannotatorFailed, S["DecodingServices"]> =>
       running(
         exchange((port) =>
@@ -488,7 +489,7 @@ export const make = (project: string | undefined) =>
             state.fellBack.add(label);
 
             return Effect.logWarning(
-              `The Inbox's ${label} route didn't answer (${error.message}), so the door asks the plannotator command instead`,
+              `The Inbox's ${label} route didn't answer (${error.message}), so the door ${instead}`,
             ).pipe(Effect.andThen(fallback));
           }),
         ),
@@ -523,7 +524,18 @@ export const make = (project: string | undefined) =>
       ({ agents }) => live({ agents: agents.flatMap((group) => group.agents) }),
     );
 
-    return { call, command: cli, projects, watched };
+    /** A thread as the window shows it, which no command says as much of. Nothing when the route doesn't give it. */
+    const shown = <S extends Schema.Constraint>(thread: string, schema: S) =>
+      route(
+        "inbox thread",
+        `/api/inbox/threads/${encodeURIComponent(thread)}`,
+        schema,
+        Effect.succeed(Option.none<S["Type"]>()),
+        Option.some<S["Type"]>,
+        "leaves a thread of other work unread",
+      );
+
+    return { call, command: cli, projects, watched, shown };
   });
 
 const live = ({ agents }: typeof Agents.Type) =>

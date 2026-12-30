@@ -24,7 +24,9 @@
  * sets the time once, closing the open cards, and a thread archived once is
  * listed again only while an agent's message since is unread or a card asked
  * since is open; `inbox threads read` refuses one that is listed as archived;
- * `resolve_message` only puts a thread in Done. With `threadCommands` off it
+ * `resolve_message` only puts a thread in Done; `GET /api/inbox/threads/<id>`
+ * shows a thread with how many of the agents' newest messages he hasn't seen,
+ * those since he last read it, looked at it or wrote in it. With `threadCommands` off it
  * is an older Inbox, with no `inbox threads`, where `resolve_message`
  * archives: the thread is open again once a message is written after it, and
  * archiving it again changes nothing until it is reopened first. A message
@@ -292,13 +294,66 @@ export class FakeInbox {
     );
   }
 
-  /** The threads with an agent's message he hasn't read. */
+  /** The threads with an agent's message he hasn't seen. */
   get unread() {
     return new Set(
-      [...this.threads.keys()].filter((thread) =>
-        this.since(thread, this.readTo),
-      ),
+      [...this.threads.keys()].filter((thread) => this.unseen(thread).length),
     );
+  }
+
+  /** The agents' messages new to him: those since he last read, looked or wrote. */
+  unseen(thread: string) {
+    const messages = this.threads.get(thread) ?? [];
+
+    const seen = Math.max(
+      this.readTo.get(thread) ?? 0,
+      messages.findLast((message) => message.author === "person")?.stamp ?? 0,
+    );
+
+    return messages.filter(
+      (message) => message.author !== "person" && message.stamp > seen,
+    );
+  }
+
+  /** He opens a thread in his window, which shows him all of it. */
+  look(thread: string) {
+    this.readTo.set(thread, this.threads.get(thread)?.at(-1)?.stamp ?? 0);
+  }
+
+  /** What happens right after each of the next looks at a thread's window route, in turn. */
+  readonly afterShown: Array<() => void> = [];
+  /** How many of the next `threads read` calls are refused. */
+  readFaults = 0;
+
+  /** `GET /api/inbox/threads/<id>`, as far as the door reads it. */
+  private shown(thread: string) {
+    const messages = this.threads.get(thread);
+
+    if (messages === undefined) return undefined;
+
+    const count = (state: QuestionState) =>
+      messages
+        .flatMap((message) => message.questions)
+        .filter((question) => question.state === state).length;
+
+    const value = {
+      row: {
+        unseen: this.unseen(thread).length,
+        questions: { open: count("open"), picked: count("picked") },
+      },
+      thread: {
+        messages: messages.map((message) => ({
+          id: message.id,
+          seq: message.stamp,
+          author: { kind: message.author },
+          idempotency_key: message.key ?? null,
+        })),
+      },
+    };
+
+    this.afterShown.shift()?.();
+
+    return value;
   }
 
   private since(thread: string, marks: ReadonlyMap<string, number>) {
@@ -361,8 +416,18 @@ export class FakeInbox {
           "This thread is archived; unarchive it first.",
         );
 
+      if (this.readFaults > 0) {
+        this.readFaults -= 1;
+
+        return fail("inbox_no_answer", "Plannotator Inbox gave no answer.");
+      }
+
       this.readTo.set(thread, newest);
       this.putAway.set(thread, newest);
+    } else if (verb === "unread") {
+      const latest = messages.findLast((each) => each.author !== "person");
+
+      this.readTo.set(thread, (latest?.stamp ?? 1) - 1);
     } else if (verb === "archive") {
       const fault = this.archiveFaults.shift();
 
@@ -396,7 +461,7 @@ export class FakeInbox {
         thread: {
           id: thread,
           state,
-          unread: this.since(thread, this.readTo),
+          unread: this.unseen(thread).length > 0,
         },
       }),
       err: "",
@@ -1143,7 +1208,10 @@ export class FakeInbox {
       text: JSON.stringify(value),
     });
 
+    const opened = /^\/api\/inbox\/threads\/(msg_[^/?]+)$/.exec(target)?.[1];
+
     const isRoute =
+      opened !== undefined ||
       target === "/api/inbox/projects" ||
       target === "/api/inbox/threads?machines=1&archived=include";
 
@@ -1152,6 +1220,12 @@ export class FakeInbox {
 
     if (isRoute && this.routes === "wrong shape")
       return { status: 200, type: "application/json", text: '{"nope":true}' };
+
+    if (this.routes === "answer" && opened !== undefined) {
+      const value = this.shown(opened);
+
+      if (value !== undefined) return json(value);
+    }
 
     if (this.routes === "answer" && target === "/api/inbox/projects")
       return json({

@@ -1810,7 +1810,26 @@ export const layerSql = Layer.effect(
         return true;
       });
 
-    /** Withdraws the item's Inbox question, once; a permission's also archives its thread when the thread was only its own and no card is left open there. */
+    /** The thread's permission cards, or nothing while one of them is still open. */
+    const settledCards = (thread: string) =>
+      Effect.gen(function* () {
+        const rows = yield* sql<{
+          readonly message: string;
+          readonly held: string;
+          readonly withdrawn: number;
+        }>`SELECT message, held, withdrawn FROM inbox_sent
+          WHERE thread = ${thread} AND card IS NOT NULL`.pipe(Effect.orDie);
+
+        for (const row of rows)
+          if (row.withdrawn === 0 || (yield* isOpen(row.held)))
+            return undefined;
+
+        return [
+          ...new Set(rows.map((row) => InboxMessageId.make(row.message))),
+        ];
+      });
+
+    /** Withdraws the item's Inbox question, once. With no permission card left open in its thread, a permission's also archives a thread that was only its own, and has one of other work marked read. */
     const withdrawQuestion = (item: Held, reason: string) => {
       const run = Effect.gen(function* () {
         if (item.sent === undefined) return;
@@ -1849,16 +1868,23 @@ export const layerSql = Layer.effect(
           );
         });
 
-        const archive =
+        const own =
           item.kind === "permission" &&
-          (yield* threadRow(thread))?.permission_only === 1 &&
-          (yield* closesThread(item, thread));
+          (yield* threadRow(thread))?.permission_only === 1;
+
+        const archive = own && (yield* closesThread(item, thread));
+
+        const read =
+          item.kind === "permission" && !own
+            ? yield* settledCards(thread)
+            : undefined;
 
         yield* withdraw({
           thread,
           message,
           reason,
           ...(archive && { archive }),
+          ...(read !== undefined && { read }),
         }).pipe(
           Effect.catchTag("ThreadNotFound", () => Effect.void),
           Effect.onExit((exit) => (Exit.isSuccess(exit) ? Effect.void : undo)),

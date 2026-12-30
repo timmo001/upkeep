@@ -18,8 +18,13 @@
  * thread's last card the thread is marked read and archived after the line
  * (`plannotator inbox threads read` and `archive`; `resolve_message` in an
  * Inbox without them), and only an answer of `archived` counts: anything else
- * is logged and tried again, without a second line. The command missing,
- * failing or the Inbox not running is `InboxUnreachable`.
+ * is logged and tried again, without a second line. A thread of other work is
+ * marked read and stays (`read`, the thread's permission cards) when the
+ * agents' messages new to him, as the window's thread route counts them
+ * (`GET /api/inbox/threads/<id>`), are all those cards and the lines that
+ * closed them, and nothing there waits on him; a route that doesn't answer
+ * leaves it unread. The command missing, failing or the Inbox not running is
+ * `InboxUnreachable`.
  *
  * A send for a held review item that has a saved diff goes as a guided
  * review (`submit_guide`, `review: true`) of that diff instead, under the same
@@ -42,7 +47,15 @@ import type { CoordinatorId, HeldId } from "@upkeep/api/ids";
 import * as Coordinators from "@upkeep/api/coordinators/Service";
 import { Service as Held } from "@upkeep/api/held/Service";
 import * as Sessions from "@upkeep/api/sessions/Service";
-import { Effect, FileSystem, Layer, Path, Predicate, Schema } from "effect";
+import {
+  Effect,
+  FileSystem,
+  Layer,
+  Option,
+  Path,
+  Predicate,
+  Schema,
+} from "effect";
 import { folder as stateFolder } from "../cutoff/Guard.ts";
 import { WorkerConfig } from "../runtime/Config.ts";
 import { Identity } from "../runtime/Hello.ts";
@@ -168,6 +181,42 @@ const Changed = Schema.Struct({
   thread: Schema.Struct({ state: Schema.String }),
 });
 
+/** A thread as the Inbox's window shows it: how many of the agents' newest messages are new to him, what waits on him, and the messages. */
+const Shown = Schema.Struct({
+  row: Schema.Struct({
+    unseen: Schema.Int,
+    questions: Schema.Struct({
+      open: Schema.Int,
+      picked: Schema.Int,
+      actions: Schema.optionalKey(Schema.Int),
+    }),
+  }),
+  thread: Schema.Struct({
+    messages: Schema.Array(
+      Schema.Struct({
+        id: Schema.String,
+        seq: Schema.Int,
+        author: Schema.Struct({ kind: Schema.String }),
+        idempotency_key: Schema.optionalKey(Schema.NullOr(Schema.String)),
+        /** Set while the Inbox doesn't count it as new yet. */
+        alert_held_until: Schema.optionalKey(Schema.NullOr(Schema.String)),
+      }),
+    ),
+  }),
+});
+
+type ShownMessage = (typeof Shown.Type)["thread"]["messages"][number];
+
+/** Whether it's one of these permission cards, or a line that closed one. */
+const ofCards = (cards: ReadonlyArray<string>) => (message: ShownMessage) => {
+  const [kind, closed = ""] = (message.idempotency_key ?? "").split(":");
+
+  return (
+    cards.includes(message.id) ||
+    (kind === "withdraw" && cards.includes(closed))
+  );
+};
+
 /** What an Inbox from before `inbox threads` says to it. */
 const noThreadCommands = /Unknown (inbox option|threads command)/;
 
@@ -205,7 +254,7 @@ export const layer = Layer.effect(
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const { project } = yield* config.section("door", DoorConfig);
-    const { call, command } = yield* makePlannotator(project);
+    const { call, command, shown } = yield* makePlannotator(project);
 
     const unreachable = (error: PlannotatorFailed) =>
       new InboxUnreachable({ door: identity.machine, message: error.message });
@@ -534,51 +583,118 @@ export const layer = Layer.effect(
           : resolve(true)
         ).pipe(Effect.catchIf(gone, () => Effect.void));
 
-      const change = (verb: "read" | "archive") =>
+      const change = (verb: "read" | "unread" | "archive") =>
         command(
           `inbox threads ${verb}`,
           ["inbox", "threads", verb, input.thread, "--json"],
           Changed,
         );
 
-      // Marked read and archived, done only when the answer says so. A failure
-      // is logged: the server tries the withdrawal again and says nothing
-      const putAway = (again: boolean): Effect.Effect<void, InboxUnreachable> =>
-        change("read").pipe(
-          // An archived thread with nothing new refuses a read
-          Effect.catchIf(
-            (error) => error.code === "thread_resolved",
-            () => Effect.void,
-          ),
-          Effect.andThen(change("archive")),
-          Effect.flatMap(({ thread }) =>
-            thread.state === "archived"
-              ? Effect.void
-              : Effect.fail(
-                  new PlannotatorFailed({
-                    message: `plannotator inbox threads archive left the thread ${thread.state}`,
-                  }),
-                ),
-          ),
-          Effect.catchIf(
-            (error) => noThreadCommands.test(error.message),
-            () => resolveAway(again),
-          ),
+      // A failure is logged: the server tries the withdrawal again and says
+      // nothing
+      const tried = <A>(
+        what: string,
+        attempted: Effect.Effect<A, PlannotatorFailed>,
+      ) =>
+        attempted.pipe(
           Effect.catchIf(
             (error) => error.code === "thread_not_found",
             () => Effect.void,
           ),
           Effect.tapError((error) =>
             Effect.logWarning(
-              `The Inbox thread ${input.thread} wasn't archived, and will be tried again: ${error.message}`,
+              `The Inbox thread ${input.thread} wasn't ${what}, and will be tried again: ${error.message}`,
             ),
           ),
           Effect.mapError(unreachable),
         );
 
+      // Marked read and archived, done only when the answer says so
+      const putAway = (again: boolean): Effect.Effect<void, InboxUnreachable> =>
+        tried(
+          "archived",
+          change("read").pipe(
+            // An archived thread with nothing new refuses a read
+            Effect.catchIf(
+              (error) => error.code === "thread_resolved",
+              () => Effect.void,
+            ),
+            Effect.andThen(change("archive")),
+            Effect.flatMap(({ thread }) =>
+              thread.state === "archived"
+                ? Effect.void
+                : Effect.fail(
+                    new PlannotatorFailed({
+                      message: `plannotator inbox threads archive left the thread ${thread.state}`,
+                    }),
+                  ),
+            ),
+            Effect.catchIf(
+              (error) => noThreadCommands.test(error.message),
+              () => resolveAway(again),
+            ),
+          ),
+        );
+
+      // A thread of other work is marked read, and stays, only when all that's
+      // new to him is these cards and the lines that closed them. Anything it
+      // can't tell leaves it unread
+      const readOver = (cards: ReadonlyArray<string>) =>
+        Effect.gen(function* () {
+          const before = yield* shown(input.thread, Shown);
+
+          if (Option.isNone(before)) return;
+
+          const { row, thread } = before.value;
+          const { open, picked, actions = 0 } = row.questions;
+          const settled = ofCards(cards);
+
+          const counted = thread.messages
+            .filter(
+              (each) =>
+                each.author.kind === "agent" && each.alert_held_until == null,
+            )
+            .toSorted((left, right) => left.seq - right.seq);
+
+          if (
+            row.unseen === 0 ||
+            row.unseen > counted.length ||
+            open + picked + actions > 0 ||
+            !counted.slice(-row.unseen).every(settled)
+          )
+            return;
+
+          yield* change("read");
+
+          // One written in between was marked read with them
+          const after = yield* shown(input.thread, Shown);
+          const known = new Set(thread.messages.map((each) => each.id));
+
+          if (
+            Option.isSome(after) &&
+            after.value.thread.messages.some(
+              (each) =>
+                each.author.kind === "agent" &&
+                !known.has(each.id) &&
+                !settled(each),
+            )
+          )
+            yield* change("unread");
+        }).pipe(
+          // An older Inbox has nothing that only marks read, and one he
+          // archived refuses it
+          Effect.catchIf(
+            (error) =>
+              noThreadCommands.test(error.message) ||
+              error.code === "thread_resolved",
+            () => Effect.void,
+          ),
+        );
+
       // The thread was the last card's: it's archived after the line that
-      // closes it. One of other work stays where it is, unless he archived it
-      // between the read and the line, which then brings it back
+      // closes it. One of other work stays where it is, marked read when
+      // there's nothing else new in it, unless he archived it between the read
+      // and the line, which then brings it back
       const settle = (
         closing: string,
       ): Effect.Effect<void, InboxUnreachable | PlannotatorFailed> =>
@@ -589,7 +705,11 @@ export const layer = Layer.effect(
             if (input.archive === true)
               return archived(now) ? Effect.void : putAway(again);
 
-            return broughtBack(now, closing) ? putAway(again) : Effect.void;
+            if (broughtBack(now, closing)) return putAway(again);
+
+            return input.read === undefined
+              ? Effect.void
+              : tried("marked read", readOver(input.read));
           }),
         );
 

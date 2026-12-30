@@ -29,7 +29,9 @@
  * Inbox up); that a thread a withdrawal asked to archive is archived and read,
  * with one closing line for a card even when the archive failed first; that one
  * he archived by hand, before a withdrawal read it or between its read and its
- * closing line, stays archived and gets no line in the first case; and that a down
+ * closing line, stays archived and gets no line in the first case; that a thread
+ * with anything new to him besides cards and their closing lines is never
+ * marked read by a withdrawal that leaves it where it is; and that a down
  * Inbox, or a failed archive, fails `InboxUnreachable`, never a defect, while
  * one that's up otherwise never does.
  */
@@ -151,6 +153,8 @@ interface Snap {
   readonly mismatchedRepeats: number;
   /** Threads whose archiving succeeded for the caller but that the Inbox still has open, with the closing line as their newest message. */
   readonly unarchived: number;
+  /** Threads a withdrawal marked read though something else in them was new to him. */
+  readonly hidden: number;
   /** Threads he archived by hand that nothing but a closing line was written in since, and that are open again. */
   readonly reopened: number;
   /** Threads he had archived before a withdrawal read them that got a closing line, with nothing of anyone else's in between. */
@@ -181,6 +185,8 @@ interface App {
   mismatches: number;
   /** The threads a withdrawal that asked to archive them succeeded for. */
   readonly archiveAsked: Set<string>;
+  /** The threads a withdrawal marked read with something else new to him in them. */
+  readonly hidden: Set<string>;
   /** The threads he archived by hand before any withdrawal read them, with how many messages each held then. */
   readonly byHand: Map<string, number>;
   /** The threads he archived by hand while a withdrawal was between its read and its closing line, with how many messages each held then. */
@@ -431,6 +437,24 @@ const perform = async (app: App, a: Act): Promise<Reply> => {
 
       const before = faults();
 
+      // The rest are of a thread of other work, whose cards are what the door
+      // sent into it
+      const cards = app.sent
+        .filter((each) => each.thread === target?.thread)
+        .map((each) => decodeMessage(each.message));
+
+      // New to him, and neither a card nor a line that closed one
+      const others =
+        target === undefined
+          ? []
+          : app.inbox
+              .unseen(target.thread)
+              .filter(
+                (message) =>
+                  !isClosing(message) &&
+                  !cards.some((card) => card === message.id),
+              );
+
       const exit = await on(
         app,
         Effect.flatMap(Door, (door) =>
@@ -438,12 +462,31 @@ const perform = async (app: App, a: Act): Promise<Reply> => {
             thread: decodeThread(target?.thread ?? "thr_gone"),
             message: decodeMessage(target?.message ?? "msg_gone"),
             reason: "No longer needed",
-            ...(archive && { archive }),
+            ...(archive ? { archive } : { read: cards }),
           }),
         ),
       );
 
       const faulted = faults() > before;
+
+      // Read by a withdrawal that leaves it where it is, not by him writing
+      // or by one that puts it away
+      if (
+        target !== undefined &&
+        !archive &&
+        others.length > 0 &&
+        !app.inbox.unread.has(target.thread) &&
+        !app.inbox.archived.has(target.thread) &&
+        !app.archiveAsked.has(target.thread) &&
+        !app.inbox.threads
+          .get(target.thread)
+          ?.some(
+            (message) =>
+              message.author === "person" &&
+              others.every((other) => other.stamp < message.stamp),
+          )
+      )
+        app.hidden.add(target.thread);
 
       if (archive && Exit.isSuccess(exit)) app.archiveAsked.add(target.thread);
 
@@ -715,6 +758,7 @@ const modelHost = host<App, Act, Reply, Snap>({
       targets: new Map(),
       mismatches: 0,
       archiveAsked: new Set(),
+      hidden: new Set(),
       byHand: new Map(),
       raced: new Map(),
       wrote: new Map(),
@@ -818,6 +862,7 @@ const modelHost = host<App, Act, Reply, Snap>({
           (!archivedNow.has(thread) || (!his && app.inbox.unread.has(thread)))
         );
       }).length,
+      hidden: app.hidden.size,
       reopened: [...app.byHand, ...app.raced].filter(([thread, count]) => {
         const since = app.inbox.threads.get(thread)?.slice(count) ?? [];
 
@@ -956,6 +1001,10 @@ export default test<Act, State, { door: typeof modelHost }>({
     expect(
       snap.linedWhileArchived,
       "a-withdrawal-writes-no-line-in-a-thread-he-had-archived",
+    ).toEqual(0);
+    expect(
+      snap.hidden,
+      "a-thread-with-something-else-new-to-him-is-never-marked-read",
     ).toEqual(0);
     expect(snap.routedTwice, "a-reply-is-routed-exactly-once").toEqual(0);
   },

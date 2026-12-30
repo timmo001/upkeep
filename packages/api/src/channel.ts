@@ -197,6 +197,12 @@ export const InboxWithdraw = Schema.Struct({
    * (release-17: 3d).
    */
   archive: Schema.optionalKey(Schema.Boolean),
+  /**
+   * The permission cards of a thread of other work, given when the message
+   * was the last open one: the thread is marked read, and stays, if nothing
+   * else in it is new to him.
+   */
+  read: Schema.optionalKey(Schema.Array(InboxMessageId)),
 });
 
 export interface InboxWithdraw extends Schema.Schema.Type<

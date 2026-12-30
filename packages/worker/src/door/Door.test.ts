@@ -6,7 +6,11 @@
  * across messages, each passed once).
  */
 import { beforeEach, expect, test } from "bun:test";
-import { KeyedInboxSend, InboxWithdraw } from "@upkeep/api/channel";
+import {
+  KeyedInboxSend,
+  InboxWithdraw,
+  type InboxSent,
+} from "@upkeep/api/channel";
 import {
   ConfigProvider,
   Context,
@@ -555,6 +559,161 @@ test("a thread he archives between the read and the closing line is archived aga
         ).toEqual([true, false, true]);
     }
   }
+
+  await runtime.dispose();
+});
+
+/** A thread of other work, a report in it he has looked at or not, and a permission's card with its question open. */
+const otherWork = async (
+  runtime: ReturnType<typeof open>,
+  key: string,
+  seen = true,
+) => {
+  const report = await runtime.runPromise(sendNew(key));
+  const thread = String(report.thread);
+
+  if (seen) inbox.look(thread);
+
+  const card = await runtime.runPromise(sendCard(`${key}c`, report.thread));
+
+  inbox.ask(thread, `q${key}`);
+
+  return { thread, card };
+};
+
+const sendCard = (key: string, thread: InboxSent["thread"]) =>
+  Effect.flatMap(Door, (door) =>
+    door.send(
+      decodeSend({
+        key: `ibx_${key}`,
+        send: { thread, body: `Allow ${key}?` },
+      }),
+    ),
+  );
+
+const closeOver = (
+  card: { readonly thread: unknown; readonly message: unknown },
+  cards: ReadonlyArray<unknown> = [card.message],
+) =>
+  Effect.flatMap(Door, (door) =>
+    door.withdraw(
+      decodeWithdraw({
+        thread: card.thread,
+        message: card.message,
+        reason: "No longer needed",
+        read: cards,
+      }),
+    ),
+  );
+
+test("a thread of other work is marked read when its last card closes, and stays, unless something else in it is new to him", async () => {
+  const runtime = open();
+
+  // All that's new is the card and the line that closes it
+  const plain = await otherWork(runtime, "plain");
+
+  await runtime.runPromise(closeOver(plain.card));
+
+  expect(inbox.unread.has(plain.thread)).toBe(false);
+
+  // Another card there, closed while the first was open
+  const two = await otherWork(runtime, "two");
+  const second = await runtime.runPromise(sendCard("second", two.card.thread));
+
+  await runtime.runPromise(
+    Effect.flatMap(Door, (door) =>
+      door.withdraw(
+        decodeWithdraw({
+          thread: two.card.thread,
+          message: two.card.message,
+          reason: "Answered in OpenCode",
+        }),
+      ),
+    ),
+  );
+
+  expect(inbox.unread.has(two.thread)).toBe(true);
+
+  await runtime.runPromise(
+    closeOver(second, [two.card.message, second.message]),
+  );
+
+  expect(inbox.unread.has(two.thread)).toBe(false);
+
+  const before = await otherWork(runtime, "before", false);
+  const since = await otherWork(runtime, "since");
+  const asking = await otherWork(runtime, "asking");
+
+  inbox.scriptIn(since.thread, "The wider rule is in");
+  inbox.ask(asking.thread, "other");
+
+  // A question on the report rather than the card
+  inbox.threads
+    .get(asking.thread)?.[0]
+    ?.questions.push(
+      ...(inbox.threads.get(asking.thread)?.at(-1)?.questions.splice(1) ?? []),
+    );
+
+  for (const each of [before, since, asking]) {
+    await runtime.runPromise(closeOver(each.card));
+
+    expect(inbox.unread.has(each.thread)).toBe(true);
+  }
+
+  expect([...inbox.archived]).toEqual([]);
+  expect(inbox.resolves).toEqual([]);
+
+  await runtime.dispose();
+});
+
+test("a thread of other work is left unread when the door can't tell what's new, and when the Inbox can't only mark it read", async () => {
+  const runtime = open();
+
+  for (const routes of ["missing", "malformed", "wrong shape"] as const) {
+    const each = await otherWork(runtime, routes.replace(" ", "-"));
+
+    inbox.routes = routes;
+    await runtime.runPromise(closeOver(each.card));
+    inbox.routes = "answer";
+
+    expect(inbox.unread.has(each.thread)).toBe(true);
+  }
+
+  const older = await otherWork(runtime, "older");
+
+  inbox.threadCommands = false;
+  await runtime.runPromise(closeOver(older.card));
+
+  expect(inbox.unread.has(older.thread)).toBe(true);
+  expect(inbox.resolves).toEqual([]);
+
+  await runtime.dispose();
+});
+
+test("marking a thread of other work read is tried again with one closing line, and a message written meanwhile stays new", async () => {
+  const runtime = open();
+  const failed = await otherWork(runtime, "failed");
+
+  inbox.readFaults = 1;
+
+  const exit = await runtime.runPromiseExit(closeOver(failed.card));
+
+  expect(JSON.stringify(exit)).toContain("InboxUnreachable");
+  expect(inbox.unread.has(failed.thread)).toBe(true);
+
+  await runtime.runPromise(closeOver(failed.card));
+
+  expect(closingLines(failed.thread)).toBe(1);
+  expect(inbox.unread.has(failed.thread)).toBe(false);
+
+  const meanwhile = await otherWork(runtime, "meanwhile");
+
+  inbox.afterShown.push(() =>
+    inbox.scriptIn(meanwhile.thread, "The wider rule is in"),
+  );
+  await runtime.runPromise(closeOver(meanwhile.card));
+
+  expect(inbox.unread.has(meanwhile.thread)).toBe(true);
 
   await runtime.dispose();
 });

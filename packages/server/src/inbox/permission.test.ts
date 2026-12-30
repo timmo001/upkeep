@@ -182,6 +182,8 @@ test("a permission goes in its work's thread under the session's name, and answe
         threads: yield* inbox.threads({}),
         afterCard,
         withdrawals: door.state.withdrawals.map((each) => each.archive),
+        read: door.state.withdrawals.map((each) => each.read),
+        cards: [one.message, two.message],
         one: (yield* stateOf(one.id)).state,
       };
     }),
@@ -198,6 +200,31 @@ test("a permission goes in its work's thread under the session's name, and answe
   expect(result.afterCard).toBe(0);
   // The one answered elsewhere is closed, and the thread stays
   expect(result.withdrawals).toEqual([undefined]);
+  // ...marked read over both cards, as neither is open now
+  expect(result.read).toEqual([result.cards]);
+});
+
+test("a permission closed while another in its work's thread is open doesn't have the thread marked read", async () => {
+  const read = await run(
+    Effect.gen(function* () {
+      const door = yield* attachDoor(machineId("a"));
+      const id = yield* working("thr_work");
+
+      const one = yield* sent(permission("one", { about: { work: id } }));
+      yield* sent(permission("two", { about: { work: id } }));
+
+      yield* (yield* Held.Service).answer({
+        held: one.id,
+        from: "dashboard",
+        choice: "deny",
+      });
+      yield* settle;
+
+      return door.state.withdrawals.map((each) => each.read);
+    }),
+  );
+
+  expect(read).toEqual([undefined]);
 });
 
 test("the same sentence for another command is asked in other words, so the Inbox can't take one for the other", async () => {
