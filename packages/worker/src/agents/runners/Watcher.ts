@@ -65,6 +65,7 @@ import { Guard } from "../../cutoff/Guard.ts";
 import { archiveHere, whoseOf } from "../../cutoff/whose.ts";
 import { Identity } from "../../runtime/Hello.ts";
 import { markingOfSession } from "./meta.ts";
+import { RunsServer } from "./RunsServer.ts";
 import { failureOf } from "./failure.ts";
 import { look, type Scripts } from "./script.ts";
 import {
@@ -159,6 +160,7 @@ interface Hold {
 
 export const make = Effect.gen(function* () {
   const oc = yield* OpenCode;
+  const runsServer = yield* RunsServer;
   const guard = yield* Guard;
   const sessions = yield* SessionsService;
   const held = yield* HeldService;
@@ -865,14 +867,27 @@ export const make = Effect.gen(function* () {
       ]);
 
       const look = (id: string) =>
-        watchOne(id, byId.get(id), running.has(id), now, restarted).pipe(
-          Effect.catchTags({
-            OpenCodeUnavailable: () =>
-              Effect.sync(() => {
-                lost = true;
-              }),
-            OpenCodeRejected: () => Effect.void,
-          }),
+        // The user's server says a run's subagent is gone, which would end it
+        (byId.has(id) ? Effect.succeed(false) : runsServer.mayHave(id)).pipe(
+          Effect.flatMap((theirs) =>
+            theirs
+              ? Effect.void
+              : watchOne(
+                  id,
+                  byId.get(id),
+                  running.has(id),
+                  now,
+                  restarted,
+                ).pipe(
+                  Effect.catchTags({
+                    OpenCodeUnavailable: () =>
+                      Effect.sync(() => {
+                        lost = true;
+                      }),
+                    OpenCodeRejected: () => Effect.void,
+                  }),
+                ),
+          ),
         );
 
       yield* Effect.forEach(ids, look, { discard: true });
