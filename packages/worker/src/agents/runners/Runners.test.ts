@@ -123,6 +123,14 @@ test("a run's session is made with no GitHub writes, and fails where its shell s
   expect([...fake.sessions.values()].every((each) => each.archived)).toBe(true);
 
   fake.liftsShellLock = true;
+  fake.liftsCoverLock = false;
+
+  const older = await runtime.runPromiseExit(start);
+
+  expect(JSON.stringify(older)).toContain("didn't keep the project's OpenCode");
+  expect([...fake.sessions.values()].every((each) => each.archived)).toBe(true);
+
+  fake.liftsCoverLock = true;
 
   const made = await runtime.runPromise(start);
   const rules = fake.sessions.get(made.id)?.rules ?? [];

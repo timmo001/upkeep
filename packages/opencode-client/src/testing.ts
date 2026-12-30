@@ -218,6 +218,9 @@ export class FakeOpenCode {
   up = true;
   /** Off for a machine whose Upkeep plugin is older than the worker. */
   liftsShellLock = true;
+
+  /** An older plugin lifts the shell lock and leaves this one. */
+  liftsCoverLock = true;
   readonly sessions = new Map<string, FakeSession>();
   /** Every prompt received, in order, with the files and skills it carried. */
   readonly prompts: Array<{
@@ -995,7 +998,9 @@ export class FakeOpenCode {
         // As Upkeep's plugin does for a run's session
         if (this.liftsShellLock)
           session.rules = session.rules.filter(
-            (rule) => !(rule.action === "shell" && rule.resource === "*"),
+            (rule) =>
+              !(rule.action === "shell" && rule.resource === "*") &&
+              !(this.liftsCoverLock && rule.action === "run-settings"),
           );
 
         // The same id again adds nothing, as OpenCode answers with what it has
