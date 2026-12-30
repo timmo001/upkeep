@@ -8,8 +8,16 @@
 import type { Failed, ModelRef, Profile } from "@upkeep/api/sessions/Schema";
 import { DateTime, Duration } from "effect";
 
+/** `route` is OpenCode not serving the model, which only the computer's list can tell apart: `auth` with none of its provider served, else `missing`. */
 export type Kind =
-  "limit" | "context" | "provider" | "blocked" | "auth" | "other";
+  | "limit"
+  | "context"
+  | "provider"
+  | "blocked"
+  | "auth"
+  | "route"
+  | "missing"
+  | "other";
 
 export type Said = Pick<
   Failed,
@@ -52,6 +60,9 @@ const blockedType = "provider.content-filter";
 const blockedWords =
   /blocked the response|content.?filter|safeguards flagged|content policy/i;
 
+/** `Model unavailable: <provider>/<id>`, for a model OpenCode doesn't serve. */
+const routeType = "provider.no-route";
+
 /** The type OpenCode gives a provider's 401 and 403, and a sign-in it needs again. */
 const authType = "provider.auth";
 
@@ -77,7 +88,7 @@ const signedOut = (failure: Said, text: string): boolean => {
   return failure.type !== "" && failure.status === 401;
 };
 
-/** What a failed turn was: blocked by the provider's safeguards, the model not signed in, a limit (429, usage, spend, the weekly limit), the context too big for the window, a provider error (5xx, overloaded, a dropped or cut-off request), or anything else, which moves nothing. */
+/** What a failed turn was: blocked by the provider's safeguards, the model not signed in, a model OpenCode doesn't serve, a limit (429, usage, spend, the weekly limit), the context too big for the window, a provider error (5xx, overloaded, a dropped or cut-off request), or anything else, which moves nothing. */
 export const classify = (failure: Said): Kind => {
   const text = `${failure.message}\n${failure.body ?? ""}`;
   const { status } = failure;
@@ -89,6 +100,8 @@ export const classify = (failure: Said): Kind => {
     return "blocked";
 
   if (signedOut(failure, text)) return "auth";
+
+  if (failure.type === routeType) return "route";
 
   if (
     limitTypes.test(failure.type) ||

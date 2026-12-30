@@ -167,6 +167,14 @@ test("a model that isn't signed in is a kind of its own, and a 403 or a tool's o
     refusedOf("OpenCode refused (401): Unauthorized"),
   ])
     expect(classify(other)).toBe("other");
+
+  // Which of the two it comes to takes the computer's list
+  expect(
+    classify({
+      type: "provider.no-route",
+      message: "Model unavailable: github-copilot/claude-opus-5.5",
+    }),
+  ).toBe("route");
 });
 
 test("a refused start is sorted from the worker's words, status included", () => {

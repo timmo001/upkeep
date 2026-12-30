@@ -4937,6 +4937,56 @@ test("a model not signed in moves to another provider at once, only on that comp
   expect(result.log.join("\n")).toContain("not signed in there");
 });
 
+// What OpenCode 2.7.0 says of a model it doesn't serve, no sign-in included
+const noRoute = {
+  type: "provider.no-route",
+  message: "Model unavailable: claude-agent/opus",
+};
+
+test("with none of a provider's models served it's signed out, and with others of it served only that model is passed over", async () => {
+  const failing = (served: Record<string, number>) =>
+    run(
+      Effect.gen(function* () {
+        yield* ready;
+
+        const sessions = yield* Service;
+
+        yield* listed([opus, copilot], served);
+
+        const work = (yield* newWork(upkeep)).id;
+        const worker = yield* begin({ work });
+
+        yield* failedWith(worker.id, noRoute);
+
+        return {
+          moved: yield* sessions.get({ session: worker.id }),
+          next: yield* begin({ title: "Next" }),
+          cards: yield* openCards,
+        };
+      }),
+    );
+
+  const none = await failing({ "github-copilot/claude-opus-5.5": 200_000 });
+
+  expect<string>(none.moved.profile).toBe(copilot);
+  expect(none.moved.moved).toMatchObject({ signedOut: true });
+  expect<string>(none.next.profile).toBe(copilot);
+  expect(none.cards).toMatchObject([
+    { title: "Claude isn't signed in on alpha" },
+  ]);
+
+  const others = await failing({
+    "claude-agent/sonnet": 200_000,
+    "github-copilot/claude-opus-5.5": 200_000,
+  });
+
+  expect<string>(others.moved.profile).toBe(copilot);
+  expect(others.moved.moved).toMatchObject({ reason: "provider" });
+  expect(others.moved.moved).not.toHaveProperty("signedOut");
+  expect<string>(others.next.profile).toBe(opus);
+  expect(others.cards).toHaveLength(0);
+});
+
 test("a card for a provider that answers again is withdrawn, and with nothing on the list signed in the session stops with the provider's words", async () => {
   const result = await run(
     Effect.gen(function* () {

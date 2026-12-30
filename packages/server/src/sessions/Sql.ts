@@ -1344,6 +1344,24 @@ export const layerSql = Layer.effectContext(
       return limits;
     });
 
+    /**
+     * What a model OpenCode didn't serve comes to on that computer, asked
+     * fresh: with none of its provider's served it isn't signed in there,
+     * which is how OpenCode puts no sign-in at all, else only that model is
+     * missing. `other` when the computer can't say.
+     */
+    const unserved = (machine: string, profile: Profile) =>
+      viaNewerWorker(machine, "list or switch models", (worker) =>
+        worker["worker.models"](),
+      ).pipe(
+        Effect.map((served): Kind =>
+          served.some((model) => model.providerID === providerOf(profile))
+            ? "missing"
+            : "auth",
+        ),
+        Effect.catchCause(() => Effect.succeed<Kind>("other")),
+      );
+
     // ---- writing --------------------------------------------------------
 
     const writeSession = (session: Session, compactedAt?: string) =>
@@ -2545,7 +2563,7 @@ export const layerSql = Layer.effectContext(
       yield* saveMoved(id, {
         from: first,
         to: profile,
-        reason: why === "blocked" || why === "auth" ? "provider" : why,
+        reason: why === "limit" || why === "context" ? why : "provider",
         ...(why === "auth" && { signedOut: true }),
         at: now,
         backAt:
@@ -4423,7 +4441,7 @@ export const layerSql = Layer.effectContext(
       const moved: Moved = {
         from,
         to: next.profile,
-        reason: why === "blocked" || why === "auth" ? "provider" : why,
+        reason: why === "limit" || why === "context" ? why : "provider",
         at: now,
         // With no time of the provider's, it tries the model again an hour on
         backAt: backAt ?? DateTime.addDuration(now, defaultCooldown),
@@ -4462,19 +4480,24 @@ export const layerSql = Layer.effectContext(
      * now; a blocked reply moves to the next entry with no retry and no
      * cooldown, as the same conversation is blocked again and the model isn't
      * limited; a model that isn't signed in skips its provider on that
-     * computer and moves the same way; too much context is compacted first, and if it fails again soon
+     * computer and moves the same way, as does a model its OpenCode serves
+     * none of that provider's; a model missing on its own moves the same way
+     * and skips nothing; too much context is compacted first, and if it fails again soon
      * moves to the next entry with a bigger window; a provider error is tried
      * once more on the same model and then moves. Any other error, a session
      * Upkeep didn't start, or a list with nothing usable left changes nothing.
      * True when it moved or retried.
      */
     const recover = Effect.fnUntraced(function* (row: Row, failure: Failed) {
-      const kind = classify(failure);
-
-      if (kind === "other") return false;
-
+      const said = classify(failure);
       const session = toSession(row);
       const { models } = session;
+      const kind =
+        said === "route"
+          ? yield* unserved(row.machine, session.profile)
+          : said;
+
+      if (kind === "other") return false;
 
       // Whatever the session, as the next one there needs to know
       if (kind === "auth")
@@ -4502,7 +4525,8 @@ export const layerSql = Layer.effectContext(
         yield* coolDown(model, backAt, "limit");
       }
 
-      if (kind === "auth")
+      // Going back to a missing model costs a failed turn, so it waits as long
+      if (kind === "auth" || kind === "missing")
         backAt = DateTime.addDuration(now, SignedOut.retryAfter);
 
       // Runs `choosing` once no switch is under way, with what a saved list
