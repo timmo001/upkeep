@@ -1325,6 +1325,8 @@ Trace full call paths and verify a concrete trigger scenario. Ignore style issue
 
 ### S2. `automations/triage-to-fix.md`
 
+Before it's switched on, it needs another way to write its note on the issue: a run's Triage tools only read (`packages/worker/src/agents/runners/posting.ts`), and its shell has no Triage token.
+
 ```markdown
 ---
 id: triage-to-fix

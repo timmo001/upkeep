@@ -7,7 +7,8 @@
  * Code Mode tools keep the login, so they only read: every write of theirs is
  * denied, but for downloads, which write on this machine. So are the tools
  * that would reach the login another way, start a program where it is, or act
- * outside the run.
+ * outside the run. Of Upkeep's own tools and Triage's, a run has only the reads
+ * named here.
  */
 import type { PermissionRule } from "@upkeep/opencode-client/Schema";
 
@@ -121,27 +122,25 @@ const off = [
   // Publishes a page or a file
   ...["create", "update", "delete"].map((tool) => `opencode_artifact_${tool}`),
   "files.write *",
-  // Upkeep's: answers or clears what's held, starts or ends sessions and
-  // runs, hands work to Shepherd, or speaks for a coordinator
-  ...[
-    "held_answer",
-    "held_withdraw",
-    "requests_reply",
-    "sessions_start",
-    "sessions_wake",
-    "sessions_end",
-    "runs_queue",
-    "automations_tryIt",
-    "github_shepherdAdd",
-    "github_shepherdStop",
-    "coordinators_send",
-    "coordinators_reply",
-    "coordinators_accept",
-    "coordinators_decline",
-    "coordinators_markRead",
-    "coordinators_checkpoint",
-    "coordinators_freshSession",
-  ].map((tool) => `upkeep_${tool}`),
+  // No run uses these, to read or to change
+  "ha-bridge_*",
+  "home-assistant_*",
+  "homeassistant_*",
+  "spook_*",
+  "kestrel_*",
+];
+
+/** All of a server's tools but those named, so a new one is refused too. */
+const only = (
+  server: string,
+  tools: ReadonlyArray<string>,
+): ReadonlyArray<PermissionRule> => [
+  deny(`${server}_*`),
+  ...tools.map((tool) => ({
+    action: `${server}_${tool}`,
+    resource: "*",
+    effect: "allow" as const,
+  })),
 ];
 
 export const noPosting: ReadonlyArray<PermissionRule> = [
@@ -149,6 +148,23 @@ export const noPosting: ReadonlyArray<PermissionRule> = [
   ...writesOnly("gh.write", ["run_download", "release_download"]),
   deny("gh.bot *"),
   ...off.map((action) => deny(action)),
+  // Upkeep's own tools change its records, speak to the user or start work
+  // elsewhere, so a run only reads
+  ...only("upkeep", [
+    "log_read",
+    "wiki_page",
+    "wiki_search",
+    "work_get",
+    "work_list",
+    "checks_fresh",
+  ]),
+  // The health runs look things up in Triage
+  ...only("triage", [
+    "list_issues",
+    "get_issue",
+    "get_issue_events",
+    "find_similar_issues",
+  ]),
   // `gh` has no login there, so it's refused with a word rather than a 401.
   // The others reach the Inbox or a browser, `dot`'s own one among them
   ...["gh", "plannotator", "browse", "dot agent browser"].flatMap((command) => [
@@ -157,7 +173,7 @@ export const noPosting: ReadonlyArray<PermissionRule> = [
   ]),
   // Code Mode's `fetch`, which runs in the server, to this machine's ports.
   // Only as these are written: other spellings of the address get through
-  ...["localhost", "127.", "[::1]"].map((host) =>
+  ...["localhost", "127.", "0.0.0.0", "[::"].map((host) =>
     deny("webfetch", `*://${host}*`),
   ),
   // The same as the tools above, from the shell, by name only
@@ -171,6 +187,15 @@ export const noPosting: ReadonlyArray<PermissionRule> = [
     "files delete",
     "opencode2 api",
     "opencode2 run",
+    // A run has no key for these, so this only says so sooner: a script runs them
+    "ssh",
+    "scp",
+    "sftp",
+    "rsync",
+    "ssh-add",
+    "git push",
+    "git -C * push",
+    "git -c * push",
   ].map((command) => deny("shell", `${command} *`)),
   // The login itself
   ...[

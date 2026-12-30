@@ -220,6 +220,12 @@ GitHub but not write to it, and nothing about that asks you:
   speak for a coordinator or hand a pull request to Shepherd. The only `dot`
   tool that writes there is the commit.
 - It can't publish: no artifacts, and no writes by the `files` tools.
+- Of Upkeep's own tools it can only read the log, wiki pages and search, work
+  and whether a check is fresh, and of Triage's it can only read. It has no
+  Home Assistant, Spook or Kestrel tools. So it can't record a check as passed,
+  propose a wiki change, message your Inbox or change a piece of work. Its
+  shell refuses `ssh`, `scp`, `sftp`, `rsync`, `ssh-add` and `git push`, by
+  name only.
 - It has no SSH key or agent: the private keys in `~/.ssh`, the folders it
   links to, GPG's private keys and the sockets of agents and open SSH
   connections are hidden, and `SSH_AUTH_SOCK` is unset. So its git
