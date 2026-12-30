@@ -868,6 +868,9 @@ export const bwrapOptions = (
     ["GOPATH", `${state}/go`],
     ["GOMODCACHE", `${cache}/go/pkg/mod`],
     ["HUTCH_HOME", `${state}/hutch`],
+    // Where Chromium's crash handler keeps its database, without which it
+    // doesn't start
+    ["CHROME_CONFIG_HOME", `${state}/chrome`],
     ["TEMP", hutchTemp],
     // Or Python and the like would take TEMP, which is emptied after each command
     ...(env["TMPDIR"] ? [] : [["TMPDIR", "/tmp"]]),
