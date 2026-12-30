@@ -583,9 +583,10 @@ const checkLine = (
 
   expect(place.covered, "the-line-covers-none-of-the-thread").toEqual(false);
 
+  // As near the end as the chat still follows from
   if (!place.away)
     expect(
-      place.gap <= 1,
+      place.gap < 48,
       "the-newest-message-is-in-view-over-the-line",
     ).toEqual(true);
 

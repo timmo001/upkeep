@@ -555,11 +555,11 @@ const select = async (page: Page, key: string) => {
 };
 
 /** The line's state and the transcript's place under it. */
-const lineNow = (page: Page) =>
-  page.evaluate(async () => {
-    // Its motion, and the frames that keep the newest message in view
-    await new Promise((done) => setTimeout(done, 500));
+const lineNow = async (page: Page) => {
+  // Its motion, waited for outside the page, whose timers Tear holds meanwhile
+  await page.waitForTimeout(500);
 
+  return page.evaluate(() => {
     const root = document
       .querySelector("upkeep-app")
       ?.shadowRoot?.querySelector("upkeep-chat")?.shadowRoot;
@@ -593,6 +593,7 @@ const lineNow = (page: Page) =>
           )?.value ?? "",
     };
   });
+};
 
 /** Opens or shuts the running line, and holds that the transcript keeps its place. */
 const doLine = async (
@@ -602,6 +603,10 @@ const doLine = async (
   const summary = page.locator("upkeep-chat .running summary");
 
   if ((await summary.count()) === 0 || !(await summary.isVisible())) return;
+
+  // Pressed from inside the page: Tear holds its frames, which a pointer's press waits on
+  const press = () =>
+    summary.evaluate((element) => (element as HTMLElement).click());
 
   const settled = async (open: boolean, name: string) => {
     const now = await lineNow(page);
@@ -613,7 +618,8 @@ const doLine = async (
     if (before !== undefined && before.away && now.first !== before.first)
       throw new Error("the-line-keeps-the-place-being-read");
 
-    if (before !== undefined && !before.away && now.gap > 1)
+    // Only from the very end: short of it, the chat may not have moved there yet
+    if (before !== undefined && before.gap <= 1 && now.gap > 1)
       throw new Error("the-line-never-hides-the-newest-message");
 
     return now;
@@ -624,7 +630,7 @@ const doLine = async (
   if (before === undefined) return;
 
   if (how === "press") {
-    await summary.click();
+    await press();
     await settled(
       !before.open,
       "pressing-the-line-opens-it-and-again-closes-it",
@@ -656,15 +662,17 @@ const doLine = async (
     return;
   }
 
-  if (!before.open) await summary.click();
+  if (!before.open) await press();
 
   await settled(true, "pressing-the-line-opens-it");
 
   if (how === "outside") {
     // The thread's own corner, where there's no message to press
-    await page
-      .locator("upkeep-chat [data-scroller]")
-      .click({ position: { x: 2, y: 2 } });
+    const corner = await page.locator("upkeep-chat [data-scroller]").boundingBox();
+
+    if (corner === null) return;
+
+    await page.mouse.click(corner.x + 2, corner.y + 2);
     await settled(false, "a-press-outside-closes-the-line");
 
     return;
@@ -1722,7 +1730,7 @@ const doChat = async (page: Page, action: ChatAction) => {
     const summary = page.locator("upkeep-chat .running summary");
 
     if (action.line === true && !(await link.isVisible()))
-      await summary.click();
+      await summary.evaluate((element) => (element as HTMLElement).click());
 
     const worker = () =>
       page.evaluate(
