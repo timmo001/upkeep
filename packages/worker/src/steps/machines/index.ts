@@ -25,6 +25,7 @@ import {
 } from "@upkeep/api/steps";
 import { Config, Effect, FileSystem, Predicate, Result, Stream } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import { gitEnv } from "../../checkouts/Git.ts";
 import { WorkerConfig } from "../../runtime/Config.ts";
 import { RunLog } from "../../runtime/RunLog.ts";
 import { CurrentRun } from "../../runtime/Steps.ts";
@@ -109,7 +110,7 @@ const runStage = Effect.fnUntraced(function* (
           detached: true,
           forceKillAfter: "2 seconds",
           extendEnv: true,
-          env: { GIT_TERMINAL_PROMPT: "0", NO_COLOR: "1" },
+          env: { GIT_TERMINAL_PROMPT: "0", NO_COLOR: "1", ...gitEnv() },
         }),
       );
 

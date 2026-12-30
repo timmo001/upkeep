@@ -51,6 +51,8 @@ export const environment = (built: Pick<Built, "trusted">) => ({
   MISE_TRUSTED_CONFIG_PATHS: built.trusted,
   MISE_YES: "1",
   GIT_TERMINAL_PROMPT: "0",
+  // Its own git runs no hooks or filters of the checkout's either
+  ...Git.gitEnv(),
 });
 
 export const build = Effect.fn("skills.build")(function* (
