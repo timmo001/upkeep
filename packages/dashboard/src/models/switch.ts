@@ -41,9 +41,15 @@ export const readModels = async (
   if ("models" in loaded) rememberModels(session.machine, loaded.models);
 };
 
-/** A profile as its button says it, by what was last read of the machine's models. */
-export const modelName = (profile: string, machine: string): string =>
-  labelOf(profile, knownModels.get(machine), profile);
+/** A profile as its button says it, by what was last read of the machine's models; undefined until they're read, so a menu never says a raw id first. */
+export const modelName = (
+  profile: string,
+  machine: string,
+): string | undefined => {
+  const models = knownModels.get(machine);
+
+  return models === undefined ? undefined : labelOf(profile, models, profile);
+};
 
 /** Switches a session to a profile; the session as the server then has it, or undefined when it didn't. */
 export const switchModel = async (
@@ -55,7 +61,7 @@ export const switchModel = async (
 
   if (model === undefined) return undefined;
 
-  const label = modelName(value, session.machine);
+  const label = modelName(value, session.machine) ?? value;
 
   picked(session.id, value);
 

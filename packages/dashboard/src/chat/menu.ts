@@ -107,7 +107,7 @@ export class SessionMenu extends LitElement {
       machine: string,
       moving: Moving | undefined,
       queued: boolean | undefined,
-      model: string,
+      model: string | undefined,
     ) =>
       menuItems(session, {
         title,
