@@ -33,9 +33,7 @@ import {
   launcherToken,
   places,
   reach,
-  runCache,
   secrets,
-  taskState,
   unlisted,
   within,
 } from "./block";
@@ -208,9 +206,6 @@ export const hiding = (
   directory?: string,
 ) => {
   mkdirSync(folder, { recursive: true });
-
-  for (const made of [runCache(env), ...taskState(env)])
-    mkdirSync(made, { recursive: true });
 
   const marker = realpathSync(folder);
 

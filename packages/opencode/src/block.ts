@@ -435,14 +435,14 @@ const repository = (folder: string, home: string) => {
 };
 
 /** Where tools cache for a run, in place of the user's own caches. */
-export const runCache = (env: Environment) =>
+const runCache = (env: Environment) =>
   `${env["XDG_CACHE_HOME"] || `${env["HOME"] ?? "/"}/.cache`}/upkeep/run-cache`;
 
 /**
  * Where mise notes which tasks are up to date, without which `mise run` stops.
  * The rest of its state, what it trusts among it, stays read-only.
  */
-export const taskState = (env: Environment) => {
+const taskState = (env: Environment) => {
   const state =
     env["MISE_STATE_DIR"] ||
     `${env["XDG_STATE_HOME"] || `${env["HOME"] ?? "/"}/.local/state`}/mise`;
@@ -597,6 +597,8 @@ export const reach = (env: Environment, directory: string | undefined) => {
     // Other worktrees of the repository, whose own git reads these
     ...(crowded ? [] : existing(others)),
     ...reached(env, roots),
+    // Never a run's to write, wherever its folder is: what's there runs outside
+    ...existing([`${home}/.hutch`]).filter((path) => bindable(path, roots)),
   ];
 
   return { roots, writable, sealed, crowded, gitDir: git?.own };
@@ -671,15 +673,41 @@ const gitSettings = (env: Environment) => {
   ];
 };
 
-/** bwrap's options, for the places that exist now. */
+/**
+ * The real `/`, an entry at a time, so that the block's own `/` belongs to the
+ * user. With `--dev-bind / /` it's nobody's, and `hutch` won't use a temporary
+ * folder under that. An entry made after the options is simply missing inside.
+ */
+const rootLayout = () =>
+  readdirSync("/", { withFileTypes: true }).flatMap((entry) => {
+    const path = `/${entry.name}`;
+
+    if (entry.isSymbolicLink())
+      return [["--symlink", readlinkSync(path), path]];
+
+    // Not a mount that no longer answers, which bwrap would stop at
+    return existsSync(path) ? [["--dev-bind", path, path]] : [];
+  });
+
+/** What `hutch` unpacks into, which every folder above must be the user's for. */
+const hutchTemp = "/hutch-tmp";
+
+/**
+ * bwrap's options, for the places that exist now. Makes the places a run caches
+ * in, so they can be opened for writing.
+ */
 export const bwrapOptions = (
   marker: string,
   env: Environment,
   directory?: string,
 ) => {
+  const cache = runCache(env);
+
+  for (const made of [cache, ...taskState(env)])
+    mkdirSync(made, { recursive: true });
+
   const { folders, sockets, files } = secrets(env);
   const { roots, writable, sealed, crowded, gitDir } = reach(env, directory);
-  const cache = runCache(env);
 
   // Not in `secrets`, or `grep` would refuse a folder for a socket it can't print
   const masked = new Set([
@@ -709,6 +737,8 @@ export const bwrapOptions = (
     ["BUN_INSTALL_CACHE_DIR", `${cache}/bun`],
     ["npm_config_cache", `${cache}/npm`],
     ["npm_config_store_dir", `${cache}/pnpm`],
+    ["HUTCH_HOME", `${cache}/hutch`],
+    ["TEMP", hutchTemp],
     [
       "PLAYWRIGHT_BROWSERS_PATH",
       env["PLAYWRIGHT_BROWSERS_PATH"] ??
@@ -717,7 +747,8 @@ export const bwrapOptions = (
   ];
 
   return [
-    ["--dev-bind", "/", "/"],
+    ...rootLayout(),
+    ["--perms", "0700", "--tmpfs", hutchTemp],
     // Ahead of the hidden places, some of which are inside these
     ...roots.map((path) => ["--ro-bind", path, path]),
     ...writable.map((path) => ["--bind", path, path]),
@@ -736,6 +767,8 @@ export const bwrapOptions = (
       name,
       value,
     ]),
+    // Read-only, as the real one is to the user. Last, after what's made in it
+    ["--remount-ro", "/"],
   ].flat();
 };
 
