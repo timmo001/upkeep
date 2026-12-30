@@ -84,6 +84,12 @@ const off = [
   "browser",
   "chrome-devtools_*",
   "github_*",
+  // Starts and messages agents that still have the login, and posts to the user
+  "plannotator",
+  "plannotator_*",
+  "plannotator-inbox_*",
+  // Can hold a copied token
+  "system-bridge_get_clipboard",
   // Runs something outside the shell, where the login still is
   ...[
     "aube",
@@ -143,9 +149,17 @@ export const noPosting: ReadonlyArray<PermissionRule> = [
   ...writesOnly("gh.write", ["run_download", "release_download"]),
   deny("gh.bot *"),
   ...off.map((action) => deny(action)),
-  // `gh` has no login there, so it's refused with a word rather than a 401
-  deny("shell", "gh *"),
-  deny("shell", "*/gh *"),
+  // `gh` has no login there, so it's refused with a word rather than a 401.
+  // The others reach the Inbox or a browser, `dot`'s own one among them
+  ...["gh", "plannotator", "browse", "dot agent browser"].flatMap((command) => [
+    deny("shell", `${command} *`),
+    deny("shell", `*/${command} *`),
+  ]),
+  // Code Mode's `fetch`, which runs in the server, to this machine's ports.
+  // Only as these are written: other spellings of the address get through
+  ...["localhost", "127.", "[::1]"].map((host) =>
+    deny("webfetch", `*://${host}*`),
+  ),
   // The same as the tools above, from the shell, by name only
   ...[
     "upkeep held answer",
