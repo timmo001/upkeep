@@ -309,6 +309,8 @@ export const Whoami = Schema.Struct({
   approves: Schema.optionalKey(Schema.Boolean),
   /** Whether the user can say from here which sign-ins are theirs. */
   claims: Schema.optionalKey(Schema.Boolean),
+  /** With `claims`: it was said once already, and is open again as none counts. */
+  reopened: Schema.optionalKey(Schema.Boolean),
 });
 
 export interface Whoami extends Schema.Schema.Type<typeof Whoami> {}

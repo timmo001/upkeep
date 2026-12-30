@@ -185,7 +185,7 @@ export class SignIns extends Sheet {
 
     if (tokens === undefined) return nothing;
 
-    const choices = claimable(tokens, this.me?.token, this.me?.claims === true);
+    const choices = claimable(tokens, this.me ?? {});
     const rest = tokens.filter((token) => !choices.includes(token));
     const names = choices.filter((token) => this.picked.has(token.id)).map((token) => token.name);
     const [first, ...others] = choices

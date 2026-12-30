@@ -57,7 +57,11 @@ test("a new server's first sign-in is claimed once, and only it", async () => {
     }),
   );
 
-  expect(outcome.before).toMatchObject({ approves: false, claims: true });
+  expect(outcome.before).toMatchObject({
+    approves: false,
+    claims: true,
+    reopened: false,
+  });
   expect(outcome.picked).toEqual(["desktop"]);
   expect(outcome.after).toMatchObject({ approves: true, claims: false });
   expect(outcome.later).toMatchObject({ approves: false, claims: false });
@@ -326,7 +330,11 @@ test("once none counts, the choice opens again, once, from any dashboard sign-in
   );
 
   expect(outcome.closed).toMatchObject({ approves: false, claims: false });
-  expect(outcome.open).toMatchObject({ approves: false, claims: true });
+  expect(outcome.open).toMatchObject({
+    approves: false,
+    claims: true,
+    reopened: true,
+  });
   expect(outcome.picked).toEqual(["browser"]);
   expect(outcome.after).toMatchObject({ approves: true, claims: false });
   expect(outcome.again.message).toContain("already");

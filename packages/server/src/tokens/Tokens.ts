@@ -330,6 +330,7 @@ export const make = Effect.gen(function* () {
 
     const token = yield* tokenOf(row);
     const claims = yield* mayClaim(row);
+    const reopened = claims && (yield* claimed);
 
     return {
       token: token.id,
@@ -339,6 +340,7 @@ export const make = Effect.gen(function* () {
       ...(token.scope === "dashboard" && {
         approves: row.approves === 1,
         claims,
+        ...(claims && { reopened }),
       }),
     } satisfies Whoami;
   });

@@ -16,11 +16,13 @@ const signIn = (id: string, approves?: boolean) =>
     ...(approves !== undefined && { approves }),
   });
 
-const tokens = [signIn("old"), signIn("laptop", false), signIn("phone", false)];
-const ids = (me: string, claims = true) => claimable(tokens, me, claims).map((token) => token.id);
+// A sign-in from before this was recorded is left among them once it opens again
+const tokens = [signIn("old"), signIn("laptop", false), signIn("phone", false), signIn("tv", true)];
+const ids = (claims: boolean, reopened = false) =>
+  claimable(tokens, { claims, reopened }).map((token) => token.id);
 
 test("offers the older sign-ins the first time, and every uncounted one once it opens again", () => {
-  expect(ids("old")).toEqual(["old"]);
-  expect(ids("laptop")).toEqual(["old", "laptop", "phone"]);
-  expect(ids("laptop", false)).toEqual([]);
+  expect(ids(true)).toEqual(["old"]);
+  expect(ids(true, true)).toEqual(["old", "laptop", "phone"]);
+  expect(ids(false)).toEqual([]);
 });
