@@ -197,7 +197,7 @@ export const make = Effect.gen(function* () {
         onNone: () => [],
         onSome: (kept) =>
           Object.entries(kept.shown).flatMap(([key, popup]) =>
-            kept.boot === boot
+            kept.boot === boot && boot !== ""
               ? [[key, popup] as const]
               : Option.toArray(withoutId(popup)).map(
                   (left) => [key, left] as const,
