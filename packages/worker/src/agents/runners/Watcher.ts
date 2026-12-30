@@ -391,9 +391,7 @@ export const make = Effect.gen(function* () {
     // the last read, so an idle session costs no call between turns
     const stamp = found.time.updated ?? found.time.created;
 
-    const messages = working
-      ? ((yield* quiet(recent(session))) ?? [])
-      : [];
+    const messages = working ? ((yield* quiet(recent(session))) ?? []) : [];
 
     const activity = working ? activityOf(messages) : undefined;
 

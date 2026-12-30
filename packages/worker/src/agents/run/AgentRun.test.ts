@@ -22,7 +22,14 @@ import { Service as Sessions } from "@upkeep/api/sessions/Service";
 import { Service as Summary } from "@upkeep/api/summary/Service";
 import { Service as Wiki } from "@upkeep/api/wiki/Service";
 import { expect, test } from "bun:test";
-import { ConfigProvider, Deferred, Effect, Layer, Option, Schema } from "effect";
+import {
+  ConfigProvider,
+  Deferred,
+  Effect,
+  Layer,
+  Option,
+  Schema,
+} from "effect";
 import { Checkouts, type Worktree } from "../../checkouts/Checkouts.ts";
 import { WorkerConfig } from "../../runtime/Config.ts";
 import { claimedRun, makeCurrent } from "../../runtime/fixtures.ts";
@@ -198,7 +205,8 @@ const stuckRun = async (again: boolean) => {
           yield* Deferred.succeed(told, undefined);
           stops.set(session, {
             again,
-            reason: "The agent's execute script was stuck (5,000 calls), after running for 6 minutes",
+            reason:
+              "The agent's execute script was stuck (5,000 calls), after running for 6 minutes",
             told,
           });
         }),

@@ -7700,9 +7700,10 @@ test("a script that ended before it could be stopped isn't noted or counted", as
 
       const ended = {
         stops: yield* scriptStops(worker.id),
-        log: (yield* log.read({ kinds: ["session"], limit: 50 })).entries.filter(
-          (entry) => entry.text.includes("script"),
-        ),
+        log: (yield* log.read({
+          kinds: ["session"],
+          limit: 50,
+        })).entries.filter((entry) => entry.text.includes("script")),
         cards: yield* cards,
       };
 
@@ -7926,7 +7927,7 @@ test("Start fresh on a worker's stuck script card starts that worker afresh, and
 
         const report = sessions.scriptStuck({
           session: worker.id,
-        script: "msg_a:0",
+          script: "msg_a:0",
           seen: "5,000 calls",
         });
 
