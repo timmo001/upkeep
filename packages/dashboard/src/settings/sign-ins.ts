@@ -14,6 +14,7 @@ import { DateTime, Effect, Schedule } from "effect";
 import { css, html, nothing } from "lit";
 import { checkedOf, Sheet } from "../search/sheet.ts";
 import type { Remote } from "../shell/remote.ts";
+import { claimable } from "./claim.ts";
 
 const when = (at: DateTime.Utc) =>
   new Date(DateTime.toEpochMillis(at)).toLocaleString([], {
@@ -184,13 +185,7 @@ export class SignIns extends Sheet {
 
     if (tokens === undefined) return nothing;
 
-    const claims = this.me?.claims === true;
-    const older = tokens.filter((token) => token.approves === undefined);
-    const choices = !claims
-      ? []
-      : older.length > 0
-        ? older
-        : tokens.filter((token) => token.approves !== true);
+    const choices = claimable(tokens, this.me?.token, this.me?.claims === true);
     const rest = tokens.filter((token) => !choices.includes(token));
     const names = choices.filter((token) => this.picked.has(token.id)).map((token) => token.name);
     const [first, ...others] = choices
