@@ -218,6 +218,8 @@ export const layer = Layer.effect(
           active.includes(found.value.id),
         );
 
+        // Made before a restart, so its folder has had an agent in it
+        agentEntered(found.value.location.directory);
         started.set(input.key, session);
 
         return session;

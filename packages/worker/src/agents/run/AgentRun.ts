@@ -58,6 +58,7 @@ import {
   type Pushed,
   type Worktree,
 } from "../../checkouts/Checkouts.ts";
+import { agentEntered } from "../../checkouts/block.ts";
 import { applyPatch, whileMoved } from "../../checkouts/landing.ts";
 import * as Git from "../../checkouts/Git.ts";
 import { ownFiles } from "../../checkouts/ownFiles.ts";
@@ -2804,6 +2805,10 @@ export const make = Effect.gen(function* () {
                   name: request.key,
                   run: current.run.id,
                 });
+
+      // A folder taken up again has had an agent in it, whatever its mark says
+      if (request.resume !== undefined || Option.isSome(adopted))
+        agentEntered(workspace.path);
 
       if (workspace.worktree !== undefined) {
         yield* settleMise(workspace.path, request.foreign === true);
