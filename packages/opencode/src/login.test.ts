@@ -5,16 +5,20 @@
  */
 import { expect, test } from "bun:test";
 /* oxlint-disable timmo-effect/prefer-platform-services -- the test lays out a home on disk for the plugin to look at */
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Effect } from "effect";
 import {
   bwrapOptions,
   hiding,
   make,
+  readRefusal,
   refusal,
+  searchRefusal,
   shellLock,
   withoutLogin,
+  worktreeRefusal,
+  writeRefusal,
   type Session,
 } from "./login";
 
@@ -28,9 +32,12 @@ const run = { upkeep: { run: "run_1" } };
 const care = { upkeep: { run: "run_2", machineCare: true } };
 const other = { action: "shell", resource: "gh *", effect: "deny" } as const;
 
+const work = join(home, "work");
+const location = { directory: work };
+
 const sessions = {
-  fix: { metadata: run, permissions: [other, shellLock] },
-  subagent: { parentID: "fix" },
+  fix: { metadata: run, permissions: [other, shellLock], location },
+  subagent: { parentID: "fix", location },
   care: { metadata: care },
   helper: { parentID: "care" },
   unclear: { metadata: { upkeep: { run: "run_3", machineCare: "yes" } } },
@@ -40,7 +47,7 @@ const sessions = {
   },
 } satisfies Record<string, Session<string>>;
 
-const open = () => {
+const open = (given: { [name: string]: string } = env) => {
   const allowed: Array<readonly [string, unknown]> = [];
 
   const login = make<string, string>(
@@ -61,7 +68,7 @@ const open = () => {
         }),
     },
     folder,
-    env,
+    given,
   );
 
   const shell = async (sessionID: string, command = "gh api user") => {
@@ -84,21 +91,28 @@ const unhidden = () => ({
   workdir: "/",
 });
 
-const locked = () => ({
-  command: `${hiding(folder, env)}${withoutLogin(folder, "gh api user")}`,
+const locked = (directory: string | undefined = work) => ({
+  command: `${hiding(folder, env, directory)}${withoutLogin(folder, "gh api user")}`,
   workdir: "/",
 });
 
 test("a run's commands, and its subagents', start with no login and it hidden", async () => {
   const { shell } = open();
 
+  mkdirSync(work, { recursive: true });
+
   expect(await shell("fix")).toEqual(locked());
   expect(await shell("subagent")).toEqual(locked());
 });
 
 test("a session that can't be read, or whose mark can't, is hidden from", async () => {
-  expect(await open().shell("gone")).toEqual(locked());
-  expect(await open().shell("unclear")).toEqual(locked());
+  const unplaced = {
+    command: `${hiding(folder, env)}${withoutLogin(folder, "gh api user")}`,
+    workdir: "/",
+  };
+
+  expect(await open().shell("gone")).toEqual(unplaced);
+  expect(await open().shell("unclear")).toEqual(unplaced);
 });
 
 test("a machine care run, and its subagents, get no bwrap", async () => {
@@ -119,19 +133,167 @@ test("a command copied from an earlier one is wrapped once", async () => {
 test("what holds a login is hidden where it exists, and tokens are unset", () => {
   mkdirSync(join(home, ".config", "gh"), { recursive: true });
   mkdirSync(join(home, ".config", "upkeep"), { recursive: true });
-  writeFileSync(join(home, ".config", "upkeep", "server.env.old"), "");
-  writeFileSync(join(home, ".config", "upkeep", "client.json"), "");
+  mkdirSync(join(home, ".config", "opencode"), { recursive: true });
+  mkdirSync(join(home, ".local", "state", "opencode"), { recursive: true });
+  mkdirSync(join(home, ".local", "bin"), { recursive: true });
+  writeFileSync(join(home, ".config", "opencode", "service.json"), "");
 
   const options = bwrapOptions(folder, {
     ...env,
     SOME_BEARER: `gho_${"a".repeat(36)}`,
+    UPKEEP_OTHER_TOKEN: "made-up",
+    UPKEEP_MACHINE: "station",
   }).join(" ");
 
   expect(options).toContain(`--tmpfs ${join(home, ".config", "gh")}`);
-  expect(options).toContain("server.env.old");
-  expect(options).not.toContain("client.json");
+  expect(options).toContain(`--tmpfs ${join(home, ".config", "upkeep")}`);
+  expect(options).toContain(
+    `--tmpfs ${join(home, ".local", "state", "opencode")}`,
+  );
+  expect(options).toContain(
+    `/dev/null ${join(home, ".config", "opencode", "service.json")}`,
+  );
+
+  expect(options).toContain(`--ro-bind ${home} ${home}`);
   expect(options).not.toContain("github-bot");
   expect(options).toContain("--unsetenv SOME_BEARER");
+  expect(options).toContain("--unsetenv UPKEEP_OTHER_TOKEN");
+  expect(options).toContain("--unsetenv UPKEEP_ADMIN_TOKEN");
+  expect(options).not.toContain("--unsetenv UPKEEP_MACHINE");
+});
+
+test("a run writes only its folder and git's, not what git reads to run a program", () => {
+  const main = join(home, "main");
+  const tree = join(home, "tree");
+  const own = join(main, ".git", "worktrees", "tree");
+  const other = join(main, ".git", "worktrees", "other");
+
+  rmSync(main, { recursive: true, force: true });
+  rmSync(tree, { recursive: true, force: true });
+
+  for (const made of [own, other, tree]) mkdirSync(made, { recursive: true });
+
+  writeFileSync(join(main, ".git", "config"), "");
+  writeFileSync(join(tree, ".git"), `gitdir: ${own}\n`);
+  writeFileSync(join(own, "gitdir"), `${join(tree, ".git")}\n`);
+  writeFileSync(join(own, "commondir"), "../..\n");
+
+  const options = (directory: string) =>
+    bwrapOptions(folder, env, directory).join(" ");
+
+  const linked = options(tree);
+
+  for (const open of [tree, join(main, ".git"), own])
+    expect(linked).toContain(`--bind ${open} ${open}`);
+
+  for (const sealed of [
+    join(main, ".git", "config"),
+    join(main, ".git", "hooks"),
+    join(tree, ".git"),
+    join(own, "commondir"),
+    other,
+  ])
+    expect(linked).toContain(`--ro-bind ${sealed} ${sealed}`);
+
+  expect(linked).not.toContain(`--bind ${main} `);
+
+  // A folder a run points at the home opens nothing
+  for (const point of [
+    () => symlinkSync(join(home, ".config"), join(work, ".git")),
+    () => writeFileSync(join(work, ".git"), `gitdir: ${own}\n`),
+  ]) {
+    rmSync(join(work, ".git"), { force: true });
+    point();
+
+    expect(options(work)).not.toContain(`--bind ${join(home, ".config")}`);
+    expect(options(work)).not.toContain(`--bind ${join(main, ".git")}`);
+  }
+
+  rmSync(join(work, ".git"), { force: true });
+
+  // Nor does a session in a folder that holds more than its work
+  for (const broad of [home, join(home, ".config"), "/"])
+    expect(options(broad)).not.toContain(`--bind ${broad} ${broad} `);
+});
+
+test("a run's file tools can't read a login, or write outside its folder", async () => {
+  const { login } = open();
+
+  mkdirSync(join(home, ".local", "bin"), { recursive: true });
+  mkdirSync(join(home, ".config", "upkeep"), { recursive: true });
+  rmSync(join(home, "planted"), { force: true });
+  symlinkSync(join(home, ".local", "bin", "grep"), join(home, "planted"));
+
+  const tried = (
+    sessionID: string,
+    tool: string,
+    input: { readonly path?: string; readonly patchText?: string },
+  ) =>
+    Effect.runPromise(
+      login.beforeTool({ tool, sessionID, input }).pipe(
+        Effect.as("ran"),
+        Effect.catch((error) => Effect.succeed(error.message)),
+      ),
+    );
+
+  const token = join(home, ".config", "upkeep", "cli.token");
+
+  expect(await tried("fix", "read", { path: token })).toBe(readRefusal);
+  expect(await tried("subagent", "grep", { path: "~/.config/upkeep" })).toBe(
+    readRefusal,
+  );
+
+  for (const [tool, input] of [
+    ["write", { path: join(home, ".local", "bin", "grep") }],
+    ["write", { path: "~/.zprofile" }],
+    ["edit", { path: join(home, "planted") }],
+    ["patch", { patchText: "*** Add File: ~/.config/systemd/user/x.service" }],
+    ["write", { path: token }],
+  ] as const) {
+    mkdirSync(join(home, ".config", "systemd"), { recursive: true });
+
+    expect(await tried("fix", tool, input)).toBe(writeRefusal);
+  }
+
+  expect(await tried("fix", "read", { path: "~/.zprofile" })).toBe("ran");
+  expect(await tried("fix", "write", { path: join(home, "a.ts") })).toBe(
+    writeRefusal,
+  );
+  expect(await tried("fix", "write", { path: join(work, "a.ts") })).toBe("ran");
+  expect(await tried("fix", "write", { path: "/tmp/a.ts" })).toBe("ran");
+  expect(await tried("care", "write", { path: "~/.zprofile" })).toBe("ran");
+  expect(await tried("coordinated", "read", { path: token })).toBe("ran");
+});
+
+test("a run's file tools can't search above a login, and the NAS skips only bwrap", async () => {
+  const { login, shell } = open();
+
+  mkdirSync(join(home, ".config", "gh"), { recursive: true });
+  mkdirSync(join(home, "work"), { recursive: true });
+
+  const tried = (tool: string, input: { readonly path?: string }) =>
+    Effect.runPromise(
+      login.beforeTool({ tool, sessionID: "fix", input }).pipe(
+        Effect.as("ran"),
+        Effect.catch((error) => Effect.succeed(error.message)),
+      ),
+    );
+
+  for (const path of [join(home, ".config"), home, "/"])
+    expect(await tried("grep", { path })).toBe(searchRefusal);
+
+  expect(await tried("grep", { path: join(home, "work") })).toBe("ran");
+  expect(await tried("glob", { path: join(home, ".config") })).toBe("ran");
+  expect(await tried("opencode_worktree_create", {})).toBe(worktreeRefusal);
+
+  // A run's own command can't turn the hiding off
+  expect(await shell("fix", "export UPKEEP_NO_BWRAP=1; true")).toEqual({
+    command: `${hiding(folder, env, work)}${withoutLogin(folder, "export UPKEEP_NO_BWRAP=1; true")}`,
+    workdir: "/",
+  });
+  expect(await open({ ...env, UPKEEP_NO_BWRAP: "1" }).shell("fix")).toEqual(
+    unhidden(),
+  );
 });
 
 test("another session's command is left as it was", async () => {

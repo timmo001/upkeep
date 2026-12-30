@@ -4,8 +4,12 @@
  * folder and a token nothing accepts, so nothing it runs can post as the user.
  * Its first line runs the same shell again inside bubblewrap, with the places a
  * login is kept empty, so a script the command runs can't find it either.
- * Reading goes through the `gh` tools, which keep the login. A machine care
- * run needs root and the user's services, so it gets the token but no bwrap.
+ * Upkeep's and OpenCode's own logins go the same way. The home is read-only in
+ * there but for where the run's work is, so it can't leave something for the
+ * user's shell, services or git to run outside; the file tools write by the
+ * same list. Reading GitHub goes through the `gh` tools, which keep
+ * the login. A machine care run needs root and the user's services, so it gets
+ * the token but no bwrap.
  *
  * The worker starts such a session with `shellLock`, no shell at all, and it's
  * lifted here. So a plugin that predates this never hands a run the login.
@@ -13,12 +17,19 @@
 /* oxlint-disable timmo-effect/prefer-platform-services -- the line is made from what's on disk as the command is, with plain Bun, as the plugin imports nothing from Upkeep */
 import { createHash } from "node:crypto";
 import {
+  accessSync,
+  constants,
+  type Dirent,
   existsSync,
+  lstatSync,
   mkdirSync,
   readdirSync,
+  readFileSync,
+  readlinkSync,
   realpathSync,
   writeFileSync,
 } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
 import { Tool } from "@opencode/schema/tool";
 import { Effect, Option, Schema } from "effect";
 
@@ -52,17 +63,34 @@ const existing = (paths: ReadonlyArray<string | undefined>) => [
   ),
 ];
 
-/** bwrap's options, for the places that exist now. */
-export const bwrapOptions = (marker: string, env: Environment) => {
-  const home = env["HOME"] ?? "/";
-  const configs = [env["XDG_CONFIG_HOME"], `${home}/.config`];
-  const shares = [env["XDG_DATA_HOME"], `${home}/.local/share`];
-  const user = process.getuid?.();
+const under = (
+  bases: ReadonlyArray<string | undefined>,
+  names: ReadonlyArray<string>,
+) =>
+  bases.flatMap((base) => (base ? names.map((name) => `${base}/${name}`) : []));
 
-  const under = (bases: typeof configs, names: ReadonlyArray<string>) =>
-    bases.flatMap((base) =>
-      base ? names.map((name) => `${base}/${name}`) : [],
-    );
+const places = (env: Environment) => {
+  const home = env["HOME"] ?? "/";
+
+  return { home, configs: [env["XDG_CONFIG_HOME"], `${home}/.config`] };
+};
+
+const within = (path: string, folders: ReadonlyArray<string>) =>
+  folders.some(
+    (folder) =>
+      path === folder ||
+      path.startsWith(folder === "/" ? folder : `${folder}/`),
+  );
+
+/**
+ * Where a login is kept, for a run to see none of it, and the folders of the
+ * sockets that start a process outside.
+ */
+const secrets = (env: Environment) => {
+  const { home, configs } = places(env);
+  const shares = [env["XDG_DATA_HOME"], `${home}/.local/share`];
+  const states = [env["XDG_STATE_HOME"], `${home}/.local/state`];
+  const user = process.getuid?.();
 
   const folders = existing([
     env["GH_CONFIG_DIR"],
@@ -73,65 +101,378 @@ export const bwrapOptions = (marker: string, env: Environment) => {
       "chromium",
       "google-chrome",
       "BraveSoftware",
+      // Upkeep's tokens, the server's GitHub token and App key among them
+      "upkeep",
     ]),
+    // OpenCode's server password, and what's left over from writing it
+    ...under(states, ["opencode"]),
     `${home}/.mozilla`,
     ...under(shares, ["keyrings", "kwalletd"]),
-    // The session bus (keyring, systemd) and the sockets of what can start a
-    // process outside: systemd, podman, Herdr, pitchfork, tmux
+    // The session bus (keyring, systemd) and what else is running keeps there
     env["XDG_RUNTIME_DIR"],
     `/run/user/${user}`,
-    `${env["XDG_STATE_HOME"] ?? `${home}/.local/state`}/pitchfork/sock`,
+  ]);
+
+  // Of podman, Herdr, pitchfork and tmux: nothing in them to read
+  const sockets = existing([
+    ...under(states, ["pitchfork/sock"]),
     `/tmp/tmux-${user}`,
     `/tmp/opencode-pty-${user}`,
   ]);
 
-  const server = under(configs, ["upkeep"]).flatMap((folder) =>
-    existsSync(folder)
-      ? readdirSync(folder)
-          // The server's GitHub token and App key, and the copies of them
-          .filter((name) => name.startsWith("server.env"))
-          .map((name) => `${folder}/${name}`)
-      : [],
-  );
-
   const files = existing([
     `${home}/.git-credentials`,
     `${home}/.netrc`,
-    ...under(configs, ["git/credentials", "hub"]),
+    ...under(configs, ["git/credentials", "hub", "opencode/service.json"]),
     ...under(shares, ["opencode/auth.json"]),
-    ...server,
-  ]).filter((file) => !folders.some((folder) => file.startsWith(`${folder}/`)));
+  ]).filter((file) => !within(file, folders));
+
+  return { folders, sockets, files };
+};
+
+const canWrite = (path: string) => {
+  try {
+    accessSync(path, constants.W_OK);
+
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+const entriesOf = (folder: string): Array<Dirent> => {
+  try {
+    return readdirSync(folder, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+};
+
+/** The first line of one of git's pointer files, as a path from `base`. */
+const pointed = (file: string, base: string, prefix = "") => {
+  try {
+    if (!lstatSync(file).isFile()) return undefined;
+
+    const [line = ""] = readFileSync(file, "utf8").split("\n");
+
+    return line.startsWith(prefix) && line.length > prefix.length
+      ? realpathSync(resolve(base, line.slice(prefix.length)))
+      : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+/**
+ * The git folder of the repository a folder is in. A run can write its own
+ * `.git`, so a link there opens nothing, and a `.git` file only a git folder
+ * that already points back at it.
+ */
+const repository = (folder: string, home: string) => {
+  for (let at = folder; at !== home; at = dirname(at)) {
+    const file = `${at}/.git`;
+    let kind;
+
+    try {
+      kind = lstatSync(file);
+    } catch {
+      if (at === dirname(at)) return undefined;
+
+      continue;
+    }
+
+    if (kind.isDirectory()) return { common: file };
+
+    const own = pointed(file, at, "gitdir: ");
+
+    if (own === undefined || pointed(`${own}/gitdir`, own) !== file)
+      return undefined;
+
+    const common = pointed(`${own}/commondir`, own);
+
+    return common !== undefined && dirname(own) === `${common}/worktrees`
+      ? { common, own, file }
+      : undefined;
+  }
+
+  return undefined;
+};
+
+/** Where tools cache for a run, in place of the user's own caches. */
+const runCache = (env: Environment) =>
+  `${env["XDG_CACHE_HOME"] || `${env["HOME"] ?? "/"}/.cache`}/upkeep/run-cache`;
+
+/**
+ * Where mise notes which tasks are up to date, without which `mise run` stops.
+ * The rest of its state, what it trusts among it, stays read-only.
+ */
+const taskState = (env: Environment) => {
+  const state =
+    env["MISE_STATE_DIR"] ||
+    `${env["XDG_STATE_HOME"] || `${env["HOME"] ?? "/"}/.local/state`}/mise`;
+
+  return existsSync(state)
+    ? [`${state}/task-sources`, `${state}/task-auto-outputs`]
+    : [];
+};
+
+/**
+ * What `PATH` reaches outside the read-only folders that a run could write: a
+ * folder of its own, or what a link in one of the home's folders points to.
+ */
+const reached = (env: Environment, roots: ReadonlyArray<string>) =>
+  existing(
+    existing(
+      (env["PATH"] ?? "").split(":").filter((entry) => entry.startsWith("/")),
+    ).flatMap((folder) =>
+      within(folder, roots)
+        ? entriesOf(folder)
+            .filter((entry) => entry.isSymbolicLink())
+            .map((entry) => `${folder}/${entry.name}`)
+        : [folder],
+    ),
+  ).filter(
+    (path) =>
+      !within(path, roots) &&
+      !roots.some((root) => within(root, [path])) &&
+      canWrite(path),
+  );
+
+/**
+ * Where a run whose session is in `directory` may write. The `roots`, the home
+ * and any XDG folder kept outside it, are read-only but for the `writable`
+ * places, and the `sealed` ones are read-only again: what git reads to choose
+ * a program, which the worker's and the user's own git would then run. Each
+ * writable place is a mount, so it can't be moved aside and made again.
+ */
+const reach = (env: Environment, directory: string | undefined) => {
+  const home = existing([env["HOME"]])[0] ?? "/";
+
+  const roots = existing([
+    home,
+    env["XDG_CONFIG_HOME"],
+    env["XDG_DATA_HOME"],
+    env["XDG_STATE_HOME"],
+    env["XDG_CACHE_HOME"],
+  ]);
+
+  // Never a folder that holds more than a run's work
+  const broad = [
+    home,
+    ...[".config", ".cache", ".local/bin", ".local/share", ".local/state"].map(
+      (name) => `${home}/${name}`,
+    ),
+  ];
+
+  const [own] = existing([directory]).filter(
+    (folder) => !broad.some((path) => within(path, [folder])),
+  );
+
+  const git = own === undefined ? undefined : repository(own, home);
+  const worktrees = git && existing([`${git.common}/worktrees`]);
+
+  // The hooks folder, where a run could otherwise make one
+  if (git && !existsSync(`${git.common}/hooks`) && canWrite(git.common))
+    mkdirSync(`${git.common}/hooks`);
+
+  const writable = [
+    ...new Set([
+      ...existing([own, git?.common]),
+      ...(worktrees ?? []),
+      ...existing([git?.own, runCache(env), ...taskState(env)]),
+    ]),
+  ];
+
+  const sealed = [
+    ...existing(
+      git
+        ? [
+            ...["config", "config.worktree", "hooks", "modules"].map(
+              (name) => `${git.common}/${name}`,
+            ),
+            git.file,
+            ...["commondir", "gitdir", "config.worktree"].map(
+              (name) => git.own && `${git.own}/${name}`,
+            ),
+          ]
+        : [],
+    ),
+    // Other worktrees of the repository, whose own git reads these
+    ...(worktrees ?? []).flatMap((folder) =>
+      entriesOf(folder)
+        .map((entry) => `${folder}/${entry.name}`)
+        .filter((path) => path !== git?.own),
+    ),
+    ...reached(env, roots),
+  ];
+
+  return { roots, writable, sealed };
+};
+
+/** An environment variable that holds Upkeep's or OpenCode's login. */
+const ownLogin =
+  /^(?:UPKEEP|OPENCODE2?)(?:_\w+)?_(?:TOKEN|PASSWORD|KEY|BEARER|SECRET)$/;
+
+const dropIns = "/etc/ssh/ssh_config.d";
+
+/**
+ * Inside, root's files look like nobody's, and ssh stops at a system drop-in
+ * it doesn't see as its own or root's, so it gets a copy that's the user's.
+ */
+const sshDropIns = (marker: string) => {
+  if (!existsSync(dropIns)) return [];
+
+  const copy = `${marker}-ssh_config.d`;
+
+  mkdirSync(copy, { recursive: true });
+
+  for (const name of readdirSync(dropIns))
+    if (name.endsWith(".conf") && existsSync(`${dropIns}/${name}`))
+      writeFileSync(`${copy}/${name}`, readFileSync(`${dropIns}/${name}`), {
+        mode: 0o644,
+      });
+
+  return [["--ro-bind", copy, dropIns]];
+};
+
+/** bwrap's options, for the places that exist now. */
+export const bwrapOptions = (
+  marker: string,
+  env: Environment,
+  directory?: string,
+) => {
+  const { folders, sockets, files } = secrets(env);
+  const { roots, writable, sealed } = reach(env, directory);
+  const cache = runCache(env);
 
   // git over SSH and signed commits
   const agent = existing([env["SSH_AUTH_SOCK"]]);
 
-  // zsh reads these before the line that hides, so nothing a run starts may
-  // write them: made where missing, and read-only inside
-  const startup = [".zshenv", ".zshenv.zwc"].map((name) => {
-    const file = `${env["ZDOTDIR"] ?? home}/${name}`;
-
-    if (!existsSync(file)) writeFileSync(file, "", { flag: "a" });
-
-    return realpathSync(file);
-  });
-
   const unset = [
     "DBUS_SESSION_BUS_ADDRESS",
-    "DOT_GH_MCP_BEARER",
-    "UPKEEP_GITHUB_USER_TOKEN",
-    "UPKEEP_GITHUB_APP_PRIVATE_KEY",
-    ...Object.keys(env).filter((name) => githubToken.test(env[name] ?? "")),
+    launcherToken,
+    "UPKEEP_TOKEN",
+    "UPKEEP_ADMIN_TOKEN",
+    "UPKEEP_PLUGIN_TOKEN",
+    "OPENCODE_PASSWORD",
+    "OPENCODE_SERVER_PASSWORD",
+    ...Object.keys(env).filter(
+      (name) => ownLogin.test(name) || githubToken.test(env[name] ?? ""),
+    ),
+  ];
+
+  // What a tool would write to the user's own caches, which the home has no
+  // room for. Browsers already installed are still read from there
+  const caches = [
+    ["XDG_CACHE_HOME", cache],
+    ["BUN_INSTALL_CACHE_DIR", `${cache}/bun`],
+    ["npm_config_cache", `${cache}/npm`],
+    ["npm_config_store_dir", `${cache}/pnpm`],
+    [
+      "PLAYWRIGHT_BROWSERS_PATH",
+      env["PLAYWRIGHT_BROWSERS_PATH"] ??
+        `${env["XDG_CACHE_HOME"] || `${env["HOME"] ?? "/"}/.cache`}/ms-playwright`,
+    ],
   ];
 
   return [
     ["--dev-bind", "/", "/"],
+    // Ahead of the hidden places, some of which are inside these
+    ...roots.map((path) => ["--ro-bind", path, path]),
+    ...writable.map((path) => ["--bind", path, path]),
+    ...sealed.map((path) => ["--ro-bind", path, path]),
     ["--tmpfs", marker],
-    ...folders.map((folder) => ["--tmpfs", folder]),
+    ...sshDropIns(marker),
+    ...[...folders, ...sockets].map((folder) => ["--tmpfs", folder]),
     ...files.map((file) => ["--ro-bind", "/dev/null", file]),
-    ...startup.map((file) => ["--ro-bind", file, file]),
     ...agent.map((socket) => ["--bind", socket, socket]),
     ...[...new Set(unset)].map((name) => ["--unsetenv", name]),
+    ...caches.map(([name = "", value = ""]) => ["--setenv", name, value]),
   ].flat();
+};
+
+/** Where writing a path lands, through any link, when it may not exist yet. */
+const landing = (path: string, links = 0): string => {
+  try {
+    if (links < 20 && lstatSync(path).isSymbolicLink())
+      return landing(resolve(dirname(path), readlinkSync(path)), links + 1);
+
+    return realpathSync(path);
+  } catch {
+    const holder = dirname(path);
+
+    return holder === path
+      ? path
+      : join(landing(holder, links), basename(path));
+  }
+};
+
+export const readRefusal = "Refused: a run can't read where a login is kept.";
+
+export const writeRefusal =
+  "Refused: a run can't change where a login is kept, or anything in the home but its own folder, its repository's git folder (not git's config or hooks) and ~/.cache/upkeep/run-cache; /tmp is open.";
+
+export const downloadRefusal =
+  "Refused: a run can't change the folder that download would fill, or one around git's config or hooks; name a new folder, such as one in /tmp.";
+
+export const searchRefusal =
+  "Refused: a run can't search a folder a login is kept in, as that prints it; search a narrower one.";
+
+const patched = /^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+?)\s*$/gm;
+
+/** The refusal for a file tool's call, if it reaches where it mustn't. */
+const fileRefusal = (
+  tool: string,
+  input: FileInput,
+  directory: string,
+  env: Environment,
+) => {
+  const downloads = downloadTool.test(tool);
+  const writes = writeTools.has(tool) || downloads;
+  const unnamed = tool === "grep" || downloads ? "." : undefined;
+
+  const named = [
+    input.path ?? (tool === "grep" ? unnamed : undefined),
+    input.directory ?? (downloads ? unnamed : undefined),
+    ...[...(input.patchText ?? "").matchAll(patched)].map((found) => found[1]),
+  ].filter((path) => path !== undefined);
+
+  if (named.length === 0) return undefined;
+
+  const { folders, files } = secrets(env);
+  const kept = [...folders, ...files];
+  const { home } = places(env);
+
+  const targets = named.map((path) =>
+    landing(resolve(directory, path.replace(/^~(?=\/|$)/, home))),
+  );
+
+  if (!writes) {
+    if (targets.some((target) => within(target, kept))) return readRefusal;
+
+    // `grep` prints what's anywhere under its folder. Names alone, as `glob`
+    // and `read` give, are fine
+    return tool === "grep" && kept.some((place) => within(place, targets))
+      ? searchRefusal
+      : undefined;
+  }
+
+  const { roots, writable, sealed } = reach(env, directory);
+
+  const refused = targets.some(
+    (target) =>
+      within(target, [...kept, ...sealed]) ||
+      (within(target, roots) && !within(target, writable)),
+  );
+
+  // A download puts files anywhere under its folder
+  if (downloads)
+    return refused ||
+      [...kept, ...sealed].some((place) => within(place, targets))
+      ? downloadRefusal
+      : undefined;
+
+  return refused ? writeRefusal : undefined;
 };
 
 const opening = `case "$(</proc/self/mountinfo)" in *' `;
@@ -146,13 +487,20 @@ const unavailable =
  * rules and guards that read it. The line holds the file's hash, so a changed
  * one hides nothing and runs nothing.
  */
-export const hiding = (folder: string, env: Environment) => {
+export const hiding = (
+  folder: string,
+  env: Environment,
+  directory?: string,
+) => {
   mkdirSync(folder, { recursive: true });
+
+  for (const made of [runCache(env), ...taskState(env)])
+    mkdirSync(made, { recursive: true });
 
   const marker = realpathSync(folder);
 
   const encoded = Buffer.from(
-    bwrapOptions(marker, env)
+    bwrapOptions(marker, env, directory)
       .map((option) => `${option}\0`)
       .join(""),
   ).toString("base64");
@@ -202,6 +550,31 @@ const Command = Schema.Record(Schema.String, Schema.Json).pipe(
 
 const decodeCommand = Schema.decodeUnknownOption(Command);
 
+const FileInput = Schema.Struct({
+  path: Schema.optionalKey(Schema.String),
+  patchText: Schema.optionalKey(Schema.String),
+  directory: Schema.optionalKey(Schema.String),
+});
+
+type FileInput = typeof FileInput.Type;
+
+const decodeFileInput = Schema.decodeUnknownOption(FileInput);
+
+const writeTools = new Set(["write", "edit", "patch", "apply_patch"]);
+const fileTools = new Set([...writeTools, "read", "grep", "glob"]);
+
+/** The `gh` tools that write on this machine, which run in the server too. */
+const downloadTool = /(?:^|[._])(?:run|release)_download$/;
+
+/**
+ * OpenCode's worktree tools run `git`, and so a repository's hooks. They ask as
+ * an edit does, so no rule of a run's session names them.
+ */
+const worktreeTool = /(?:^|[._])worktree_(?:create|remove)$/;
+
+export const worktreeRefusal =
+  "Refused: a run can't use the worktree tools, as they run a repository's hooks; use `git worktree` in the shell.";
+
 interface Rule {
   readonly action: string;
   readonly resource: string;
@@ -212,6 +585,7 @@ export interface Session<Id> {
   readonly metadata?: unknown;
   readonly parentID?: Id | undefined;
   readonly permissions?: ReadonlyArray<Rule> | undefined;
+  readonly location?: { readonly directory: string } | undefined;
 }
 
 export interface Sessions<Id, E> {
@@ -254,6 +628,47 @@ export const make = <Id, E>(
       Effect.catchCause(() => Effect.succeed("hidden" as const)),
     );
 
+  let warned = false;
+
+  // Read from the server's own environment, which no command can change
+  const withoutBwrap = Effect.suspend(() => {
+    if (env["UPKEEP_NO_BWRAP"] !== "1") return Effect.succeed(false);
+
+    if (warned) return Effect.succeed(true);
+
+    warned = true;
+
+    return Effect.logWarning(
+      "upkeep: UPKEEP_NO_BWRAP is set, so a run's commands get no bwrap",
+    ).pipe(Effect.as(true));
+  });
+
+  // The file tools run in the server, outside the hiding
+  const fileCall = (tool: string, sessionID: Id, input: FileInput) =>
+    Effect.gen(function* () {
+      if ((yield* ofRun(sessionID)) !== "hidden") return;
+
+      const unchecked = new Tool.Error({
+        message:
+          writeTools.has(tool) || downloadTool.test(tool)
+            ? writeRefusal
+            : readRefusal,
+      });
+
+      const directory = yield* sessions.get(sessionID).pipe(
+        Effect.map((session) => session.location?.directory),
+        Effect.mapError(() => unchecked),
+      );
+
+      const refused = yield* Effect.try({
+        try: () => fileRefusal(tool, input, directory ?? "/", env),
+        catch: () => unchecked,
+      });
+
+      if (refused !== undefined)
+        return yield* Effect.fail(new Tool.Error({ message: refused }));
+    });
+
   return {
     /** Gives a run's shell command no login, and refuses one that reaches for it. */
     beforeTool: (event: {
@@ -262,6 +677,23 @@ export const make = <Id, E>(
       input: unknown;
     }) =>
       Effect.gen(function* () {
+        if (worktreeTool.test(event.tool)) {
+          if ((yield* ofRun(event.sessionID)) === "none") return;
+
+          return yield* Effect.fail(
+            new Tool.Error({ message: worktreeRefusal }),
+          );
+        }
+
+        if (fileTools.has(event.tool) || downloadTool.test(event.tool)) {
+          const file = decodeFileInput(event.input);
+
+          if (Option.isSome(file))
+            yield* fileCall(event.tool, event.sessionID, file.value);
+
+          return;
+        }
+
         if (event.tool !== "shell") return;
 
         const input = decodeCommand(event.input);
@@ -287,12 +719,18 @@ export const make = <Id, E>(
         if (reachesLogin.test(command))
           return yield* Effect.fail(new Tool.Error({ message: refusal }));
 
+        // A session that can't be read gets no folder of its own to write
+        const directory = yield* sessions.get(event.sessionID).pipe(
+          Effect.map((session) => session.location?.directory),
+          Effect.catchCause(() => Effect.succeed(undefined)),
+        );
+
         // Where the line can't be made, the command doesn't run
         const hide =
-          run === "care"
+          run === "care" || (yield* withoutBwrap)
             ? ""
             : yield* Effect.try({
-                try: () => hiding(folder, env),
+                try: () => hiding(folder, env, directory),
                 catch: () => new Tool.Error({ message: unavailable }),
               });
 
