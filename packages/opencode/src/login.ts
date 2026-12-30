@@ -139,6 +139,126 @@ const keyFiles = (env: Environment) => {
   ]).filter((path) => !statSync(path).isDirectory());
 };
 
+/**
+ * The folders `~/.ssh` links to elsewhere, hidden like itself. Not one that
+ * holds the whole home.
+ */
+const linkedFolders = (env: Environment) => {
+  const { home } = places(env);
+  const [own = home] = existing([home]);
+
+  return existing(
+    entriesOf(`${home}/.ssh`)
+      .filter((entry) => entry.isSymbolicLink() && !sshRead.test(entry.name))
+      .map((entry) => `${home}/.ssh/${entry.name}`),
+  ).filter((path) => isFolder(path) && !within(own, [path]));
+};
+
+/** What SSH and GPG run as: whoever reaches a socket of theirs can sign in. */
+const agentPrograms =
+  /^(?:ssh|ssh-agent|sshd|sshd-session|gpg-agent|scdaemon)$/;
+
+const ownSocket = (path: string, user: number | undefined) => {
+  try {
+    const found = lstatSync(path);
+
+    return found.isSocket() && found.uid === user;
+  } catch {
+    return false;
+  }
+};
+
+/** The programs holding each of `sockets`, of the processes that can be read. */
+const holders = (sockets: ReadonlySet<string>) => {
+  const held = new Map<string, Array<string>>();
+
+  if (sockets.size === 0) return held;
+
+  for (const pid of readdirSync("/proc")) {
+    if (!/^\d+$/.test(pid)) continue;
+
+    try {
+      for (const fd of readdirSync(`/proc/${pid}/fd`)) {
+        const socket = readlinkSync(`/proc/${pid}/fd/${fd}`);
+
+        if (sockets.has(socket))
+          held.set(socket, [
+            ...(held.get(socket) ?? []),
+            readFileSync(`/proc/${pid}/comm`, "utf8").trim(),
+          ]);
+      }
+    } catch {
+      // Ended since it was listed, or one that keeps its files to itself
+    }
+  }
+
+  return held;
+};
+
+/**
+ * Whether each listening socket is an agent's, as first seen. Its holder stays,
+ * and looking takes reading every open file, so it's looked up once.
+ */
+const agentOwned = new Map<string, boolean>();
+
+/**
+ * The user's sockets an agent or an open SSH connection listens on, outside the
+ * `hidden` folders. `ssh-agent` and `sshd` don't let their files be read, so a
+ * socket is left only when a program that isn't one of theirs is seen holding
+ * it, as a dev server's is.
+ */
+const agentSockets = (env: Environment, hidden: ReadonlyArray<string>) => {
+  const user = process.getuid?.();
+
+  const outside = (paths: ReadonlyArray<string>) =>
+    existing(paths.filter((path) => ownSocket(path, user))).filter(
+      (path) => !within(path, hidden),
+    );
+
+  try {
+    const listening = readFileSync("/proc/net/unix", "utf8")
+      .split("\n")
+      .flatMap((line) => {
+        // `00010000` marks one that listens
+        const [, inode, name] =
+          /^\S+ \S+ \S+ 00010000 \S+ \S+ +(\d+) (\/.*)$/.exec(line) ?? [];
+
+        if (name === undefined) return [];
+
+        // An SSH ControlMaster binds its name with 16 random characters after
+        // it, then links the socket to the name alone
+        return outside([name, name.replace(/\.[A-Za-z0-9]{16}$/, "")]).map(
+          (path) => ({ path, socket: `socket:[${inode}]` }),
+        );
+      });
+
+    const unseen = new Set(
+      listening
+        .map(({ socket }) => socket)
+        .filter((socket) => !agentOwned.has(socket)),
+    );
+
+    const held = holders(unseen);
+
+    for (const socket of unseen)
+      agentOwned.set(
+        socket,
+        held.get(socket)?.some((name) => agentPrograms.test(name)) ?? true,
+      );
+
+    return listening
+      .filter(({ socket }) => agentOwned.get(socket))
+      .map(({ path }) => path);
+  } catch {
+    // Without `/proc`, every socket of the user's where agents put theirs
+    return outside(
+      [env["TMPDIR"], "/tmp"].flatMap((base) =>
+        base ? entriesOf(base).map((entry) => `${base}/${entry.name}`) : [],
+      ),
+    );
+  }
+};
+
 /** Programs that reach the Inbox's agents or the user's browser. */
 const programs = ["plannotator", "browse"];
 
@@ -153,6 +273,7 @@ const secrets = (env: Environment) => {
   const user = process.getuid?.();
 
   const folders = existing([
+    ...linkedFolders(env),
     env["GH_CONFIG_DIR"],
     ...under(configs, [
       "gh",
@@ -430,16 +551,30 @@ const reach = (env: Environment, directory: string | undefined) => {
   );
 
   const git = own === undefined ? undefined : repository(own, home);
-  const hooks = git && `${git.common}/hooks`;
-  let stuck: string | undefined;
+  const stuck = new Set<string>();
 
-  // The hooks folder, where a run could otherwise make one
-  if (git && hooks && !existsSync(hooks) && canWrite(git.common))
+  // The hooks folder and both `config.worktree` files, empty, where a run could
+  // otherwise make one
+  const missing = git
+    ? [
+        { folder: git.common, name: "hooks" },
+        { folder: git.common, name: "config.worktree" },
+        ...(git.own ? [{ folder: git.own, name: "config.worktree" }] : []),
+      ]
+    : [];
+
+  for (const { folder, name } of missing) {
+    const path = `${folder}/${name}`;
+
+    if (existsSync(path) || !canWrite(folder)) continue;
+
     try {
-      mkdirSync(hooks);
+      if (name === "hooks") mkdirSync(path);
+      else writeFileSync(path, "", { flag: "wx" });
     } catch {
-      stuck = git.common;
+      stuck.add(folder);
     }
+  }
 
   // Not a link, which could open anywhere
   const listed = git && `${git.common}/worktrees`;
@@ -471,7 +606,7 @@ const reach = (env: Environment, directory: string | undefined) => {
     // A folder a run has shut could be opened again inside, with what's in it
     // never sealed
     ...existing([own, git?.common, worktrees]).filter((path) => !open(path)),
-    ...existing([stuck]),
+    ...existing([...stuck]),
     ...existing(
       git
         ? [
@@ -572,6 +707,12 @@ export const bwrapOptions = (
   const { roots, writable, sealed, crowded, gitDir } = reach(env, directory);
   const cache = runCache(env);
 
+  // Not in `secrets`, or `grep` would refuse a folder for a socket it can't print
+  const masked = new Set([
+    ...files,
+    ...agentSockets(env, [...folders, ...sockets]),
+  ]);
+
   const unset = [
     "DBUS_SESSION_BUS_ADDRESS",
     "SSH_AUTH_SOCK",
@@ -613,7 +754,7 @@ export const bwrapOptions = (
     ["--tmpfs", marker],
     ...sshDropIns(marker),
     ...[...folders, ...sockets].map((folder) => ["--tmpfs", folder]),
-    ...files.map((file) => ["--ro-bind", "/dev/null", file]),
+    ...[...masked].map((file) => ["--ro-bind", "/dev/null", file]),
     ...sshRestored(env),
     ...[...new Set(unset)].map((name) => ["--unsetenv", name]),
     ...[...caches, ...gitSettings(env)].map(([name = "", value = ""]) => [

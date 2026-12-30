@@ -7,11 +7,15 @@ import { expect, test } from "bun:test";
 /* oxlint-disable timmo-effect/prefer-platform-services -- the test lays out a home on disk for the plugin to look at */
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
+  mkdtempSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect } from "effect";
 import {
@@ -197,6 +201,8 @@ test("a run writes only its folder and git's, not what git reads to run a progra
     join(main, ".git", "hooks"),
     join(tree, ".git"),
     join(own, "commondir"),
+    join(main, ".git", "config.worktree"),
+    join(own, "config.worktree"),
     other,
   ])
     expect(linked).toContain(`--ro-bind ${sealed} ${sealed}`);
@@ -487,6 +493,69 @@ test("a run gets no SSH key and no agent, and signs nothing", () => {
   expect(options).toContain("--setenv GIT_CONFIG_COUNT 5");
   expect(options).toContain("--setenv GIT_CONFIG_KEY_1 commit.gpgsign");
   expect(options).toContain("--setenv GIT_CONFIG_VALUE_1 false");
+});
+
+test("a folder ~/.ssh links to is hidden like it, from the shell and the file tools", async () => {
+  const ssh = join(home, ".ssh");
+  const linked = join(home, "extra-keys");
+
+  rmSync(ssh, { recursive: true, force: true });
+  mkdirSync(ssh, { recursive: true });
+  mkdirSync(linked, { recursive: true });
+  symlinkSync(linked, join(ssh, "extra"));
+  // One that holds the home would leave the run nothing
+  symlinkSync(join(home, ".."), join(ssh, "above"));
+
+  const options = bwrapOptions(folder, env).join(" ");
+
+  expect(options).toContain(`--tmpfs ${linked}`);
+  expect(options).not.toContain(`--tmpfs ${join(home, "..")} `);
+
+  await expect(
+    Effect.runPromise(
+      open().login.beforeTool({
+        tool: "read",
+        sessionID: "fix",
+        input: { path: join(linked, "id_extra") },
+      }),
+    ),
+  ).rejects.toThrow(readRefusal);
+});
+
+test("a listening agent is hidden wherever it is, and another program's socket isn't", async () => {
+  const sockets = mkdtempSync(join(tmpdir(), "s-"));
+  // As a ControlMaster does it: bound with 16 characters more, then renamed
+  const bound = join(sockets, "m.abcdefgh12345678");
+  const renamed = join(sockets, "m");
+  const agent = join(sockets, "a");
+  const server = join(sockets, "dev");
+
+  const agents = [agent, bound].map((path) =>
+    Bun.spawn(["ssh-agent", "-D", "-a", path], {
+      stdout: "ignore",
+      stderr: "ignore",
+    }),
+  );
+
+  const own = Bun.listen({ unix: server, socket: { data: () => {} } });
+
+  try {
+    while (!existsSync(agent) || !existsSync(bound)) await Bun.sleep(10);
+
+    renameSync(bound, renamed);
+
+    const options = bwrapOptions(folder, env).join(" ");
+
+    expect(options).toContain(`--ro-bind /dev/null ${agent} `);
+    expect(options).toContain(`--ro-bind /dev/null ${renamed} `);
+    expect(options).not.toContain(server);
+  } finally {
+    own.stop(true);
+
+    for (const each of agents) each.kill();
+
+    rmSync(sockets, { recursive: true, force: true });
+  }
 });
 
 test("another session's command is left as it was", async () => {
