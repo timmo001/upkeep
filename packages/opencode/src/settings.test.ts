@@ -88,6 +88,7 @@ test("a run's file tools can't write its folder's settings, however they're name
     ".opencode/plugins/a.ts",
     "link/plugins/a.ts",
     "sub/../opencode.json",
+    "sub/opencode.json",
   ]) {
     const exit = await Effect.runPromiseExit(
       login.beforeTool({

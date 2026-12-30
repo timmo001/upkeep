@@ -37,7 +37,7 @@ import {
   unlisted,
   within,
 } from "./block";
-import { covered, inSettings, settingsRefusal } from "./settings";
+import { covered, namesSettings, settingsRefusal } from "./settings";
 
 /** The rule the worker adds to a run's session, as `posting.ts` has it. */
 export const shellLock = {
@@ -177,8 +177,9 @@ const fileRefusal = (
 
   const { roots, writable, sealed, crowded, gitDir } = reach(env, directory);
 
-  if (targets.some((target) => inSettings(target, directory)))
-    return settingsRefusal;
+  const written = named.map((path) => resolve(directory, path));
+
+  if ([...written, ...targets].some(namesSettings)) return settingsRefusal;
 
   const refused = targets.some(
     (target) =>

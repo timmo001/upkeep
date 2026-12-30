@@ -15,7 +15,7 @@ export const settingsNames = [
 const inside = "held";
 
 export const settingsRefusal =
-  "Refused: a run can't change opencode.json, opencode.jsonc or .opencode. If the task needs one changed, say that you can't.";
+  "Refused: a run's file tools can't write a file named opencode.json or opencode.jsonc, or anything in a .opencode folder. The ones at the top of its folder can't be changed at all, so say so if the task needs that; others can be edited in the shell.";
 
 const locked = (path: string) => {
   const stat = lstatSync(path, { throwIfNoEntry: false });
@@ -68,15 +68,16 @@ export const covered = (directory: string | undefined) => {
   );
 };
 
-/** Whether a path is one of the run's folder's settings, or in one. */
-export const inSettings = (target: string, directory: string) => {
-  const folders = [resolve(directory), real(directory) ?? resolve(directory)];
+/**
+ * Whether a path has a settings file's name, at any depth. By name, as a shell
+ * running beside a file tool can swap the folders above, but not rename what's
+ * written.
+ */
+export const namesSettings = (path: string) => {
+  const parts = resolve(path).split(sep);
 
-  return folders.some((folder) =>
-    settingsNames.some(
-      (name) =>
-        target === `${folder}/${name}` ||
-        target.startsWith(`${folder}/${name}/`),
-    ),
+  return (
+    parts.includes(".opencode") ||
+    settingsNames.some((name) => name === parts.at(-1))
   );
 };
