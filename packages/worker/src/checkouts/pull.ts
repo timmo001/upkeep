@@ -432,7 +432,8 @@ const edit = Effect.fnUntraced(function* (ask: PullAsk, number: number) {
     base: ask.base ?? before.base,
   };
 
-  if (changed(before, after).length === 0)
+  // Ticking the user's boxes is a change of its own
+  if (changed(before, after).length === 0 && (ask.boxes?.length ?? 0) === 0)
     return yield* refuse(`${pull.html_url} already reads like that`);
 
   if (

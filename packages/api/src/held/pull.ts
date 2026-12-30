@@ -181,10 +181,17 @@ const named = { title: "title", body: "text", base: "base branch" } as const;
 
 /** Everything Approve does, in the one line at its button: what isn't named isn't done. */
 export const approveLine = (card: PullCard) => {
-  if (card.number !== undefined && card.before !== undefined)
-    return `Change the ${changed(card.before, card)
-      .map((part) => named[part])
-      .join(" and ")} of ${card.repo}#${card.number}`;
+  if (card.number !== undefined && card.before !== undefined) {
+    const parts = changed(card.before, card).map((part) => named[part]);
+    const boxes = card.boxes.length;
+    const tick = `tick ${boxes} ${boxes === 1 ? "box" : "boxes"}`;
+    const pull = `${card.repo}#${card.number}`;
+
+    if (parts.length === 0)
+      return `Tick ${boxes} ${boxes === 1 ? "box" : "boxes"} on ${pull}`;
+
+    return `Change the ${parts.join(" and ")} of ${pull}${boxes === 0 ? "" : ` and ${tick}`}`;
+  }
 
   const at = `${card.headRepo}:${card.branch}`;
   const short = card.commit?.slice(0, 8) ?? "";

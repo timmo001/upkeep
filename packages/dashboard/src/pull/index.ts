@@ -884,15 +884,7 @@ export class Pull extends Sheet {
           : html`<p class="failed" role="alert" data-failed>${this.failure}</p>`
       }
       <div class="bar">
-        ${
-          edit && unchanged
-            ? html`<p data-line-approve>
-                Approve writes this text on
-                <strong>${card.repo}#${card.number}</strong>, only if GitHub still has the "before".
-                Nothing is pushed.
-              </p>`
-            : html`<p data-line-approve>Approve: ${approveLine(card)}.</p>`
-        }
+        <p data-line-approve>Approve: ${approveLine(card)}.</p>
         <div class="buttons">
           <gw-button
             appearance=${comments > 0 ? "accent" : "outlined"}

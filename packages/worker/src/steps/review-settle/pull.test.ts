@@ -734,6 +734,32 @@ test("an edit is written only while GitHub still has what the card showed", asyn
   });
 });
 
+test("an edit that only ticks boxes is taken, and writes only the ticks", async () => {
+  const first = await world.hand();
+  await world.answer(first.id);
+  await world.settle(first.id);
+
+  const item = await world.hand({ repo, number: 1, boxes: [5, 6] });
+
+  expect(item.summary).toBe("Tick 2 boxes on acme/widgets#1");
+
+  await world.answer(item.id, { ticked: [6] });
+  await world.settle(item.id);
+
+  expect(world.github.pulls[0]?.body).toBe(
+    body.replace("- [ ] I read it", "- [x] I read it"),
+  );
+  expect(world.github.sent.at(-1)).toEqual({
+    body: body.replace("- [ ] I read it", "- [x] I read it"),
+  });
+  expect(
+    pullFace({
+      ...(await world.card(item.id))!.pull!,
+      title: "Better",
+    }).choices[0]?.detail,
+  ).toBe("Change the title of acme/widgets#1 and tick 2 boxes");
+});
+
 test("a dirty folder, a box that isn't there and a picture are refused", async () => {
   await expect(world.hand({ ...world.ask, boxes: [1] })).rejects.toThrow(
     "isn't a box",
