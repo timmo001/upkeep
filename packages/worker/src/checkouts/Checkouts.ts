@@ -592,12 +592,14 @@ export const make = (config: CheckoutsConfig) =>
       );
 
     const removeIn = Effect.fnUntraced(function* (
-      repo: RepoSlug,
+      directory: string,
       target: string,
     ) {
-      const directory = Paths.mirror(cfg.mirrors, repo);
-
       yield* unload(target);
+      // A run that failed or was stopped can leave a dev server running there
+      yield* Block.endLeftovers([target]).pipe(
+        Effect.catch((error) => Effect.logWarning(error.message)),
+      );
       Block.agentEntered(target);
 
       yield* uncover(target);
@@ -655,7 +657,10 @@ export const make = (config: CheckoutsConfig) =>
 
         if (Option.isSome(yield* readKeep(worktree.path))) return;
 
-        yield* locked(worktree.repo, removeIn(worktree.repo, worktree.path));
+        yield* locked(
+          worktree.repo,
+          removeIn(Paths.mirror(cfg.mirrors, worktree.repo), worktree.path),
+        );
       }).pipe(
         Effect.catchCause((cause) =>
           Effect.logWarning(
@@ -829,7 +834,10 @@ export const make = (config: CheckoutsConfig) =>
           .pipe(Effect.orDie);
 
       if (!held.has(target.path))
-        yield* locked(target.repo, removeIn(target.repo, target.path)).pipe(
+        yield* locked(
+          target.repo,
+          removeIn(Paths.mirror(cfg.mirrors, target.repo), target.path),
+        ).pipe(
           Effect.catchCause((cause) =>
             Effect.logWarning(
               `Couldn't remove the worktree ${target.path}`,
@@ -2000,20 +2008,7 @@ export const make = (config: CheckoutsConfig) =>
           Effect.gen(function* () {
             if (held.has(target)) return;
 
-            yield* unload(target);
-            yield* uncover(target);
-
-            const removed = yield* git.attempt(
-              ["worktree", "remove", "--force", target],
-              options(owner.mirror),
-            );
-
-            if (removed.exitCode !== 0)
-              yield* fs
-                .remove(target, { recursive: true, force: true })
-                .pipe(Effect.orDie);
-
-            yield* git.attempt(["worktree", "prune"], options(owner.mirror));
+            yield* removeIn(owner.mirror, target);
             removedWorktrees += 1;
           }),
         );

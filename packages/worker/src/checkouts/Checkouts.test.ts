@@ -24,6 +24,8 @@ import {
 } from "node:fs";
 import { dirname } from "node:path";
 import { RunId, Sha } from "@upkeep/api/ids";
+import { bwrapOptions } from "@upkeep/opencode/block";
+import { isClean } from "./block.ts";
 import {
   DateTime,
   Effect,
@@ -67,6 +69,10 @@ import {
   tryGit,
 } from "./testing.ts";
 import { Whose } from "./Checkouts.ts";
+
+const bwrapStarts =
+  Bun.which("bwrap", { PATH: "/usr/bin" }) !== null &&
+  Bun.spawnSync(["/usr/bin/bwrap", "--dev-bind", "/", "/", "true"]).success;
 
 const run = Schema.decodeUnknownSync(RunId);
 const sha = Schema.decodeUnknownSync(Sha);
@@ -1357,6 +1363,81 @@ test("a worktree outlives its scope while kept, is found again, and goes when re
   expect(failureOf(seen.missing)).toBeInstanceOf(NotKept);
   expect(listedWorktrees(root, repo)).toEqual([]);
 });
+
+test.skipIf(!bwrapStarts)(
+  "removing a worktree, or sweeping one, ends what runs there and forgets its mark",
+  async () => {
+    const repo = seedOrigin(root, "acme/site");
+    const marker = `${root}/marker`;
+
+    mkdirSync(marker, { recursive: true });
+
+    // As a run's dev server, started by its shell and left
+    const leave = (path: string, seconds: string) =>
+      Bun.spawnSync([
+        "/usr/bin/bwrap",
+        ...bwrapOptions(marker, process.env, path),
+        "sh",
+        "-c",
+        `setsid sleep ${seconds} >/dev/null 2>&1 &`,
+      ]);
+
+    const seen = await program(
+      Effect.gen(function* () {
+        const checkouts = yield* Checkouts;
+
+        const removed = yield* Effect.scoped(
+          Effect.gen(function* () {
+            const inner = yield* checkouts.worktree({
+              repo,
+              name: "removed",
+              outside: "a nightly update",
+            });
+
+            leave(inner.path, "65.5");
+
+            return { path: inner.path, marked: isClean(inner.path) };
+          }),
+        );
+
+        const swept = yield* Effect.scoped(
+          Effect.gen(function* () {
+            const inner = yield* checkouts.worktree({
+              repo,
+              name: "swept",
+              outside: "a nightly update",
+            });
+
+            yield* checkouts.keep(
+              inner,
+              DateTime.makeUnsafe(Date.parse("2026-12-18T13:00:00Z")),
+            );
+            leave(inner.path, "66.5");
+
+            return { path: inner.path, marked: isClean(inner.path) };
+          }),
+        );
+
+        yield* TestClock.adjust("3 hours");
+        yield* checkouts.sweep();
+
+        return { removed, swept };
+      }),
+    );
+
+    for (const [each, seconds] of [
+      [seen.removed, "65.5"],
+      [seen.swept, "66.5"],
+    ] as const) {
+      expect(each.marked).toBe(true);
+      expect(existsSync(each.path)).toBe(false);
+      expect(isClean(each.path)).toBe(false);
+      expect(
+        Bun.spawnSync(["/usr/bin/pgrep", "-fx", `sleep ${seconds}`]).exitCode,
+      ).toBe(1);
+    }
+  },
+);
 
 test("the sweep removes a kept worktree past its until, never one a scope holds", async () => {
   const repo = seedOrigin(root, "acme/site");
