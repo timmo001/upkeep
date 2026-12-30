@@ -1220,10 +1220,16 @@ export class FakeInbox {
 
     const opened = /^\/api\/inbox\/threads\/(msg_[^/?]+)$/.exec(target)?.[1];
 
+    // The door leaves archived threads out of the list of what waits
+    const listed =
+      /^\/api\/inbox\/threads\?machines=1&archived=(include|exclude)$/.test(
+        target,
+      );
+
     const isRoute =
       opened !== undefined ||
       target === "/api/inbox/projects" ||
-      target === "/api/inbox/threads?machines=1&archived=include";
+      listed;
 
     if (isRoute && this.routes === "malformed")
       return { status: 200, type: "application/json", text: "{not json" };
@@ -1245,10 +1251,7 @@ export class FakeInbox {
       });
 
     // One group of agents for each computer, the live ones and the ones that ended
-    if (
-      this.routes === "answer" &&
-      target === "/api/inbox/threads?machines=1&archived=include"
-    )
+    if (this.routes === "answer" && listed)
       return json({
         agents: [
           {

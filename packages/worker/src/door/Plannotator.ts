@@ -539,7 +539,7 @@ export const make = (project: string | undefined) =>
     /** Every thread the Inbox lists, which no command gives as the window does; reading it marks nothing read. */
     const listing = route(
       "inbox list",
-      "/api/inbox/threads?machines=1&archived=include",
+      "/api/inbox/threads?machines=1&archived=exclude",
       Listing,
       Effect.fail(
         new PlannotatorFailed({ message: "the Inbox's list didn't answer" }),
