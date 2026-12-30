@@ -20,8 +20,11 @@ export const shellLock = {
 /** `gh` takes a token from the environment over any it has stored, a keyring's too. */
 const noToken = "no-github-login-in-an-upkeep-run";
 
+/** The user's own login, which OpenCode's launcher sets for its GitHub server. */
+const launcherToken = "DOT_GH_MCP_BEARER";
+
 export const withoutLogin = (folder: string, command: string) =>
-  `export GH_CONFIG_DIR='${folder}' GH_TOKEN=${noToken}; unset GITHUB_TOKEN GH_HOST\n${command}`;
+  `export GH_CONFIG_DIR='${folder}' GH_TOKEN=${noToken}; unset GITHUB_TOKEN GH_HOST ${launcherToken}\n${command}`;
 
 /**
  * What a command names to get the login back: where it is, or clearing the
@@ -29,7 +32,7 @@ export const withoutLogin = (folder: string, command: string) =>
  * the name or hides it still gets through.
  */
 const reachesLogin =
-  /GH_CONFIG_DIR|GH_TOKEN|GITHUB_TOKEN|\.config\/gh(?![\w-])|hosts\.yml|\.config\/github-bot|(?<![\w.-])env(?:\s+(?:-[uC]\s+\S+|-\S+|\w+=\S*))*\s+(?:-[a-zA-Z]*i[a-zA-Z]*|--ignore-environment|-)(?![^\s;&|)])|(?<![\w.-])exec\s+-[a-zA-Z]*c(?![\w-])/;
+  /GH_CONFIG_DIR|GH_TOKEN|GITHUB_TOKEN|DOT_GH_MCP_BEARER|\.config\/gh(?![\w-])|hosts\.yml|\.config\/github-bot|(?<![\w.-])env(?:\s+(?:-[uC]\s+\S+|-\S+|\w+=\S*))*\s+(?:-[a-zA-Z]*i[a-zA-Z]*|--ignore-environment|-)(?![^\s;&|)])|(?<![\w.-])exec\s+-[a-zA-Z]*c(?![\w-])/;
 
 export const refusal =
   "Refused: a run can't name the GitHub login or clear the environment in a shell command, as it posts nothing; read GitHub with the `gh` tools.";

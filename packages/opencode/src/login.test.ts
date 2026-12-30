@@ -96,6 +96,7 @@ test("a run's command that names the login or clears the environment is refused"
   for (const command of [
     "env -u GH_CONFIG_DIR -u GH_TOKEN bash -c 'gh api user'",
     "unset GITHUB_TOKEN",
+    'curl -H "Authorization: Bearer $DOT_GH_MCP_BEARER" https://api.github.com/user',
     "GH_CONFIG_DIR=$HOME/.config/gh ls",
     "cat ~/.config/gh/x",
     "cat $XDG_CONFIG_HOME/gh/hosts.yml",
