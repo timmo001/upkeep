@@ -628,15 +628,15 @@ const perform = async (app: App, a: Act): Promise<Reply> => {
           (prompt) => prompt.session === session && prompt.text === nudgeText,
         ).length;
 
-      const wakes = (session: string) =>
-        app.recording.woken.filter((wake) =>
-          wake.message.includes(`(${session})`),
-        ).length;
+      // A failed nudge is the server's to pass on, to a coordinator or the user
+      const reports = (session: string) =>
+        app.recording.unnudged.filter((each) => each.session === session)
+          .length;
 
       const before = cut.map((each) => ({
         id: each.id,
         nudges: nudges(each.id),
-        wakes: wakes(each.id),
+        reports: reports(each.id),
       }));
 
       app.fake.down();
@@ -655,7 +655,7 @@ const perform = async (app: App, a: Act): Promise<Reply> => {
       const bad = before.filter(
         (each) =>
           nudges(each.id) - each.nudges !== (a.fail ? 0 : 1) ||
-          wakes(each.id) - each.wakes !== (a.fail ? 1 : 0),
+          reports(each.id) - each.reports !== (a.fail ? 1 : 0),
       );
 
       return {
@@ -1022,7 +1022,7 @@ export default test<Act, State, { runners: typeof modelHost }>({
 
     assert(
       !raw.result.startsWith("cutoff-wrong"),
-      "a-turn-OpenCodes-restart-cut-off-is-nudged-once-and-a-failed-nudge-wakes-its-coordinator-once",
+      "a-turn-OpenCodes-restart-cut-off-is-nudged-once-and-a-failed-nudge-is-reported-once",
       raw.result,
     );
 
