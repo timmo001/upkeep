@@ -159,6 +159,9 @@ export const onlyAuthEnv = (token: Redacted.Redacted) => ({
 const flags = new Map<string, ReadonlyArray<string>>([
   ["diff", ["--no-ext-diff", "--no-textconv", "--ignore-submodules=dirty"]],
   ["format-patch", ["--no-ext-diff", "--no-textconv"]],
+  ["show", ["--no-textconv"]],
+  ["log", ["--no-textconv"]],
+  ["range-diff", ["--no-textconv"]],
   ["status", ["--ignore-submodules=dirty"]],
   ["checkout", ["--quiet"]],
 ]);
