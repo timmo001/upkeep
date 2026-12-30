@@ -253,6 +253,9 @@ const checkMinutes = 30;
 
 /** How long one look for an open permission has, subagents and all. */
 const lookWithin = Duration.seconds(10);
+/** How long a failed turn's session has to reply again, a compaction included. */
+const carriesOnWithin = Duration.minutes(3);
+const lookForCarryOnEvery = Duration.seconds(2);
 
 /** How many dropouts one turn carries its session through. */
 const dropouts = 5;
@@ -589,6 +592,47 @@ export const make = Effect.gen(function* () {
     }
   });
 
+  /**
+   * A turn that failed has no answer to read or repair: the server moves the
+   * session down its model list, or retries it, and tells it to carry on, so
+   * this waits for its next reply and says one came. False when the last turn
+   * ended well. With nowhere to move to, the run fails with what was said.
+   */
+  const carriedOn = Effect.fnUntraced(function* (
+    session: SessionId,
+    excuse: Excuse,
+  ) {
+    const look = opencode.lastTurn(session).pipe(Effect.mapError(problem));
+    const turn = yield* look;
+
+    if (turn.failed === undefined) return false;
+
+    yield* runLog.warn(
+      `The turn failed: ${turn.failed} Waiting for the session to carry on`,
+    );
+
+    const since = yield* Clock.currentTimeMillis;
+    const waited = Effect.map(Clock.currentTimeMillis, (now) =>
+      Duration.millis(now - since),
+    );
+
+    while (Duration.isLessThan(yield* waited, carriesOnWithin)) {
+      yield* Effect.sleep(lookForCarryOnEvery);
+
+      if ((yield* look).id !== turn.id) {
+        yield* excuse(yield* waited);
+
+        return true;
+      }
+
+      const found = yield* sessions.get({ session }).pipe(Effect.option);
+
+      if (Option.isSome(found) && found.value.stopped !== undefined) break;
+    }
+
+    return yield* failed(`The model's turn failed: ${turn.failed}`);
+  });
+
   /** Reads the last message against the contract; an issue gets one repair turn, then fails. */
   const readConversation = Effect.fnUntraced(function* (
     session: SessionId,
@@ -623,11 +667,13 @@ export const make = Effect.gen(function* () {
       )
       .pipe(Effect.mapError(problem));
 
-    if (!(yield* idleWithin(session, graceMinutes, excuse))) {
-      yield* opencode.interrupt(session).pipe(Effect.ignore);
+    do {
+      if (!(yield* idleWithin(session, graceMinutes, excuse))) {
+        yield* opencode.interrupt(session).pipe(Effect.ignore);
 
-      return yield* failed(`Broken output: ${issue}`);
-    }
+        return yield* failed(`Broken output: ${issue}`);
+      }
+    } while (yield* carriedOn(session, excuse));
 
     const second = yield* read();
 
@@ -664,16 +710,19 @@ export const make = Effect.gen(function* () {
         return ledger?.excuse(session, time) ?? Effect.void;
       });
 
-    for (let drop = 1; ; drop++) {
-      const spent = Math.floor(
-        ((yield* Clock.currentTimeMillis) - from) / 60_000,
-      );
+    // Waits out each failed turn the session carries on from, inside its box
+    const settled = Effect.gen(function* () {
+      do {
+        const spent = Math.floor(
+          ((yield* Clock.currentTimeMillis) - from) / 60_000,
+        );
 
-      const read = yield* awaitIdle(
-        session,
-        Math.max(1, minutes - spent),
-        excuse,
-      ).pipe(
+        yield* awaitIdle(session, Math.max(1, minutes - spent), excuse);
+      } while (yield* carriedOn(session, excuse));
+    });
+
+    for (let drop = 1; ; drop++) {
+      const read = yield* settled.pipe(
         Effect.andThen(readConversation(session, contract, closing, excuse)),
         Effect.result,
       );

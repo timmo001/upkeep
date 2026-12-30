@@ -819,6 +819,7 @@ const newRuntime = (app: () => App, root: string) => {
       Effect.sync(
         () => app().sessions.find((each) => each.id === id)?.text ?? "",
       ),
+    lastTurn: () => Effect.succeed({}),
     interrupt: (id) =>
       Effect.sync(() => {
         const found = app().sessions.find((each) => each.id === id);

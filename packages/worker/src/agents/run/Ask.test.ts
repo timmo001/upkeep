@@ -59,6 +59,7 @@ const run = async (script: Script) => {
     wait: () => (script.never === true ? Effect.never : Effect.void),
     asking: () => Effect.succeed(false),
     lastAssistantText: () => Effect.succeed(script.text),
+    lastTurn: () => Effect.succeed({}),
     interrupt: (id) => Effect.sync(() => void calls.push(`interrupt ${id}`)),
     archive: (id) =>
       Effect.sync(() => {

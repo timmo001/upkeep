@@ -57,6 +57,13 @@ export interface Interface {
   readonly lastAssistantText: (
     session: SessionId,
   ) => Effect.Effect<string, OpenCodeProblem>;
+  /** The newest assistant message: its id, and what failed it when its turn did. One someone stopped didn't. */
+  readonly lastTurn: (
+    session: SessionId,
+  ) => Effect.Effect<
+    { readonly id?: string; readonly failed?: string },
+    OpenCodeProblem
+  >;
   readonly interrupt: (
     session: SessionId,
   ) => Effect.Effect<void, OpenCodeProblem>;
@@ -151,6 +158,23 @@ export const layer = Layer.effect(
         }).pipe(Effect.mapError(problemOf)),
       lastAssistantText: (session) =>
         oc.lastAssistantText(session).pipe(Effect.mapError(problemOf)),
+      lastTurn: (session) =>
+        oc.messages(session, { order: "desc", limit: 20 }).pipe(
+          Effect.map((page) => {
+            const newest = page.messages.find(
+              (message) => message.type === "assistant",
+            );
+
+            return {
+              ...(newest !== undefined && { id: newest.id }),
+              ...(newest?.error !== undefined &&
+                newest.error.type !== "aborted" && {
+                  failed: newest.error.message,
+                }),
+            };
+          }),
+          Effect.mapError(problemOf),
+        ),
       interrupt: (session) =>
         oc.interrupt(session).pipe(Effect.mapError(problemOf)),
       archive: (session) =>
