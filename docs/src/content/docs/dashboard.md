@@ -383,7 +383,7 @@ the pop-up from your desktops. A take-back a restart or an unreachable push
 service held up goes out when the server next starts. A desktop only gets
 notifications once its worker sees a display, so a server without one gets
 none. A pop-up stays until you close it on a desktop that wasn't connected when
-the item was answered, and on Omarchy after its shell has restarted.
+the item was answered.
 
 Each computer that can show pop-ups is listed under
 [**Settings > Notifications**](#settings), beside your phones and browsers, where
