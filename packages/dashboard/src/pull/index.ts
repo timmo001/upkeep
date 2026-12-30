@@ -545,7 +545,7 @@ export class Pull extends Sheet {
     </section>`;
   }
 
-  private changes(detail: ReviewDetail, card: Card) {
+  private changes(detail: ReviewDetail, card: Card, open: boolean) {
     if (detail.diff === undefined || detail.diff === "") return nothing;
 
     const commits = detail.commits ?? [];
@@ -555,7 +555,9 @@ export class Pull extends Sheet {
       <h4>Changes</h4>
       <p class="muted">
         ${commits.length} ${commits.length === 1 ? "commit" : "commits"},
-        ${files.length} ${files.length === 1 ? "file" : "files"}
+        ${files.length} ${files.length === 1 ? "file" : "files"}${
+          open ? ". Press a line to comment." : ""
+        }
       </p>
       <ul>
         ${commits.map(
@@ -563,7 +565,27 @@ export class Pull extends Sheet {
             html`<li><code>${commit.sha.slice(0, 8)}</code> ${commit.subject}</li>`,
         )}
       </ul>
-      <upkeep-diff .patch=${detail.diff}></upkeep-diff>
+      <upkeep-diff
+        .patch=${detail.diff}
+        ?commentable=${open}
+        @line-pressed=${(event: CustomEvent<Spot>) => this.comment(event.detail)}
+      ></upkeep-diff>
+      ${
+        open
+          ? html`<div class="bar">
+              ${files.map(
+                (file) =>
+                  html`<gw-button
+                    appearance="outlined"
+                    variant="neutral"
+                    @click=${() =>
+                      this.comment({ path: file.path, side: "new", line: 1 })}
+                    >Comment on ${file.path.split("/").at(-1)}</gw-button
+                  >`,
+              )}
+            </div>`
+          : nothing
+      }
     </section>`;
   }
 
@@ -596,6 +618,21 @@ export class Pull extends Sheet {
         ? nothing
         : html`<section data-composer>
             <label for="note">${whereOf(spot)}</label>
+            ${
+              spot.path === undefined
+                ? nothing
+                : html`<gw-input
+                    label="Line"
+                    type="number"
+                    .value=${String(spot.line)}
+                    @input=${(event: Event) => {
+                      const line = Number(valueOf(event));
+
+                      if (Number.isInteger(line) && line > 0)
+                        this.spot = { ...spot, line };
+                    }}
+                  ></gw-input>`
+            }
             <textarea
               id="note"
               data-note
@@ -780,7 +817,7 @@ export class Pull extends Sheet {
               <gw-markdown .content=${detail.agentSummary}></gw-markdown>
             </section>`
       }
-      ${this.text(card, open)} ${this.changes(detail, card)}
+      ${this.text(card, open)} ${this.changes(detail, card, open)}
       ${this.comments(open)} ${open ? this.footer(card) : nothing}`;
   }
 }

@@ -132,6 +132,7 @@ export class UpkeepDiff extends LitElement {
     semantic: { attribute: false },
     explained: { attribute: false },
     controls: { type: Boolean },
+    commentable: { type: Boolean },
     copy: { type: Boolean },
     fromGithub: { type: Boolean, attribute: "from-github" },
     view: { state: true },
@@ -292,6 +293,8 @@ export class UpkeepDiff extends LitElement {
 
   /** Puts the Semantic / Plain switch above the files. */
   declare controls: boolean;
+  /** Pressing a line says so, with a `line-pressed` event naming the file, side and line. */
+  declare commentable: boolean;
 
   /** Puts a Copy button above the files, which copies the whole patch. */
   declare copy: boolean;
@@ -311,6 +314,7 @@ export class UpkeepDiff extends LitElement {
     this.semantic = [];
     this.explained = [];
     this.controls = false;
+    this.commentable = false;
     this.copy = false;
     this.fromGithub = false;
     this.view = storage.get(viewKey) === "plain" ? "plain" : "semantic";
@@ -564,6 +568,18 @@ export class UpkeepDiff extends LitElement {
           diffStyle: "unified",
           overflow: "wrap",
           disableFileHeader: true,
+          ...(this.commentable && {
+            onLineClick: ({ annotationSide, lineNumber }) =>
+              this.dispatchEvent(
+                new CustomEvent("line-pressed", {
+                  detail: {
+                    path: part.path,
+                    side: annotationSide === "deletions" ? "old" : "new",
+                    line: lineNumber,
+                  },
+                }),
+              ),
+          }),
           themeType: schemeOf(this),
           unsafeCSS: groundwork,
           renderAnnotation: ({ metadata }) => {
