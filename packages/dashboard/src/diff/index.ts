@@ -31,6 +31,14 @@ import { GwSegmented } from "@timmo001/groundwork-ui/gw-segmented.ts";
 import type { ReviewNote } from "@upkeep/api/held/Schema";
 import { css, html, LitElement, nothing, type PropertyValues, render } from "lit";
 import { page } from "../shell/theme.ts";
+import {
+  type CommentSlot,
+  Fields,
+  keyboardLines,
+  type LineComment,
+  type LineSpot,
+  spotKey,
+} from "./comments.ts";
 import { type ExplainedFile, noteCard } from "./notes.ts";
 import { type Part, partsOf } from "./parts.ts";
 
@@ -101,12 +109,18 @@ const storage = getStorage();
 
 /** What drew a file: how to take it down, and to follow the page's scheme. */
 interface Drawn {
+  /** Draws the file again with the comment fields there are now. */
+  readonly annotate: () => void;
   readonly cleanUp: () => void;
   readonly setThemeType: (scheme: "dark" | "light") => void;
 }
 
 /** A file taken to be drawn, which nothing has drawn yet. */
-const undrawn: Drawn = { cleanUp: () => {}, setThemeType: () => {} };
+const undrawn: Drawn = {
+  annotate: () => {},
+  cleanUp: () => {},
+  setThemeType: () => {},
+};
 
 /** Where the library slots a note: its side as the library names it, and its last line. */
 const annotationOf = (note: ReviewNote) => ({
@@ -122,6 +136,7 @@ export class UpkeepDiff extends LitElement {
     explained: { attribute: false },
     controls: { type: Boolean },
     commentable: { type: Boolean },
+    comments: { attribute: false },
     copy: { type: Boolean },
     fromGithub: { type: Boolean, attribute: "from-github" },
     view: { state: true },
@@ -233,6 +248,22 @@ export class UpkeepDiff extends LitElement {
       display: none;
     }
 
+    .line-comment {
+      padding: var(--gw-space-2);
+      font-family: var(--gw-font-family);
+    }
+    .line-comment textarea {
+      display: block;
+      box-sizing: border-box;
+      width: 100%;
+      font: inherit;
+      color: inherit;
+      background: var(--gw-color-surface-default);
+      border: 1px solid var(--gw-color-accent);
+      border-radius: var(--gw-radius-s);
+      padding: var(--gw-space-2);
+      resize: vertical;
+    }
     .unplaced {
       border-block-start: var(--gw-border-width) solid var(--gw-color-border-quiet);
     }
@@ -279,8 +310,26 @@ export class UpkeepDiff extends LitElement {
 
   /** Puts the Semantic / Plain switch above the files. */
   declare controls: boolean;
-  /** Pressing a line says so, with a `line-pressed` event naming the file, side and line. */
+  /**
+   * Pressing a line, or Enter on it, says so with a `line-pressed` event naming
+   * the file, side and line.
+   */
   declare commentable: boolean;
+  /** The comments with a field under their line; typing in one says `comment-typed`. */
+  declare comments: ReadonlyArray<LineComment>;
+
+  readonly #fields = new Fields((comment) =>
+    this.dispatchEvent(new CustomEvent("comment-typed", { detail: comment })),
+  );
+
+  #press(spot: LineSpot) {
+    this.dispatchEvent(new CustomEvent("line-pressed", { detail: spot }));
+  }
+
+  /** Puts the caret in a comment's field, once it's drawn. */
+  focusComment(spot: LineSpot) {
+    requestAnimationFrame(() => requestAnimationFrame(() => this.#fields.focus(spot)));
+  }
 
   /** Puts a Copy button above the files, which copies the whole patch. */
   declare copy: boolean;
@@ -301,6 +350,7 @@ export class UpkeepDiff extends LitElement {
     this.explained = [];
     this.controls = false;
     this.commentable = false;
+    this.comments = [];
     this.copy = false;
     this.fromGithub = false;
     this.view = storage.get(viewKey) === "plain" ? "plain" : "semantic";
@@ -377,8 +427,19 @@ export class UpkeepDiff extends LitElement {
     if (changed.has("view") || changed.has("semantic")) this.#clear();
   }
 
-  override updated() {
+  override updated(changed: PropertyValues) {
     this.#near.disconnect();
+
+    if (changed.has("comments")) {
+      this.#fields.keep(this.comments);
+
+      // A redraw only where a field comes or goes, never as one is typed in
+      const before: ReadonlyArray<LineComment> = changed.get("comments") ?? [];
+      const keys = (list: ReadonlyArray<LineComment>) => list.map(spotKey).sort().join("\n");
+
+      if (keys(before) !== keys(this.comments))
+        for (const drawn of this.#drawn.values()) drawn.annotate();
+    }
 
     for (const at of this.opened) {
       if (this.#drawn.has(at)) continue;
@@ -534,30 +595,50 @@ export class UpkeepDiff extends LitElement {
 
       const notes = this.#notesOf(part);
 
+      const annotations = () => [
+        ...notes.map((note) => ({ ...annotationOf(note), metadata: note })),
+        ...this.comments
+          .filter((comment) => comment.path === part.path)
+          .map(({ path, side, line }) => ({
+            side: side === "old" ? ("deletions" as const) : ("additions" as const),
+            lineNumber: line,
+            metadata: { comment: true as const, path, side, line },
+          })),
+      ];
+
       const diffs = files.map((file) => {
         const holder = document.createElement("div");
 
         target.append(holder);
 
-        const diff = new FileDiff<ReviewNote>({
+        const diff = new FileDiff<ReviewNote | CommentSlot>({
           diffStyle: "unified",
           overflow: "wrap",
           disableFileHeader: true,
           ...(this.commentable && {
             onLineClick: ({ annotationSide, lineNumber }) =>
-              this.dispatchEvent(
-                new CustomEvent("line-pressed", {
-                  detail: {
-                    path: part.path,
-                    side: annotationSide === "deletions" ? "old" : "new",
-                    line: lineNumber,
-                  },
-                }),
-              ),
+              this.#press({
+                path: part.path,
+                side: annotationSide === "deletions" ? "old" : "new",
+                line: lineNumber,
+              }),
           }),
           themeType: schemeOf(this),
-          unsafeCSS: groundwork,
+          unsafeCSS: this.commentable
+            ? `${groundwork}
+              [data-line] { cursor: pointer; }
+              [data-line]:focus-visible {
+                outline: 2px solid var(--gw-color-accent);
+                outline-offset: -2px;
+              }`
+            : groundwork,
           renderAnnotation: ({ metadata }) => {
+            if ("comment" in metadata)
+              return this.#fields.field(
+                metadata,
+                this.comments.find((each) => spotKey(each) === spotKey(metadata))?.text ?? "",
+              );
+
             const card = document.createElement("div");
 
             render(noteCard(metadata, true), card);
@@ -567,6 +648,9 @@ export class UpkeepDiff extends LitElement {
           // A line folded or left out of this view has no slot, so its note goes above the file
           onPostRender: (container, _, phase) => {
             if (phase === "unmount" || generation !== this.#generation) return;
+
+            if (this.commentable && container.shadowRoot !== null)
+              keyboardLines(container.shadowRoot, part.path, (spot) => this.#press(spot));
 
             this.#above(
               at,
@@ -586,16 +670,19 @@ export class UpkeepDiff extends LitElement {
         diff.render({
           fileDiff: file,
           containerWrapper: holder,
-          lineAnnotations: notes.map((note) => ({
-            ...annotationOf(note),
-            metadata: note,
-          })),
+          lineAnnotations: annotations(),
         });
 
         return diff;
       });
 
       this.#drawn.set(at, {
+        annotate: () => {
+          for (const each of diffs) {
+            each.setLineAnnotations(annotations());
+            each.rerender();
+          }
+        },
         cleanUp: () => {
           for (const each of diffs) each.cleanUp();
           this.#above(at, []);
