@@ -17,7 +17,7 @@ import { Service as Runs } from "@upkeep/api/runs/Service";
 import type { SessionRef, StartSpec } from "@upkeep/api/sessions/Schema";
 import { Service } from "@upkeep/api/sessions/Service";
 import { ServerRpcs } from "@upkeep/api/server";
-import { DateTime, Effect, Layer } from "effect";
+import { DateTime, Effect, Layer, Option } from "effect";
 import { claiming, Files } from "../requests/Files.ts";
 import { threadFor } from "../requests/thread.ts";
 import { requireMachine, requireScope } from "../tokens/scope.ts";
@@ -232,9 +232,14 @@ export const layer = Layer.unwrap(
         Effect.gen(function* () {
           yield* requireScope("worker");
 
-          const session = yield* sessions.get({ session: input.session });
+          // One whose start hasn't stored it yet has no machine to check, and
+          // the service answers it once it has
+          const session = yield* sessions
+            .get({ session: input.session })
+            .pipe(Effect.option);
 
-          yield* requireMachine(session.machine);
+          if (Option.isSome(session))
+            yield* requireMachine(session.value.machine);
 
           return yield* sessions.failed(input);
         }),

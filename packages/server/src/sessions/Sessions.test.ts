@@ -4989,28 +4989,43 @@ test("with none of a provider's models served it's signed out, and with others o
 
 test("a new session's turn that fails before its start has stored it still moves", async () => {
   const result = await run(
-    Effect.gen(function* () {
-      const fixture = yield* ready;
-      const sessions = yield* Service;
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fixture = yield* ready;
+        const sessions = yield* Service;
 
-      yield* listed([opus, copilot], {
-        "github-copilot/claude-opus-5.5": 200_000,
-      });
-      yield* Ref.set(
-        fixture.startGate,
-        sessions
-          .failed({ session: SessionId.make("ses_w1_alpha"), ...noRoute })
-          .pipe(Effect.ignore),
-      );
+        // As the worker says it, through the server's handler
+        const worker = yield* RpcTest.makeClient(SessionsRpcs, {
+          flatten: true,
+        }).pipe(
+          Effect.provide(sessionsHandlers),
+          Effect.provideService(CurrentCaller, {
+            token: "tok",
+            scope: "worker",
+            machine: alpha,
+          }),
+        );
 
-      const work = (yield* newWork(upkeep)).id;
-      const worker = yield* begin({ work });
+        yield* listed([opus, copilot], {
+          "github-copilot/claude-opus-5.5": 200_000,
+        });
+        yield* Ref.set(
+          fixture.startGate,
+          worker("sessions.failed", {
+            session: SessionId.make("ses_w1_alpha"),
+            ...noRoute,
+          }).pipe(Effect.ignore),
+        );
 
-      yield* TestClock.adjust("2 seconds");
-      yield* settle;
+        const work = (yield* newWork(upkeep)).id;
+        const early = yield* begin({ work });
 
-      return yield* sessions.get({ session: worker.id });
-    }),
+        yield* TestClock.adjust("2 seconds");
+        yield* settle;
+
+        return yield* sessions.get({ session: early.id });
+      }),
+    ),
   );
 
   expect<string>(result.profile).toBe(copilot);
