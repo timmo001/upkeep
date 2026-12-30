@@ -18,12 +18,18 @@ import type {
   MarkSent,
   NewHeld,
   ReviewDetail,
+  SettlePull,
   WithdrawHeld,
 } from "./Schema.ts";
 
 export interface Interface {
   /** Holds an item, superseding the ones it names. */
   readonly hold: (input: NewHeld) => Effect.Effect<Held>;
+  /**
+   * How an approved pull request ended. Once only: the first stands. `again`
+   * holds a new card for it and answers with that.
+   */
+  readonly settlePull: (input: SettlePull) => Effect.Effect<Held, HeldNotFound>;
   readonly get: (input: HeldRef) => Effect.Effect<Held, HeldNotFound>;
   /** In the pure held order: urgent, then oldest asks, then the rest. */
   readonly list: (input: HeldFilter) => Effect.Effect<ReadonlyArray<Held>>;

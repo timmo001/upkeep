@@ -66,6 +66,10 @@ import {
   storedPatch,
 } from "../../agents/run/Patch.ts";
 import { semanticOf } from "../../agents/run/Semantic.ts";
+import { settlePull } from "./pull.ts";
+import type { Service as GitHubData } from "@upkeep/api/github/Service";
+import type { Service as Sessions } from "@upkeep/api/sessions/Service";
+import type { GitHubAccess } from "../../runtime/GitHub.ts";
 import { Checkouts, type Worktree } from "../../checkouts/Checkouts.ts";
 import * as Git from "../../checkouts/Git.ts";
 import { RunLog } from "../../runtime/RunLog.ts";
@@ -160,7 +164,7 @@ const read = Effect.fnUntraced(function* (
     .detail({ held: id })
     .pipe(Effect.mapError(() => failure(`The item ${id} isn't there`)));
 
-  return detail === null || detail.handler !== undefined
+  return detail === null || detail.handler === "shepherd"
     ? Option.none<Answered>()
     : Option.some({ item, detail, choice } satisfies Answered);
 });
@@ -1066,6 +1070,10 @@ export const act = Effect.fnUntraced(function* (
 
   const answered = found.value;
 
+  // A pull request's push, and its edit, are their own
+  if (answered.detail.pull !== undefined)
+    return yield* settlePull(answered, answered.detail.pull);
+
   switch (answered.choice) {
     case "approve":
       return yield* approve(answered, context);
@@ -1093,4 +1101,8 @@ export const step = defineStep<
   | Machines
   | Path.Path
   | RunLog
+  // A pull request's push, edit and what follows them
+  | GitHubAccess
+  | GitHubData
+  | Sessions
 >({ id: "review-settle", check, act });

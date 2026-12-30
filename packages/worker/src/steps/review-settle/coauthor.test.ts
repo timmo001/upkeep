@@ -8,6 +8,9 @@ import { Service as Inbox } from "@upkeep/api/inbox/Service";
 import { Service as Machines } from "@upkeep/api/machines/Service";
 import { SessionId } from "@upkeep/api/ids";
 import { Service as Held } from "@upkeep/api/held/Service";
+import { Service as GitHubData } from "@upkeep/api/github/Service";
+import { Service as Sessions } from "@upkeep/api/sessions/Service";
+import { GitHubAccess } from "../../runtime/GitHub.ts";
 import { StepCall } from "@upkeep/api/steps";
 import { Effect, FileSystem, Layer, Schema } from "effect";
 import { AgentRun } from "../../agents/run/AgentRun.ts";
@@ -35,6 +38,9 @@ const unused = Layer.mergeAll(
   Layer.mock(AgentRun)({}),
   Layer.mock(Inbox)({}),
   Layer.mock(Machines)({}),
+  Layer.mock(GitHubAccess)({}),
+  Layer.mock(GitHubData)({}),
+  Layer.mock(Sessions)({}),
 );
 
 const open = () => openWorld([repo], {}, layerApp);

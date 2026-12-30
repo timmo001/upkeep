@@ -21,6 +21,7 @@ import { Schema } from "effect";
 import { Rpc, RpcGroup } from "effect/rpc";
 import { BriefCommit, ScannedCheckout } from "./coordinators/Schema.ts";
 import { RequestFile } from "./files.ts";
+import { PullAsk, PullGathered, PullRefused } from "./held/Schema.ts";
 import {
   InboxMessageId,
   InboxThreadId,
@@ -412,4 +413,10 @@ export class WorkerRpcs extends RpcGroup.make(
   Rpc.make("worker.selfUpdate", { payload: SelfUpdate, error: UpdateFailed }),
   /** Reads only: git on the machine's local checkouts, fetching each first with a short timeout. */
   Rpc.make("worker.scanRepos", { payload: ScanRepos, success: Scanned }),
+  /** Reads only: a pull request an agent hands in, from the folder and GitHub. Sent to a worker that says it has `pulls`. */
+  Rpc.make("worker.gatherPull", {
+    payload: PullAsk,
+    success: PullGathered,
+    error: PullRefused,
+  }),
 ) {}

@@ -25,6 +25,7 @@ import {
   recordedLine,
   PermissionContext,
   ReviewDetail,
+  PullOutcome,
 } from "@upkeep/api/held/Schema";
 import type {
   AnswerHeld,
@@ -34,8 +35,12 @@ import type {
   InboxPayload,
   MarkSent,
   NewHeld,
+  PullCard,
+  SettlePull,
   WithdrawHeld,
 } from "@upkeep/api/held/Schema";
+import { pullFace } from "./pull-face.ts";
+import { ServerConfig } from "../store/Config.ts";
 import { workCoordinator } from "@upkeep/api/coordinators/Schema";
 import type { NewEntry } from "@upkeep/api/log/Schema";
 import { heldOrder } from "@upkeep/api/held/order";
@@ -56,6 +61,7 @@ import {
   Duration,
   Effect,
   Layer,
+  Option,
   PubSub,
   Schedule,
   Schema,
@@ -261,6 +267,7 @@ export const layerSql = Layer.effect(
     );
 
     const lock = yield* Semaphore.make(1);
+    const config = yield* Effect.serviceOption(ServerConfig);
 
     const find = (id: string) =>
       sql<Row>`SELECT * FROM held WHERE id = ${id}`.pipe(
@@ -552,6 +559,41 @@ export const layerSql = Layer.effect(
               "Allow for needs a scope: these-repos, all-repos or globally",
             );
 
+          const card =
+            current.kind === "review"
+              ? (yield* stored(current.id))?.pull
+              : undefined;
+
+          if (card !== undefined) {
+            const link = Option.match(config, {
+              onNone: () => "",
+              onSome: ({ publicUrl }) =>
+                publicUrl === ""
+                  ? ""
+                  : `: ${publicUrl.replace(/\/$/, "")}/?sheet=review&held=${current.id}`,
+            });
+
+            if (input.decidedBy !== undefined || input.recordedBy !== undefined)
+              return yield* invalid(
+                "Only the user's own answer counts for a pull request. To take it back, withdraw it",
+              );
+
+            if (input.from !== "dashboard")
+              return yield* invalid(
+                `A pull request is answered on the dashboard or the phone app, never from the Inbox or a shell${link}`,
+              );
+
+            const ticked = input.ticked ?? [];
+
+            if (
+              new Set(ticked).size !== ticked.length ||
+              ticked.some(
+                (line) => !card.boxes.some((box) => box.line === line),
+              )
+            )
+              return yield* invalid("A ticked line isn't one of the boxes");
+          }
+
           const at = yield* DateTime.now;
 
           const answer: Mutable<Answer> = { from: input.from, at };
@@ -562,15 +604,23 @@ export const layerSql = Layer.effect(
 
           if (input.scope !== undefined) answer.scope = input.scope;
 
+          if (card !== undefined && input.ticked !== undefined)
+            answer.ticked = input.ticked;
+
+          if (card !== undefined && input.notes !== undefined)
+            answer.notes = input.notes;
+
+          if (input.device !== undefined) answer.device = input.device;
+
           if (input.from === "session" && input.recordedBy !== undefined)
             answer.recordedBy = input.recordedBy;
 
           if (input.decidedBy !== undefined) answer.decidedBy = input.decidedBy;
 
-          const stored = encodeAnswer(answer);
+          const encoded = encodeAnswer(answer);
 
           const rows = yield* sql<Row>`UPDATE held
-            SET state = 'answered', answer = ${JSON.stringify(stored)},
+            SET state = 'answered', answer = ${JSON.stringify(encoded)},
             settled_at = ${DateTime.formatIso(at)}
             WHERE id = ${current.id} AND state = 'open' RETURNING *`.pipe(
             Effect.catchTag("SqlError", Effect.die),
@@ -692,18 +742,147 @@ export const layerSql = Layer.effect(
       return result.held;
     });
 
+    /** A review item's stored change, when it has one. */
+    const stored = (id: string) =>
+      sql<{
+        readonly detail: string;
+      }>`SELECT detail FROM held_details WHERE held = ${id}`.pipe(
+        Effect.catchTag("SqlError", Effect.die),
+        Effect.map(([row]) =>
+          row === undefined ? undefined : decodeDetail(JSON.parse(row.detail)),
+        ),
+      );
+
     const detail = Effect.fn("Held.detail")(function* (input: HeldRef) {
       yield* get(input);
 
-      const rows = yield* sql<{
-        readonly detail: string;
-      }>`SELECT detail FROM held_details WHERE held = ${input.held}`.pipe(
-        Effect.catchTag("SqlError", Effect.die),
+      return (yield* stored(input.held)) ?? null;
+    });
+
+    // One part of a card at a time, so a step and the outcome never overwrite each other
+    const record = (item: Held, part: (card: PullCard) => Partial<PullCard>) =>
+      lock.withPermit(
+        Effect.gen(function* () {
+          const kept = yield* stored(item.id);
+
+          if (kept?.pull === undefined) return;
+
+          yield* sql`UPDATE held_details SET detail = ${JSON.stringify(
+            encodeDetail({
+              ...kept,
+              pull: { ...kept.pull, ...part(kept.pull) },
+            }),
+          )} WHERE held = ${item.id}`.pipe(
+            Effect.catchTag("SqlError", Effect.die),
+          );
+
+          yield* PubSub.publish(changes, item);
+        }),
       );
 
-      const row = rows[0];
+    const settlePull = Effect.fn("Held.settlePull")(function* (
+      input: SettlePull,
+    ) {
+      const item = yield* get(input);
+      const kept = yield* stored(item.id);
+      const card = kept?.pull;
 
-      return row === undefined ? null : decodeDetail(JSON.parse(row.detail));
+      // Once only: the first outcome stands
+      if (
+        kept === undefined ||
+        card === undefined ||
+        card.outcome !== undefined ||
+        item.state !== "answered" ||
+        item.answer?.choice !== "approve"
+      )
+        return item;
+
+      if (input.step !== undefined) {
+        const at = yield* DateTime.now;
+        const { step, url } = input;
+
+        yield* record(item, ({ steps }) => ({
+          steps: {
+            [step]: at,
+            ...(url !== undefined && { url }),
+            // The first time a step was done is when it was done
+            ...steps,
+          },
+        }));
+
+        return item;
+      }
+
+      const { done, again } = input;
+      const where = `${item.answer.from === "inbox" ? "the Inbox" : "the dashboard"}${item.answer.device === undefined ? "" : ` (${item.answer.device})`}`;
+
+      if (done !== undefined) {
+        const at = yield* DateTime.now;
+
+        yield* record(item, () => ({
+          outcome: PullOutcome.cases.Done.make({ ...done, at }),
+        }));
+
+        yield* note(
+          item,
+          `${card.number === undefined ? "Opened" : "Edited"} ${card.repo}#${done.number}, as approved in ${where}: ${done.url}${done.note === undefined ? "" : `. ${done.note}`}`,
+          { notable: true, warn: done.note !== undefined },
+        );
+
+        return item;
+      }
+
+      if (again === undefined) return item;
+
+      const gathered = again.gathered;
+
+      // Nothing of the last try goes with it: boxes start empty again
+      const { steps: _steps, others: _others, from: _from, ...last } = card;
+      const read = gathered?.card ?? card;
+
+      const next: PullCard = {
+        ...last,
+        ...(read.from !== undefined && { from: read.from }),
+        ...(read.mergeBase !== undefined && { mergeBase: read.mergeBase }),
+        ...(read.files !== undefined && { files: read.files }),
+        ...(read.before !== undefined && { before: read.before }),
+        ...(gathered?.card.others !== undefined && {
+          others: gathered.card.others,
+        }),
+        why: again.why,
+        replaces: item.id,
+      };
+
+      // The explanation's notes are on the diff's lines, so it goes with them
+      const { explained, ...rest } = kept;
+      const moved = gathered !== undefined && gathered.diff !== kept.diff;
+
+      const held = yield* hold({
+        key: `pull-again:${item.id}`,
+        kind: "review",
+        coordinator: item.coordinator,
+        about: item.about,
+        ...pullFace(next),
+        detail: {
+          ...rest,
+          ...(!moved && explained !== undefined && { explained }),
+          ...(gathered !== undefined && {
+            commits: gathered.commits,
+            patch: gathered.diff,
+            diff: gathered.diff,
+          }),
+          pull: next,
+        },
+      });
+
+      yield* record(item, () => ({
+        outcome: PullOutcome.cases.Again.make({
+          held: held.id,
+          why: again.why,
+        }),
+      }));
+
+      return held;
     });
 
     const inboxPayload = Effect.fn("Held.inboxPayload")(function* (
@@ -794,6 +973,7 @@ export const layerSql = Layer.effect(
       answer,
       withdraw,
       detail,
+      settlePull,
       inboxPayload,
       markSent,
       changes: () => Stream.fromPubSub(changes),

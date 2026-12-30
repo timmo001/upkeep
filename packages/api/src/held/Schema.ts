@@ -58,6 +58,16 @@ export const Recorder = Schema.Struct({
 
 export interface Recorder extends Schema.Schema.Type<typeof Recorder> {}
 
+/** A comment the user sends back: on a line of the text, or with `path`, on a side and line of the diff. */
+export const PullNote = Schema.Struct({
+  line: Schema.Int,
+  text: Schema.String,
+  path: Schema.optionalKey(Schema.String),
+  side: Schema.optionalKey(Schema.Literals(["old", "new"])),
+});
+
+export interface PullNote extends Schema.Schema.Type<typeof PullNote> {}
+
 export const Answer = Schema.Struct({
   choice: Schema.optionalKey(Schema.NonEmptyString),
   text: Schema.optionalKey(Schema.String),
@@ -68,6 +78,12 @@ export const Answer = Schema.Struct({
   recordedBy: Schema.optionalKey(Recorder),
   /** Set on an answer an agent decided itself: it's that agent's, never his, whatever `from` says. */
   decidedBy: Schema.optionalKey(Recorder),
+  /** The boxes of a pull request's text the user ticked, by their lines. */
+  ticked: Schema.optionalKey(Schema.Array(Schema.Int)),
+  /** The user's comments on a pull request's text and diff, sent back with it. */
+  notes: Schema.optionalKey(Schema.Array(PullNote)),
+  /** The name of the dashboard's token the user answered with, such as a phone's. */
+  device: Schema.optionalKey(Schema.String),
 });
 
 export interface Answer extends Schema.Schema.Type<typeof Answer> {}
@@ -284,6 +300,203 @@ export interface ReviewExplanation extends Schema.Schema.Type<
 > {}
 
 /**
+ * A pull request an agent hands in for the user to approve, before anything is
+ * pushed: with `number`, an edit of that one's title, text or base; without
+ * it, one to open, which needs `folder`, `base`, `branch`, `title` and the
+ * text. Upkeep reads everything else itself, on the calling session's machine.
+ */
+export const PullAsk = Schema.Struct({
+  repo: RepoSlug,
+  number: Schema.optionalKey(Schema.Int),
+  /** The base branch's name. */
+  base: Schema.optionalKey(Schema.NonEmptyString),
+  /** The repository the head branch is pushed to; `repo` when left out. */
+  headRepo: Schema.optionalKey(RepoSlug),
+  /** The head branch's name. */
+  branch: Schema.optionalKey(Schema.NonEmptyString),
+  /** The checkout with the commit, on the calling session's machine. */
+  folder: Schema.optionalKey(Schema.NonEmptyString),
+  /** The commit to push; the folder's HEAD when left out. */
+  commit: Schema.optionalKey(Schema.NonEmptyString),
+  title: Schema.optionalKey(Schema.NonEmptyString),
+  body: Schema.optionalKey(Schema.String),
+  /** A file with the text, read once, from `folder` when relative. */
+  bodyFile: Schema.optionalKey(Schema.NonEmptyString),
+  draft: Schema.optionalKey(Schema.Boolean),
+  /** The line, from 1, of each empty box in the text that's the user's to tick: never its words, as two can read the same. */
+  boxes: Schema.optionalKey(Schema.Array(Schema.Int)),
+  /** Hand it to Shepherd once it's open. */
+  shepherd: Schema.optionalKey(Schema.Boolean),
+  explained: Schema.optionalKey(ReviewExplanation),
+  /** Not supported yet: a pull request with pictures goes by `gh.pr_create`. */
+  attachments: Schema.optionalKey(Schema.Array(Schema.Unknown)),
+});
+
+export interface PullAsk extends Schema.Schema.Type<typeof PullAsk> {}
+
+/** A box in a pull request's text that's the user's to tick, by its line. */
+export const PullBox = Schema.Struct({
+  /** From 1, in the text split at line feeds. */
+  line: Schema.Int,
+  label: Schema.String,
+});
+
+export interface PullBox extends Schema.Schema.Type<typeof PullBox> {}
+
+/**
+ * What a pull request's title and text hold that a drawn page doesn't show,
+ * each with its line: from 1 in the text, 0 for the title.
+ */
+export const PullHidden = Schema.Struct({
+  /** Where an HTML comment opens. */
+  comments: Schema.Array(Schema.Int),
+  /** There are comments, and each is word for word one of the repository's own template. */
+  template: Schema.Boolean,
+  /** Invisible and direction-changing characters, as `U+202E`. */
+  invisible: Schema.Array(
+    Schema.Struct({ line: Schema.Int, char: Schema.String }),
+  ),
+  /** The people and teams it mentions, without the `@`. */
+  mentions: Schema.Array(
+    Schema.Struct({ line: Schema.Int, name: Schema.String }),
+  ),
+});
+
+export interface PullHidden extends Schema.Schema.Type<typeof PullHidden> {}
+
+/** A changed file's added and removed lines; neither for one whose contents the diff doesn't show. */
+export const PullFile = Schema.Struct({
+  path: Schema.String,
+  added: Schema.optionalKey(Schema.Int),
+  removed: Schema.optionalKey(Schema.Int),
+});
+
+export interface PullFile extends Schema.Schema.Type<typeof PullFile> {}
+
+/** How far an approval got, each step when it was done: one that stopped halfway shows here. */
+export const PullSteps = Schema.Struct({
+  pushed: Schema.optionalKey(Instant),
+  opened: Schema.optionalKey(Instant),
+  /** The pull request, once opened or written. */
+  url: Schema.optionalKey(Schema.String),
+  shepherd: Schema.optionalKey(Instant),
+  told: Schema.optionalKey(Instant),
+});
+
+export interface PullSteps extends Schema.Schema.Type<typeof PullSteps> {}
+
+/** A pull request's title, text and base branch. */
+export const PullText = Schema.Struct({
+  title: Schema.String,
+  body: Schema.String,
+  base: Schema.String,
+});
+
+export interface PullText extends Schema.Schema.Type<typeof PullText> {}
+
+/** How an approval ended: what was done in the user's name, or the card that asks again. */
+export const PullOutcome = Schema.TaggedUnion({
+  Done: {
+    number: Schema.Int,
+    url: Schema.String,
+    at: Instant,
+    /** What didn't go as the card said, such as Shepherd refusing it. */
+    note: Schema.optionalKey(Schema.String),
+  },
+  Again: { held: HeldId, why: Schema.String },
+});
+
+export type PullOutcome = Schema.Schema.Type<typeof PullOutcome>;
+
+/**
+ * What Approve does to a pull request, all of it fixed when the card was made:
+ * the card shows this and nothing else is sent. `title`, `body` and `base` are
+ * what's written, the body with only the ticked boxes changed.
+ */
+export const PullCard = Schema.Struct({
+  repo: RepoSlug,
+  /** The pull request an edit changes; left out to open one. */
+  number: Schema.optionalKey(Schema.Int),
+  headRepo: RepoSlug,
+  branch: Schema.String,
+  ...PullText.fields,
+  /** An edit's text on GitHub when the card was made: it's written only while GitHub still has this. */
+  before: Schema.optionalKey(PullText),
+  draft: Schema.Boolean,
+  boxes: Schema.Array(PullBox),
+  shepherd: Schema.Boolean,
+  hidden: PullHidden,
+  /** The commit to push. */
+  commit: Schema.optionalKey(Schema.String),
+  /** Where the head branch on GitHub was; left out when it wasn't there. */
+  from: Schema.optionalKey(Schema.String),
+  /** Where the change shown starts: the merge base of the base branch and `commit`. */
+  mergeBase: Schema.optionalKey(Schema.String),
+  /** Each changed file of the diff. */
+  files: Schema.optionalKey(Schema.Array(PullFile)),
+  /** What's on the head branch that `commit` doesn't have, when it isn't the card's to move. */
+  others: Schema.optionalKey(
+    Schema.Struct({
+      commits: Schema.Array(ReviewCommit),
+      diff: Schema.optionalKey(Schema.String),
+    }),
+  ),
+  /** Why it's asked again. */
+  why: Schema.optionalKey(Schema.String),
+  /** The card this one asks again for. */
+  replaces: Schema.optionalKey(HeldId),
+  /** The checkout the commit is pushed from, on the item's machine. */
+  folder: Schema.optionalKey(Schema.String),
+  steps: Schema.optionalKey(PullSteps),
+  outcome: Schema.optionalKey(PullOutcome),
+});
+
+export interface PullCard extends Schema.Schema.Type<typeof PullCard> {}
+
+/** A pull request as the machine with its folder read it. */
+export const PullGathered = Schema.Struct({
+  card: PullCard,
+  commits: Schema.Array(ReviewCommit),
+  /** The change against the base, as GitHub will show it; empty for an edit. */
+  diff: Schema.String,
+});
+
+export interface PullGathered extends Schema.Schema.Type<typeof PullGathered> {}
+
+/** Why a pull request can't be handed in as it is. */
+export class PullRefused extends Schema.TaggedError<PullRefused>()(
+  "PullRefused",
+  { message: Schema.String },
+) {}
+
+/**
+ * The worker says how far an approved pull request got (`step`), and how it
+ * ended: `done`, or `again` with why, and what it reads now where that moved.
+ */
+export const SettlePull = Schema.Struct({
+  held: HeldId,
+  step: Schema.optionalKey(
+    Schema.Literals(["pushed", "opened", "shepherd", "told"]),
+  ),
+  url: Schema.optionalKey(Schema.String),
+  done: Schema.optionalKey(
+    Schema.Struct({
+      number: Schema.Int,
+      url: Schema.String,
+      note: Schema.optionalKey(Schema.String),
+    }),
+  ),
+  again: Schema.optionalKey(
+    Schema.Struct({
+      why: Schema.String,
+      gathered: Schema.optionalKey(PullGathered),
+    }),
+  ),
+});
+
+export interface SettlePull extends Schema.Schema.Type<typeof SettlePull> {}
+
+/**
  * What a `review` item shows and lands: the change as `git format-patch`
  * output, and where it came from. It's stored apart from the item, so
  * `held.list` and `held.changes` stay small, and read with `held.detail`.
@@ -355,9 +568,13 @@ export const ReviewDetail = Schema.Struct({
   error: Schema.optionalKey(Schema.String),
   /**
    * Who settles the answer. Shepherd's own held fixes name it, so the
-   * `review-settle` step leaves them to Shepherd's loop.
+   * `review-settle` step leaves them to Shepherd's loop. `pull` comes with
+   * `pull`, so a worker too old to know it can't read the item, rather than
+   * land its diff as a patch.
    */
-  handler: Schema.optionalKey(Schema.Literal("shepherd")),
+  handler: Schema.optionalKey(Schema.Literals(["shepherd", "pull"])),
+  /** A pull request to open or edit on Approve, in place of landing a patch. */
+  pull: Schema.optionalKey(PullCard),
 });
 
 export interface ReviewDetail extends Schema.Schema.Type<typeof ReviewDetail> {}
@@ -545,6 +762,13 @@ export const NewHeld = Schema.Struct({
   detail: Schema.optionalKey(ReviewDetail),
   /** For a `permission` item: what the prompt asks. */
   permission: Schema.optionalKey(PermissionContext),
+  /**
+   * For a `review` item: a pull request to open or edit on Approve. The server
+   * writes the item's title, summary, choices and `detail` from it.
+   */
+  pull: Schema.optionalKey(PullAsk),
+  /** The session a `pull` is handed in from, which the plugin and the CLI stamp. */
+  session: Schema.optionalKey(SessionId),
 });
 
 export interface NewHeld extends Schema.Schema.Type<typeof NewHeld> {}
@@ -590,6 +814,10 @@ export const AnswerHeld = Schema.Struct({
   recordedBy: Schema.optionalKey(Recorder),
   /** Set by the server from `session`, whatever the caller says. */
   decidedBy: Schema.optionalKey(Recorder),
+  ticked: Answer.fields.ticked,
+  notes: Answer.fields.notes,
+  /** Set by the server from the caller's token, whatever the caller says. */
+  device: Answer.fields.device,
 });
 
 export interface AnswerHeld extends Schema.Schema.Type<typeof AnswerHeld> {}

@@ -53,13 +53,16 @@ const pieces = Layer.effect(
  * The real `layerSql` over S1's store and the real Log and Work. Only Held
  * sees the recording Log, so `entries` holds Held's rows and not Work's.
  */
-export const layer = (entries: Array<NewEntry> = []) =>
+export const layer = (
+  entries: Array<NewEntry> = [],
+  config: Parameters<typeof Config.layerTest>[0] = {},
+) =>
   layerSql.pipe(
     Layer.provide(recording(entries)),
     Layer.provideMerge(WorkSql.layerSql),
     Layer.provideMerge(logLayer),
     Layer.provideMerge(Store.layerMemory),
-    Layer.provideMerge(Config.layerTest()),
+    Layer.provideMerge(Config.layerTest(config)),
   );
 
 /** `layer` with the two `Pieces` of work made, for the tests. */

@@ -1953,12 +1953,13 @@ const layerRuns = Layer.effect(
         .detail({ held: item.id })
         .pipe(Effect.catchTag("HeldNotFound", () => Effect.succeed(null)));
 
-      if (detail === null || detail.handler !== undefined) return;
+      if (detail === null || detail.handler === "shepherd") return;
 
       // Approve lands on the builder's machine whenever it kept a worktree: only
       // there can the kept commits be pushed, or rebased over a branch that
       // moved. A whole patch known to be neither a rebase nor a merge goes
-      // anywhere while that machine is off
+      // anywhere while that machine is off. A pull request's push is only ever
+      // from the machine with its folder, and its other answers need none
       const away =
         detail.rebased === false &&
         detail.partial !== true &&
@@ -1967,13 +1968,15 @@ const layerRuns = Layer.effect(
         );
 
       const here =
-        choice === "drop" ||
-        choice === "revise-resume" ||
-        (choice === "approve" &&
-          !away &&
-          (detail.partial === true ||
-            detail.rebased === true ||
-            detail.worktree !== undefined));
+        detail.pull !== undefined
+          ? choice === "approve"
+          : choice === "drop" ||
+            choice === "revise-resume" ||
+            (choice === "approve" &&
+              !away &&
+              (detail.partial === true ||
+                detail.rebased === true ||
+                detail.worktree !== undefined));
 
       const queued = yield* Effect.exit(
         queue(
@@ -2125,6 +2128,45 @@ const layerRuns = Layer.effect(
             Effect.logError("A held item's follow-up failed", cause),
           ),
         ),
+      ),
+      Effect.forkScoped,
+    );
+
+    // An approval is answered and then queued, and a restart can fall between
+    // the two: a pull request's that no run was ever queued for is queued now
+    const booted = yield* DateTime.now;
+
+    yield* Effect.gen(function* () {
+      for (const item of yield* held.list({
+        states: ["answered"],
+        kinds: ["review"],
+      })) {
+        const at = item.answer?.at;
+
+        if (
+          item.answer?.choice !== "approve" ||
+          at === undefined ||
+          DateTime.isGreaterThan(at, booted)
+        )
+          continue;
+
+        const detail = yield* held
+          .detail({ held: item.id })
+          .pipe(Effect.catchTag("HeldNotFound", () => Effect.succeed(null)));
+
+        if (detail?.pull === undefined || detail.pull.outcome !== undefined)
+          continue;
+
+        const ran = yield* sql`SELECT 1 FROM runs
+          WHERE automation = 'review-settle'
+            AND json_extract(bindings, '$.payload.held') = ${item.id}
+          LIMIT 1`;
+
+        if (ran.length === 0) yield* settleReview(item);
+      }
+    }).pipe(
+      Effect.catchCause((cause) =>
+        Effect.logError("Couldn't look for approvals left unqueued", cause),
       ),
       Effect.forkScoped,
     );

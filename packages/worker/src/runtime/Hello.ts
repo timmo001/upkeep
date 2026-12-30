@@ -224,6 +224,7 @@ export const layer = Layer.effect(
         runners: yield* runner.runners(),
         tools: yield* Ref.get(tools),
         steps,
+        pulls: true,
         ...(handover && { handover }),
       } satisfies Capabilities;
     });

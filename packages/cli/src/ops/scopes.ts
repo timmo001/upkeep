@@ -43,6 +43,7 @@ export const restricted: Readonly<
   "log.append": writers,
   "log.keepRaw": writers,
   "held.hold": writers,
+  "held.settlePull": ["worker"],
   "held.withdraw": all,
   "held.markSent": writers,
   "automations.setState": writers,

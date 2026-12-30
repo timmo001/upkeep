@@ -18,13 +18,24 @@ import {
   InvalidAnswer,
   MarkSent,
   NewHeld,
+  PullRefused,
   ReviewDetail,
+  SettlePull,
   WithdrawHeld,
 } from "./Schema.ts";
 import { Service } from "./Service.ts";
 
 export class Rpcs extends RpcGroup.make(
-  Rpc.make("held.hold", { payload: NewHeld, success: Held }),
+  Rpc.make("held.hold", {
+    payload: NewHeld,
+    success: Held,
+    error: PullRefused,
+  }),
+  Rpc.make("held.settlePull", {
+    payload: SettlePull,
+    success: Held,
+    error: HeldNotFound,
+  }),
   Rpc.make("held.get", {
     payload: HeldRef,
     success: Held,
@@ -70,7 +81,12 @@ export const layerRemote = Layer.effect(
     const client = yield* RpcClient.make(Rpcs.middleware(Authenticated));
 
     return Service.of({
-      hold: (input) => call(client["held.hold"](input)),
+      // Only an agent's call carries a `pull`, and it goes over the CLI
+      hold: (input) =>
+        call(client["held.hold"](input)).pipe(
+          Effect.catchTag("PullRefused", Effect.die),
+        ),
+      settlePull: (input) => call(client["held.settlePull"](input)),
       get: (input) => call(client["held.get"](input)),
       list: (input) => call(client["held.list"](input)),
       answer: (input) => call(client["held.answer"](input)),

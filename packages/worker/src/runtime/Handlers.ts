@@ -16,6 +16,7 @@ import {
   Fiber,
   FileSystem,
   Option,
+  Path,
   Queue,
   Ref,
   Stream,
@@ -32,6 +33,8 @@ import { RunLog } from "./RunLog.ts";
 import * as Scan from "./Scan.ts";
 import { stopping } from "./Stopping.ts";
 import { Cutoff } from "../cutoff/Cutoff.ts";
+import { gather } from "../checkouts/pull.ts";
+import { GitHubAccess } from "./GitHub.ts";
 import { type StopReason, Worker } from "./Worker.ts";
 
 /** The most `worker.inboxSend` keys remembered. */
@@ -67,6 +70,8 @@ export const layer = WorkerRpcs.toLayer(
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
     const files = yield* FileSystem.FileSystem;
     const scan = yield* Scan.make;
+    const github = yield* GitHubAccess;
+    const path = yield* Path.Path;
     const scope = yield* Effect.scope;
     const sent = yield* Ref.make<ReadonlyMap<string, InboxSent>>(new Map());
     const draining = yield* Ref.make(false);
@@ -276,6 +281,16 @@ export const layer = WorkerRpcs.toLayer(
       "worker.inboxWithdraw": (input) => door.withdraw(input),
       "worker.selfUpdate": ({ version: newVersion }) => update(newVersion),
       "worker.scanRepos": scan,
+      "worker.gatherPull": (ask) =>
+        gather(ask).pipe(
+          Effect.provideService(GitHubAccess, github),
+          Effect.provideService(FileSystem.FileSystem, files),
+          Effect.provideService(Path.Path, path),
+          Effect.provideService(
+            ChildProcessSpawner.ChildProcessSpawner,
+            spawner,
+          ),
+        ),
     });
   }),
 );

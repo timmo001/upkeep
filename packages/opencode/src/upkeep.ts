@@ -99,7 +99,12 @@ export const inputOf = (
     : {
         ...(typeof input === "object" && input !== null ? input : {}),
         ...tool.fixed,
-        ...(stamped.has(tool.tag) && { session: sessionID }),
+        // A pull request is read on the calling session's machine
+        ...((stamped.has(tool.tag) ||
+          (tool.tag === "held.hold" &&
+            typeof input === "object" &&
+            input !== null &&
+            "pull" in input)) && { session: sessionID }),
       };
 
 /**

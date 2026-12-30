@@ -167,6 +167,7 @@ const handlers = (
     "worker.inboxWithdraw": unused,
     "worker.selfUpdate": unused,
     "worker.scanRepos": unused,
+    "worker.gatherPull": unused,
   } satisfies Parameters<typeof WorkerRpcs.toLayer>[0]);
 
 export const standIns = Layer.effectContext(

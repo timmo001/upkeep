@@ -105,6 +105,8 @@ export const toolName = (op: Pick<Operation, "service" | "op">) =>
   `upkeep_${op.service}_${op.op}`;
 
 const notes: Readonly<Record<string, string>> = {
+  "held.hold":
+    "With pull it hands the user a pull request to approve, before you push anything: kind 'review', and Upkeep writes the title, summary and choices itself, reads the diff, commit and text from your folder and GitHub, and on Approve pushes that commit and opens it, or writes the edit, then tells you. To open one give repo, folder, base, branch, title, and body or bodyFile (commit everything first); to edit one give repo, number and what changes. Name the user's own checkboxes in boxes, left empty. Don't push or call gh.pr_create yourself, except for one with pictures or when Upkeep is down",
   "wiki.search":
     "text is what to look for, and is needed; limit is 10 unless set",
   "sessions.start":

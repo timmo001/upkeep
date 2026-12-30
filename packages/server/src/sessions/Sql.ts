@@ -6168,7 +6168,7 @@ export const layerSql = Layer.effectContext(
       // answer, so its builder stays for that, and a resume is left to the run
       // that resumes it: the sweep ends them once nothing waits on them
       if (item.kind === "review") {
-        if (detail !== null && detail.handler === undefined) {
+        if (detail !== null && detail.handler !== "shepherd") {
           const builder = detail.session ?? session;
 
           if (

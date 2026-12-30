@@ -24,6 +24,8 @@ export const Capabilities = Schema.Struct({
    * handed over to and from it. Left out, it's from before that.
    */
   handover: Schema.optionalKey(Schema.Boolean),
+  /** Its worker reads and opens the pull requests an agent hands in. Left out, it's from before that. */
+  pulls: Schema.optionalKey(Schema.Boolean),
 });
 
 export interface Capabilities extends Schema.Schema.Type<typeof Capabilities> {}

@@ -24,12 +24,14 @@ import {
 import { Service } from "@upkeep/api/held/Service";
 import type { SessionId } from "@upkeep/api/ids";
 import { Unauthorized } from "@upkeep/api/infra/Schema";
+import * as Infra from "@upkeep/api/infra/Service";
 import { ServerRpcs } from "@upkeep/api/server";
 import { Service as Sessions } from "@upkeep/api/sessions/Service";
 import { Effect, Layer } from "effect";
 import { live, speaker } from "../sessions/speaker.ts";
-import { requireScope } from "../tokens/scope.ts";
+import { requireMachine, requireScope } from "../tokens/scope.ts";
 import { place } from "./place.ts";
+import { announce, handIn } from "./pull.ts";
 
 const writers = ["worker", "plugin", "cli"] as const;
 
@@ -47,12 +49,36 @@ const hold = ServerRpcs.toLayerHandler(
   Effect.gen(function* () {
     const held = yield* Service;
     const placed = yield* place;
+    const pull = yield* handIn;
+    const waiting = yield* announce;
 
-    return (input) =>
-      requireScope(...writers).pipe(
-        Effect.andThen(placed(input)),
-        Effect.flatMap(held.hold),
+    return Effect.fn("Held.handlers.hold")(function* (input) {
+      const caller = yield* requireScope(...writers);
+
+      // Upkeep writes a pull request's card itself, from what it read
+      if (input.detail?.pull !== undefined || input.detail?.handler === "pull")
+        return yield* new Unauthorized({
+          message:
+            "Hand a pull request in as `pull`, not as a card of your own",
+        });
+
+      if (input.pull === undefined)
+        return yield* held.hold(yield* placed(input));
+
+      // A worker's token is a script's: only an agent's session hands one in
+      if (caller.scope === "worker")
+        return yield* new Unauthorized({
+          message: "An agent's session hands in a pull request",
+        });
+
+      const item = yield* held.hold(
+        yield* placed(yield* pull(input, input.pull)),
       );
+
+      yield* waiting(item);
+
+      return item;
+    });
   }),
 );
 
@@ -79,6 +105,7 @@ const answer = ServerRpcs.toLayerHandler(
   Effect.gen(function* () {
     const held = yield* Service;
     const sessions = yield* Sessions;
+    const infra = yield* Infra.Service;
 
     return Effect.fn("Held.handlers.answer")(function* (input) {
       const caller = yield* requireScope(
@@ -97,10 +124,20 @@ const answer = ServerRpcs.toLayerHandler(
         session,
         recordedBy: _recorded,
         decidedBy: _decided,
+        device: _device,
         ...given
       } = input;
 
-      if (caller.scope === "dashboard") return yield* held.answer(given);
+      if (caller.scope === "dashboard") {
+        const device = (yield* infra.tokens()).find(
+          (token) => token.id === caller.token,
+        )?.name;
+
+        return yield* held.answer({
+          ...given,
+          ...(device !== undefined && { device }),
+        });
+      }
 
       // A shell that names a session is an agent's. The plugin's answer to a
       // permission or a wiki change is its own too; to anything else it
@@ -286,8 +323,33 @@ const changes = ServerRpcs.toLayerHandler(
   }),
 );
 
+// Only the machine that has the folder says how its pull request ended
+const settlePull = ServerRpcs.toLayerHandler(
+  "held.settlePull",
+  Effect.gen(function* () {
+    const held = yield* Service;
+    const waiting = yield* announce;
+
+    return Effect.fn("Held.handlers.settlePull")(function* (input) {
+      yield* requireScope("worker");
+
+      const kept = yield* held.detail({ held: input.held });
+
+      if (kept?.machine !== undefined) yield* requireMachine(kept.machine);
+
+      const item = yield* held.settlePull(input);
+
+      // Asked again, on a card of its own
+      if (item.id !== input.held) yield* waiting(item);
+
+      return item;
+    });
+  }),
+);
+
 export const layer = Layer.mergeAll(
   hold,
+  settlePull,
   get,
   list,
   answer,

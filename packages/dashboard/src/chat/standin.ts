@@ -293,6 +293,7 @@ export const connect = Effect.fnUntraced(function* (
     "worker.inboxWithdraw": unused,
     "worker.selfUpdate": unused,
     "worker.scanRepos": unused,
+    "worker.gatherPull": unused,
   } satisfies Parameters<typeof WorkerRpcs.toLayer>[0]);
 
   const client: WorkerClient = yield* RpcTest.makeClient(WorkerRpcs).pipe(

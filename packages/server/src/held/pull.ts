@@ -1,0 +1,139 @@
+/**
+ * A pull request handed in to `held.hold`: only a live agent session that no
+ * run started may hand one in, the worker on its machine reads it, and the
+ * item is written from what it read, never from the caller's words.
+ */
+import {
+  type Held,
+  type NewHeld,
+  type PullAsk,
+  PullRefused,
+} from "@upkeep/api/held/Schema";
+import { Service as Inbox } from "@upkeep/api/inbox/Service";
+import { Unauthorized } from "@upkeep/api/infra/Schema";
+import { Service as Machines } from "@upkeep/api/machines/Service";
+import { Service as Sessions } from "@upkeep/api/sessions/Service";
+import { Effect, Option } from "effect";
+import { Channel } from "../machines/Channel.ts";
+import { speaker } from "../sessions/speaker.ts";
+import { ServerConfig } from "../store/Config.ts";
+import { pullFace } from "./pull-face.ts";
+
+/** How long the worker has to fetch the base and read the diff. */
+const gatherBudget = "90 seconds";
+
+/**
+ * The one message in the work's thread that says a card is waiting and links
+ * to it: nothing there can answer it. What was done is said after it.
+ */
+export const announce = Effect.gen(function* () {
+  const inbox = yield* Inbox;
+  const { publicUrl } = yield* ServerConfig;
+
+  return (item: Held) =>
+    item.about.thread === undefined
+      ? Effect.void
+      : inbox
+          .send({
+            subject: item.about.thread,
+            standing: true,
+            coordinator: item.coordinator,
+            body: `Waiting for your approval on Upkeep's page: [${item.title}](${publicUrl.replace(/\/$/, "")}/?sheet=review&held=${item.id})`,
+          })
+          .pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning(
+                "Couldn't say a card is waiting in the thread",
+                cause,
+              ),
+            ),
+            Effect.asVoid,
+          );
+});
+
+export const handIn = Effect.gen(function* () {
+  const sessions = yield* Sessions;
+  const machines = yield* Machines;
+  const channel = yield* Channel;
+
+  return Effect.fn("Held.handInPull")(function* (input: NewHeld, ask: PullAsk) {
+    const refuse = (message: string) => new PullRefused({ message });
+
+    if (input.kind !== "review")
+      return yield* refuse("A pull request is held as kind 'review'");
+
+    if (input.session === undefined)
+      return yield* new Unauthorized({
+        message: "Name the session that hands the pull request in",
+      });
+
+    yield* speaker(sessions, input.session);
+
+    const session = yield* sessions
+      .get({ session: input.session })
+      .pipe(Effect.orDie);
+
+    if (session.owner.run !== undefined)
+      return yield* new Unauthorized({
+        message: "A run can't hand in a pull request",
+      });
+
+    const machine = (yield* machines.list()).find(
+      (each) => each.id === session.machine,
+    );
+
+    const client = yield* channel.worker(session.machine);
+
+    if (Option.isNone(client))
+      return yield* refuse("This machine's worker isn't connected");
+
+    if (machine?.capabilities.pulls !== true)
+      return yield* refuse(
+        "This machine's worker is too old to open pull requests: use gh.pr_create, which asks",
+      );
+
+    const gathered = yield* client.value["worker.gatherPull"](ask).pipe(
+      Effect.timeoutOption(gatherBudget),
+      Effect.catchTag("RpcClientError", () =>
+        refuse("Lost the worker while it read the pull request: try again"),
+      ),
+    );
+
+    if (Option.isNone(gathered))
+      return yield* refuse(`The worker took longer than ${gatherBudget}`);
+
+    const { card, commits, diff } = gathered.value;
+
+    return {
+      ...(input.key !== undefined && { key: input.key }),
+      kind: "review",
+      coordinator: session.owner.coordinator,
+      ...pullFace(card),
+      about: {
+        ...input.about,
+        session: session.id,
+        repo: card.repo,
+        ...(card.number !== undefined && { number: card.number }),
+        // A newer hand-in of the same one replaces the card still open
+        subject: `pull:${card.repo}:${card.number ?? `${card.headRepo}:${card.branch}`}`,
+      },
+      detail: {
+        repo: card.repo,
+        branch: card.branch,
+        base: card.mergeBase ?? card.base,
+        commits,
+        patch: diff,
+        diff,
+        handler: "pull",
+        pull: {
+          ...card,
+          ...(ask.folder !== undefined && { folder: ask.folder }),
+        },
+        // Never `worktree` or `session`: those are a builder's, which a settle
+        // or a sweep may remove and end, and this folder and agent aren't
+        machine: session.machine,
+        ...(ask.explained !== undefined && { explained: ask.explained }),
+      },
+    } satisfies NewHeld;
+  });
+});

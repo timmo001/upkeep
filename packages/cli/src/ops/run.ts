@@ -43,6 +43,7 @@ export const withKey = Effect.fnUntraced(function* (
 /** The tags whose input carries the session it comes from, and the field that does. */
 const stamped: ReadonlyMap<string, string> = new Map([
   ["coordinators.send", "session"],
+  ["held.hold", "session"],
   ["held.answer", "session"],
   ["held.withdraw", "session"],
   ["work.update", "session"],
@@ -61,6 +62,9 @@ export const withSession = Effect.fnUntraced(function* (
 
   if (field === undefined || !Predicate.isObject(json) || field in json)
     return json;
+
+  // Only a pull request's hold says who it's from
+  if (op.tag === "held.hold" && !("pull" in json)) return json;
 
   const session = yield* Config.option(Config.String("OPENCODE_SESSION_ID"));
 

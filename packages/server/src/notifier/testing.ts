@@ -139,6 +139,7 @@ const handlers = (machine: string, received: Ref.Ref<ReadonlyArray<string>>) =>
     "worker.inboxWithdraw": unused,
     "worker.selfUpdate": unused,
     "worker.scanRepos": unused,
+    "worker.gatherPull": unused,
   } satisfies Parameters<typeof WorkerRpcs.toLayer>[0]);
 
 /** A machine's name, the tools it advertises and whether it's connected, else yes. */

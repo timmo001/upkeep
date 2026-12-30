@@ -1659,6 +1659,7 @@ export class Server {
       HeldService,
       HeldService.of({
         hold: unused,
+        settlePull: unused,
         get: ({ held }) =>
           Effect.suspend(() => {
             const found = this.held.get(held);

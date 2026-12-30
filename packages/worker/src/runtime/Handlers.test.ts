@@ -25,6 +25,7 @@ import {
 } from "effect";
 import { RpcTest } from "effect/rpc";
 import { layerOf } from "./Config.ts";
+import { GitHubAccess } from "./GitHub.ts";
 import { Executor } from "./Executor.ts";
 import { machineId, runId } from "./fixtures.ts";
 import { layer as handlers } from "./Handlers.ts";
@@ -128,6 +129,7 @@ const served = (
         SessionRunner.layerNone,
         SessionMover.layerNone,
         Cutoff.layerNone,
+        Layer.mock(GitHubAccess)({}),
         door,
         layerOf(update ? { selfUpdate: [process.execPath, "--version"] } : {}),
         workerLayer,

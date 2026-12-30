@@ -215,6 +215,7 @@ export const StandInRpcs = WorkerRpcs.omit(
   "worker.inboxWithdraw",
   "worker.selfUpdate",
   "worker.scanRepos",
+  "worker.gatherPull",
 );
 
 export interface WorkerHooks {

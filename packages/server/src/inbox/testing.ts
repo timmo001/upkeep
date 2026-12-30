@@ -204,6 +204,7 @@ export const DoorRpcs = WorkerRpcs.omit(
   "worker.notify",
   "worker.selfUpdate",
   "worker.scanRepos",
+  "worker.gatherPull",
 );
 
 export interface Door {

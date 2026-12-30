@@ -778,6 +778,17 @@ export const layerSql = Layer.effectContext(
 
           if (item.sent !== undefined) return item.sent satisfies Sent;
 
+          // The Inbox's card doesn't draw a pull request's title and text yet,
+          // and an Approve there would be of something unseen
+          if (
+            item.kind === "review" &&
+            (yield* held.detail({ held: input.held }))?.pull !== undefined
+          )
+            return yield* new InboxUnreachable({
+              message:
+                "A pull request is answered on the dashboard: the Inbox doesn't draw it yet",
+            });
+
           const payload = yield* held.inboxPayload({ held: input.held });
 
           const links: Mutable<
