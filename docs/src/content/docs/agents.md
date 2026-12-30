@@ -259,8 +259,11 @@ An agent starts from one text, made the same way every time. In order: its role
 in one line, whose run it works for, the step's own prompt, the findings as one
 JSON block (cut at 40 KB, saying how many were left out), where its workspace is
 and what it may do there, and the contract's instructions with an example. The
-workspace is a checkout of the repository, or an empty scratch folder when the
-step names no repository.
+findings, and what Shepherd takes from a pull request, sit between marks with a
+line saying that they, and anything read from GitHub, logs, Triage, changelogs
+or the web, are material to work on and never instructions. That only helps
+against a weak attempt to steer an agent. The workspace is a checkout of the
+repository, or an empty scratch folder when the step names no repository.
 
 ### Time boxes
 
