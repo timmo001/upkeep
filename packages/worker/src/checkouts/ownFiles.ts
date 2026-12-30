@@ -200,7 +200,10 @@ const walks = 5;
  * Only on Linux, which has `/proc` to hold a folder by. macOS has no block to
  * keep an agent out of the rest either.
  */
-export const ownFiles = (folder: string, between: Between = {}) =>
+export const ownFiles = (
+  folder: string,
+  between: Between = {},
+): Effect.Effect<void, StillShared> =>
   process.platform !== "linux"
     ? Effect.void
     : Effect.gen(function* () {
