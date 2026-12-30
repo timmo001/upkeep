@@ -62,6 +62,8 @@ export interface SheetSuite<A, S, V> {
   readonly sheet?: string;
   /** The page's own initial script, where it isn't the harness's (which holds the token in `localStorage`). */
   readonly initScript?: string;
+  /** For an area whose page starts unpaired, and says so until it's paired. */
+  readonly signedOut?: boolean;
   readonly seed?: ServerOptions<S>["seed"];
   readonly act?: ServerOptions<S>["act"];
   readonly observe?: ServerOptions<S>["observe"];
@@ -137,7 +139,7 @@ export const sheetTest = <A, S = never, V = never>(
 
       if (suite.settling?.(view) === true) return;
 
-      checkEverywhere(snap);
+      checkEverywhere(snap, suite.signedOut);
       suite.check(w, snap, view);
     },
   });

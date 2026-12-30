@@ -71,6 +71,7 @@ import { moreButton, type RowAction, RowMenu } from "../row-menu.ts";
 import "../diff/index.ts";
 import { type OpenHeld, heldContext } from "../shell/held.ts";
 import { movingContext } from "../shell/moves.ts";
+import { storedToken, tokenKey } from "../shell/token.ts";
 import { Picked, within } from "../shell/picked.ts";
 import type { Remote } from "../shell/remote.ts";
 import "../shell/split.ts";
@@ -1888,6 +1889,20 @@ export class Review extends Sheet implements AnswerHost {
 
     const item = this.item();
     const wanted = this.wanted();
+
+    // Signed out there's nothing to wait for, whichever kind of review it is
+    if (
+      item === undefined &&
+      (this.needing.connection === "refused" ||
+        storedToken(localStorage.getItem(tokenKey)) === undefined)
+    )
+      return html`<div class="body" data-plain>
+        <gw-alert tone="warning" data-unpaired>
+          This browser isn't paired with Upkeep, so it can't show what's waiting. To pair it, set a
+          dashboard token as <code>upkeep.token</code> in its local storage for this address, then
+          reload this page.
+        </gw-alert>
+      </div>`;
 
     // A pull request's card reads and answers itself, and stays once answered
     const pull =

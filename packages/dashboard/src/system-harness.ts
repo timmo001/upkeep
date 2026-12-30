@@ -704,7 +704,7 @@ export const signOutStage = (snap: Snap) => {
 };
 
 /** The invariants that hold whichever area a suite drives. */
-export const checkEverywhere = (snap: Snap) => {
+export const checkEverywhere = (snap: Snap, signedOut = false) => {
   expect(snap.pageErrors, "no-page-errors").toEqual([]);
   expect(snap.docScrollTop, "page-never-scrolls").toEqual(0);
   expect(snap.docScrollHeight <= snap.windowHeight, "page-fits-window").toEqual(
@@ -714,7 +714,7 @@ export const checkEverywhere = (snap: Snap) => {
   expect(snap.headerClipped, "every-header-control-fits-the-width").toEqual([]);
   const stage = signOutStage(snap);
 
-  if (stage !== "pending")
+  if (stage !== "pending" && !signedOut)
     expect(snap.remote, "page-authenticated").toEqual(
       stage === "reloaded" ? "unpaired" : "connected",
     );
