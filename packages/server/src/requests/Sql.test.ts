@@ -317,7 +317,7 @@ test("the user's pages share one thread: a reply reaches all their phones and is
       });
 
       // Revoking the device that asked leaves their thread answerable
-      yield* infra.revokeToken({ id: laptop });
+      yield* as(laptop, "dashboard", infra.revokeToken({ id: laptop }));
 
       const afterRevoke = yield* requests.reply({
         request: sent.id,
