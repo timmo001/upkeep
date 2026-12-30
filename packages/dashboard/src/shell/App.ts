@@ -414,7 +414,9 @@ export class App extends LitElement {
        set here too */
     /* The Reload bar is pinned over the window's bottom, where a phone's sheet asks */
     gw-sheet[data-name="sheet"]::part(discard) {
-      padding-block-end: var(--upkeep-reload-size, 0);
+      padding-block-end: calc(
+        var(--gw-space-4) + var(--upkeep-reload-size, 0px)
+      );
     }
 
     gw-sheet[data-wide] {
