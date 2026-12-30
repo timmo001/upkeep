@@ -11,6 +11,10 @@ import type * as Git from "./Git.ts";
 /** Each rewritten commit's old id to its new one, shared by the worktrees of a stack. */
 export type Moved = Map<string, string>;
 
+/** Whether a commit, as `cat-file` prints it, has a signature in its header. */
+const isSigned = (commit: string) =>
+  /^gpgsig(?:-sha256)? /m.test(commit.slice(0, commit.indexOf("\n\n")));
+
 /**
  * Write `shas`, the worktree's own commits oldest first in topological order,
  * with the messages `messageOf` gives, from the first that changes, and give
@@ -18,6 +22,10 @@ export type Moved = Map<string, string>;
  * is moved: {@link move} does that. A parent in `moved` takes its new id and
  * any other stays as it is. Commits already in `moved` aren't written twice,
  * and those written here are added to it.
+ *
+ * Where commits are signed here, one with no signature counts as changed: an
+ * agent's run has no key, so this is where its commits are signed. A commit
+ * whose message stays keeps its committer and that date too.
  */
 export const rewrite = Effect.fnUntraced(function* (
   git: Git.Git,
@@ -43,6 +51,9 @@ export const rewrite = Effect.fnUntraced(function* (
       name = "",
       email = "",
       date = "",
+      committer = "",
+      committerEmail = "",
+      committed = "",
       body = "",
     ] = (yield* git.run(
       [
@@ -50,7 +61,7 @@ export const rewrite = Effect.fnUntraced(function* (
         "-1",
         "--no-show-signature",
         "--date=raw",
-        "--format=%T%x00%P%x00%an%x00%ae%x00%ad%x00%B",
+        "--format=%T%x00%P%x00%an%x00%ae%x00%ad%x00%cn%x00%ce%x00%cd%x00%B",
         sha,
       ],
       { cwd },
@@ -62,7 +73,14 @@ export const rewrite = Effect.fnUntraced(function* (
     const old = body.replace(/\n$/, "");
     const message = messageOf(old, sha);
 
-    if (message === old && onto.every((each, i) => each === before[i]))
+    const unsigned =
+      signed && !isSigned(yield* git.run(["cat-file", "commit", sha], { cwd }));
+
+    if (
+      !unsigned &&
+      message === old &&
+      onto.every((each, i) => each === before[i])
+    )
       continue;
 
     // On stdin, as a long message doesn't fit in an argument
@@ -83,6 +101,11 @@ export const rewrite = Effect.fnUntraced(function* (
           GIT_AUTHOR_NAME: name,
           GIT_AUTHOR_EMAIL: email,
           GIT_AUTHOR_DATE: `@${date}`,
+          ...(message === old && {
+            GIT_COMMITTER_NAME: committer,
+            GIT_COMMITTER_EMAIL: committerEmail,
+            GIT_COMMITTER_DATE: `@${committed}`,
+          }),
         },
       },
     );

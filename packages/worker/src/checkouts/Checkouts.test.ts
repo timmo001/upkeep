@@ -452,6 +452,72 @@ for (const conflict of [true, false])
     expect(sh(bare, ["rev-parse", "fix^{tree}"])).toBe(tree);
   });
 
+test("a push signs the commits a run made without a key, and keeps who made them and when", async () => {
+  const repo = seedOrigin(root, "acme/site");
+  const { tip } = diverged(repo, true);
+  const key = `${root}/key`;
+
+  Bun.spawnSync(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key]);
+
+  // `%cd` and `%ad` would move if the commit were made again as its pusher's
+  const who = "%an <%ae> %ad|%cn <%ce> %cd|%s";
+
+  const seen = await program(
+    Effect.gen(function* () {
+      const checkouts = yield* Checkouts;
+
+      const made = yield* checkouts.worktree({
+        repo,
+        ref: "fix",
+        name: "agent",
+        run: one,
+      });
+
+      write(made, "a.txt", "a");
+      sh(made.path, ["add", "-A"]);
+      // Already marked as this run's, so no trailer makes the push write it again
+      sh(made.path, [
+        "commit",
+        "--quiet",
+        "--no-gpg-sign",
+        "--date=2026-01-02T03:04:05Z",
+        "-m",
+        `Before\n\nUpkeep-Run: ${one}`,
+      ]);
+      mergeMain(made, true);
+      sh(made.path, ["config", "gpg.format", "ssh"]);
+      sh(made.path, ["config", "user.signingkey", key]);
+      sh(made.path, ["config", "commit.gpgsign", "true"]);
+
+      const range = `${tip}..HEAD`;
+      const before = sh(made.path, ["log", `--format=${who}`, range]);
+
+      yield* checkouts.push(made, {
+        whose: Whose.Rewrite(),
+        branch: "fix",
+        run: one,
+        hold: false,
+        stamp: "none",
+      });
+
+      return {
+        before,
+        after: sh(remote(repo), ["log", `--format=${who}`, `${tip}..fix`]),
+        // The merge's own parents, the base's commit among them left as it was
+        merged: sh(remote(repo), ["rev-list", "--parents", "-1", "fix"]),
+        commits: ["fix", "fix^1"].map((each) =>
+          sh(remote(repo), ["cat-file", "commit", each]),
+        ),
+      };
+    }),
+  );
+
+  expect(seen.after).toBe(seen.before);
+  expect(seen.merged.split(" ")).toHaveLength(3);
+
+  for (const each of seen.commits) expect(each).toContain("\ngpgsig ");
+});
+
 test("a push writes an agent's commits around its merge again, signed as git is set to, and leaves the files be", async () => {
   const repo = seedOrigin(root, "acme/site");
   const { tip, main } = diverged(repo, true);
