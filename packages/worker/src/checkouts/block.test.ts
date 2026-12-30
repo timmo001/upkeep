@@ -3,6 +3,7 @@
  * made-up home: what it can't read, when it runs outside, and what's ended.
  */
 /* oxlint-disable timmo-effect/prefer-platform-services -- the test lays out a home on disk for bwrap to look at */
+import { createHash } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
@@ -23,6 +24,7 @@ import {
   endLeftovers,
   holding,
   insideNote,
+  isClean,
   markClean,
   rootOf,
 } from "./block.ts";
@@ -219,6 +221,45 @@ test.skipIf(!starts)(
   },
 );
 
+
+test.skipIf(!starts)("a run can't mark a folder clean", async () => {
+  // Outside the home, where what's beside a folder can be written
+  const own = worktree("forged");
+  const marks = `${home}/.cache/upkeep/clean`;
+  const name = createHash("sha256").update(own).digest("hex");
+
+  markClean(worktree("marked"), "a nightly update");
+  await Effect.runPromise(
+    code(
+      `echo fake > "${own}.upkeep-clean"; echo fake > "${marks}/${name}"`,
+      own,
+    ),
+  );
+
+  expect(existsSync(`${marks}/${name}`)).toBe(false);
+  expect((await Effect.runPromise(code(read, own))).stdout).not.toContain(
+    login,
+  );
+});
+
+test("nothing counts as clean where a run could write the marks", () => {
+  const own = worktree("unsealed");
+
+  // Caches outside the home, which not every block is told of
+  process.env["XDG_CACHE_HOME"] = `${root}/cache`;
+
+  try {
+    markClean(own, "a nightly update");
+
+    expect(isClean(own)).toBe(false);
+  } finally {
+    process.env["XDG_CACHE_HOME"] = names.XDG_CACHE_HOME;
+  }
+
+  markClean(own, "a nightly update");
+
+  expect(isClean(own)).toBe(true);
+});
 
 test.skipIf(!starts)(
   "a command that's stopped leaves nothing running",

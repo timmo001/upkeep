@@ -17,6 +17,7 @@
  * - seeing or signalling the machine's processes
  */
 /* oxlint-disable timmo-effect/prefer-platform-services -- what's read here is `/proc` and `lstat`, which Effect's FileSystem doesn't give, and bwrap's options are made at once */
+import { createHash } from "node:crypto";
 import {
   existsSync,
   lstatSync,
@@ -143,27 +144,89 @@ export const rootOf = (folder: string) => {
   );
 };
 
-// Beside the folder, which no run can write
-const mark = (folder: string) => `${folder}.upkeep-clean`;
-
-/** Lets a new worktree's code run outside the block, until an agent is in it. */
-export const markClean = (folder: string, why: Outside) =>
-  writeFileSync(mark(real(folder)), why);
-
-/** Before an agent's session opens in a folder, or its patch goes into one. */
-export const agentEntered = (folder: string) => {
-  for (const at of new Set([...above(resolve(folder)), ...above(real(folder))]))
-    if (existsSync(mark(at))) rmSync(mark(at), { force: true });
-};
-
-export const isClean = (folder: string) => existsSync(mark(rootOf(folder)));
-
 const cacheHome = (env: Readonly<Record<string, string | undefined>>) =>
   env["XDG_CACHE_HOME"] || `${env["HOME"] ?? "/"}/.cache`;
 
-/** The empty folder the worker's block has a mount at, and no other has. */
-const marker = (env: Readonly<Record<string, string | undefined>>) => {
-  const folder = `${cacheHome(env)}/upkeep/worker-block`;
+/** The clean marks of every folder, by the worker's own environment. */
+const marksFolder = () => `${cacheHome(process.env)}/upkeep/clean`;
+
+const markName = (path: string) =>
+  createHash("sha256").update(path).digest("hex");
+
+/**
+ * The marks' folder, or nothing where a run could write it, and so forge one.
+ * Every block has the home read-only, wherever it is itself told the caches
+ * are, so the folder has to be in there, in none of the caches a run writes
+ * and in none of the folders about to be used.
+ */
+const sealedMarks = (folders: ReadonlyArray<string>) => {
+  const home = process.env["HOME"];
+
+  if (!home || real(home) === "/") return undefined;
+
+  try {
+    mkdirSync(marksFolder(), { recursive: true, mode: 0o700 });
+
+    const made = realpathSync(marksFolder());
+
+    return within(made, [real(home)]) &&
+      !made.includes("/upkeep/run-cache/") &&
+      !within(made, folders)
+      ? made
+      : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+/** Removes a mark that was kept beside its folder, where some runs could write. */
+const dropBeside = (folder: string) => {
+  const beside = `${folder}.upkeep-clean`;
+
+  if (lstatSync(beside, { throwIfNoEntry: false })?.isFile())
+    rmSync(beside, { force: true });
+};
+
+/** Lets a new worktree's code run outside the block, until an agent is in it. */
+export const markClean = (folder: string, why: Outside) => {
+  const path = real(folder);
+  const marks = sealedMarks([path]);
+
+  dropBeside(path);
+  if (marks) writeFileSync(`${marks}/${markName(path)}`, why);
+};
+
+/**
+ * Before an agent's session opens in a folder, or its patch goes into one, and
+ * as a worktree is removed.
+ */
+export const agentEntered = (folder: string) => {
+  for (const at of new Set([
+    ...above(resolve(folder)),
+    ...above(real(folder)),
+  ])) {
+    dropBeside(at);
+    rmSync(`${marksFolder()}/${markName(at)}`, { force: true });
+  }
+};
+
+/** Whether all of these folders are marked, where no run could have done it. */
+const allClean = (folders: ReadonlyArray<string>) => {
+  folders.forEach(dropBeside);
+
+  const marks = sealedMarks(folders);
+
+  return (
+    marks !== undefined &&
+    folders.every((each) => existsSync(`${marks}/${markName(each)}`))
+  );
+};
+
+export const isClean = (folder: string) => allClean([rootOf(folder)]);
+
+/** An empty folder, which a block has in place of `gh`'s settings. */
+const noLogin = (env: Readonly<Record<string, string | undefined>>) => {
+  const folder = `${cacheHome(env)}/upkeep/no-login`;
 
   mkdirSync(folder, { recursive: true });
 
@@ -307,7 +370,7 @@ const options = (
   env: Readonly<Record<string, string>>,
 ) => {
   const all = { ...process.env, ...env };
-  const empty = marker(all);
+  const empty = noLogin(all);
 
   // The same rule as a run's shell, over the same environment
   const dropped = Bun.spawnSync(["/usr/bin/sed", "-zE", unlisted], {
@@ -359,7 +422,7 @@ export const prepare = Effect.fnUntraced(function* (
 
   yield* endLeftovers(folders);
 
-  if (folders.every((each) => existsSync(mark(each))))
+  if (allClean(folders))
     return { command, args, env, inside: false } satisfies Command;
 
   // The NAS, where bwrap can't start: the plugin's fallback, the login hidden
@@ -369,7 +432,7 @@ export const prepare = Effect.fnUntraced(function* (
       args,
       env: {
         ...env,
-        GH_CONFIG_DIR: marker(process.env),
+        GH_CONFIG_DIR: noLogin(process.env),
         GH_TOKEN: "none",
         GITHUB_TOKEN: "",
         GH_HOST: "",
