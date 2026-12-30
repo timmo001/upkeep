@@ -567,8 +567,8 @@ const checkLine = (
 
   before.set(w, chat);
 
-  // In the order they were started
-  const running = ["ses_w1", "ses_sub1", "ses_wk"].filter(
+  // In the order they were started; the last only shows in its parent's chat
+  const running = ["ses_w1", "ses_sub1", "ses_wk", "ses_sub2"].filter(
     (id) => cards.get(chat.session)?.includes(id) && !ended.includes(id),
   );
 
