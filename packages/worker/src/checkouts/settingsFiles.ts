@@ -16,6 +16,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
 export const fileNames = ["opencode.json", "opencode.jsonc"] as const;
@@ -92,14 +93,18 @@ export const hold = (path: string) => {
 };
 
 /**
- * The first settings name in a folder above, as far up as OpenCode looks. It's
- * never moved or covered, as it can be the user's own.
+ * The first settings name in a folder above, up to the home folder: no run can
+ * write there or higher, so what's in those is the user's own. It's never moved
+ * or covered.
  */
-export const above = (directory: string) => {
+export const above = (directory: string, home = homedir()) => {
+  const top = realpathSync(home);
   let folder = realpathSync(directory);
 
   while (folder !== dirname(folder)) {
     folder = dirname(folder);
+
+    if (folder === top) return undefined;
 
     for (const name of settingsNames) {
       const path = join(folder, name);

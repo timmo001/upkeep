@@ -12,7 +12,7 @@ import { afterAll, expect, test } from "bun:test";
 import { Effect, Exit } from "effect";
 import { bwrapOptions } from "./block";
 import { coverLock, make, shellLock } from "./login";
-import { covered, settingsNames, settingsRefusal } from "./settings";
+import { above, covered, settingsNames, settingsRefusal } from "./settings";
 
 // Not under /tmp, which `covered` refuses
 const root = mkdtempSync(
@@ -80,6 +80,8 @@ test("a run is unlocked only in a folder that's covered", async () => {
   writeFileSync(join(home, "above", "opencode.json"), "{}\n");
   expect(covered(under)).toBe(false);
   expect((await prompted(under)).allowed).toEqual([]);
+  // The user's own, in their home folder, is no run's to write
+  expect(above(under, join(home, "above"))).toBeUndefined();
 });
 
 test("a run's file tools can't write its folder's settings, however they're named", async () => {

@@ -4,6 +4,7 @@
  * mounts those read-only in the shell and refuses the file tools them.
  */
 import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
 
 export const settingsNames = [
@@ -58,14 +59,18 @@ export const heldSettings = (directory: string | undefined) => {
 const shared = ["/tmp", "/var/tmp", "/dev/shm"];
 
 /**
- * The first settings name in a folder above, as far up as OpenCode looks. It
- * can be the user's own, so it's only ever named.
+ * The first settings name in a folder above, up to the home folder: no run can
+ * write there or higher, so what's in those is the user's own. It's only ever
+ * named.
  */
-export const above = (directory: string | undefined) => {
+export const above = (directory: string | undefined, home = homedir()) => {
+  const top = real(home);
   let folder = directory === undefined ? undefined : real(directory);
 
   while (folder !== undefined && folder !== dirname(folder)) {
     folder = dirname(folder);
+
+    if (folder === top) return undefined;
 
     for (const name of settingsNames) {
       const path = join(folder, name);

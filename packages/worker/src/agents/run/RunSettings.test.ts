@@ -21,7 +21,7 @@ import {
 import { afterAll, expect, test } from "bun:test";
 import { Effect, Exit, Layer } from "effect";
 import * as Git from "../../checkouts/Git.ts";
-import { isHeld, settingsNames } from "../../checkouts/settingsFiles.ts";
+import { above, isHeld, settingsNames } from "../../checkouts/settingsFiles.ts";
 import { cover, covering as coveringClient, uncover } from "./RunSettings.ts";
 
 process.env["GIT_CONFIG_GLOBAL"] = "/dev/null";
@@ -216,6 +216,8 @@ test("a run doesn't start under a folder with settings, which is named and left"
 
   expect(JSON.stringify(refused)).toContain(join(parent, ".opencode"));
   expect(existsSync(join(parent, ".opencode/mine.txt"))).toBe(true);
+  // What's in the home folder is no run's to write
+  expect(above(folder, parent)).toBeUndefined();
 });
 
 test("uncovering leaves a folder that can be removed, and no one's files", async () => {
