@@ -77,9 +77,10 @@ export const fit = (findings: ReadonlyArray<Finding>) => {
  * on it.
  */
 export const material = (text: string) => {
+  const lower = text.toLowerCase();
   let name = "outside-text";
 
-  for (let next = 1; text.includes(name); next += 1)
+  for (let next = 1; lower.includes(name); next += 1)
     name = `outside-text-${next}`;
 
   return {
