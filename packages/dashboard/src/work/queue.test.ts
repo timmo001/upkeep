@@ -78,6 +78,17 @@ describe("moves", () => {
       expect(movesOf(rows, WorkId.make(id))).toEqual({});
   });
 
+  test("only work still to do is moved, or moved against", () => {
+    const mixed = [
+      row("f", "queued", {}, { state: "in-progress" }),
+      row("g", "queued"),
+      row("h", "queued", {}, { state: "review" }),
+    ];
+
+    expect(movesOf(mixed, WorkId.make("g"))).toEqual({ top: { to: "top" } });
+    expect(movesOf(mixed, WorkId.make("h"))).toEqual({});
+  });
+
   test("a move shows at once, within its group", () => {
     expect(
       order(

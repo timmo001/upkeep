@@ -216,8 +216,8 @@ export const searchText = (row: Row) =>
     ...row.on.map((agent) => agent.title),
   ].join(" ");
 
-export const movable = (row: Row) =>
-  row.group !== "backlog" && row.group !== "done";
+/** Only work still to do has a place in the queue: the server ignores a move of anything else. */
+export const movable = (row: Row) => row.work.state === "todo";
 
 export interface Moves {
   readonly up?: Move;
@@ -231,11 +231,13 @@ export const movesOf = (rows: ReadonlyArray<Row>, id: WorkId): Moves => {
   if (row === undefined || !movable(row)) return {};
 
   const group = rows.filter((found) => found.group === row.group);
-  const above = group[group.indexOf(row) - 1];
+  const before = group.slice(0, group.indexOf(row));
+  const above = before.findLast(movable);
 
-  return above === undefined
-    ? {}
-    : { up: { before: above.work.id }, top: { to: "top" } };
+  return {
+    ...(above !== undefined && { up: { before: above.work.id } }),
+    ...(before.length > 0 && { top: { to: "top" } }),
+  };
 };
 
 export type Change =

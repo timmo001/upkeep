@@ -428,7 +428,8 @@ coordinator's, never the dashboard's.
 A row's menu (⋮, a right-click or a long press) has **Move up**, **Move to the
 top**, **Park (to the backlog)**, **Mark done**, **Next stage**, **Move to
 stage**, **State**, **Open in Activity** and **Copy ID**. Moves show at once and
-are put back, with a word, if they fail. Backlog and done work can't be moved.
+are put back, with a word, if they fail. Only work still **To do** can be
+moved.
 
 The right column shows one line for the coordinator, such as "2 waiting,
 5 working, 19 queued", which opens the sheet filtered to it. A server too old to
