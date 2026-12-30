@@ -678,11 +678,12 @@ export default sheetTest<Action, never, typeof ViewSchema.Type>({
       "the-launcher-gets-the-manifests-shortcuts",
     ).toEqual(["/", "/?view=simple", "/?sheet=decisions", "/?sheet=work"]);
 
+    // The Work sheet has one of its own, New work
     if (view.sheet !== null && view.sheet !== "just-ask")
       expect(
-        view.sheetActions,
+        view.sheetActions <= (view.sheet === "work" ? 1 : 0),
         "only-just-ask-holds-its-sheets-controls",
-      ).toEqual(0);
+      ).toEqual(true);
 
     const signedOut = signOutStage(snap);
 
