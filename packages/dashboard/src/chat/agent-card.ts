@@ -65,7 +65,15 @@ const cardView = (card: Card, view: AgentsView, inLine: boolean) =>
               >${card.below > 1 ? `permission ×${card.below} below` : "permission below"}</gw-chip
             >`
       }
-      <gw-chip size="xs" tone=${card.tone} data-chip>${card.chip}</gw-chip>
+      ${
+        // A card in the line always runs, so beside a permission label the
+        // name gets the room
+        inLine && card.below > 0 && card.state === "running"
+          ? nothing
+          : html`<gw-chip size="xs" tone=${card.tone} data-chip
+              >${card.chip}</gw-chip
+            >`
+      }
       ${moreButton}
     </span>
     ${
