@@ -926,7 +926,7 @@ export const unlisted = [
     "CGO_ENABLED|RUSTFLAGS",
   ].join("|")})=/d`,
   "/^GIT_/d",
-  "/^(LC|XDG|MISE|BUN|PNPM|npm_config|COREPACK|UV|CARGO|RUSTUP|PLAYWRIGHT)_/{/^[^=]*(TOKEN|SECRET|PASSWORD|AUTH|KEY|BEARER|CREDENTIAL|token|secret|password|auth|key|bearer|credential)/!d}",
+  "/^(LC|XDG|MISE|BUN|PNPM|npm_config|COREPACK|UV|CARGO|RUSTUP|PLAYWRIGHT)_/{/^[^=]*(TOKEN|SECRET|PASSWORD|AUTH|KEY|BEARER|CREDENTIAL)/I!d}",
   String.raw`s/=.*//;s/^/--unsetenv\x00/`,
 ].join(";");
 

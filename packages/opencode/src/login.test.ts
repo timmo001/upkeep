@@ -589,6 +589,8 @@ test("only listed names stay in a run's environment, and no token under any", ()
     "CARGO_REGISTRY_TOKEN",
     "npm_config_//registry.example/:_authToken",
     "npm_config_api_key",
+    "npm_config_apiKey",
+    "PNPM_bar_Key",
     "PATHS",
   ];
 
