@@ -1215,7 +1215,7 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
 
           const head = app.shadowRoot
             ?.querySelector("upkeep-needs")
-            ?.shadowRoot?.querySelector("gw-expansion[data-work]")
+            ?.shadowRoot?.querySelector("gw-expansion[data-commits]")
             ?.shadowRoot?.querySelector("summary");
 
           if (!(head instanceof HTMLElement)) return;

@@ -10,15 +10,17 @@
  * (session, model, version, CI on main, running) and its own notes, open
  * unless closed; the commits, folded, each naming its repository when the
  * coordinator has more than one, with how many aren't live yet and an All
- * commits button that opens the Commits sheet for the coordinator; and the
- * work, folded. A panel that is cut short (the Needs-you card with more than
- * its first line, the work past the few listed) ends in a Show all button,
+ * commits button that opens the Commits sheet for the coordinator; and one
+ * line of its work, "2 waiting, 5 working, 19 queued" from `work.queue`, which
+ * opens the Work sheet on the coordinator. A panel that is cut short (the
+ * Needs-you card with more than its first line) ends in a Show all button,
  * which opens its sheet filtered to the coordinator; a panel that shows
  * everything has none.
  *
  * The held items come from the page's one feed (`heldContext`); the
- * handovers, the names and the coordinator's work and workers are followed one
- * row at a time on the page's runtime, the status is read again each minute
+ * handovers, the names and the coordinator's workers are followed one
+ * row at a time on the page's runtime, the queue is read again after work
+ * changes and on a timer while its line shows, the status each minute
  * and when a session or run changes state, and the commits and the catch-up
  * are plain HTTP (`client.ts`), read again every minute (the server keeps the
  * commits until a push webhook lands, so a read costs GitHub nothing).
@@ -34,18 +36,19 @@ import "@timmo001/groundwork-ui/define/gw-facts.ts";
 import "@timmo001/groundwork-ui/define/gw-segmented.ts";
 import type { Tile } from "@upkeep/api/coordinators/Schema";
 import * as Coordinators from "@upkeep/api/coordinators/Service";
-import { CoordinatorId, type RepoSlug, type WorkId } from "@upkeep/api/ids";
+import { CoordinatorId, type RepoSlug } from "@upkeep/api/ids";
 import { LiveChange, LiveItem } from "@upkeep/api/live/Schema";
 import * as Live from "@upkeep/api/live/Service";
 import type { CatchUp, Commit, CommitList } from "@upkeep/api/sidebar";
 import { isQuiet } from "@upkeep/api/sidebar";
-import type { Work as WorkItem } from "@upkeep/api/work/Schema";
+import { type Row, Service as QueueService } from "@upkeep/api/work/Queue";
 import * as WorkService from "@upkeep/api/work/Service";
+import { summaryOf } from "../work/queue.ts";
 import { DateTime, Effect, Fiber, Queue, Stream } from "effect";
 import { css, html, nothing } from "lit";
 import { repeat } from "lit/directives/repeat.js";
 import { Roster } from "../decisions/roster.ts";
-import { applyChange, keyOf } from "../live/apply.ts";
+import { keyOf } from "../live/apply.ts";
 import { Clock, follow, type Following, stop } from "../live/support.ts";
 import "../machines/card.ts";
 import "../permission/list.ts";
@@ -75,12 +78,6 @@ import {
 /** The coordinator a column with no selection reads as. */
 const generalId = CoordinatorId.make("general");
 
-/** Work in these states is open, as the coordinator's brief counts it. */
-const openStates = ["backlog", "todo", "in-progress", "review"] as const;
-
-/** How many open pieces of work the Work fold lists before it points to the sheet. */
-const workListed = 8;
-
 /** How often the commits, the catch-up and the tiles are read again. */
 const refreshMs = 60_000;
 
@@ -98,8 +95,7 @@ export class Needs extends Sheet {
     commitsError: { state: true },
     catchUp: { state: true },
     tiles: { state: true },
-    work: { state: true },
-    sessions: { state: true },
+    queue: { state: true },
   };
 
   static override readonly styles = css`
@@ -275,8 +271,7 @@ export class Needs extends Sheet {
   declare private commitsError: string | undefined;
   declare private catchUp: CatchUp | undefined;
   declare private tiles: ReadonlyArray<Tile>;
-  declare private work: ReadonlyMap<WorkId, WorkItem>;
-  declare private sessions: ReadonlyArray<LiveItem>;
+  declare private queue: ReadonlyArray<Row> | undefined;
 
   private readonly roster = new Roster(this);
 
@@ -307,8 +302,7 @@ export class Needs extends Sheet {
     this.commitsError = undefined;
     this.catchUp = undefined;
     this.tiles = [];
-    this.work = new Map();
-    this.sessions = [];
+    this.queue = undefined;
   }
 
   override connectedCallback() {
@@ -365,8 +359,7 @@ export class Needs extends Sheet {
     this.commitsError = undefined;
     this.catchUp = undefined;
     this.tiles = [];
-    this.work = new Map();
-    this.sessions = [];
+    this.queue = undefined;
 
     this.following = follow(remote, this.watch(coordinator), () => undefined);
     this.read();
@@ -436,53 +429,56 @@ export class Needs extends Sheet {
     }
   }
 
-  /** The coordinator's open work, its workers and its tiles, then each change to them. */
+  /** The coordinator's queue line and its tiles, then each change to them. */
   private watch(coordinator: CoordinatorId) {
     return Effect.gen({ self: this }, function* () {
       const live = yield* Live.Service;
       const work = yield* WorkService.Service;
+      const queues = yield* QueueService;
       const coordinators = yield* Coordinators.Service;
 
       const pokes = yield* Queue.sliding<void>(1);
       const states = new Map<string, string>();
 
+      // The status rows are read again when a session or run moves to another
+      // state, not on every step it takes
       const liveFollow = yield* Effect.forkScoped(
-        live.changes({ coordinator }).pipe(
-          Stream.runForEach((change) =>
-            Effect.suspend(() => {
-              this.sessions = applyChange(this.sessions, change).filter(
-                isWorker,
-              );
-
-              // The status rows are read again when a session or run moves
-              // to another state, not on every step it takes
-              return moved(states, change)
-                ? Queue.offer(pokes, undefined)
-                : Effect.void;
-            }),
+        live
+          .changes({ coordinator })
+          .pipe(
+            Stream.runForEach((change) =>
+              Effect.suspend(() =>
+                moved(states, change)
+                  ? Queue.offer(pokes, undefined)
+                  : Effect.void,
+              ),
+            ),
           ),
-        ),
         { startImmediately: true },
       );
 
-      const workFollow = yield* Effect.forkScoped(
-        work.changes().pipe(
-          Stream.runForEach((item) =>
-            Effect.sync(() => {
-              this.work = withWork(this.work, item, coordinator);
-            }),
+      // The queue for the one line, only while it shows
+      const queued = yield* Effect.forkScoped(
+        Stream.merge(
+          work.changes().pipe(Stream.debounce("500 millis")),
+          Stream.tick("10 seconds"),
+        ).pipe(
+          Stream.runForEach(() =>
+            this.renderRoot.querySelector("[data-work]")?.checkVisibility() ===
+            false
+              ? Effect.void
+              : queues.queue().pipe(
+                  Effect.tap((found) =>
+                    Effect.sync(() => {
+                      this.queue = found.rows;
+                    }),
+                  ),
+                  // An older server has no queue: the button still opens the sheet
+                  Effect.ignoreCause,
+                ),
           ),
         ),
         { startImmediately: true },
-      );
-
-      this.sessions = (yield* live.snapshot({ coordinator })).filter(isWorker);
-
-      this.work = new Map(
-        (yield* work.list({ coordinator, states: openStates })).map((item) => [
-          item.id,
-          item,
-        ]),
       );
 
       const tiles = Stream.merge(
@@ -500,10 +496,10 @@ export class Needs extends Sheet {
         ),
       );
 
-      yield* Effect.all(
-        [Fiber.join(liveFollow), Fiber.join(workFollow), tiles],
-        { concurrency: "unbounded", discard: true },
-      );
+      yield* Effect.all([Fiber.join(liveFollow), Fiber.join(queued), tiles], {
+        concurrency: "unbounded",
+        discard: true,
+      });
     });
   }
 
@@ -833,41 +829,19 @@ export class Needs extends Sheet {
   }
 
   private workSection() {
-    const open = [...this.work.values()];
+    const found =
+      this.queue === undefined || this.followed === undefined
+        ? undefined
+        : summaryOf(this.queue, this.followed);
 
-    const waiting = this.sessions.filter(
-      (item) => LiveItem.guards.Session(item) && item.queued === true,
-    ).length;
-
-    const workers = this.sessions.length - waiting;
-
-    return html`<gw-expansion
+    return html`<gw-button
+      size="small"
+      appearance="outlined"
+      variant="neutral"
       data-work
-      heading="Work"
-      description=${`${open.length} open · ${workers} ${workers === 1 ? "worker" : "workers"}${waiting === 0 ? "" : `, ${waiting} waiting for a machine`}`}
-      storage-key="upkeep.needs-work"
-    >
-      ${
-        open.length === 0
-          ? html`<p class="quiet">Nothing open.</p>`
-          : html`<ul class="rows">
-                ${repeat(
-                  open.slice(0, workListed),
-                  (item) => item.id,
-                  (item) =>
-                    html`<li>
-                      ${item.title} <span class="behind">${item.state}</span>
-                    </li>`,
-                )}
-              </ul>
-              ${
-                open.length > workListed
-                  ? html`<p class="quiet">+${open.length - workListed} more</p>`
-                  : nothing
-              }`
-      }
-      ${open.length > workListed ? this.showAll("work") : nothing}
-    </gw-expansion>`;
+      @click=${() => this.openSheet("work")}
+      >${found ?? "Work"}</gw-button
+    >`;
   }
 
   override render() {
@@ -934,28 +908,5 @@ const moved = (states: Map<string, string>, change: LiveChange) =>
       return true;
     },
   });
-
-/** A session that works for the coordinator, not the coordinator's own. */
-const isWorker = (item: LiveItem) =>
-  LiveItem.guards.Session(item) && item.role !== "coordinator";
-
-/** Whether work in this state is open. */
-const isOpen = (state: WorkItem["state"]) =>
-  openStates.some((open) => open === state);
-
-/** `work` with `item` in it while it's the coordinator's and open, and without it otherwise. */
-const withWork = (
-  work: ReadonlyMap<WorkId, WorkItem>,
-  item: WorkItem,
-  coordinator: CoordinatorId,
-): ReadonlyMap<WorkId, WorkItem> => {
-  const next = new Map(work);
-
-  if (item.coordinator === coordinator && isOpen(item.state))
-    next.set(item.id, item);
-  else next.delete(item.id);
-
-  return next;
-};
 
 customElements.define("upkeep-needs", Needs);
