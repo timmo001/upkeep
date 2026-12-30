@@ -338,7 +338,7 @@ export class Pull extends Sheet {
           : "In Settings on a sign-in that counts, such as your phone's, press Make this one count."
       }
       This makes a faked approval harder, not impossible.
-      <a href="/?sheet=settings">Open Settings</a>
+      <a href="/?sheet=settings&section=access">Open Settings</a>
     </gw-alert>`;
   }
 
