@@ -7815,6 +7815,34 @@ test("a notice about a stuck or stopped session never goes only to that session:
   expect(result.nudge[0]?.title).toContain("didn't carry on after a restart");
 });
 
+test("a coordinator waiting on a permission gets no second card for it", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      yield* ready;
+
+      const sessions = yield* Service;
+      const chief = yield* coordinatorOf(general);
+
+      yield* sessions.observe({
+        session: chief.id,
+        state: "waiting",
+        until: "permission: bash ls",
+      });
+      yield* minutes(12);
+
+      return {
+        cards: yield* cards,
+        flagged: (yield* (yield* Log.Service).read({
+          kinds: ["session"],
+          limit: 50,
+        })).entries.filter((entry) => entry.text.includes("waiting")).length,
+      };
+    }),
+  );
+
+  expect(result).toEqual({ cards: [], flagged: 1 });
+});
+
 test("a stall of General's own is held in Decisions, not sent to General", async () => {
   const result = await run(
     Effect.gen(function* () {

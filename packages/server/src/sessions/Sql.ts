@@ -6787,15 +6787,21 @@ export const layerSql = Layer.effectContext(
         last,
       });
 
-      yield* note(text, row, "warn");
-      yield* tellAbout(
-        row,
+      const coordinator =
         row.role === "coordinator"
           ? general
-          : decodeCoordinatorId(row.owner_coordinator),
-        `${row.title} looks stuck`,
-        text,
-      );
+          : decodeCoordinatorId(row.owner_coordinator);
+
+      yield* note(text, row, "warn");
+
+      // A permission has its own card, so one that can't be told gets no other
+      if (
+        stall.kind === "waiting" &&
+        (yield* currentSessionOf(coordinator)) === row.id
+      )
+        return;
+
+      yield* tellAbout(row, coordinator, `${row.title} looks stuck`, text);
     });
 
     const nudgeFailed = Effect.fn("Sessions.nudgeFailed")(function* (
