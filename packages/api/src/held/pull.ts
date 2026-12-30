@@ -356,6 +356,7 @@ export const misleadingLinks = (
         /^[_("'<[{]+|(?<![_)"'>\]}.,;:!?])[_)"'>\]}.,;:!?]+$/g,
         "",
       );
+
       const match = address.exec(words);
 
       if (match === null) continue;
