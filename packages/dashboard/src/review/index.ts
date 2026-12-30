@@ -556,7 +556,10 @@ export class Review extends Sheet implements AnswerHost {
   private readonly answers = new HeldAnswers(this);
 
   get holdsText() {
-    return this.answers.holdsText;
+    return (
+      this.answers.holdsText ||
+      this.renderRoot.querySelector("upkeep-pull")?.unsent === true
+    );
   }
   /** The item last shown, kept while it's being answered though the feed has dropped it. */
   private last: Held | undefined;
