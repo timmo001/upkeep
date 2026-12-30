@@ -92,10 +92,10 @@ Raise `protocol` in `packages/api/src/protocol.ts` with any change to an RPC
 group's shape. The server refuses a worker on another protocol, and a
 mise-installed worker's `upkeep self-update` finds nothing newer until a release,
 so it takes no runs at all. So a change that raises `protocol` is released in the
-same rollout. Releases are part of this repository's rollout. A breaking release,
-one that makes people change their setup, is agreed with the maintainer first. A
-raised `protocol` on its own isn't one, as workers update themselves once it's
-released.
+same rollout. Releases are part of this repository's rollout, one that makes
+people change their setup included: its notes say what to change. Nothing tells
+such a worker that a release is out, so run `upkeep self-update` on its machine
+afterwards, then restart its worker.
 
 1. Run `mise run check`, commit and push the change.
 2. Write the notes with the `groundwork-release-notes` skill, from
