@@ -940,8 +940,12 @@ export class Decisions extends Sheet implements AnswerHost {
   }
 
   private openChat(entry: Entry) {
-    this.selected.value?.select(coordinatorOf(entry));
-    this.open.value?.open("chat");
+    const open = this.open.value;
+
+    open?.leaveThen(() => {
+      this.selected.value?.select(coordinatorOf(entry));
+      open.open("chat");
+    });
   }
 
   /** A row's one-press answer, so an item needn't be opened: a permission's own buttons (the user presses; nothing is chosen for them), else the recommended choice. A press here answers and never opens the row. */

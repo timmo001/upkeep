@@ -350,8 +350,10 @@ export class SearchMenu extends Sheet {
 
         if (id === undefined) return;
 
-        selected?.select(id);
-        open?.close();
+        open?.leaveThen(() => {
+          selected?.select(id);
+          open.close();
+        });
 
         return;
       }
@@ -368,9 +370,11 @@ export class SearchMenu extends Sheet {
 
         if (owner === undefined || id === undefined) return;
 
-        selected?.select(owner);
-        selected?.selectSession(id);
-        open?.close();
+        open?.leaveThen(() => {
+          selected?.select(owner);
+          selected?.selectSession(id);
+          open.close();
+        });
 
         return;
       }

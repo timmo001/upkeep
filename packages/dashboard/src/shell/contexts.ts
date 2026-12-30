@@ -237,6 +237,12 @@ export interface Open {
   readonly target: Target | undefined;
   readonly open: (to: Bare | Target) => void;
   readonly close: () => void;
+  /**
+   * Runs `move` once what the open sheet holds is let go, or at once when it
+   * holds nothing. A pick that changes the chat and then leaves the sheet goes
+   * through it, so nothing changes before the person has answered.
+   */
+  readonly leaveThen: (move: () => void) => void;
 }
 
 export const openContext = createContext<Open>(Symbol("upkeep.open"));

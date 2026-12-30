@@ -234,8 +234,12 @@ export class Permissions extends Sheet implements AnswerHost {
                   this.selected.value,
                 )}
               @open-chat=${() => {
-                this.selected.value?.select(item.coordinator);
-                this.open.value?.open("chat");
+                const open = this.open.value;
+
+                open?.leaveThen(() => {
+                  this.selected.value?.select(item.coordinator);
+                  open.open("chat");
+                });
               }}
             ></upkeep-held-card>
           </li>`;

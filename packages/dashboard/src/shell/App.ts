@@ -903,6 +903,12 @@ export class App extends LitElement {
     return true;
   }
 
+  private readonly leaveThen = (move: () => void) => {
+    const again = () => this.leaveThen(move);
+
+    if (!this.waiting(again) && !this.asking(again)) move();
+  };
+
   private closeSheet() {
     if (this.waiting(() => this.closeSheet())) return;
 
@@ -1232,6 +1238,7 @@ export class App extends LitElement {
       target: this.target,
       open: this.go,
       close: this.close,
+      leaveThen: this.leaveThen,
     });
   }
 

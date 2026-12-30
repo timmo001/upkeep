@@ -1,7 +1,8 @@
 /**
  * Unsent text in a sheet, here a new work item's title: every way of leaving
  * asks first, keeping leaves the text, the sheet and the address as they were,
- * and discarding goes where the person was heading. Sent and deleted text ask
+ * and discarding goes where the person was heading. A coordinator picked in the
+ * command menu changes nothing until then. Sent and deleted text ask
  * nothing, and Settings asks its own question.
  *
  * A trip waits on fetches and timers, which Tear only moves on between actions,
@@ -52,6 +53,15 @@ const expected = [
   "kept: settings times",
   "Settings, close button: settings asks times",
   "discarded: none",
+  // A pick in the command menu asks first, with the chat as it was
+  "menu pick: work asks m",
+  "chat: general",
+  "kept: work m",
+  "chat: general",
+  "menu pick, discarded: none",
+  "chat: upkeep",
+  "and Back: none",
+  "chat: upkeep",
 ];
 
 /** Starts the trip in the page: it can use nothing from this file. */
@@ -301,6 +311,36 @@ const start = () => {
       inArea("upkeep-settings", "[data-confirm]"),
     );
     note("discarded");
+
+    // A coordinator picked in the command menu asks before the chat changes
+    const pick = async () => {
+      one(one(app?.shadowRoot, "upkeep-header")?.shadowRoot, "upkeep-search")
+        ?.shadowRoot?.querySelector("gw-command-menu")
+        ?.dispatchEvent(
+          new CustomEvent("pick", { detail: { value: "coordinator:upkeep" } }),
+        );
+      await wait(700);
+    };
+
+    const noteChat = (what: string) => {
+      note(what);
+      seen.push(
+        `chat: ${new URL(location.href).searchParams.get("coordinator") ?? "general"}`,
+      );
+    };
+
+    await go("work");
+    await type("m");
+    await pick();
+    noteChat("menu pick");
+    await keep();
+    noteChat("kept");
+    await pick();
+    await discard();
+    noteChat("menu pick, discarded");
+    await go("work");
+    await move(-1);
+    noteChat("and Back");
   };
 
   const root = document.documentElement;
@@ -322,7 +362,7 @@ const read = () => ({
 
 export default sheetTest<Kind, never, typeof View.Type>({
   id: "unsent",
-  maxSteps: 250,
+  maxSteps: 320,
   horizonMs: 500,
   view: View,
   settling: (view) => view.running,

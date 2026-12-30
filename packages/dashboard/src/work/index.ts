@@ -1574,9 +1574,15 @@ export class WorkSheet extends Sheet {
                             variant="neutral"
                             data-worker-chat
                             @click=${() => {
-                              this.selected.value?.select(work.coordinator);
-                              this.selected.value?.selectSession(item.session);
-                              this.open.value?.open("chat");
+                              const open = this.open.value;
+
+                              open?.leaveThen(() => {
+                                this.selected.value?.select(work.coordinator);
+                                this.selected.value?.selectSession(
+                                  item.session,
+                                );
+                                open.open("chat");
+                              });
                             }}
                             >Open chat</gw-button
                           >`

@@ -27,11 +27,12 @@ export const followLink = (
     case "wiki":
       return open?.open({ area: "wiki", params: { path: place.path } });
     case "session":
-      if (coordinator !== undefined) selected?.select(coordinator);
+      return open?.leaveThen(() => {
+        if (coordinator !== undefined) selected?.select(coordinator);
 
-      selected?.selectSession(place.session);
-
-      return open?.open("chat");
+        selected?.selectSession(place.session);
+        open.open("chat");
+      });
     case "github": {
       const target = githubTargetOf(place.href);
 
