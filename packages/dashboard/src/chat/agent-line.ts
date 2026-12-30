@@ -5,9 +5,8 @@
  * its card. Escape or a press outside closes it, and while the pointer or
  * focus is in the open line its rows stay where they are.
  *
- * The open panel lies over the chat and grows upwards from the heading, which
- * stays put: `gw-expansion` only opens downwards, so its `<details>` is
- * turned bottom up and lifted out of the flow here.
+ * The open panel lies over the chat: the `gw-expansion` is held by its foot
+ * over the line's closed height, so its heading rides up as the cards open.
  */
 import "@timmo001/groundwork-ui/define/gw-chip.ts";
 import "@timmo001/groundwork-ui/define/gw-expansion.ts";
@@ -125,7 +124,8 @@ export class AgentLine implements ReactiveController {
       getComputedStyle(document.documentElement).fontSize,
     );
 
-    // Less the open panel's own padding and borders around the cards
+    // The heading rides up by the line's own height, so the cards get what's
+    // above the line, less the panel's padding and borders
     const room =
       line.getBoundingClientRect().top -
       root.host.getBoundingClientRect().top -
@@ -290,31 +290,8 @@ export const lineStyles = css`
     inset-block-end: var(--gw-space-1, 0.25rem);
   }
 
-  .running gw-expansion::part(details) {
-    display: flex;
-    flex-direction: column-reverse;
-  }
-
   .running gw-expansion[open]::part(details) {
     box-shadow: var(--gw-shadow-l, 0 0.5rem 2rem rgb(0 0 0 / 25%));
-  }
-
-  /* Turned with it: the heading's corners, the rule under the cards and the
-     chip, which sits over the heading */
-  .running gw-expansion[open]::part(summary) {
-    border-radius: 0 0
-      calc(var(--gw-radius-panel, 1rem) - var(--gw-border-width, 1px))
-      calc(var(--gw-radius-panel, 1rem) - var(--gw-border-width, 1px));
-  }
-
-  .running gw-expansion::part(content) {
-    border-block-start: none;
-    border-block-end: var(--gw-border-width, 1px) solid
-      var(--gw-color-border-quiet, GrayText);
-  }
-
-  .running gw-expansion::part(actions) {
-    inset-block: auto var(--gw-border-width, 1px);
   }
 
   .running gw-expansion::part(heading),
