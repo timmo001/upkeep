@@ -22,6 +22,7 @@ import {
   categoryOf,
   chipOf,
   choicesOf,
+  isPull,
   countsOf,
   Entry,
   entriesOf,
@@ -49,12 +50,7 @@ const kinds: ReadonlyArray<HeldKind> = [
   "landing",
 ];
 
-const states: ReadonlyArray<HeldState> = [
-  "open",
-  "answered",
-  "superseded",
-  "withdrawn",
-];
+const states: ReadonlyArray<HeldState> = ["open", "answered", "superseded", "withdrawn"];
 
 const general = Schema.decodeUnknownSync(CoordinatorId)("general");
 
@@ -106,10 +102,7 @@ const loaded = gen
   .array(item, { minLength: 0, maxLength: 6 })
   .map((list) =>
     list
-      .filter(
-        (held, index) =>
-          list.findIndex((other) => other.id === held.id) === index,
-      )
+      .filter((held, index) => list.findIndex((other) => other.id === held.id) === index)
       .map((held): Held => patched(held, { state: "open" as const })),
   );
 
@@ -124,13 +117,9 @@ propTest(
 
     for (const held of [...start, ...stream]) latest.set(held.id, held);
 
-    const expected = heldOrder(
-      [...latest.values()].filter((held) => held.state === "open"),
-    );
+    const expected = heldOrder([...latest.values()].filter((held) => held.state === "open"));
 
-    expect(applied.map((held) => held.id)).toEqual(
-      expected.map((held) => held.id),
-    );
+    expect(applied.map((held) => held.id)).toEqual(expected.map((held) => held.id));
   }),
 );
 
@@ -142,8 +131,7 @@ propTest(
     gen.option(gen.int({ min: 0, max: coordinators.length - 1 })),
     gen.constantFrom(...splits),
     (items, split, only, opensOn) => {
-      const coordinator =
-        only === null ? undefined : (coordinators[only] ?? general);
+      const coordinator = only === null ? undefined : (coordinators[only] ?? general);
 
       const shown = visible(items, { split, coordinator }, opensOn);
       const wanted = split ?? opensOn;
@@ -151,8 +139,7 @@ propTest(
       for (const held of shown) {
         expect(held.state).toBe("open");
 
-        if (coordinator !== undefined)
-          expect(held.coordinator).toBe(coordinator);
+        if (coordinator !== undefined) expect(held.coordinator).toBe(coordinator);
 
         if (wanted !== "all") expect(held.area).toBe(wanted);
       }
@@ -175,8 +162,7 @@ propTest(
     const list = heldOrder(start);
     const present = list.some((held) => held.id === change.id);
 
-    if (!present && change.state !== "open")
-      expect(applyHeld(list, change)).toBe(list);
+    if (!present && change.state !== "open") expect(applyHeld(list, change)).toBe(list);
   }),
 );
 
@@ -184,10 +170,7 @@ const open = item.map((held) => patched(held, { state: "open" as const }));
 
 const listed = gen.array(open, { minLength: 1, maxLength: 10 }).map((list) =>
   entriesOf(
-    list.filter(
-      (held, index) =>
-        list.findIndex((other) => other.id === held.id) === index,
-    ),
+    list.filter((held, index) => list.findIndex((other) => other.id === held.id) === index),
     [],
   ),
 );
@@ -201,10 +184,7 @@ propTest(
     gen.int({ min: 0, max: 9 }),
     gen.constantFrom<Scope | undefined>(undefined, ...splits),
     gen.int({ min: 0, max: coordinators.length - 1 }),
-    gen.constantFrom<Category | undefined>(
-      undefined,
-      ...categories.map((each) => each.id),
-    ),
+    gen.constantFrom<Category | undefined>(undefined, ...categories.map((each) => each.id)),
     gen.constantFrom("", "item", "zzz"),
     (entries, at, split, only, category, query) => {
       const wanted = entries[at % entries.length];
@@ -222,9 +202,9 @@ propTest(
 
       // Whatever the default turns out to be when work time arrives after the sheet opens
       for (const opensOn of splits) {
-        expect(
-          shownEntries(entries, next, opensOn, nameOf).map((entry) => entry.id),
-        ).toContain(wanted.id);
+        expect(shownEntries(entries, next, opensOn, nameOf).map((entry) => entry.id)).toContain(
+          wanted.id,
+        );
       }
     },
   ),
@@ -235,14 +215,13 @@ propTest(
   property(listed, (entries) => {
     const groups = groupsOf(entries);
 
-    expect(
-      groups.flatMap((group) => group.entries.map((entry) => entry.id)).sort(),
-    ).toEqual(entries.map((entry) => entry.id).sort());
+    expect(groups.flatMap((group) => group.entries.map((entry) => entry.id)).sort()).toEqual(
+      entries.map((entry) => entry.id).sort(),
+    );
 
     const counts = countsOf(entries);
 
-    for (const group of groups)
-      expect(counts.get(group.category)).toBe(group.entries.length);
+    for (const group of groups) expect(counts.get(group.category)).toBe(group.entries.length);
   }),
 );
 
@@ -283,10 +262,7 @@ propTest(
   property(
     item,
     gen.constantFrom(...(["failure", "output", "review"] as const)),
-    gen.constantFrom(
-      skillsSubject("Skill copies"),
-      pushNowSubject("skills-sync"),
-    ),
+    gen.constantFrom(skillsSubject("Skill copies"), pushNowSubject("skills-sync")),
     (held, kind, subject) => {
       const made = patched(held, {
         kind,
@@ -295,9 +271,7 @@ propTest(
       });
 
       expect(categoryOf(made)).toBe("skill");
-      expect(chipOf(Entry.Held({ id: made.id, item: made }))).toBe(
-        "Skill change",
-      );
+      expect(chipOf(Entry.Held({ id: made.id, item: made }))).toBe("Skill change");
     },
   ),
 );
@@ -307,8 +281,7 @@ propTest(
   property(item, gen.constantFrom("a", "b", "none"), (held, said) => {
     const bare = patched(held, { choices: [] });
 
-    const made =
-      said === "none" ? bare : patched(bare, { recommendation: said });
+    const made = said === "none" ? bare : patched(bare, { recommendation: said });
 
     expect(asksQuestion(made)).toBe(made.kind === "decision");
   }),
@@ -324,81 +297,67 @@ propTest(
     const link = reviewOf(made);
 
     const reviewable =
-      made.kind === "wiki-change" ||
-      made.kind === "review" ||
-      (made.kind === "failure" && skill);
+      made.kind === "wiki-change" || made.kind === "review" || (made.kind === "failure" && skill);
 
     expect(link !== undefined).toBe(reviewable);
 
-    if (link !== undefined)
-      expect(link.place).toEqual({ kind: "review", held: made.id });
+    if (link !== undefined) expect(link.place).toEqual({ kind: "review", held: made.id });
   }),
 );
 
 propTest(
   "a row offers its recommendation as one press only when it's a choice the card answers with, never for a permission or a wiki change's Approve",
-  property(
-    item,
-    gen.constantFrom("approve", "reject", "other"),
-    (held, recommendation) => {
-      const made = patched(held, {
-        choices: [
-          { id: "approve", label: "Approve all" },
-          { id: "reject", label: "Reject all" },
-        ],
-        recommendation,
-      });
+  property(item, gen.constantFrom("approve", "reject", "other"), (held, recommendation) => {
+    const made = patched(held, {
+      choices: [
+        { id: "approve", label: "Approve all" },
+        { id: "reject", label: "Reject all" },
+      ],
+      recommendation,
+    });
 
-      const quick = quickChoiceOf(made);
+    const quick = quickChoiceOf(made);
 
-      if (made.kind === "permission") expect(quick).toBeUndefined();
-      else if (made.kind === "wiki-change")
-        expect(quick?.id === "reject").toBe(recommendation === "reject");
-      else
-        expect(quick?.id).toEqual(
-          recommendation === "other" ? undefined : recommendation,
-        );
-    },
-  ),
+    if (made.kind === "permission") expect(quick).toBeUndefined();
+    else if (made.kind === "wiki-change")
+      expect(quick?.id === "reject").toBe(recommendation === "reject");
+    else expect(quick?.id).toEqual(recommendation === "other" ? undefined : recommendation);
+  }),
 );
 
 propTest(
-  "a wiki-change batch is never settled with Approve from a card, whatever is selected or recommended: Approve is not offered, and Do it or an empty Answer opens the Review sheet; every other kind answers exactly the choices it offers",
+  "a wiki-change batch and a pull request are never settled with Approve from a card, whatever is selected or recommended: Approve is not offered, and Do it or an empty Answer opens the Review sheet; every other kind answers exactly the choices it offers",
   property(
     item,
     gen.constantFrom("approve", "reject", "other"),
     gen.constantFrom("approve", "reject", "other", undefined),
-    (held, recommendation, picked) => {
+    gen.constantFrom(true, false),
+    (held, recommendation, picked, pull) => {
       const made = patched(held, {
         choices: [
           { id: "approve", label: "Approve all" },
           { id: "reject", label: "Reject all" },
         ],
         recommendation,
+        ...(pull && { about: { subject: "pull:octocat/repo:branch" } }),
       });
 
-      const wiki = made.kind === "wiki-change";
+      const wiki = made.kind === "wiki-change" || isPull(made);
 
-      expect(choicesOf(made).some((choice) => choice.id === "approve")).toBe(
-        !wiki,
-      );
+      expect(choicesOf(made).some((choice) => choice.id === "approve")).toBe(!wiki);
 
       for (const choice of [picked, made.recommendation]) {
         const settling = settleOf(made, choice);
 
         if (!wiki) {
           expect(settling).toEqual(
-            choice === "approve" || choice === "reject"
-              ? { kind: "answer", choice }
-              : undefined,
+            choice === "approve" || choice === "reject" ? { kind: "answer", choice } : undefined,
           );
 
           continue;
         }
 
-        expect(
-          settling?.kind === "answer" && settling.choice === "approve",
-        ).toBe(false);
+        expect(settling?.kind === "answer" && settling.choice === "approve").toBe(false);
 
         if (choice !== "reject") {
           expect(settling?.kind).toBe("review");
@@ -420,8 +379,7 @@ propTest(
     const shown = shortTitle(title);
 
     if (count < 4) expect(shown).toBe(title);
-    else
-      expect(shown).toBe(`A fix for Dependencies on ${count} repos needs you`);
+    else expect(shown).toBe(`A fix for Dependencies on ${count} repos needs you`);
 
     expect(shown.length).toBeLessThanOrEqual(title.length);
   }),

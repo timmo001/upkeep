@@ -65,7 +65,7 @@ import { css, html, nothing } from "lit";
 import { keyed } from "lit/directives/keyed.js";
 import { repeat } from "lit/directives/repeat.js";
 import { HeldAnswers, type AnswerHost } from "../decisions/answers.ts";
-import { ageText, categoryOf, kindLabel } from "../decisions/view.ts";
+import { ageText, categoryOf, isPull, kindLabel } from "../decisions/view.ts";
 import { phCaretLeft, phCheck, phX } from "../icons.ts";
 import { moreButton, type RowAction, RowMenu } from "../row-menu.ts";
 import "../diff/index.ts";
@@ -1885,7 +1885,9 @@ export class Review extends Sheet implements AnswerHost {
     const wanted = this.wanted();
 
     // A pull request's card reads and answers itself, and stays once answered
-    const pull = this.code.kind === "ready" && this.code.detail.pull !== undefined;
+    const pull =
+      (item !== undefined && isPull(item)) ||
+      (this.code.kind === "ready" && this.code.detail.pull !== undefined);
 
     if (wanted !== undefined && (pull || item === undefined))
       return keyed(wanted, html`<upkeep-pull .held=${wanted}></upkeep-pull>`);
