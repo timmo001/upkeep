@@ -74,6 +74,7 @@ import { movingContext } from "../shell/moves.ts";
 import { Picked, within } from "../shell/picked.ts";
 import type { Remote } from "../shell/remote.ts";
 import "../shell/split.ts";
+import "../pull/index.ts";
 import { memoised } from "../live/support.ts";
 import { namesOf } from "../sessions/moves.ts";
 import { Sheet, sheetStyles, type Services } from "../search/sheet.ts";
@@ -2008,6 +2009,14 @@ export class Review extends Sheet implements AnswerHost {
     if (this.done) return nothing;
 
     const item = this.item();
+    const wanted = this.wanted();
+
+    // A pull request's card reads and answers itself, and stays once answered
+    const pull =
+      this.code.kind === "ready" && this.code.detail.pull !== undefined;
+
+    if (wanted !== undefined && (pull || item === undefined))
+      return keyed(wanted, html`<upkeep-pull .held=${wanted}></upkeep-pull>`);
 
     if (item === undefined)
       return this.needing.connection === "connected"
