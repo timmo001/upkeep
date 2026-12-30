@@ -4987,6 +4987,64 @@ test("with none of a provider's models served it's signed out, and with others o
   expect(others.cards).toHaveLength(0);
 });
 
+test("a session moved off a signed-out provider goes back at its next turn's end once OpenCode restarts or the provider answers there", async () => {
+  const back = (cleared: "restarted" | "answered") =>
+    run(
+      Effect.gen(function* () {
+        const fixture = yield* ready;
+        const sessions = yield* Service;
+
+        yield* fixture.runsOpenCode("alpha", "a/1");
+        yield* listed([opus, copilot]);
+
+        // Already on Claude when it's found signed out
+        const other = yield* begin({ title: "Other" });
+        const work = (yield* newWork(upkeep)).id;
+        const worker = yield* begin({ work });
+
+        yield* failedWith(worker.id, notLoggedIn);
+
+        const turn = Effect.fnUntraced(function* (
+          session: SessionId,
+          model: string,
+        ) {
+          yield* TestClock.adjust("1 minute");
+          yield* Ref.set(fixture.transcript, [
+            {
+              id: "m",
+              role: "assistant" as const,
+              text: "Done",
+              model,
+              at: yield* DateTime.now,
+            },
+          ]);
+          yield* sessions.observe({ session, state: "running" });
+          yield* sessions.observe({ session, state: "idle" });
+
+          return (yield* sessions.get({ session: worker.id })).profile;
+        });
+
+        const still = yield* turn(worker.id, "github-copilot/claude-opus-5.5");
+
+        if (cleared === "restarted")
+          yield* fixture.runsOpenCode("alpha", "a/2");
+        else yield* turn(other.id, "claude-agent/opus");
+
+        return {
+          still,
+          after: yield* turn(worker.id, "github-copilot/claude-opus-5.5"),
+        };
+      }),
+    );
+
+  for (const cleared of ["restarted", "answered"] as const) {
+    const result = await back(cleared);
+
+    expect<string>(result.still).toBe(copilot);
+    expect<string>(result.after).toBe(opus);
+  }
+});
+
 test("a card for a provider that answers again is withdrawn, and with nothing on the list signed in the session stops with the provider's words", async () => {
   const result = await run(
     Effect.gen(function* () {

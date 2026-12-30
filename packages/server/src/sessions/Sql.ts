@@ -3947,8 +3947,14 @@ export const layerSql = Layer.effectContext(
         return;
 
       const now = yield* DateTime.now;
+      const unsigned = yield* signedOut.skipped(row.machine);
+
+      // A sign-out is waited out only while the provider is still skipped there
+      const signedInAgain =
+        moved.signedOut === true && !unsigned.has(providerOf(moved.from));
 
       if (
+        !signedInAgain &&
         DateTime.isLessThan(
           now,
           moved.backAt ?? DateTime.addDuration(moved.at, defaultCooldown),
@@ -3965,7 +3971,6 @@ export const layerSql = Layer.effectContext(
 
       const message = looked.value?.message;
       const cooled = yield* cooledNow();
-      const unsigned = yield* signedOut.skipped(row.machine);
 
       /** Records that it's back at, or nearer, the top of its list. */
       const wentUp = Effect.fnUntraced(function* (index: number, to: Profile) {
