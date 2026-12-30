@@ -11,11 +11,18 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { BunServices } from "@effect/platform-bun";
+import { OpenCode } from "@upkeep/opencode-client/Client";
+import {
+  FakeOpenCode,
+  layerClient,
+  layerPlatform,
+  register,
+} from "@upkeep/opencode-client/testing";
 import { afterAll, expect, test } from "bun:test";
-import { Effect, Exit } from "effect";
+import { Effect, Exit, Layer } from "effect";
 import * as Git from "../../checkouts/Git.ts";
 import { isHeld, settingsNames } from "../../checkouts/settingsFiles.ts";
-import { cover, uncover } from "./RunSettings.ts";
+import { cover, covering as coveringClient, uncover } from "./RunSettings.ts";
 
 process.env["GIT_CONFIG_GLOBAL"] = "/dev/null";
 
@@ -216,4 +223,50 @@ test("uncovering leaves a folder that can be removed, and no one's files", async
   await Effect.runPromise(uncover(own));
   expect(existsSync(join(own, ".opencode/plugins/one.ts"))).toBe(true);
   expect(existsSync(join(own, "opencode.json"))).toBe(true);
+});
+
+test("the worker's OpenCode covers a run's folder before a session is made, and starts none where it can't", async () => {
+  const at = join(root, "client");
+  const fake = new FakeOpenCode();
+  const fresh = join(at, "fresh");
+  const taken = join(at, "taken");
+  const users = join(at, "users");
+
+  register(at);
+  mkdirSync(fresh, { recursive: true });
+  write(taken, "opencode.json", '{"a":1}\n');
+  write(users, "opencode.json", '{"a":1}\n');
+
+  const make = (directory: string, metadata: { upkeep?: { run: string } }) =>
+    Effect.runPromiseExit(
+      OpenCode.pipe(
+        Effect.flatMap((oc) =>
+          oc.create({
+            title: "t",
+            directory,
+            model: { providerID: "p", modelID: "m" },
+            metadata,
+          }),
+        ),
+        Effect.provide(
+          coveringClient.pipe(
+            Layer.provide(layerClient(fake)),
+            Layer.provideMerge(layerPlatform(at)),
+          ),
+        ),
+      ),
+    );
+
+  const run = { upkeep: { run: "run_1" } };
+
+  expect(Exit.isSuccess(await make(fresh, run))).toBe(true);
+  expect(held(fresh)).toBe(true);
+
+  const refused = await make(taken, run);
+
+  expect(JSON.stringify(refused)).toContain("project settings out of");
+  expect(fake.sessions.size).toBe(1);
+
+  expect(Exit.isSuccess(await make(users, {}))).toBe(true);
+  expect(held(users)).toBe(false);
 });

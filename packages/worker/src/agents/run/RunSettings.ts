@@ -208,7 +208,7 @@ const isRun = (session: typeof Sent.Type) =>
   Option.exists(marked(session.metadata), ({ upkeep }) => upkeep.ask !== true);
 
 /** OpenCode, with every run's folder covered before it's started or prompted. */
-export const layer = Layer.effect(
+export const covering = Layer.effect(
   OpenCode,
   Effect.gen(function* () {
     const oc = yield* OpenCode;
@@ -246,4 +246,6 @@ export const layer = Layer.effect(
         session(id).pipe(Effect.andThen(oc.command(id, ...rest))),
     });
   }),
-).pipe(Layer.provide(OpenCode.layer));
+);
+
+export const layer = covering.pipe(Layer.provide(OpenCode.layer));
