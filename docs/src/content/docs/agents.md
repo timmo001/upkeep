@@ -263,6 +263,9 @@ GitHub but not write to it, and nothing about that asks you:
   propose a wiki change, message your Inbox or change a piece of work. Its
   shell refuses `ssh`, `scp`, `sftp`, `rsync`, `ssh-add` and `git push`, by
   name only.
+- It can't read OpenCode's data, where your sign-ins and every conversation
+  are kept: of `~/.local/share/opencode`, its shell and file tools see only
+  `tool-output`, `shell`, `repos` and `worktree`.
 - It has no SSH key or agent: the private keys in `~/.ssh`, the folders it
   links to, GPG's private keys and the sockets of agents and open SSH
   connections are hidden, and `SSH_AUTH_SOCK` is unset. So its git

@@ -11,10 +11,16 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { join, dirname } from "node:path";
 import { Effect } from "effect";
 import { bwrapOptions } from "./block";
-import { make, withoutLogin, writeRefusal } from "./login";
+import {
+  make,
+  readRefusal,
+  searchRefusal,
+  withoutLogin,
+  writeRefusal,
+} from "./login";
 
 const home = join(import.meta.dir, "..", "node_modules", ".cache", "block");
 const marker = join(home, "no-github-login");
@@ -271,4 +277,123 @@ test("nothing outside the block reads run-cache, and ~/.hutch is never a run's t
   expect(withoutLogin(marker, "true")).not.toMatch(
     /run-cache|run-state|HUTCH_HOME/,
   );
+});
+
+/** OpenCode's data folder, in a home of its own, with `made` files in it. */
+const openCodeHome = (name: string, made: ReadonlyArray<string>) => {
+  const own = join(home, name);
+  const data = join(own, ".local", "share", "opencode");
+
+  for (const file of made) {
+    mkdirSync(dirname(join(data, file)), { recursive: true });
+    writeFileSync(join(data, file), "made-up");
+  }
+
+  return { own, data };
+};
+
+test.skipIf(!canStart)(
+  "a run sees none of OpenCode's data but its shared folders",
+  () => {
+    const { own, data } = openCodeHome("opencode", [
+      "opencode.db",
+      "mcp-auth.json",
+      "auth.json",
+      "tool-output/made",
+    ]);
+
+    const script = [
+      'cd "$HOME/.local/share/opencode"',
+      "for file in opencode.db opencode.db-wal mcp-auth.json auth.json; do cat $file 2>/dev/null || echo hidden; done",
+      "echo $(ls -A)",
+      "cat tool-output/made",
+    ].join("\n");
+
+    const options = bwrapOptions(marker, { HOME: own });
+
+    // As SQLite may, after the command's options are made
+    writeFileSync(join(data, "opencode.db-wal"), "made-up");
+
+    const out = Bun.spawnSync(
+      ["/usr/bin/bwrap", ...options, "/bin/sh", "-c", script],
+      { env: { PATH: "/usr/bin", HOME: own } },
+    );
+
+    expect(out.stdout.toString().trim().split("\n")).toEqual([
+      "hidden",
+      "hidden",
+      "hidden",
+      "hidden",
+      "tool-output",
+      "made-up",
+    ]);
+  },
+);
+
+test.skipIf(!canStart)(
+  "links in OpenCode's data folder neither stop a run nor open the folder",
+  () => {
+    const { own, data } = openCodeHome("linked", ["worktree/tree/made"]);
+    const elsewhere = join(own, "elsewhere");
+
+    mkdirSync(join(elsewhere, "repos"), { recursive: true });
+    mkdirSync(join(elsewhere, "log"), { recursive: true });
+    writeFileSync(join(elsewhere, "repos", "made"), "cloned");
+    writeFileSync(join(elsewhere, "log", "made"), "logged");
+    writeFileSync(join(elsewhere, "database"), "made-up");
+    symlinkSync(join(elsewhere, "repos"), join(data, "repos"));
+    symlinkSync(join(elsewhere, "log"), join(data, "log"));
+    symlinkSync(join(elsewhere, "database"), join(data, "opencode.db"));
+    // Back over what's hidden
+    symlinkSync(".", join(data, "shell"));
+
+    const script = [
+      `cat ${data}/repos/made`,
+      `echo`,
+      `cat ${elsewhere}/log/made ${elsewhere}/database ${data}/shell/opencode.db 2>/dev/null || echo hidden`,
+      `touch ${data}/worktree/tree/new && echo written`,
+    ].join("\n");
+
+    expect(
+      run(script, join(data, "worktree", "tree"), { HOME: own }).split("\n"),
+    ).toEqual(["cloned", "hidden", "written"]);
+  },
+);
+
+test("a run's file tools read none of OpenCode's data but its shared folders", async () => {
+  const { own, data } = openCodeHome("tools", [
+    "auth.json",
+    "opencode.db",
+    "tool-output/made",
+  ]);
+
+  const login = make<string, string>(
+    {
+      get: () =>
+        Effect.succeed({
+          metadata: { upkeep: { run: "run_1" } },
+          location: { directory: own },
+        }),
+      allow: () => Effect.void,
+    },
+    marker,
+    { HOME: own },
+  );
+
+  const tried = (tool: string, path: string) =>
+    Effect.runPromise(
+      login.beforeTool({ tool, sessionID: "fix", input: { path } }).pipe(
+        Effect.as("allowed"),
+        Effect.catch((error) => Effect.succeed(error.message)),
+      ),
+    );
+
+  expect(await tried("read", join(data, "auth.json"))).toBe(readRefusal);
+  expect(await tried("read", join(data, "opencode.db"))).toBe(readRefusal);
+  expect(await tried("grep", data)).toBe(readRefusal);
+  expect(await tried("grep", dirname(data))).toBe(searchRefusal);
+  expect(await tried("read", join(data, "tool-output", "made"))).toBe(
+    "allowed",
+  );
+  expect(await tried("grep", join(data, "tool-output"))).toBe("allowed");
 });

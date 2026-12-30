@@ -29,6 +29,7 @@ import { Tool } from "@opencode/schema/tool";
 import { Effect, Option, Schema } from "effect";
 import {
   bwrapOptions,
+  inOpenCodeData,
   type Environment,
   launcherToken,
   places,
@@ -151,8 +152,15 @@ const fileRefusal = (
 
   if (named.length === 0) return undefined;
 
-  const { folders, files } = secrets(env);
+  const { folders, files, data } = secrets(env);
   const kept = [...folders, ...files];
+
+  // What a tool given a folder above would reach into
+  const inside = [...kept, ...data.folders];
+
+  const hidden = (target: string) =>
+    within(target, kept) || inOpenCodeData(target, data);
+
   const { home } = places(env);
 
   // A tool may drop `..` from the text first, or leave it to Linux
@@ -166,11 +174,11 @@ const fileRefusal = (
   });
 
   if (!writes) {
-    if (targets.some((target) => within(target, kept))) return readRefusal;
+    if (targets.some(hidden)) return readRefusal;
 
     // `grep` prints what's anywhere under its folder. Names alone, as `glob`
     // and `read` give, are fine
-    return tool === "grep" && kept.some((place) => within(place, targets))
+    return tool === "grep" && inside.some((place) => within(place, targets))
       ? searchRefusal
       : undefined;
   }
@@ -183,7 +191,8 @@ const fileRefusal = (
 
   const refused = targets.some(
     (target) =>
-      within(target, [...kept, ...sealed]) ||
+      hidden(target) ||
+      within(target, sealed) ||
       (crowded !== undefined &&
         within(target, [crowded]) &&
         !within(target, gitDir ? [gitDir] : [])) ||
@@ -193,7 +202,7 @@ const fileRefusal = (
   // A download puts files anywhere under its folder
   if (downloads)
     return refused ||
-      [...kept, ...sealed].some((place) => within(place, targets))
+      [...inside, ...sealed].some((place) => within(place, targets))
       ? downloadRefusal
       : undefined;
 

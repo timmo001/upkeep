@@ -130,6 +130,62 @@ const linkedFolders = (env: Environment) => {
   ).filter((path) => isFolder(path) && !within(own, [path]));
 };
 
+/** What of OpenCode's data folder a run's commands may need. */
+const openCodeShared = ["tool-output", "shell", "repos", "worktree"];
+
+/**
+ * OpenCode's data folders, where its database holds the user's sign-ins and
+ * every conversation. A run sees none of one but the `shared` folders, so
+ * neither what OpenCode makes there later. `linked` is what else in one is a
+ * link to somewhere outside it, which covering the folder leaves in reach.
+ */
+export const openCodeData = (env: Environment) => {
+  const { home } = places(env);
+  const [own = home] = existing([home]);
+
+  const folders = existing(
+    under([env["XDG_DATA_HOME"], `${home}/.local/share`], ["opencode"]),
+  ).filter((folder) => isFolder(folder) && !within(own, [folder]));
+
+  const shared = folders.flatMap((folder) =>
+    openCodeShared.flatMap((name) => {
+      const at = `${folder}/${name}`;
+      const [source] = existing([at]);
+
+      // A link may lead elsewhere, but never back over what's hidden
+      return source !== undefined &&
+        (source === at ||
+          (!within(source, [folder]) && !within(folder, [source])))
+        ? [{ source, at }]
+        : [];
+    }),
+  );
+
+  const linked = existing(
+    folders.flatMap((folder) =>
+      entriesOf(folder)
+        .filter(
+          (entry) =>
+            entry.isSymbolicLink() && !openCodeShared.includes(entry.name),
+        )
+        .map((entry) => `${folder}/${entry.name}`),
+    ),
+  ).filter((path) => !within(own, [path]) && !within(path, folders));
+
+  return { folders, shared, linked };
+};
+
+/** Whether a path is in one of OpenCode's data folders, and not a shared one. */
+export const inOpenCodeData = (
+  path: string,
+  { folders, shared }: ReturnType<typeof openCodeData>,
+) =>
+  within(path, folders) &&
+  !within(
+    path,
+    shared.map(({ at }) => at),
+  );
+
 /** What SSH and GPG run as: whoever reaches a socket of theirs can sign in. */
 const agentPrograms =
   /^(?:ssh|ssh-agent|sshd|sshd-session|gpg-agent|scdaemon)$/;
@@ -241,15 +297,18 @@ const programs = ["plannotator", "browse"];
 /**
  * Where a login is kept, for a run to see none of it, the folders of the
  * sockets that start a process outside, and the programs it can't run.
+ * OpenCode's data is apart, in `data`, as some of it is shared.
  */
 export const secrets = (env: Environment) => {
   const { home, configs } = places(env);
   const shares = [env["XDG_DATA_HOME"], `${home}/.local/share`];
   const states = [env["XDG_STATE_HOME"], `${home}/.local/state`];
   const user = process.getuid?.();
+  const data = openCodeData(env);
 
   const folders = existing([
     ...linkedFolders(env),
+    ...data.linked.filter(isFolder),
     env["GH_CONFIG_DIR"],
     ...under(configs, [
       "gh",
@@ -344,7 +403,7 @@ export const secrets = (env: Environment) => {
       `${home}/.zshrc-private.zwc`,
       `${home}/.zsh_history`,
       `${home}/.bash_history`,
-      ...under(shares, ["opencode/auth.json", "fish/fish_history"]),
+      ...under(shares, ["fish/fish_history"]),
       ...under(configs, [
         "git/credentials",
         "hub",
@@ -360,9 +419,10 @@ export const secrets = (env: Environment) => {
       (file) => basename(file) !== "mise",
     ),
     ...keyFiles(env),
+    ...data.linked.filter((path) => !isFolder(path)),
   ].filter((file) => !within(file, folders));
 
-  return { folders, sockets, files };
+  return { folders, sockets, files, data };
 };
 
 const canWrite = (path: string) => {
@@ -616,12 +676,15 @@ export const reach = (env: Environment, directory: string | undefined) => {
     env["XDG_CACHE_HOME"],
   ]);
 
+  const data = openCodeData(env);
+
   // Never a folder that holds more than a run's work
   const broad = [
     home,
     ...[".config", ".cache", ".local/bin", ".local/share", ".local/state"].map(
       (name) => `${home}/${name}`,
     ),
+    ...data.folders,
   ];
 
   // A link from somewhere like /tmp into the home is one a run could have made
@@ -635,6 +698,8 @@ export const reach = (env: Environment, directory: string | undefined) => {
   const [own] = existing([directory]).filter(
     (folder) =>
       !broad.some((path) => within(path, [folder])) &&
+      // Binding it would put it back over what's hidden
+      !inOpenCodeData(folder, data) &&
       (within(resolve(directory ?? "/"), homes) || !within(folder, roots)),
   );
 
@@ -824,7 +889,7 @@ export const bwrapOptions = (
   mkdirSync(cache, { recursive: true });
   mkdirSync(runState(env), { recursive: true });
 
-  const { folders, sockets, files } = secrets(env);
+  const { folders, sockets, files, data } = secrets(env);
 
   const { roots, writable, sealed, crowded, gitDir, keptBy } = reach(
     env,
@@ -836,7 +901,7 @@ export const bwrapOptions = (
   // Not in `secrets`, or `grep` would refuse a folder for a socket it can't print
   const masked = new Set([
     ...files,
-    ...agentSockets(env, [...folders, ...sockets]),
+    ...agentSockets(env, [...folders, ...sockets, ...data.folders]),
   ]);
 
   const unset = [
@@ -895,6 +960,10 @@ export const bwrapOptions = (
     ["--perms", "0700", "--tmpfs", hutchTemp],
     // Ahead of the hidden places, some of which are inside these
     ...roots.map((path) => ["--ro-bind", path, path]),
+    // Covered whole, so a file made there later is hidden too. Ahead of the
+    // writable places, as a session may be in one of the shared folders
+    ...data.folders.map((folder) => ["--tmpfs", folder]),
+    ...data.shared.map(({ source, at }) => ["--ro-bind", source, at]),
     ...writable.map((path) => ["--bind", path, path]),
     // All of them at once, but the session's own
     ...(crowded ? [["--ro-bind", crowded, crowded]] : []),
