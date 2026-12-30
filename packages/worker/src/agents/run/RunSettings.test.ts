@@ -269,4 +269,23 @@ test("the worker's OpenCode covers a run's folder before a session is made, and 
 
   expect(Exit.isSuccess(await make(users, {}))).toBe(true);
   expect(held(users)).toBe(false);
+
+  // A builder resumed in a folder kept from before is covered at its next prompt
+  await Effect.runPromise(uncover(fresh));
+  expect(held(fresh)).toBe(false);
+
+  const id = [...fake.sessions.keys()][0] ?? "";
+
+  await Effect.runPromise(
+    OpenCode.pipe(
+      Effect.flatMap((oc) => oc.prompt(id, "again", [])),
+      Effect.provide(
+        coveringClient.pipe(
+          Layer.provide(layerClient(fake)),
+          Layer.provideMerge(layerPlatform(at)),
+        ),
+      ),
+    ),
+  );
+  expect(held(fresh)).toBe(true);
 });
