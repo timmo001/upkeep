@@ -147,7 +147,11 @@ test("a run's agent gets a fresh session on its machine, and waits for a link th
   const result = await run(
     Effect.gen(function* () {
       const sessions = yield* Service;
-      const { fixture, own } = yield* placedWith({ takesSessions: false });
+
+      const { fixture, own } = yield* placedWith({
+        takesRuns: false,
+        takesSessions: false,
+      });
 
       const first = yield* sessions.start(agent(own, alpha));
 
@@ -161,7 +165,10 @@ test("a run's agent gets a fresh session on its machine, and waits for a link th
       const waiting = yield* Effect.forkChild(outcome(agent(own, alpha)));
 
       yield* settle;
-      yield* fixture.connect("alpha", { takesSessions: false });
+      yield* fixture.connect("alpha", {
+        takesRuns: false,
+        takesSessions: false,
+      });
       yield* settle;
 
       return { next: next.machine, back: yield* Fiber.join(waiting) };
