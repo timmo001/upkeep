@@ -135,6 +135,10 @@ export const blocksOf = (body: string, boxes: ReadonlyArray<PullBox>): ReadonlyA
   return blocks;
 };
 
+/** Markdown as words alone, for a control's label. */
+export const plainOf = (markdown: string) =>
+  markdown.replace(/\[([^\]]+)\](?:\([^)]*\)|\[[^\]]*\])/g, "$1").replace(/\*\*|`/g, "");
+
 /** `owner/repo#123` for a blank whose number is known. */
 export const filled = (blank: PullBlank) =>
   blank.number === undefined ? undefined : `${blank.repo}#${blank.number}`;

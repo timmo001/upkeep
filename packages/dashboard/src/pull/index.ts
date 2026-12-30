@@ -13,6 +13,7 @@ import "@timmo001/groundwork-ui/define/gw-empty-state.ts";
 import "@timmo001/groundwork-ui/define/gw-markdown.ts";
 import "@timmo001/groundwork-ui/define/gw-segmented.ts";
 import "@timmo001/groundwork-ui/define/gw-skeleton.ts";
+import { GwCheckbox } from "@timmo001/groundwork-ui/gw-checkbox.ts";
 import * as Coordinators from "@upkeep/api/coordinators/Service";
 import { approveLine, seenOf, tick } from "@upkeep/api/held/pull";
 import type { Held, PullCard, PullNote, ReviewDetail } from "@upkeep/api/held/Schema";
@@ -37,6 +38,7 @@ import {
   githubText,
   hiddenLine,
   piecesOf,
+  plainOf,
   referencesOf,
   stepsOf,
 } from "./view.ts";
@@ -394,14 +396,8 @@ export class Pull extends Sheet {
         const on = this.ticked.has(block.line);
 
         return html`<div class="yours" data-box=${block.line}>
-            <gw-checkbox
-              ?checked=${on}
-              ?disabled=${!open || !whole}
-              @change=${(event: Event) => this.tickBox(block.line, checkedOf(event))}
-            >
-              <gw-markdown .content=${markdown(block.label)}></gw-markdown>
-              <span class="tag">${on ? "Ticked by you" : "Yours to tick"}</span>
-            </gw-checkbox>
+            ${this.box(block.line, block.label, markdown(block.label), !open || !whole)}
+            <span class="tag">${on ? "Ticked by you" : "Yours to tick"}</span>
           </div>
           ${this.fields(block.line, next)}`;
       }
@@ -452,6 +448,29 @@ export class Pull extends Sheet {
           </button>
           ${this.fields(number, number + 1)}`;
       })}
+    </div>`;
+  }
+
+  /** One of the user's boxes beside its text; pressing either ticks it. */
+  private box(line: number, label: string, markdown: string, disabled: boolean) {
+    return html`<div
+      class="check"
+      @click=${(event: Event) => {
+        const onControl = event
+          .composedPath()
+          .some((each) => each instanceof HTMLAnchorElement || each instanceof GwCheckbox);
+
+        if (!disabled && !onControl) this.tickBox(line, !this.ticked.has(line));
+      }}
+    >
+      <gw-checkbox
+        label=${plainOf(label)}
+        label-hidden
+        ?checked=${this.ticked.has(line)}
+        ?disabled=${disabled}
+        @change=${(event: Event) => this.tickBox(line, checkedOf(event))}
+      ></gw-checkbox>
+      <gw-markdown .content=${markdown}></gw-markdown>
     </div>`;
   }
 
@@ -574,7 +593,7 @@ export class Pull extends Sheet {
       );
 
       next?.scrollIntoView({ block: "center" });
-      next?.querySelector<HTMLElement>("gw-checkbox")?.focus();
+      next?.querySelector<HTMLElement>("gw-checkbox input")?.focus();
     });
   }
 
@@ -752,15 +771,12 @@ export class Pull extends Sheet {
             return html`<li class=${on ? "on" : ""} data-box=${box.line}>
               <span class="was" aria-label="Now: empty">☐</span>
               <span aria-hidden="true">→</span>
-              <gw-checkbox
-                ?checked=${on}
-                ?disabled=${!open}
-                @change=${(event: Event) => this.tickBox(box.line, checkedOf(event))}
-              >
-                <gw-markdown
-                  .content=${githubText(`${box.label}\n\n${references}`, card.repo, card.blanks)}
-                ></gw-markdown>
-              </gw-checkbox>
+              ${this.box(
+                box.line,
+                box.label,
+                githubText(`${box.label}\n\n${references}`, card.repo, card.blanks),
+                !open,
+              )}
               <span class="muted">line ${box.line}</span>
             </li>`;
           })}

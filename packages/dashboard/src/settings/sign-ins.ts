@@ -141,6 +141,7 @@ export class SignIns extends Sheet {
       ${
         choosing
           ? html`<gw-checkbox
+              label=${token.name}
               ?checked=${this.picked.has(token.id)}
               @change=${(event: Event) => {
                 const picked = new Set(this.picked);
@@ -151,8 +152,7 @@ export class SignIns extends Sheet {
                 this.picked = picked;
                 this.asking = false;
               }}
-              ><strong>${token.name}</strong></gw-checkbox
-            >`
+            ></gw-checkbox>`
           : html`<strong>${token.name}</strong>`
       }
       ${token.id === me?.token ? html`<span class="muted">This one</span>` : nothing}

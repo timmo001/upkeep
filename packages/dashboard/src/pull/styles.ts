@@ -149,6 +149,10 @@ export const pullStyles = css`
     outline-offset: -2px;
   }
   .yours {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    cursor: pointer;
     background: color-mix(in srgb, var(--gw-color-accent) 9%, transparent);
     border-inline-start: 3px solid var(--gw-color-accent);
     border-radius: var(--gw-radius-s);
@@ -157,9 +161,14 @@ export const pullStyles = css`
     min-height: var(--gw-target-min);
     scroll-margin-block: 6rem;
   }
-  .yours gw-markdown {
-    display: inline-block;
-    vertical-align: top;
+  .check {
+    display: flex;
+    align-items: center;
+    gap: var(--gw-space-2);
+    min-width: 0;
+  }
+  .check gw-markdown {
+    min-width: 0;
   }
   .tag {
     margin-inline-start: var(--gw-space-2);
@@ -235,9 +244,8 @@ export const pullStyles = css`
   .ticks li.on {
     background: color-mix(in srgb, var(--gw-color-success) 14%, transparent);
   }
-  .ticks gw-checkbox {
+  .ticks .check {
     flex: 1;
-    min-width: 0;
   }
   .was {
     font-size: 1.3rem;
