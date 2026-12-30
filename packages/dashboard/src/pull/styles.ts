@@ -301,6 +301,9 @@ export const pullStyles = css`
     justify-content: space-between;
     flex: none;
   }
+  footer > .buttons {
+    justify-content: flex-end;
+  }
   /* The answers stay at the sheet's foot, however little there is above */
   :host {
     box-sizing: border-box;

@@ -121,6 +121,26 @@ export class Pull extends Sheet {
     this.hint = false;
     this.at = 0;
     this.busy = false;
+    // On a phone the answers' footer would cover the comment being typed
+    const uncover = (event: Event) => {
+      const field = event.composedPath()[0];
+
+      if (!(field instanceof HTMLTextAreaElement)) return;
+
+      // Next frame: a new line comment isn't laid out as it takes focus
+      requestAnimationFrame(() => {
+        const footer = this.renderRoot.querySelector("footer");
+
+        if (
+          footer !== null &&
+          field.getBoundingClientRect().bottom > footer.getBoundingClientRect().top
+        )
+          field.scrollIntoView({ block: "center" });
+      });
+    };
+
+    this.addEventListener("focusin", uncover);
+    this.addEventListener("input", uncover);
   }
 
   /** Whether something typed would be lost by closing. */
