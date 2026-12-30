@@ -38,7 +38,11 @@ import {
   Schema,
   Struct,
 } from "effect";
-import { HttpClient, HttpClientResponse } from "effect/http";
+import {
+  HttpClient,
+  HttpClientError,
+  HttpClientResponse,
+} from "effect/http";
 import {
   originOf,
   removeRoot,
@@ -108,7 +112,7 @@ const write = (file: string, text: string) =>
 const newGitHub = (root: string) => {
   const pulls: Array<Opened> = [];
   const sent: Array<typeof Written.Type> = [];
-  const cut = { before: false, after: false };
+  const cut = { before: false, after: false, lost: false };
 
   const client = HttpClient.make((request) =>
     Effect.suspend(() => {
@@ -118,6 +122,13 @@ const newGitHub = (root: string) => {
       const reply = (value: Schema.Json, status = 200) =>
         Effect.succeed(
           HttpClientResponse.fromWeb(request, Response.json(value, { status })),
+        );
+
+      if (cut.lost)
+        return Effect.fail(
+          new HttpClientError.HttpClientError({
+            reason: new HttpClientError.TransportError({ request }),
+          }),
         );
 
       const given = () => {
@@ -755,6 +766,21 @@ test("a base that moved under the change asks again with what it would show now"
   await world.answer(again.id);
   await world.settle(again.id);
   expect(world.github.pulls).toHaveLength(1);
+});
+
+test("a GitHub that can't be reached asks again and says so", async () => {
+  const item = await world.hand();
+  world.github.cut.lost = true;
+
+  await world.answer(item.id);
+  await world.settle(item.id);
+
+  const [again] = await world.waiting();
+
+  if (again === undefined) throw new Error("not asked again");
+
+  expect(again.summary).toContain("GitHub: couldn't connect");
+  expect(world.said[0]).toContain("GitHub: couldn't connect");
 });
 
 test("an edit is written only while GitHub still has what the card showed", async () => {

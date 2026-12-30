@@ -20,7 +20,12 @@ import type {
 } from "@upkeep/api/held/Schema";
 import { fillBlanks, refill, tick } from "@upkeep/api/held/pull";
 import { StepFailed, type StepOutcome } from "@upkeep/api/steps";
-import { Api, GitHub } from "@timmo001/effect-gh";
+import {
+  Api,
+  GitHub,
+  type GitHubError,
+  GitHubNetworkError,
+} from "@timmo001/effect-gh";
 import {
   DateTime,
   Effect,
@@ -40,6 +45,7 @@ import {
   remote,
 } from "../../checkouts/pull.ts";
 import * as Git from "../../checkouts/Git.ts";
+import { reasonOf } from "../../runtime/GitHub.ts";
 import { RunLog } from "../../runtime/RunLog.ts";
 
 /** GitHub's clock and the server's can differ by this much. */
@@ -54,7 +60,9 @@ class AskAgain extends Schema.TaggedError<AskAgain>()("AskAgain", {
 const askAgain = (message: string, gathered?: PullGathered) =>
   new AskAgain({ message, ...(gathered !== undefined && { gathered }) });
 
-const why = (error: { readonly message: string }) => error.message;
+/** A lost connection has no message of its own. */
+const why = (error: { readonly message: string } | GitHubError) =>
+  error instanceof GitHubNetworkError ? reasonOf(error) : error.message;
 
 // Two runs for one approval take turns, so the second finds it done
 const oneAtATime = Semaphore.makeUnsafe(1);

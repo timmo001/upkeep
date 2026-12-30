@@ -78,7 +78,7 @@ export const notGranted = (token: TokenUnavailable) =>
   Predicate.isString(token.cause.message) &&
   isNotGranted(token.cause.message);
 
-const reasonOf = (error: GitHubError) => {
+export const reasonOf = (error: GitHubError) => {
   if (Predicate.isTagged(error, "GitHubHttpError"))
     return `GitHub: ${error.message} (HTTP ${error.status})`;
 
