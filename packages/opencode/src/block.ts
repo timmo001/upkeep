@@ -868,6 +868,8 @@ export const bwrapOptions = (
     ["GOMODCACHE", `${cache}/go/pkg/mod`],
     ["HUTCH_HOME", `${state}/hutch`],
     ["TEMP", hutchTemp],
+    // Or Python and the like would take TEMP, which is emptied after each command
+    ...(env["TMPDIR"] ? [] : [["TMPDIR", "/tmp"]]),
     [
       "PLAYWRIGHT_BROWSERS_PATH",
       env["PLAYWRIGHT_BROWSERS_PATH"] ?? `${userCache(env)}/ms-playwright`,

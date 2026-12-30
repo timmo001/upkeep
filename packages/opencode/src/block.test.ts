@@ -159,6 +159,16 @@ test.skipIf(!canStart)("a run can't move a read-only cache aside", () => {
   expect(out.split("\n")).toEqual(["stays", "stays", "stays", "stays"]);
 });
 
+test("only TEMP is emptied: TMPDIR is /tmp unless it's set", () => {
+  const options = (from: Record<string, string>) =>
+    bwrapOptions(marker, from).join(" ");
+
+  expect(options(env)).toContain("--setenv TMPDIR /tmp");
+  expect(options({ ...env, TMPDIR: "/var/tmp" })).not.toContain(
+    "--setenv TMPDIR",
+  );
+});
+
 test("a run caches beside the user's caches, and reads theirs without writing them", () => {
   const cache = join(home, ".cache", "upkeep", "run-cache");
 
