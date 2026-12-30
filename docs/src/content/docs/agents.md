@@ -145,7 +145,7 @@ decision.
 A session that's starting for 5 minutes, running for 30 with no new message or
 tool activity, or waiting on a permission for 10 is flagged to its coordinator.
 Where that coordinator is the session itself, as for General, you're told in
-Decisions instead. So are a command it never got and a turn it couldn't be told
+Decisions instead, except for a permission, which has its own decision there. So are a command it never got and a turn it couldn't be told
 to carry on with after OpenCode restarted.
 
 ## When a session ends
