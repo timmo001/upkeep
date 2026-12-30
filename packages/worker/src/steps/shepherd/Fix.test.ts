@@ -247,6 +247,10 @@ test("the author's note is outside the marks for outside text, and a comment is 
 
     expect(inside).toContain("Rename it as well");
     expect(inside).not.toContain("make it smaller");
+    expect(text).toContain(
+      "The pull request's title:\n<outside-text>\nFeature\n</outside-text>",
+    );
+    expect(outside).not.toContain('"Feature"');
     expect(outside).toContain(
       "the author's own note on the fix they sent back, through Upkeep: make it smaller",
     );

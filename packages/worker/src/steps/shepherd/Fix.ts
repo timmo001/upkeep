@@ -278,7 +278,7 @@ export const promptFor = (input: {
   const context = (input.contextThreads ?? []).map(contextLine);
 
   const outside = material(
-    [...dealt, ...came, ...notes, ...context].join("\n"),
+    [pull.title, ...dealt, ...came, ...notes, ...context].join("\n"),
   );
 
   const marked = (lines: ReadonlyArray<string>) => [
@@ -288,7 +288,7 @@ export const promptFor = (input: {
   ];
 
   return [
-    `You're Shepherd, looking after ${input.repo}#${pull.number}, "${pull.title}" (${pull.url}), on its branch \`${pull.branch}\` into \`${pull.base}\`.`,
+    `You're Shepherd, looking after ${input.repo}#${pull.number} (${pull.url}), on its branch \`${pull.branch}\` into \`${pull.base}\`.`,
     `You're working in a checkout Upkeep made at the tip of the branch, detached. Upkeep makes and removes it: never create, switch or remove worktrees, and stay in your workspace.`,
     "",
     ...(input.stack.layers.length > 1
@@ -316,6 +316,9 @@ export const promptFor = (input: {
         ]
       : []),
     outside.note,
+    "",
+    "The pull request's title:",
+    ...marked([pull.title]),
     "",
     ...(earlier.length === 0
       ? []
