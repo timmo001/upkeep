@@ -50,7 +50,7 @@ test("a thread waits by where the Inbox puts it, not by `waiting_on_person`", ()
   });
 
   expect(
-    waitingIn(list, "desk").map(
+    waitingIn(list, "desk").threads.map(
       ({ thread, computer, questions, stopped }) =>
         `${thread} ${computer} ${questions}${stopped ? " stopped" : ""}`,
     ),
@@ -60,4 +60,33 @@ test("a thread waits by where the Inbox puts it, not by `waiting_on_person`", ()
     "plan station 0",
     "unsent station 2",
   ]);
+});
+
+test("a row that doesn't fit loses only itself, and is named when it could have been waiting, as is an unknown section with open questions", () => {
+  const list = Schema.decodeUnknownSync(Listing)({
+    sections: [
+      {
+        threads: [
+          row("good", "waiting", asked(2)),
+          row("archived", "quiet", { project: null }),
+          row("odd", "waiting", { project: null }),
+          row("half", "new", { answered_not_sent: true, last_at: "then" }),
+          row("off", "waiting", {
+            project: null,
+            snoozed: { until: "2026-12-31T00:00:00Z" },
+          }),
+          "nothing",
+          row("approve", "approvals", asked(1)),
+          row("again", "approvals", asked(3)),
+          row("idle", "elsewhere"),
+        ],
+      },
+    ],
+  });
+
+  const { threads, unread, unknown } = waitingIn(list, "desk");
+
+  expect(threads.map(({ thread }) => String(thread))).toEqual(["good"]);
+  expect(unread).toEqual(["odd", "half", "unnamed"]);
+  expect(unknown).toEqual(["approvals"]);
 });

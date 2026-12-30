@@ -79,6 +79,7 @@ import { Service as InboxService } from "@upkeep/api/inbox/Service";
 import * as Sessions from "@upkeep/api/sessions/Service";
 import type { Session } from "@upkeep/api/sessions/Schema";
 import {
+  Cause,
   Clock,
   DateTime,
   Duration,
@@ -1407,12 +1408,66 @@ export const make = Effect.gen(function* () {
         yield* tellCurrent(coordinator, held);
   });
 
-  const reportWaiting = Effect.gen(function* () {
-    yield* inbox.report({
-      door: identity.machine,
-      threads: waitingIn(yield* listing, identity.machine),
+  /** What the list's reader has been told it can't read, so each is one line. */
+  const told = new Set<string>();
+
+  const tellOnce = (what: string, line: string) =>
+    Effect.suspend(() => {
+      if (told.has(what)) return Effect.void;
+
+      told.add(what);
+
+      return Effect.logWarning(line);
     });
-  }).pipe(Effect.catchCause(() => Effect.void));
+
+  /** Whether the last list wasn't read or taken, so a failure that lasts is told once. */
+  let unreported = false;
+
+  const reportWaiting = Effect.gen(function* () {
+    const { threads, unread, unknown } = waitingIn(
+      yield* listing,
+      identity.machine,
+    );
+
+    for (const thread of unread)
+      yield* tellOnce(
+        `thread ${thread}`,
+        `The Inbox's list has a thread the door can't read (${thread}), so fewer may show as waiting on you than are`,
+      );
+
+    for (const section of unknown)
+      yield* tellOnce(
+        `section ${section}`,
+        `The Inbox's list has open questions in a section the door doesn't know, "${section}", and they aren't counted`,
+      );
+
+    yield* inbox.report({ door: identity.machine, threads });
+  }).pipe(
+    Effect.matchCauseEffect({
+      onFailure: (cause) => {
+        if (Cause.hasInterruptsOnly(cause)) return Effect.failCause(cause);
+
+        if (unreported) return Effect.void;
+
+        unreported = true;
+
+        const why = Cause.squash(cause);
+
+        return Effect.logWarning(
+          `What waits on you in the Inbox isn't reaching Upkeep: ${why instanceof Error ? why.message : String(why)}`,
+        );
+      },
+      onSuccess: () => {
+        if (!unreported) return Effect.void;
+
+        unreported = false;
+
+        return Effect.logInfo(
+          "What waits on you in the Inbox reaches Upkeep again",
+        );
+      },
+    }),
+  );
 
   const pass = Effect.gen(function* () {
     const now = yield* Clock.currentTimeMillis;
@@ -1493,7 +1548,7 @@ export const make = Effect.gen(function* () {
     yield* lookForAddress(now);
   });
 
-  return { pass };
+  return { pass, reportWaiting };
 });
 
 /** The watcher running for as long as the layer lives. */

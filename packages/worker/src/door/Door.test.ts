@@ -37,9 +37,11 @@ const decodeSend = Schema.decodeUnknownSync(KeyedInboxSend);
 const decodeWithdraw = Schema.decodeUnknownSync(InboxWithdraw);
 
 const warned: Array<string> = [];
+const noted: Array<string> = [];
 
 const warnings = Logger.make<unknown, void>(({ logLevel, message }) => {
   if (logLevel === "Warn") warned.push(String(message));
+  if (logLevel === "Info") noted.push(String(message));
 });
 
 let inbox = new FakeInbox();
@@ -50,10 +52,12 @@ beforeEach(() => {
   server = new Server();
   inbox.now = start;
   warned.length = 0;
+  noted.length = 0;
 });
 
 interface Watcher {
   readonly pass: Effect.Effect<void>;
+  readonly reportWaiting: Effect.Effect<void>;
 }
 
 const Watch = Context.Service<Watcher, Watcher>("DoorTest/Watcher");
@@ -1683,13 +1687,72 @@ for (const routes of ["missing", "malformed", "wrong shape"] as const)
     expect(
       warned.filter((line) => line.includes("route didn't answer")),
     ).toEqual([
-      expect.stringContaining("inbox list"),
       expect.stringContaining("inbox projects"),
       expect.stringContaining("inbox agents"),
     ]);
 
     await runtime.dispose();
   });
+
+test("one row of the Inbox's list that doesn't fit doesn't lose the others, and it and a report that keeps failing are each told once", async () => {
+  const listed = (id: string, project: { readonly name: string } | null) => ({
+    thread_id: id,
+    subject: id,
+    section: "waiting",
+    project,
+    questions: { open: 2, picked: 0, stopped: false },
+    last_at: "2026-12-30T12:00:00.000Z",
+  });
+
+  inbox.sections.push({
+    threads: [
+      listed("msg_good", { name: "upkeep" }),
+      listed("msg_odd", null),
+    ],
+  });
+
+  const runtime = open();
+
+  const report = () =>
+    runtime.runPromise(
+      Effect.flatMap(Watch, (watch) => watch.reportWaiting),
+    );
+
+  const about = (words: string) =>
+    warned.filter((line) => line.includes(words));
+
+  await report();
+  await report();
+
+  expect(
+    server.reports.map(({ threads }) =>
+      threads.map(({ thread }) => String(thread)),
+    ),
+  ).toEqual([["msg_good"], ["msg_good"]]);
+  expect(about("msg_odd")).toHaveLength(1);
+
+  server.refusesReports = true;
+  await report();
+  await report();
+  inbox.routes = "missing";
+  await report();
+
+  expect(about("isn't reaching Upkeep")).toEqual([
+    expect.stringContaining("Unknown request tag: inbox.report"),
+  ]);
+  expect(noted.filter((line) => line.includes("again"))).toEqual([]);
+
+  server.refusesReports = false;
+  inbox.routes = "answer";
+  await report();
+  await report();
+
+  expect(
+    noted.filter((line) => line.includes("reaches Upkeep again")),
+  ).toHaveLength(1);
+
+  await runtime.dispose();
+});
 
 const sendTried = (runtime: ReturnType<typeof open>, key: string) =>
   runtime.runPromiseExit(sendNew(key));

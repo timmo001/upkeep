@@ -1580,6 +1580,8 @@ export class Server {
   readonly ingested: Array<Ingested> = [];
   /** Each list of what waits the watcher sent. */
   readonly reports: Array<ReportWaiting> = [];
+  /** Whether a list is refused, as an older server does. */
+  refusesReports = false;
   /** The held items the door may read, by id: the item and its stored change. */
   readonly held = new Map<
     string,
@@ -1624,7 +1626,12 @@ export class Server {
             return Effect.succeed(routed);
           }),
         markHandled: () => Effect.die("not used"),
-        report: (input) => Effect.sync(() => void this.reports.push(input)),
+        report: (input) =>
+          Effect.suspend(() =>
+            this.refusesReports
+              ? Effect.die("Unknown request tag: inbox.report")
+              : Effect.sync(() => void this.reports.push(input)),
+          ),
         waiting: () => Effect.die("not used"),
         threads: (filter) =>
           Effect.sync(() => {

@@ -448,19 +448,8 @@ export const make = (project: string | undefined) =>
         }),
       );
 
-    /**
-     * One of the window's routes, decoded strictly. When it fails or isn't
-     * what was expected, `fallback` answers instead and the first time that
-     * happens is logged; an Inbox that isn't running isn't a route's fault.
-     */
-    const route = <S extends Schema.Constraint, B>(
-      label: string,
-      url: string,
-      schema: S,
-      fallback: Effect.Effect<B, PlannotatorFailed>,
-      use: (value: S["Type"]) => B,
-      instead = "asks the plannotator command instead",
-    ): Effect.Effect<B, PlannotatorFailed, S["DecodingServices"]> =>
+    /** One of the window's routes, decoded strictly; an Inbox that isn't running is started once first. */
+    const read = <S extends Schema.Constraint>(url: string, schema: S) =>
       running(
         exchange((port) =>
           HttpClientRequest.get(`http://127.0.0.1:${port}${url}`).pipe(
@@ -473,7 +462,6 @@ export const make = (project: string | undefined) =>
             ? Schema.decodeUnknownEffect(Schema.fromJsonString(schema))(
                 text,
               ).pipe(
-                Effect.map(use),
                 Effect.mapError(
                   (error) =>
                     new Unanswered({
@@ -483,6 +471,23 @@ export const make = (project: string | undefined) =>
               )
             : Effect.fail(new Unanswered({ message: `HTTP ${status}` })),
         ),
+      );
+
+    /**
+     * A route with something to fall back on: when it fails or isn't what was
+     * expected, `fallback` answers instead and the first time that happens is
+     * logged; an Inbox that isn't running isn't a route's fault.
+     */
+    const route = <S extends Schema.Constraint, B>(
+      label: string,
+      url: string,
+      schema: S,
+      fallback: Effect.Effect<B, PlannotatorFailed>,
+      use: (value: S["Type"]) => B,
+      instead = "asks the plannotator command instead",
+    ): Effect.Effect<B, PlannotatorFailed, S["DecodingServices"]> =>
+      read(url, schema).pipe(
+        Effect.map(use),
         Effect.catchTag("Unanswered", (error) =>
           Effect.suspend(() => {
             if (state.fellBack.has(label)) return fallback;
@@ -536,17 +541,11 @@ export const make = (project: string | undefined) =>
         "leaves a thread of other work unread",
       );
 
-    /** Every thread the Inbox lists, which no command gives as the window does; reading it marks nothing read. */
-    const listing = route(
-      "inbox list",
+    /** Every thread the Inbox lists, which no command gives as the window does; reading it marks nothing read. Its failures are the caller's to tell. */
+    const listing = read(
       "/api/inbox/threads?machines=1&archived=exclude",
       Listing,
-      Effect.fail(
-        new PlannotatorFailed({ message: "the Inbox's list didn't answer" }),
-      ),
-      (list) => list,
-      "doesn't know what waits on the user",
-    );
+    ).pipe(Effect.mapError(unreachable("inbox list")));
 
     return { call, command: cli, listing, projects, watched, shown };
   });
