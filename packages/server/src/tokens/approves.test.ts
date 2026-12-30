@@ -202,6 +202,97 @@ test("only a sign-in that counts takes one that counts away", async () => {
   expect(outcome.left).toEqual(["phone", "plugin"]);
 });
 
+test("no agent's token takes away a sign-in that may be the user's", async () => {
+  const outcome = await run(
+    Effect.gen(function* () {
+      const infra = yield* Infra.Service;
+      const sql = yield* SqlClient.SqlClient;
+      const phone = yield* issue("phone", "dashboard");
+      const laptop = yield* issue("laptop", "dashboard");
+      const plugin = yield* issue("plugin", "plugin");
+      const cli = yield* issue("cli", "cli");
+      const worker = yield* issue("worker", "plugin");
+
+      yield* sql`UPDATE tokens SET scope = 'worker' WHERE id = ${worker.token.id}`;
+      // From before who made a token was kept
+      yield* sql`UPDATE tokens SET approves = NULL`;
+
+      const agents = [
+        as(plugin),
+        as(cli),
+        as({ ...worker, token: { ...worker.token, scope: "worker" } }),
+        <A, E, R>(effect: Effect.Effect<A, E, R>) => effect,
+      ];
+
+      const tried = Effect.forEach(agents, (agent) =>
+        Effect.all([
+          agent(infra.revokeToken({ id: laptop.token.id })).pipe(Effect.flip),
+          agent(
+            infra.setTokenScope({ id: laptop.token.id, scope: "light" }),
+          ).pipe(Effect.flip),
+          // Raising what's dashboard already changes nothing about it
+          agent(
+            infra.setTokenScope({ id: laptop.token.id, scope: "dashboard" }),
+          ),
+        ]),
+      );
+
+      const older = yield* tried;
+      const stillOlder = yield* standing(laptop);
+
+      yield* as(phone)(infra.claimTokens({ ids: [laptop.token.id] }));
+      const counting = yield* tried;
+      const stillCounts = yield* standing(laptop);
+      // Left out of the choice, it may still be the user's
+      const unpicked = yield* as(plugin)(
+        infra.revokeToken({ id: phone.token.id }),
+      ).pipe(Effect.flip);
+
+      // From one that counts, any can go
+      yield* as(laptop)(infra.revokeToken({ id: phone.token.id }));
+
+      return {
+        refused: [...older, ...counting].flatMap(([revoked, lowered]) => [
+          revoked._tag,
+          lowered._tag,
+        ]),
+        stillOlder,
+        stillCounts,
+        unpicked: unpicked._tag,
+        left: (yield* infra.tokens()).map((token) => token.name),
+      };
+    }),
+  );
+
+  expect(outcome.refused).toEqual(Array(16).fill("Unauthorized"));
+  expect(outcome.stillOlder).toMatchObject({ scope: "dashboard", claims: true });
+  expect(outcome.stillCounts).toMatchObject({ approves: true });
+  expect(outcome.unpicked).toBe("Unauthorized");
+  expect(outcome.left).not.toContain("phone");
+});
+
+test("before the first choice, an older sign-in can still remove another", async () => {
+  const left = await run(
+    Effect.gen(function* () {
+      const infra = yield* Infra.Service;
+      const sql = yield* SqlClient.SqlClient;
+      const phone = yield* issue("phone", "dashboard");
+      const laptop = yield* issue("laptop", "dashboard");
+      const tablet = yield* issue("tablet", "dashboard");
+      yield* sql`UPDATE tokens SET approves = NULL`;
+
+      yield* as(phone)(infra.revokeToken({ id: laptop.token.id }));
+      yield* as(phone)(
+        infra.setTokenScope({ id: tablet.token.id, scope: "light" }),
+      );
+
+      return (yield* infra.tokens()).map((token) => token.scope).sort();
+    }),
+  );
+
+  expect(left).toEqual(["dashboard", "light"]);
+});
+
 test("once none counts, the choice opens again, once, from any dashboard sign-in", async () => {
   const outcome = await run(
     Effect.gen(function* () {

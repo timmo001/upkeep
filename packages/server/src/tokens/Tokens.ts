@@ -127,15 +127,37 @@ export const make = Effect.gen(function* () {
       return !(yield* anyCounts);
     });
 
-  // Why nothing was revoked or lowered: the row is there, so it counts
+  /**
+   * Whether that sign-in may revoke or lower that dashboard sign-in. One an
+   * agent is known to have made, anyone may. Any other may be the user's: it
+   * takes a sign-in that counts, or, before the first choice, an older one.
+   */
+  const mayTake = (caller: string | undefined, id: string) =>
+    Effect.gen(function* () {
+      const target = yield* standing(id);
+
+      if (target?.approves === 0) return true;
+
+      const mine = yield* standing(caller);
+
+      if (mine?.scope !== "dashboard") return false;
+
+      if (mine.approves === 1) return true;
+
+      return target?.approves === null && !(yield* claimed) && mine.approves === null;
+    });
+
+  // Why nothing was revoked or lowered: the row is there, so it's protected
   const kept = (id: string) =>
     Effect.gen(function* () {
       const row = yield* standing(id);
 
-      if (row?.scope === "dashboard" && row.approves === 1)
+      if (row?.scope === "dashboard" && row.approves !== 0)
         return yield* new Unauthorized({
           message:
-            "That sign-in can approve what's opened in the user's name: only one that can may revoke it or make it light",
+            row.approves === 1
+              ? "That sign-in can approve what's opened in the user's name: only one that can may revoke it or make it light"
+              : "That sign-in may be the user's: only the user, from a sign-in of their own, may revoke it or make it light",
         });
 
       return yield* new TokenNotFound({ id });
@@ -189,12 +211,12 @@ export const make = Effect.gen(function* () {
   const revokeToken = Effect.fn("Tokens.revokeToken")(function* (
     input: TokenRef,
   ) {
-    const counting = (yield* counts(yield* calling)) ? 1 : 0;
+    const may = (yield* mayTake(yield* calling, input.id)) ? 1 : 0;
 
     const deleted = yield* sql<{
       readonly id: string;
     }>`DELETE FROM tokens WHERE id = ${input.id}
-      AND (${counting} = 1 OR scope <> 'dashboard' OR approves IS NOT 1)
+      AND (${may} = 1 OR scope <> 'dashboard' OR approves IS 0)
       RETURNING id`.pipe(orDieSql);
 
     if (deleted.length === 0) return yield* kept(input.id);
@@ -203,7 +225,9 @@ export const make = Effect.gen(function* () {
   const setTokenScope = Effect.fn("Tokens.setTokenScope")(function* (
     input: SetTokenScope,
   ) {
-    const counting = yield* counts(yield* calling);
+    const caller = yield* calling;
+    const counting = yield* counts(caller);
+    const may = (yield* mayTake(caller, input.id)) ? 1 : 0;
 
     // Raised to dashboard by a sign-in that doesn't count, it doesn't either
     const rows = yield* sql<Row>`UPDATE tokens SET scope = ${input.scope},
@@ -212,7 +236,7 @@ export const make = Effect.gen(function* () {
         ELSE approves
       END
       WHERE id = ${input.id} AND scope IN ('light', 'dashboard')
-      AND (${counting ? 1 : 0} = 1 OR ${input.scope} <> 'light' OR scope <> 'dashboard' OR approves IS NOT 1)
+      AND (${may} = 1 OR ${input.scope} <> 'light' OR scope <> 'dashboard' OR approves IS 0)
       RETURNING id, name, scope, machine, person, created_at, last_used, made_by, approves`.pipe(
       orDieSql,
     );
