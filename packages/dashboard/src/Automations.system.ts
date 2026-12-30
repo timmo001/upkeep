@@ -18,7 +18,7 @@
  * folded, with its state as the server has it, the imported one with its
  * source and off to begin with, and none the filters rule out shows; a stage
  * is in its machine's group and named by its job; the repositories parked as a
- * whole show in a group of their own; the picked automation, and only it, has
+ * whole are listed under the table; the picked automation, and only it, has
  * its details; the gate's refusals are the server's (an off automation refused
  * by hand, a parked repository refused); Try it shows the run waiting until a
  * worker ends it, then every output held, whether an agent started and the
@@ -61,8 +61,6 @@ const kindChips = ["Schedule", "Event", "By hand"];
 
 /** What the heading of a group of the table says. */
 const headingOf = (group: string) => {
-  if (group === "parks") return "Parked repositories";
-
   const name = group.replace("machine:", "");
 
   return name.charAt(0).toUpperCase() + name.slice(1);
@@ -614,22 +612,14 @@ export default rightTest<never, Act>({
         ).toEqual(true);
     }
 
-    // The repositories parked as a whole are a group of their own
+    // The repositories parked as a whole are listed under the table, whatever the filters say
     expect(
       rows
         .filter((row) => row.row.startsWith("park:"))
         .map((row) => row.row.slice("park:".length))
         .toSorted(),
       "parks-are-the-servers",
-    ).toEqual(
-      !filters.folded.includes("parks") &&
-        filters.owner === "" &&
-        filters.kinds.length === 0 &&
-        (filters.states.length === 0 || filters.states.includes("parked")) &&
-        filters.query.every((word) => parkedRepo.includes(word))
-        ? [...view.parks].toSorted()
-        : [],
-    );
+    ).toEqual([...view.parks].toSorted());
 
     // Only the picked automation has its details
     const expanded = rows

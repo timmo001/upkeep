@@ -13,7 +13,6 @@ import type {
   TableRow,
 } from "@timmo001/groundwork-ui/gw-table.ts";
 import type { Automation } from "@upkeep/api/automations/Schema";
-import type { Park } from "@upkeep/api/runs/Schema";
 import { DateTime } from "effect";
 import { html, nothing, render, type TemplateResult } from "lit";
 import { live } from "lit/directives/live.js";
@@ -27,10 +26,9 @@ import {
   nameOf,
   type Order,
   type Outcome,
-  parksGroup,
+  type RowEntry,
   type State,
   states,
-  statesOf,
 } from "./list.ts";
 import { shortTriggerWords, triggerWords } from "./schedule.ts";
 
@@ -84,80 +82,15 @@ export const outcomeChip = (item: Item) =>
         >${outcomeLabel[item.outcome]}</gw-chip
       >`;
 
-/** An automation's row, or a repository parked as a whole. */
-export type Entry =
-  | { readonly item: Item; readonly busy: string | undefined }
-  | { readonly park: Park };
-
-export const parkKey = (park: Park) => `park:${park.repo}:`;
-
-/** The table's rows in their order, and what each one's cells draw from. */
-export const rowsOf = (
-  items: ReadonlyArray<Item>,
-  parks: ReadonlyArray<Park>,
-  busy: (id: string) => string | undefined,
-  machineLabel: (machine: string) => string,
-) => {
-  const entries = new Map<string, Entry>();
-
-  const rows = items.map((item): TableRow => {
-    const { definition, nextRun, enabled } = item.automation;
-    const machine = item.stage?.machine;
-
-    entries.set(item.id, { item, busy: busy(item.id) });
-
-    return {
-      id: item.id,
-      name: nameOf(item),
-      group: groupOf(item),
-      coordinator: item.owner,
-      states: statesOf(item).join(" "),
-      kinds: item.kinds.join(" "),
-      // What sorts by On, and what the search finds apart from the name shown:
-      // the id, the title and the machine's name. Each column has one value for
-      // both, so the order is kept by characters nothing is typed with
-      found: `${enabled ? "\u0001" : "\u0002"}${item.id} ${item.title} ${machine === undefined ? "" : machineLabel(machine)}`,
-      trigger: shortTriggerWords(definition.triggers),
-      last: item.at ?? 0,
-      next:
-        nextRun === undefined
-          ? Number.MAX_SAFE_INTEGER
-          : DateTime.toEpochMillis(nextRun),
-    };
-  });
-
-  for (const park of parks) {
-    if (park.automation !== undefined) continue;
-
-    const key = parkKey(park);
-
-    entries.set(key, { park });
-    rows.push({
-      id: key,
-      name: park.repo,
-      group: parksGroup,
-      coordinator: "",
-      states: "parked",
-      kinds: "",
-      found: "",
-      trigger: park.reason ?? "",
-      last: 0,
-      next: Number.MAX_SAFE_INTEGER,
-    });
-  }
-
-  return { rows, entries };
-};
-
 export interface Cells {
-  readonly entry: (row: TableRow) => Entry | undefined;
+  readonly entry: (row: TableRow) => RowEntry | undefined;
   readonly now: () => number;
   readonly setEnabled: (automation: Automation, enabled: boolean) => void;
 }
 
 /** A cell kept from one draw of its row to the next, with Lit changing only what differs. */
 const drawn =
-  (cells: Cells, template: (entry: Entry) => TemplateResult) =>
+  (cells: Cells, template: (entry: RowEntry) => TemplateResult) =>
   (row: TableRow, shown?: Node | string) => {
     const node =
       shown instanceof HTMLElement ? shown : document.createElement("span");
@@ -202,16 +135,7 @@ const marks = (item: Item) =>
       : nothing
   }`;
 
-const nameCell = (entry: Entry) => {
-  if ("park" in entry)
-    return html`<span
-      style=${line}
-      data-row=${parkKey(entry.park)}
-      data-group=${parksGroup}
-      >${named(entry.park.repo)}</span
-    >`;
-
-  const { item, busy } = entry;
+const nameCell = ({ item, busy }: RowEntry) => {
   const { definition, enabled, nextRun, lastRun } = item.automation;
 
   // The marks sit beside the name, and lead the folded line on a phone
@@ -235,9 +159,7 @@ const nameCell = (entry: Entry) => {
   >`;
 };
 
-const triggerCell = (entry: Entry) => {
-  if ("park" in entry) return html`${entry.park.reason}`;
-
+const triggerCell = (entry: RowEntry) => {
   const { triggers } = entry.item.automation.definition;
 
   return html`<span style="display:var(--gw-table-if-folded, none)"
@@ -255,11 +177,7 @@ export const columnsOf = (
   {
     id: "found",
     header: "On",
-    cell: drawn(cells, (entry) => {
-      if ("park" in entry) return html``;
-
-      const { item, busy } = entry;
-
+    cell: drawn(cells, ({ item, busy }) => {
       return html`<gw-switch
         label=${item.title}
         label-hidden
@@ -296,11 +214,7 @@ export const columnsOf = (
     id: "last",
     header: "Last run",
     searchable: false,
-    cell: drawn(cells, (entry) => {
-      if ("park" in entry) return html``;
-
-      const { item } = entry;
-
+    cell: drawn(cells, ({ item }) => {
       return html`<span style=${line}
         >${item.at === undefined ? "Never" : ago(item.at, cells.now())}${outcomeChip(item)}</span
       >`;
@@ -312,8 +226,6 @@ export const columnsOf = (
     searchable: false,
     foldInto: "last",
     cell: drawn(cells, (entry) => {
-      if ("park" in entry) return html``;
-
       const { nextRun } = entry.item.automation;
 
       return html`<span

@@ -8,20 +8,29 @@
 import { expect, test } from "bun:test";
 import { gen, property } from "@anomaly/tear/pbt";
 import { propTest } from "@anomaly/tear/pbt/bun";
-import { AutomationId, LogEntryId, RunId } from "@upkeep/api/ids";
+import {
+  AutomationId,
+  CoordinatorId,
+  LogEntryId,
+  RepoSlug,
+  RunId,
+  WikiPath,
+} from "@upkeep/api/ids";
 import type { Entry } from "@upkeep/api/log/Schema";
+import { StepCall } from "@upkeep/api/steps";
 import { DateTime } from "effect";
 import {
   filtering,
   flipped,
   groupOf,
+  itemOf,
   lastOf,
   machineOf,
   noFilters,
   ordered,
   outcomeOf,
-  parksGroup,
   type Row,
+  rowsOf,
 } from "./list.ts";
 
 const owners = ["pins", "general", "machines", "by-repo"] as const;
@@ -107,7 +116,7 @@ propTest(
 );
 
 const groupsGen = gen
-  .array(gen.constantFrom("pins", "general", "machine:station", parksGroup), {
+  .array(gen.constantFrom("pins", "general", "machine:station"), {
     maxLength: 6,
   })
   .map((groups) => [...new Set(groups)]);
@@ -121,11 +130,58 @@ propTest(
   }),
 );
 
-test("the machines' groups and the parked repositories start folded", () => {
-  expect(flipped([], ["pins", "machine:station", parksGroup])).toEqual([
-    "machine:station",
-    parksGroup,
-  ]);
+test("the machines' groups start folded", () => {
+  expect(flipped([], ["pins", "machine:station"])).toEqual(["machine:station"]);
+});
+
+test("a repository parked as a whole isn't counted among the automations", () => {
+  const at = DateTime.makeUnsafe(0);
+
+  const parks = [
+    { repo: RepoSlug.make("scratch/garden"), reason: "Parked", at },
+    {
+      repo: RepoSlug.make("scratch/camera"),
+      automation: AutomationId.make("a-0"),
+      reason: "Parked",
+      at,
+    },
+  ];
+
+  const items = Array.from({ length: 91 }, (_, index) =>
+    itemOf(
+      {
+        definition: {
+          id: AutomationId.make(`a-${index}`),
+          title: `Automation ${index}`,
+          description: "",
+          coordinator: CoordinatorId.make("general"),
+          enabled: true,
+          triggers: [],
+          when: "any-time",
+          coalesce: "none",
+          steps: [StepCall.cases.labels.make({})],
+        },
+        path: WikiPath.make(`automations/a-${index}`),
+        spec: "spec",
+        enabled: true,
+      },
+      undefined,
+      parks,
+    ),
+  );
+
+  const { rows } = rowsOf(
+    items,
+    () => undefined,
+    (machine) => machine,
+  );
+
+  // The table's count is its rows, and Parked's is the rows that are parked
+  expect(rows.length).toEqual(91);
+  expect(
+    rows.filter((row) => String(row["states"]).split(" ").includes("parked"))
+      .length,
+  ).toEqual(1);
 });
 
 test("any choice or words filter the list", () => {

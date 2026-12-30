@@ -5,10 +5,12 @@
  * each is in (its coordinator's, or its machine's for one named
  * `machine-<machine>-<stage>`), their order, and which groups are folded.
  */
+import type { TableRow } from "@timmo001/groundwork-ui/gw-table.ts";
 import type { Automation, Trigger } from "@upkeep/api/automations/Schema";
 import type { Entry } from "@upkeep/api/log/Schema";
 import { Finished, type Park } from "@upkeep/api/runs/Schema";
 import { DateTime, Option, Schema } from "effect";
+import { shortTriggerWords } from "./schedule.ts";
 import { endedOf } from "./trial.ts";
 
 export type Result = Finished["result"];
@@ -209,9 +211,6 @@ export const filtering = (filters: Filters) =>
   filters.states.length > 0 ||
   filters.kinds.length > 0;
 
-/** The group of the repositories parked as a whole. */
-export const parksGroup = "parks";
-
 const machinePrefix = "machine:";
 
 /** The group a row is in: its machine's for a stage, else its coordinator's. */
@@ -224,9 +223,8 @@ export const machineOf = (group: string) =>
     ? group.slice(machinePrefix.length)
     : undefined;
 
-/** Whether a group is folded until someone opens it: the machines' and the parked repositories'. */
-const foldedAtStart = (group: string) =>
-  group === parksGroup || machineOf(group) !== undefined;
+/** Whether a group is folded until someone opens it: the machines'. */
+const foldedAtStart = (group: string) => machineOf(group) !== undefined;
 
 /**
  * Turns the groups someone folded or opened, away from how they start, into
@@ -254,6 +252,52 @@ const stageWords = (stage: string) => {
 /** What a row is called in the list: a machine's by its job, as its group says the machine. */
 export const nameOf = (row: Row) =>
   row.stage === undefined ? row.title : stageWords(row.stage.stage);
+
+/** What a row's cells draw from. */
+export interface RowEntry {
+  readonly item: Item;
+  readonly busy: string | undefined;
+}
+
+/**
+ * The table's rows in their order, and what each one's cells draw from: one
+ * for each automation, so what the table counts is the automations.
+ */
+export const rowsOf = (
+  items: ReadonlyArray<Item>,
+  busy: (id: string) => string | undefined,
+  machineLabel: (machine: string) => string,
+) => {
+  const entries = new Map<string, RowEntry>();
+
+  const rows = items.map((item): TableRow => {
+    const { definition, nextRun, enabled } = item.automation;
+    const machine = item.stage?.machine;
+
+    entries.set(item.id, { item, busy: busy(item.id) });
+
+    return {
+      id: item.id,
+      name: nameOf(item),
+      group: groupOf(item),
+      coordinator: item.owner,
+      states: statesOf(item).join(" "),
+      kinds: item.kinds.join(" "),
+      // What sorts by On, and what the search finds apart from the name shown:
+      // the id, the title and the machine's name. Each column has one value for
+      // both, so the order is kept by characters nothing is typed with
+      found: `${enabled ? "\u0001" : "\u0002"}${item.id} ${item.title} ${machine === undefined ? "" : machineLabel(machine)}`,
+      trigger: shortTriggerWords(definition.triggers),
+      last: item.at ?? 0,
+      next:
+        nextRun === undefined
+          ? Number.MAX_SAFE_INTEGER
+          : DateTime.toEpochMillis(nextRun),
+    };
+  });
+
+  return { rows, entries };
+};
 
 export interface Order {
   readonly labelOf: (owner: string) => string;

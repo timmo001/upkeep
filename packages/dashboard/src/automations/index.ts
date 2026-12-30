@@ -11,7 +11,8 @@
  * (On, Off, Imported, Failing, Parked) and the trigger kinds, each with how
  * many it would show; what's picked is kept on this device, and while
  * anything filters every group with a match is open. The repositories parked
- * as a whole are a group of their own, folded at the start. A row's last
+ * as a whole aren't in the table: a fold under it lists them, whatever the
+ * filters say. A row's last
  * outcome comes from the run ends the Log holds, and from every run that ends
  * while the sheet is open (`runs.changes`). Pressing a row opens it, and the
  * arrow keys move between rows.
@@ -69,6 +70,7 @@ import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-checkbox.ts";
 import "@timmo001/groundwork-ui/define/gw-chip.ts";
 import "@timmo001/groundwork-ui/define/gw-empty-state.ts";
+import "@timmo001/groundwork-ui/define/gw-expansion.ts";
 import "@timmo001/groundwork-ui/define/gw-facts.ts";
 import "@timmo001/groundwork-ui/define/gw-input.ts";
 import "@timmo001/groundwork-ui/define/gw-skeleton.ts";
@@ -122,18 +124,11 @@ import {
   type Order,
   ordered,
   outcomeOf,
-  parksGroup,
+  type RowEntry,
+  rowsOf,
   states,
 } from "./list.ts";
-import {
-  ago,
-  columnsOf,
-  type Entry as TableEntry,
-  failingIn,
-  filtersOf,
-  outcomeChip,
-  rowsOf,
-} from "./table.ts";
+import { ago, columnsOf, failingIn, filtersOf, outcomeChip } from "./table.ts";
 import { inOrder, type Home } from "../shell/order.ts";
 import { homeContext } from "../shell/home.ts";
 import { coalesceWords, triggerWords, whenWords } from "./schedule.ts";
@@ -308,15 +303,45 @@ export class AutomationsSheet extends LitElement {
       .list {
         display: flex;
         flex-direction: column;
+        gap: var(--gw-space-2);
         box-sizing: border-box;
         block-size: 100%;
         min-height: 0;
         padding: var(--gw-space-2);
+        /* What the parked repositories' list is a share of */
+        container-type: size;
       }
 
       gw-table {
         flex: 1;
         min-height: 0;
+      }
+
+      /* Under the table, which gives it its height: one line until it's opened */
+      .parks {
+        flex: none;
+      }
+
+      .parks ul {
+        display: grid;
+        gap: var(--gw-space-2);
+        max-block-size: 25cqb;
+        margin: 0;
+        padding: 0;
+        overflow-y: auto;
+        list-style: none;
+      }
+
+      .parks li {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0 var(--gw-space-3);
+        justify-content: space-between;
+        overflow-wrap: anywhere;
+      }
+
+      .parks li span + span {
+        color: var(--gw-color-text-secondary);
       }
 
       .back {
@@ -429,7 +454,7 @@ export class AutomationsSheet extends LitElement {
   private readonly table = createRef<GwTable>();
 
   /** What the table's cells and menus draw from, and its groups, as last drawn. */
-  private entries: ReadonlyMap<string, TableEntry> = new Map();
+  private entries: ReadonlyMap<string, RowEntry> = new Map();
   private groups: ReadonlyArray<string> = [];
 
   /** The row to put the focus back on once its detail closes, and the list's scroll to restore. */
@@ -516,14 +541,12 @@ export class AutomationsSheet extends LitElement {
   private readonly tableRows = memoised(
     (
       items: ReadonlyArray<Item>,
-      parks: ReadonlyArray<Park>,
       busy: Readonly<Record<string, RowState>>,
       names: Names,
       _quarter: number,
     ) =>
       rowsOf(
         items,
-        parks,
         (id) => busy[id]?.busy,
         (machine) => machineLabel(names, machine),
       ),
@@ -1794,8 +1817,7 @@ export class AutomationsSheet extends LitElement {
   private readonly onRowPress = (event: CustomEvent<{ value: string }>) => {
     const entry = this.entries.get(event.detail.value);
 
-    if (entry !== undefined && "item" in entry)
-      this.pick(entry.item.automation.definition.id);
+    if (entry !== undefined) this.pick(entry.item.automation.definition.id);
   };
 
   private readonly onRowMenu = (
@@ -1803,7 +1825,7 @@ export class AutomationsSheet extends LitElement {
   ) => {
     const entry = this.entries.get(event.detail.value);
 
-    if (entry !== undefined && "item" in entry)
+    if (entry !== undefined)
       this.menuOf(entry.item.automation)
         .find((action) => action.value === event.detail.item)
         ?.run();
@@ -1813,7 +1835,7 @@ export class AutomationsSheet extends LitElement {
   private readonly menu = (row: TableRow): ReadonlyArray<MenuItem> => {
     const entry = this.entries.get(String(row["id"]));
 
-    return entry !== undefined && "item" in entry
+    return entry !== undefined
       ? this.menuOf(entry.item.automation).map(({ run: _run, ...item }) => item)
       : [];
   };
@@ -1836,8 +1858,6 @@ export class AutomationsSheet extends LitElement {
         this.machineNames(this.moving.value?.machines ?? noMachines),
         machine,
       );
-
-    if (group === parksGroup) return "Parked repositories";
 
     return group === "by-repo" ? "By repository" : (this.names[group] ?? group);
   }
@@ -1869,7 +1889,6 @@ export class AutomationsSheet extends LitElement {
   private tableView(view: ReturnType<typeof this.view>, now: number) {
     const { rows, entries } = this.tableRows(
       view.items,
-      this.parks,
       this.rows,
       this.machineNames(this.moving.value?.machines ?? noMachines),
       Math.floor(now / 15_000),
@@ -1924,6 +1943,27 @@ export class AutomationsSheet extends LitElement {
         >`;
   }
 
+  /** The repositories parked as a whole: not automations, so under the table rather than in it. */
+  private parkedRepositories() {
+    const parks = this.parks.filter((park) => park.automation === undefined);
+
+    if (parks.length === 0) return nothing;
+
+    return html`<gw-expansion
+      class="parks"
+      heading=${`Parked repositories (${parks.length})`}
+    >
+      <ul>
+        ${parks.map(
+          (park) =>
+            html`<li data-row=${`park:${park.repo}:`}>
+              <span>${park.repo}</span><span>${park.reason}</span>
+            </li>`,
+        )}
+      </ul>
+    </gw-expansion>`;
+  }
+
   override render() {
     const now = Date.now();
     const view = this.viewNow();
@@ -1947,7 +1987,7 @@ export class AutomationsSheet extends LitElement {
         list-default="48"
       >
         <div class="list" slot="list" data-pane="list">
-          ${this.list(view, now)}
+          ${this.list(view, now)} ${this.parkedRepositories()}
         </div>
         <div slot="detail" data-pane="detail">
           ${
