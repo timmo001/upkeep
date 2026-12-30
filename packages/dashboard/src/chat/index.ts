@@ -542,9 +542,18 @@ export class Chat extends LitElement {
         outline: 2px solid var(--gw-color-focus, Highlight);
       }
 
+      /* When there isn't room the permission cards give way and scroll, so the
+         message box is always whole: the thread takes only what's left over */
+      upkeep-permissions[foot] {
+        display: flex;
+        flex-direction: column;
+        flex: 0 1 auto;
+        min-height: 0;
+      }
+
       .frame {
         position: relative;
-        flex: 1 1 auto;
+        flex: 1 1 0;
         min-height: 0;
         display: flex;
         flex-direction: column;
@@ -1424,7 +1433,7 @@ export class Chat extends LitElement {
 
   /**
    * Keeps the newest message in view as the thread's own height changes, as
-   * when the running line comes, goes or opens under it.
+   * when the running line comes or goes under it.
    */
   private readonly resizing = new ResizeObserver(() => {
     const scroller = this.scroller.value;
