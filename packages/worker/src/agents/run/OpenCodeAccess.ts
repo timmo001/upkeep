@@ -167,11 +167,13 @@ export const layer = Layer.effect(
               (message) =>
                 message.type === "assistant" || message.type === "idle",
             );
+
             const unanswered =
               last?.type === "idle" &&
               last.error !== undefined &&
               last.error.type !== "aborted" &&
               (before?.type !== "assistant" || before.error === undefined);
+
             const newest = unanswered
               ? last
               : page.messages.find((message) => message.type === "assistant");
