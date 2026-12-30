@@ -38,11 +38,7 @@ import {
   Schema,
   Struct,
 } from "effect";
-import {
-  HttpClient,
-  HttpClientError,
-  HttpClientResponse,
-} from "effect/http";
+import { HttpClient, HttpClientError, HttpClientResponse } from "effect/http";
 import {
   originOf,
   removeRoot,
