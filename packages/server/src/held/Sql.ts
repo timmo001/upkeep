@@ -814,7 +814,10 @@ export const layerSql = Layer.effect(
       }
 
       const { done, again } = input;
-      const where = `${item.answer.from === "inbox" ? "the Inbox" : "the dashboard"}${item.answer.device === undefined ? "" : ` (${item.answer.device})`}`;
+      const signIn =
+        item.answer.device === undefined
+          ? "on the dashboard"
+          : `with the sign-in “${item.answer.device}”`;
 
       if (done !== undefined) {
         const at = yield* DateTime.now;
@@ -825,8 +828,12 @@ export const layerSql = Layer.effect(
 
         yield* note(
           item,
-          `${card.number === undefined ? "Opened" : "Edited"} ${card.repo}#${done.number}, as approved in ${where}: ${done.url}${done.note === undefined ? "" : `. ${done.note}`}`,
-          { notable: true, warn: done.note !== undefined },
+          `${card.number === undefined ? "Opened" : "Edited"} ${card.repo}#${done.number}, approved ${signIn}: ${done.url}${done.note === undefined ? "" : `. ${done.note}`}`,
+          {
+            notable: true,
+            warn: done.note !== undefined,
+            data: { held: item.id },
+          },
         );
 
         return item;
