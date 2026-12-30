@@ -32,8 +32,8 @@ import * as HeldService from "@upkeep/api/held/Service";
 import type { HeldId } from "@upkeep/api/ids";
 import type { Whoami } from "@upkeep/api/infra/Schema";
 import * as Infra from "@upkeep/api/infra/Service";
-import { DateTime, Effect, Schedule } from "effect";
-import { html, nothing } from "lit";
+import { DateTime, Effect, Predicate, Schedule, Struct } from "effect";
+import { html, nothing, type TemplateResult } from "lit";
 import { keyed } from "lit/directives/keyed.js";
 import { type LineComment, type LineSpot, spotKey } from "../diff/comments.ts";
 import { UpkeepDiff } from "../diff/index.ts";
@@ -139,6 +139,7 @@ export class Pull extends Sheet {
     this.hint = false;
     this.at = 0;
     this.busy = false;
+
     // On a phone the answers' footer would cover the comment being typed
     const uncover = (event: Event) => {
       const field = event.composedPath()[0];
@@ -206,7 +207,12 @@ export class Pull extends Sheet {
     return Effect.gen({ self: this }, function* () {
       const held = yield* HeldService.Service;
       const item = yield* held.get({ held: this.held });
-      const last = typeof this.read === "object" ? this.read : undefined;
+
+      const last =
+        this.read === "loading" || this.read === "failed"
+          ? undefined
+          : this.read;
+
       const settled =
         !fresh &&
         last !== undefined &&
@@ -277,7 +283,7 @@ export class Pull extends Sheet {
         Effect.catch((error) =>
           Effect.sync(() => {
             this.failure =
-              "message" in error && typeof error.message === "string"
+              "message" in error && Predicate.isString(error.message)
                 ? error.message
                 : "It couldn't be answered. It may have been answered already.";
           }).pipe(Effect.andThen(this.load(true)), Effect.ignore),
@@ -309,11 +315,13 @@ export class Pull extends Sheet {
     const key = textKey(line);
 
     this.comment(key, { line });
-    void this.updateComplete.then(() =>
-      this.renderRoot
-        .querySelector<HTMLElement>(`textarea[data-key="${key}"]`)
-        ?.focus(),
-    );
+    void this.updateComplete.then(() => {
+      const field = this.renderRoot.querySelector(
+        `textarea[data-key="${key}"]`,
+      );
+
+      if (field instanceof HTMLTextAreaElement) field.focus();
+    });
   }
 
   private commentLine(spot: LineSpot, diff: EventTarget | null) {
@@ -328,27 +336,29 @@ export class Pull extends Sheet {
 
   /** The fields under the text's lines from `from` up to `to`. */
   private fields(from: number, to: number) {
-    return [...this.notes]
-      .filter(
-        ([, note]) =>
-          note.path === undefined && note.line >= from && note.line < to,
-      )
-      .map(([key, note]) =>
-        keyed(
-          key,
-          html`<textarea
-            rows="2"
-            data-key=${key}
-            aria-label="Comment on line ${note.line} of the text"
-            placeholder="Comment on this"
-            .value=${note.text}
-            @input=${(event: Event) => {
-              if (event.target instanceof HTMLTextAreaElement)
-                this.typeNote(key, { ...note, text: event.target.value });
-            }}
-          ></textarea>`,
-        ),
-      );
+    return [...this.notes].flatMap(([key, note]) =>
+      note.path !== undefined || note.line < from || note.line >= to
+        ? []
+        : [
+            keyed(
+              key,
+              html`<textarea
+                rows="2"
+                data-key=${key}
+                aria-label="Comment on line ${note.line} of the text"
+                placeholder="Comment on this"
+                .value=${note.text}
+                @input=${(event: Event) => {
+                  if (event.target instanceof HTMLTextAreaElement)
+                    this.typeNote(
+                      key,
+                      Struct.assign(note, { text: event.target.value }),
+                    );
+                }}
+              ></textarea>`,
+            ),
+          ],
+    );
   }
 
   /** The text's pieces or lines are one tab stop, moved between with the arrows. */
@@ -358,11 +368,11 @@ export class Pull extends Sheet {
     if (!(row instanceof HTMLElement) || row.dataset.line === undefined) return;
 
     const rows = [
-      ...this.renderRoot.querySelectorAll<HTMLElement>(
-        "[data-text-rows] [data-line]",
-      ),
-    ];
+      ...this.renderRoot.querySelectorAll("[data-text-rows] [data-line]"),
+    ].flatMap((each) => (each instanceof HTMLElement ? [each] : []));
+
     const at = rows.indexOf(row);
+
     const to = {
       ArrowDown: rows[at + 1],
       ArrowUp: rows[at - 1],
@@ -409,7 +419,7 @@ export class Pull extends Sheet {
     detail: ReviewDetail,
     card: PullCard,
     title: string,
-    facts: unknown,
+    facts: TemplateResult,
   ) {
     const machine = this.moving.value?.machines.find(
       (each) => each.id === detail.machine,
@@ -455,12 +465,14 @@ export class Pull extends Sheet {
 
   private drawn(card: PullCard, open: boolean, whole: boolean) {
     const references = referencesOf(card.body);
+
     const markdown = (text: string) =>
       githubText(
         references === "" ? text : `${text}\n\n${references}`,
         card.repo,
         card.blanks,
       );
+
     const blocks = blocksOf(card.body, card.boxes);
     const first = blocks.find((block) => block.kind === "text")?.line;
 
@@ -499,6 +511,7 @@ export class Pull extends Sheet {
 
   private source(card: PullCard, open: boolean) {
     const ticked = tick(card.body, [...this.ticked]);
+
     const line = (text: string) =>
       piecesOf(text).map((piece) =>
         piece.kind === "text"
@@ -681,18 +694,22 @@ export class Pull extends Sheet {
   private nextBox() {
     this.view = "drawn";
     void this.updateComplete.then(() => {
-      const next = [
-        ...this.renderRoot.querySelectorAll<HTMLElement>("[data-box]"),
-      ].find((box) => !this.ticked.has(Number(box.dataset.box)));
+      const next = [...this.renderRoot.querySelectorAll("[data-box]")]
+        .flatMap((box) => (box instanceof HTMLElement ? [box] : []))
+        .find((box) => !this.ticked.has(Number(box.dataset.box)));
 
       next?.scrollIntoView({ block: "center" });
-      next?.querySelector<HTMLElement>("gw-checkbox input")?.focus();
+
+      const input = next?.querySelector("gw-checkbox input");
+
+      if (input instanceof HTMLElement) input.focus();
     });
   }
 
-  private parted(card: PullCard, first: Read["first"], page: unknown) {
+  private parted(card: PullCard, first: Read["first"], page: TemplateResult) {
     const files = card.files ?? [];
     const others = card.others?.commits.length ?? 0;
+
     const textRow = {
       name: "Pull request text",
       sub:
@@ -703,11 +720,13 @@ export class Pull extends Sheet {
           : `${this.ticked.size} of your ${plural(card.boxes.length, "box", "boxes")} ticked`,
       go: () => this.jump("text"),
     };
+
     const fileRows = files.map((file) => ({
       name: baseName(file.path),
       sub: counts(file),
       go: () => this.reveal(file.path),
     }));
+
     const rows =
       card.replaces === undefined
         ? [textRow, ...fileRows]
@@ -720,6 +739,7 @@ export class Pull extends Sheet {
             ...fileRows,
             textRow,
           ];
+
     const added = files.reduce((sum, file) => sum + (file.added ?? 0), 0);
     const removed = files.reduce((sum, file) => sum + (file.removed ?? 0), 0);
 
@@ -819,8 +839,10 @@ export class Pull extends Sheet {
   private edit(detail: ReviewDetail, card: PullCard, open: boolean) {
     const before = card.before ?? card;
     const sameWords = before.body === card.body;
+
     const boxesOnly =
       sameWords && before.title === card.title && before.base === card.base;
+
     const lines = card.body.split("\n");
     const after = tick(card.body, [...this.ticked]);
     const boxes = plural(card.boxes.length, "box", "boxes");
@@ -915,8 +937,10 @@ export class Pull extends Sheet {
     const boxes = card.boxes.length;
     const empty = boxes - this.ticked.size;
     const comments = this.typed().length;
+
     const unchanged =
       card.before !== undefined && changed(card.before, card).length === 0;
+
     const nothingTicked = edit && this.ticked.size === 0 && unchanged;
 
     return html`<footer>
@@ -1022,21 +1046,31 @@ export class Pull extends Sheet {
     const from = answer.device === undefined ? "" : `, from ${answer.device}`;
     const boxes = card.boxes.length;
     const ticked = answer.ticked?.length ?? 0;
-    const said: Readonly<Record<string, unknown>> = {
-      pushed: html`Pushed <code>${short(card.commit ?? "")}</code> to
-        <code>${card.headRepo}:${card.branch}</code>${
-          card.from === undefined ? " (new branch)" : ""
-        }`,
-      opened: edit
-        ? "Changed the pull request"
-        : `Opened it into ${card.base}, ${card.draft ? "as a draft" : "not as a draft"}${
-            boxes === 0
-              ? ""
-              : `, with ${ticked === boxes ? `all ${boxes}` : `${ticked} of ${boxes}`} of your boxes ticked`
+
+    const said = new Map<string, TemplateResult | string>([
+      [
+        "pushed",
+        html`Pushed <code>${short(card.commit ?? "")}</code> to
+          <code>${card.headRepo}:${card.branch}</code>${
+            card.from === undefined ? " (new branch)" : ""
           }`,
-      shepherd: "Handed it to Shepherd",
-      told: `Told ${this.names.get(item.coordinator) ?? item.coordinator} the number`,
-    };
+      ],
+      [
+        "opened",
+        edit
+          ? "Changed the pull request"
+          : `Opened it into ${card.base}, ${card.draft ? "as a draft" : "not as a draft"}${
+              boxes === 0
+                ? ""
+                : `, with ${ticked === boxes ? `all ${boxes}` : `${ticked} of ${boxes}`} of your boxes ticked`
+            }`,
+      ],
+      ["shepherd", "Handed it to Shepherd"],
+      [
+        "told",
+        `Told ${this.names.get(item.coordinator) ?? item.coordinator} the number`,
+      ],
+    ]);
 
     return html`${this.top(
         item,
@@ -1053,7 +1087,7 @@ export class Pull extends Sheet {
               >You approved it at ${timeOf(answer.at)} on the
               dashboard${from}.</gw-alert
             >`
-          : outcome._tag === "Done"
+          : Predicate.isTagged(outcome, "Done")
             ? html`<gw-alert tone="success" data-done>
                 <strong
                   >${edit ? "Changed" : "Opened"}
@@ -1077,14 +1111,20 @@ export class Pull extends Sheet {
           ${stepsOf(card).map(
             (step) =>
               html`<li data-step=${step.id}>
-                ${step.at === undefined ? "Not yet: " : ""}${said[step.id]}
+                ${step.at === undefined ? "Not yet: " : ""}${said.get(step.id)}
               </li>`,
           )}
         </ul>
       </section>
       <details>
         <summary>The text as it was sent</summary>
-        ${this.text({ ...card, body: tick(card.body, answer.ticked ?? []), boxes: [] }, false)}
+        ${this.text(
+          Struct.assign(card, {
+            body: tick(card.body, answer.ticked ?? []),
+            boxes: [],
+          }),
+          false,
+        )}
       </details>
       ${this.changes(detail, card, false)}
       ${

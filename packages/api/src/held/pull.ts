@@ -176,10 +176,12 @@ const linksOf = (body: string) => {
     String.raw`(?<!!)\[${words}\]\(\s*(<[^>\n]*>|(?:[^()\s]|\([^()\s]*\))*)(?:\s+(?:"[^"]*"|'[^']*'|\([^()]*\)))?\s*\)`,
     "g",
   );
+
   const named = new RegExp(
     String.raw`(?<![!\]])\[${words}\](?:\[([^\]]*)\])?(?![(:\[])`,
     "g",
   );
+
   const html =
     /<a\b[^>]*?\shref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))[^>]*>([\s\S]*?)(?:<\/a\s*>|$)/gi;
 
@@ -221,6 +223,7 @@ export const misleadingLinks = (
 
   for (const { text, to } of linksOf(body)) {
     const goes = parsed(to);
+
     const read = text
       .replace(/<[^>]*>/g, "")
       .replace(/&(?:period|#0*46|#x0*2e);/gi, ".")

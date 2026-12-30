@@ -27,7 +27,7 @@ import { Unauthorized } from "@upkeep/api/infra/Schema";
 import * as Infra from "@upkeep/api/infra/Service";
 import { ServerRpcs } from "@upkeep/api/server";
 import { Service as Sessions } from "@upkeep/api/sessions/Service";
-import { Effect, Layer } from "effect";
+import { Effect, Layer, Struct } from "effect";
 import { live, speaker } from "../sessions/speaker.ts";
 import { requireMachine, requireScope } from "../tokens/scope.ts";
 import { place } from "./place.ts";
@@ -316,10 +316,11 @@ const detail = ServerRpcs.toLayerHandler(
       if (kept?.pull === undefined) return kept;
 
       const { about } = yield* held.get(input);
+
       const url =
         about.thread === undefined ? undefined : yield* addressOf(about.thread);
 
-      return url === undefined ? kept : { ...kept, threadUrl: url };
+      return url === undefined ? kept : Struct.assign(kept, { threadUrl: url });
     });
   }),
 );

@@ -4,7 +4,6 @@
  */
 import { expect, test } from "bun:test";
 import { CurrentCaller } from "@upkeep/api/auth";
-import { saidOf } from "@upkeep/api/held/pull";
 import { Held } from "@upkeep/api/held/Schema";
 import {
   CoordinatorId,
@@ -12,22 +11,18 @@ import {
   InboxMessageId,
   InboxThreadId,
   LogEntryId,
-  SessionId,
 } from "@upkeep/api/ids";
 import { Sent } from "@upkeep/api/inbox/Schema";
 import { Service as Inbox } from "@upkeep/api/inbox/Service";
 import * as Infra from "@upkeep/api/infra/Service";
 import { Entry, type NewEntry } from "@upkeep/api/log/Schema";
 import { Service as Log } from "@upkeep/api/log/Service";
-import { Service as Machines } from "@upkeep/api/machines/Service";
-import { Service as Sessions } from "@upkeep/api/sessions/Service";
-import { DateTime, Effect, Layer, Option } from "effect";
+import { DateTime, Effect, Layer } from "effect";
 import { SqlClient } from "effect/sql";
-import { Channel } from "../machines/Channel.ts";
 import { layerMemory } from "../settings/testing.ts";
 import { layerTest } from "../store/Config.ts";
 import { claim } from "../tokens/claim.ts";
-import { announce, handIn, threadUrl } from "./pull.ts";
+import { announce, threadUrl } from "./pull.ts";
 
 const stands = () => {
   const sent: Array<unknown> = [];
@@ -96,82 +91,6 @@ test("saying which sign-ins are yours is noted in the Log and the Inbox, with wh
   expect(world.sent).toMatchObject([
     { subject: "Sign-ins that can approve", body: text },
   ]);
-});
-
-test("what the agent explained is kept where the card reads it", async () => {
-  const session = SessionId.make("ses_1");
-
-  const explained = {
-    title: "Narrow the type",
-    intent: "Narrows one type.",
-    checks: "Typecheck passed; the browser suites weren't run.",
-    message: "Approve opens the pull request.",
-    chapters: [{ title: "The type", overview: "One union.", files: [] }],
-  };
-
-  const world = Layer.mergeAll(
-    Layer.mock(Sessions)({
-      get: () =>
-        Effect.succeed({
-          id: session,
-          title: "Narrow the type",
-          state: "running",
-          machine: "station",
-          owner: { coordinator: CoordinatorId.make("upkeep") },
-        } as never),
-    }),
-    Layer.mock(Machines)({
-      list: () =>
-        Effect.succeed([
-          { id: "station", capabilities: { pulls: true } } as never,
-        ]),
-    }),
-    Layer.mock(Channel)({
-      worker: () =>
-        Effect.succeed(
-          Option.some({
-            "worker.gatherPull": () =>
-              Effect.succeed({
-                card: {
-                  repo: "acme/core",
-                  headRepo: "acme/core",
-                  branch: "narrow",
-                  base: "main",
-                  title: "Narrow the type",
-                  body: "Narrows it.",
-                  draft: false,
-                  boxes: [],
-                  shepherd: false,
-                  hidden: {
-                    comments: [],
-                    template: false,
-                    invisible: [],
-                    mentions: [],
-                  },
-                },
-                commits: [],
-                diff: "",
-              }),
-          } as never),
-        ),
-    }),
-  );
-
-  const held = await Effect.runPromise(
-    Effect.gen(function* () {
-      const hand = yield* handIn;
-
-      return yield* hand(
-        { kind: "review", session } as never,
-        { repo: "acme/core", explained } as never,
-      );
-    }).pipe(Effect.provide(world)),
-  );
-
-  // The card draws what `saidOf` says of this detail
-  expect(saidOf(held.detail ?? {})).toBe(
-    "Narrows one type.\n\nTypecheck passed; the browser suites weren't run.\n\n**The type**\n\nOne union.",
-  );
 });
 
 test("a card's thread opens at its Inbox's full address, once it has one", async () => {

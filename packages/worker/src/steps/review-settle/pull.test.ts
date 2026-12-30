@@ -7,12 +7,13 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { BunServices } from "@effect/platform-bun";
 import { layerHttpClient, GitHub } from "@timmo001/effect-gh";
+import { cardItem } from "@upkeep/server/held/pull";
 import { pullFace } from "@upkeep/server/held/pull-face";
 import { layer as heldLayer } from "@upkeep/server/held/testing";
 import { Service as GitHubData } from "@upkeep/api/github/Service";
 import { Service as Held } from "@upkeep/api/held/Service";
 import type { AnswerHeld, PullAsk, PullCard } from "@upkeep/api/held/Schema";
-import { seenOf } from "@upkeep/api/held/pull";
+import { saidOf, seenOf } from "@upkeep/api/held/pull";
 import { ShepherdPr } from "@upkeep/api/github/Schema";
 import { Sent } from "@upkeep/api/inbox/Schema";
 import {
@@ -20,6 +21,7 @@ import {
   type HeldId,
   InboxMessageId,
   InboxThreadId,
+  MachineId,
   SessionId,
 } from "@upkeep/api/ids";
 import { Service as Inbox } from "@upkeep/api/inbox/Service";
@@ -34,6 +36,7 @@ import {
   Predicate,
   Redacted,
   Schema,
+  Struct,
 } from "effect";
 import { HttpClient, HttpClientResponse } from "effect/http";
 import {
@@ -55,6 +58,7 @@ import { settlePull } from "./pull.ts";
 
 const repo = repoSlug("acme/widgets");
 const session = SessionId.make("ses_builder");
+const machine = MachineId.make("station");
 
 const body =
   "## What\r\nA change  \nfor @acme/team<!-- note -->\n\n- [ ] I tried it\n- [ ] I read it\n```\n- [ ] I tried it\n```\nlast line, no newline";
@@ -306,22 +310,27 @@ const open = async () => {
         const { card, commits, diff } = yield* gather(given);
         const held = yield* Held;
 
-        return yield* held.hold({
-          kind: "review",
-          coordinator: CoordinatorId.make("general"),
-          ...pullFace(card),
-          about: { session, repo, thread: "Add a change" },
-          detail: {
-            repo,
-            branch: card.branch,
-            base: card.mergeBase ?? card.base,
+        return yield* held.hold(
+          cardItem({
+            input: {
+              kind: "review",
+              coordinator: CoordinatorId.make("general"),
+              title: "",
+              summary: "",
+              choices: [],
+              about: { thread: "Add a change" },
+            },
+            ask: Struct.assign({ folder }, given),
+            session: {
+              id: session,
+              machine,
+              owner: { coordinator: CoordinatorId.make("general") },
+            },
+            card: Struct.assign(card, blanks ? { blanks } : {}),
             commits,
-            patch: diff,
             diff,
-            handler: "pull",
-            pull: { ...card, folder, ...(blanks && { blanks }) },
-          },
-        });
+          }),
+        );
       }),
     );
 
@@ -452,6 +461,23 @@ test("Approve pushes the card's commit and sends its text with only the ticks ch
 
   await world.settle(item.id);
   expect(world.github.pulls).toHaveLength(1);
+});
+
+test("what the agent explained reaches the card, read as the card draws it", async () => {
+  const item = await world.hand({
+    ...world.ask,
+    explained: {
+      title: "Add a change",
+      intent: "Adds one file.",
+      checks: "Typecheck passed; the browser suites weren't run.",
+      message: "Approve opens the pull request.",
+      chapters: [{ title: "The file", overview: "One line.", files: [] }],
+    },
+  });
+
+  expect(saidOf((await world.card(item.id)) ?? {})).toBe(
+    "Adds one file.\n\nTypecheck passed; the browser suites weren't run.\n\n**The file**\n\nOne line.",
+  );
 });
 
 const linked = (name: string, branch: string) => ({
@@ -758,12 +784,13 @@ test("an edit that only ticks boxes is taken, and writes only the ticks", async 
   expect(world.github.sent.at(-1)).toEqual({
     body: body.replace("- [ ] I read it", "- [x] I read it"),
   });
-  expect(
-    pullFace({
-      ...(await world.card(item.id))!.pull!,
-      title: "Better",
-    }).choices[0]?.detail,
-  ).toBe("Change the title of acme/widgets#1 and tick 2 boxes");
+  const card = (await world.card(item.id))?.pull;
+
+  if (card === undefined) throw new Error("no card");
+
+  expect(pullFace({ ...card, title: "Better" }).choices[0]?.detail).toBe(
+    "Change the title of acme/widgets#1 and tick 2 boxes",
+  );
 });
 
 test("a dirty folder, a box that isn't there and a picture are refused", async () => {

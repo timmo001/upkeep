@@ -8,7 +8,9 @@ import {
   type HeldRef,
   type NewHeld,
   type PullAsk,
+  type PullCard,
   PullRefused,
+  type ReviewCommit,
 } from "@upkeep/api/held/Schema";
 import { blankProblem } from "@upkeep/api/held/pull";
 import { remoteThread } from "@upkeep/api/held/links";
@@ -16,10 +18,11 @@ import { Service as HeldService } from "@upkeep/api/held/Service";
 import { Service as Inbox } from "@upkeep/api/inbox/Service";
 import { Unauthorized } from "@upkeep/api/infra/Schema";
 import { Service as Machines } from "@upkeep/api/machines/Service";
+import type { Session } from "@upkeep/api/sessions/Schema";
 import { Service as Sessions } from "@upkeep/api/sessions/Service";
-import { Effect, Option } from "effect";
+import { Effect, Option, Struct } from "effect";
 import { SqlClient } from "effect/sql";
-import { inboxAddress, threadDoor } from "../inbox/address.ts";
+import { threadAddresses } from "../inbox/address.ts";
 import { Channel } from "../machines/Channel.ts";
 import { speaker } from "../sessions/speaker.ts";
 import { ServerConfig } from "../store/Config.ts";
@@ -70,10 +73,10 @@ export const threadUrl = Effect.gen(function* () {
 
       if (thread === undefined) return undefined;
 
-      const door = yield* threadDoor(thread.id);
-
-      const address =
-        door === undefined ? undefined : yield* inboxAddress(door);
+      // A thread Upkeep sent in has its own door, so none needs the primary's
+      const address = (yield* threadAddresses([thread.id], undefined)).get(
+        thread.id,
+      );
 
       return address === undefined
         ? undefined
@@ -191,36 +194,54 @@ export const handIn = Effect.gen(function* () {
 
     const card = { ...read, ...(blanks.length > 0 && { blanks }) };
 
-    return {
-      ...(input.key !== undefined && { key: input.key }),
-      kind: "review",
-      coordinator: session.owner.coordinator,
-      ...pullFace(card),
-      about: {
-        ...input.about,
-        session: session.id,
-        repo: card.repo,
-        ...(card.number !== undefined && { number: card.number }),
-        // A newer hand-in of the same one replaces the card still open
-        subject: `pull:${card.repo}:${card.number ?? `${card.headRepo}:${card.branch}`}`,
-      },
-      detail: {
-        repo: card.repo,
-        branch: card.branch,
-        base: card.mergeBase ?? card.base,
-        commits,
-        patch: diff,
-        diff,
-        handler: "pull",
-        pull: {
-          ...card,
-          ...(ask.folder !== undefined && { folder: ask.folder }),
-        },
-        // Never `worktree` or `session`: those are a builder's, which a settle
-        // or a sweep may remove and end, and this folder and agent aren't
-        machine: session.machine,
-        ...(ask.explained !== undefined && { explained: ask.explained }),
-      },
-    } satisfies NewHeld;
+    return cardItem({ input, ask, session, card, commits, diff });
   });
 });
+
+/** The item a hand-in makes, from the session's and what its worker read. */
+export const cardItem = ({
+  input,
+  ask,
+  session,
+  card,
+  commits,
+  diff,
+}: {
+  readonly input: NewHeld;
+  readonly ask: PullAsk;
+  readonly session: Pick<Session, "id" | "machine" | "owner">;
+  readonly card: PullCard;
+  readonly commits: ReadonlyArray<ReviewCommit>;
+  readonly diff: string;
+}) =>
+  ({
+    ...(input.key !== undefined && { key: input.key }),
+    kind: "review",
+    coordinator: session.owner.coordinator,
+    ...pullFace(card),
+    about: {
+      ...input.about,
+      session: session.id,
+      repo: card.repo,
+      ...(card.number !== undefined && { number: card.number }),
+      // A newer hand-in of the same one replaces the card still open
+      subject: `pull:${card.repo}:${card.number ?? `${card.headRepo}:${card.branch}`}`,
+    },
+    detail: {
+      repo: card.repo,
+      branch: card.branch,
+      base: card.mergeBase ?? card.base,
+      commits,
+      patch: diff,
+      diff,
+      handler: "pull",
+      pull: Struct.assign(
+        card,
+        ask.folder === undefined ? {} : { folder: ask.folder },
+      ),
+      // Never `worktree` or `session`: those are a builder's, which a settle
+      // or a sweep may remove and end, and this folder and agent aren't
+      machine: session.machine,
+      ...(ask.explained !== undefined && { explained: ask.explained }),
+    },
+  }) satisfies NewHeld;

@@ -10,7 +10,7 @@ import "@timmo001/groundwork-ui/define/gw-checkbox.ts";
 import "@timmo001/groundwork-ui/define/gw-chip.ts";
 import type { AccessToken, Whoami } from "@upkeep/api/infra/Schema";
 import * as Infra from "@upkeep/api/infra/Service";
-import { DateTime, Effect, Schedule } from "effect";
+import { DateTime, Effect, Predicate, Schedule } from "effect";
 import { css, html, nothing } from "lit";
 import { checkedOf, Sheet } from "../search/sheet.ts";
 import type { Remote } from "../shell/remote.ts";
@@ -124,10 +124,8 @@ export class SignIns extends Sheet {
         Effect.catch((error) =>
           Effect.sync(() => {
             this.failure =
-              typeof error === "object" &&
-              error !== null &&
-              "message" in error &&
-              typeof error.message === "string"
+              Predicate.hasProperty(error, "message") &&
+              Predicate.isString(error.message)
                 ? error.message
                 : "It didn't go through. Try again.";
           }),
@@ -194,9 +192,11 @@ export class SignIns extends Sheet {
 
     const choices = claimable(tokens, this.me ?? {});
     const rest = tokens.filter((token) => !choices.includes(token));
+
     const names = choices
       .filter((token) => this.picked.has(token.id))
       .map((token) => token.name);
+
     const [first, ...others] = choices
       .filter((token) => this.picked.has(token.id))
       .map((token) => token.id);

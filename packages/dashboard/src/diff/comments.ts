@@ -83,9 +83,10 @@ export class Fields {
 
 const listening = new WeakSet<ShadowRoot>();
 
-const rowsOf = (root: ShadowRoot) => [
-  ...root.querySelectorAll<HTMLElement>("[data-line]"),
-];
+const rowsOf = (root: ShadowRoot) =>
+  [...root.querySelectorAll("[data-line]")].flatMap((row) =>
+    row instanceof HTMLElement ? [row] : [],
+  );
 
 const moveTo = (rows: ReadonlyArray<HTMLElement>, to: HTMLElement) => {
   for (const row of rows) row.tabIndex = row === to ? 0 : -1;
@@ -134,6 +135,7 @@ export const keyboardLines = (
 
     const all = rowsOf(root);
     const at = all.indexOf(row);
+
     const to = {
       ArrowDown: all[at + 1],
       ArrowUp: all[at - 1],

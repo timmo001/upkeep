@@ -23,6 +23,7 @@ const tokens = [
   signIn("phone", false),
   signIn("tv", true),
 ];
+
 const ids = (claims: boolean, reopened = false) =>
   claimable(tokens, { claims, reopened }).map((token) => token.id);
 

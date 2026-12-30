@@ -458,6 +458,7 @@ export class UpkeepDiff extends LitElement {
 
       // A redraw only where a field comes or goes, never as one is typed in
       const before: ReadonlyArray<LineComment> = changed.get("comments") ?? [];
+
       const keys = (list: ReadonlyArray<LineComment>) =>
         list.map(spotKey).sort().join("\n");
 

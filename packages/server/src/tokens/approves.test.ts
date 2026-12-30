@@ -7,7 +7,7 @@ import { expect, test } from "bun:test";
 import { CurrentCaller } from "@upkeep/api/auth";
 import type { IssuedToken, TokenScope } from "@upkeep/api/infra/Schema";
 import * as Infra from "@upkeep/api/infra/Service";
-import { Effect } from "effect";
+import { Effect, Struct } from "effect";
 import { SqlClient } from "effect/sql";
 import { layerMemory } from "../settings/testing.ts";
 
@@ -224,7 +224,11 @@ test("no agent's token takes away a sign-in that may be the user's", async () =>
       const agents = [
         as(plugin),
         as(cli),
-        as({ ...worker, token: { ...worker.token, scope: "worker" } }),
+        as(
+          Struct.assign(worker, {
+            token: Struct.assign(worker.token, { scope: "worker" as const }),
+          }),
+        ),
         <A, E, R>(effect: Effect.Effect<A, E, R>) => effect,
       ];
 
@@ -247,6 +251,7 @@ test("no agent's token takes away a sign-in that may be the user's", async () =>
       yield* as(phone)(infra.claimTokens({ ids: [laptop.token.id] }));
       const counting = yield* tried;
       const stillCounts = yield* standing(laptop);
+
       // Left out of the choice, it may still be the user's
       const unpicked = yield* as(plugin)(
         infra.revokeToken({ id: phone.token.id }),
