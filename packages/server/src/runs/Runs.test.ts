@@ -412,6 +412,78 @@ test("two firings for one repository's branches don't run at once: the second wa
   ]);
 });
 
+test("two dependency updates of one repository take turns, and a sweep neither waits nor holds one up", async () => {
+  const deps = AutomationId.make("dependencies");
+
+  const result = await run(
+    Effect.gen(function* () {
+      const runs = yield* Service;
+      const fixture = yield* Fixture;
+
+      yield* fixture.put(
+        definitionOf({
+          id: "dependencies",
+          coalesce: "repo",
+          triggers: [{ _tag: "GitHub", event: "push" }],
+          steps: [{ _tag: "deps" }],
+        }),
+      );
+
+      yield* fixture.connect("alpha");
+      yield* fixture.connect("beta");
+
+      const pushed = (repo: string, delivery: string) =>
+        runs.queue({
+          automation: deps,
+          fired: github({ repo, delivery }),
+        });
+
+      yield* pushed("timmo001/dotfiles", "one");
+
+      const first = yield* runs.claim({ machine: alpha, lanes: 1 });
+
+      yield* pushed("timmo001/dotfiles", "two");
+
+      yield* runs.queue({
+        automation: deps,
+        fired: Fired.cases.Schedule.make({
+          cron: "40 2 * * *",
+          due: DateTime.makeUnsafe("2026-12-14T02:40:00.000Z"),
+        }),
+      });
+
+      // Beside the dotfiles run: the sweep, but not the second dotfiles one
+      const sweep = yield* runs.claim({ machine: beta, lanes: 4 });
+
+      yield* pushed("timmo001/upkeep", "three");
+
+      // Beside the sweep
+      const other = yield* runs.claim({ machine: beta, lanes: 4 });
+      const [started] = first;
+
+      if (started === undefined) throw new Error("nothing claimed");
+
+      yield* runs.finish(finished("end", started.id, alpha));
+
+      const after = yield* runs.claim({ machine: alpha, lanes: 4 });
+
+      return { first, sweep, other, after };
+    }),
+  );
+
+  const repos = (claimed: typeof result.first) =>
+    claimed.map((each) => each.bindings.repo);
+
+  expect(result.first).toHaveLength(1);
+  expect(repos(result.sweep)).toEqual([undefined]);
+  // A repeated claim hands back the sweep this machine hasn't started
+  expect(repos(result.other)).toEqual([
+    undefined,
+    RepoSlug.make("timmo001/upkeep"),
+  ]);
+  expect(repos(result.after)).toEqual([RepoSlug.make("timmo001/dotfiles")]);
+});
+
 test("a firing the gate defers waits until its time, then is queued and nudged", async () => {
   const result = await run(
     Effect.gen(function* () {

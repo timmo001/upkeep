@@ -170,6 +170,15 @@ export const isSerial = (definition: Definition) =>
   );
 
 /**
+ * Whether a definition updates a repository's dependencies: two of its runs
+ * working on one repository race to push, so a run waits while another with
+ * the same coalescing key is working (`Sql.claim`). A sweep of every
+ * repository has no key, so it neither waits nor holds one up.
+ */
+export const takesTurns = (definition: Definition) =>
+  definition.steps.some((step) => Predicate.isTagged(step, "deps"));
+
+/**
  * Whether a serial run with this coalescing key overlaps one of those already
  * working: the same key, or no key, which is a sweep of every repository.
  */

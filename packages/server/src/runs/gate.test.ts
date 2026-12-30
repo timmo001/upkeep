@@ -31,6 +31,7 @@ import {
   type GateInput,
   isSerial,
   overlaps,
+  takesTurns,
   supersedes,
 } from "./gate.ts";
 import { workTime } from "./schedule.ts";
@@ -574,6 +575,19 @@ test("a release burst with nothing to merge into waits 30 minutes, or for work t
     _tag: "Deferred",
     until: DateTime.makeUnsafe("2026-12-15T07:00:00.000Z"),
   });
+});
+
+test("only an automation that updates dependencies takes turns by repository", () => {
+  const deps = automationOf({ steps: [{ _tag: "deps" }] });
+
+  const rebasing = automationOf({
+    steps: [{ _tag: "drift", parts: ["branches"] }],
+  });
+
+  expect(takesTurns(deps.definition)).toBe(true);
+  expect(isSerial(deps.definition)).toBe(false);
+  expect(takesTurns(rebasing.definition)).toBe(false);
+  expect(takesTurns(automationOf().definition)).toBe(false);
 });
 
 test("only an automation that rebases followed branches is serial, and a serial run overlaps one with its key or with none", () => {

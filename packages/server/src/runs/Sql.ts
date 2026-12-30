@@ -83,6 +83,7 @@ import {
   isSerial,
   overlaps,
   readsEverything,
+  takesTurns,
   supersedes,
   wasWanted,
 } from "./gate.ts";
@@ -866,7 +867,11 @@ const layerRuns = Layer.effect(
       );
 
       // The run that was waiting on this one can start now
-      if (isSerial(run.definition) || readsEverything(run.definition))
+      if (
+        isSerial(run.definition) ||
+        takesTurns(run.definition) ||
+        readsEverything(run.definition)
+      )
         yield* nudge();
 
       if (failed && !isHeal(run.fired)) {
@@ -1182,21 +1187,28 @@ const layerRuns = Layer.effect(
               // A run of an automation that rebases branches waits for the one
               // working on the same repository, here or on another machine,
               // and one that reads every repository waits for any of its own,
-              // unless he asked for it
+              // unless he asked for it. One that updates dependencies waits
+              // for its repository's alone, never for a sweep
               const alone =
                 readsEverything(candidate.definition) && !startedByHand(row);
 
-              if (alone || isSerial(candidate.definition)) {
+              const serial = alone || isSerial(candidate.definition);
+
+              if (
+                serial ||
+                (takesTurns(candidate.definition) && row.coalesce_key !== null)
+              ) {
                 const working = yield* sql<{
                   readonly coalesce_key: string | null;
                 }>`SELECT coalesce_key FROM runs
                   WHERE automation = ${row.automation} AND state IN ('leased', 'running') AND id != ${row.id}`;
 
+                const keys = working.map((each) => each.coalesce_key);
+
                 if (
-                  overlaps(
-                    alone ? null : row.coalesce_key,
-                    working.map((each) => each.coalesce_key),
-                  )
+                  serial
+                    ? overlaps(alone ? null : row.coalesce_key, keys)
+                    : keys.includes(row.coalesce_key)
                 )
                   continue;
               }
