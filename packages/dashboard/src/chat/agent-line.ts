@@ -207,8 +207,16 @@ export class AgentLine implements ReactiveController {
   ) {
     const sorted = lineOrder(agents);
     const [first] = sorted;
+    const visual = window.visualViewport;
 
-    if (agents.length < 2) this.set(false);
+    const hidden =
+      permission &&
+      visual !== null &&
+      window.matchMedia("(hover: none) and (pointer: coarse)").matches &&
+      keyboardUp(window.screen.height, visual);
+
+    // Hidden while open, it would still take the box's Escape
+    if (agents.length < 2 || hidden) this.set(false);
 
     if (first === undefined) return nothing;
 
@@ -221,13 +229,6 @@ export class AgentLine implements ReactiveController {
     this.shown = cards.map((card) => card.id);
 
     const summary = summaryOf(sorted);
-    const visual = window.visualViewport;
-
-    const hidden =
-      permission &&
-      visual !== null &&
-      window.matchMedia("(hover: none) and (pointer: coarse)").matches &&
-      keyboardUp(window.screen.height, visual);
 
     return html`<div
       class="running"

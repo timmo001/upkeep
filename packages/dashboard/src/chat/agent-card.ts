@@ -67,8 +67,11 @@ const cardView = (card: Card, view: AgentsView, inLine: boolean) =>
       }
       ${
         // A card in the line always runs, so beside a permission label the
-        // name gets the room
-        inLine && card.below > 0 && card.state === "running"
+        // name gets the room, unless it waits on a permission of its own too
+        inLine &&
+        card.below > 0 &&
+        card.asking === 0 &&
+        card.state === "running"
           ? nothing
           : html`<gw-chip size="xs" tone=${card.tone} data-chip
               >${card.chip}</gw-chip
