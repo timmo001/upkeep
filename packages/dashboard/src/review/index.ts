@@ -200,7 +200,10 @@ export class Review extends Sheet implements AnswerHost {
       /* A bottom sheet has no height of its own to fill: the lists scroll in what it allows */
       :host([data-bottom]) {
         flex: none;
-        block-size: calc(min(var(--gw-sheet-height, 85vh), 100dvh) - 3.5rem);
+        block-size: var(
+          --gw-sheet-body-height,
+          calc(min(var(--gw-sheet-height, 85vh), 100dvh) - 3.5rem)
+        );
       }
 
       /* What the item is, and what answers it: at the top, never under a long list */
@@ -562,6 +565,10 @@ export class Review extends Sheet implements AnswerHost {
   declare private done: boolean;
 
   private readonly answers = new HeldAnswers(this);
+
+  get holdsText() {
+    return this.answers.holdsText;
+  }
   /** The item last shown, kept while it's being answered though the feed has dropped it. */
   private last: Held | undefined;
   /** The item the proposals were read for. */
@@ -1566,6 +1573,10 @@ export class Review extends Sheet implements AnswerHost {
       label=${label}
       .options=${options}
       ?busy=${this.answers.busy.has(item.id)}
+      .text=${this.answers.drafts.get(item.id) ?? ""}
+      @draft=${(event: CustomEvent<string>) => {
+        this.answers.draft(item.id, event.detail);
+      }}
       @noted=${(event: CustomEvent<Noted>) => {
         const { choice, text } = event.detail;
 

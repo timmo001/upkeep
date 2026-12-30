@@ -356,7 +356,10 @@ export class AutomationsSheet extends LitElement {
       /* A bottom sheet has no height of its own to fill: the lists scroll in what it allows */
       :host([data-bottom]) {
         flex: none;
-        block-size: calc(min(var(--gw-sheet-height, 85vh), 100dvh) - 3.5rem);
+        block-size: var(
+          --gw-sheet-body-height,
+          calc(min(var(--gw-sheet-height, 85vh), 100dvh) - 3.5rem)
+        );
       }
 
       upkeep-split {
@@ -1228,6 +1231,21 @@ export class AutomationsSheet extends LitElement {
     this.rows = { ...this.rows, [id]: rest };
   }
 
+  /** The run forms whose words a run has already been asked for with. */
+  private readonly ran = new WeakSet<Form>();
+
+  /** Whether closing now would lose an edited definition, or words typed for a run not yet asked for. */
+  get holdsText() {
+    return (
+      (this.editor !== undefined && this.editor.draft !== this.editor.saved) ||
+      Object.values(this.forms).some(
+        (form) =>
+          !this.ran.has(form) &&
+          (form.repo.trim() !== "" || form.target.trim() !== ""),
+      )
+    );
+  }
+
   private form(id: AutomationId): Form {
     return this.forms[id] ?? { repo: "", target: "" };
   }
@@ -1349,6 +1367,9 @@ export class AutomationsSheet extends LitElement {
       ).pipe(
         Effect.match({
           onSuccess: (queued) => {
+            if (!GateDecision.guards.Refused(queued.decision))
+              this.ran.add(form);
+
             this.queued(id, queued, false);
             this.told(
               automation,
@@ -1372,7 +1393,8 @@ export class AutomationsSheet extends LitElement {
 
   private tryIt(automation: Automation) {
     const id = automation.definition.id;
-    const text = this.form(id).repo.trim();
+    const form = this.form(id);
+    const text = form.repo.trim();
     const repo = text === "" ? undefined : decodeRepo(text);
 
     if (repo !== undefined && Option.isNone(repo)) {
@@ -1392,7 +1414,10 @@ export class AutomationsSheet extends LitElement {
         }),
       ).pipe(
         Effect.match({
-          onSuccess: (queued) => this.queued(id, queued, true),
+          onSuccess: (queued) => {
+            this.ran.add(form);
+            this.queued(id, queued, true);
+          },
           onFailure: () =>
             this.row(id, { error: "That automation isn't there." }),
         }),

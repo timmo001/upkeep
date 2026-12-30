@@ -126,7 +126,10 @@ export class ReportSheet extends LitElement {
 
     :host([data-bottom]) {
       flex: none;
-      block-size: calc(min(var(--gw-sheet-height, 85vh), 100dvh) - 3.5rem);
+      block-size: var(
+        --gw-sheet-body-height,
+        calc(min(var(--gw-sheet-height, 85vh), 100dvh) - 3.5rem)
+      );
     }
 
     upkeep-split {

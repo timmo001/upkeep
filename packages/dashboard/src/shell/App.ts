@@ -44,7 +44,7 @@ import "@timmo001/groundwork-ui/define/gw-sheet.ts";
 import { GwResizeHandle } from "@timmo001/groundwork-ui/gw-resize-handle.ts";
 import { GwSheet } from "@timmo001/groundwork-ui/gw-sheet.ts";
 import { Option, Predicate, Schema } from "effect";
-import { css, html, LitElement, nothing, render } from "lit";
+import { css, html, LitElement, nothing, render, unsafeCSS } from "lit";
 import { createRef, ref } from "lit/directives/ref.js";
 import { html as staticHtml, unsafeStatic } from "lit/static-html.js";
 import {
@@ -90,7 +90,7 @@ import {
   replaceEntry,
   spendJump,
 } from "./entry.ts";
-import { guardOf } from "./guard.ts";
+import { askBeforeLosingText, guardOf } from "./guard.ts";
 import {
   type Area,
   areaOf,
@@ -420,10 +420,20 @@ export class App extends LitElement {
       padding: 0;
     }
 
+    /* An area still loading stands in at full height, so a bottom sheet opens
+       at its opening size: one sized from the sheet's height would otherwise
+       arrive at none, and never grow */
+    @media ${unsafeCSS(sheetQuery())} {
+      gw-sheet[data-name="sheet"] > :not(:defined) {
+        min-block-size: 100dvh;
+      }
+    }
+
     /* Just ask is a chat of its own: a column that scrolls its own thread */
     gw-sheet[data-sheet="just-ask"] {
       --gw-sheet-width: 30rem;
       --gw-sheet-height: 92dvh;
+      --gw-adaptive-sheet-open-height: 92dvh;
     }
 
     gw-sheet[data-sheet="just-ask"]::part(body) {
@@ -1319,8 +1329,11 @@ export class App extends LitElement {
   private readonly reload = createRef<Reload>();
   private keepSheet(name: string) {
     return (element: Element | undefined) => {
-      if (element instanceof GwSheet) this.sheets.set(name, element);
-      else this.sheets.delete(name);
+      if (element instanceof GwSheet) {
+        this.sheets.set(name, element);
+
+        if (name === "sheet") askBeforeLosingText(element);
+      } else this.sheets.delete(name);
     };
   }
 

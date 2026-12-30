@@ -30,14 +30,15 @@ export class ReviewNote extends LitElement {
     options: { attribute: false },
     busy: { type: Boolean },
     disabled: { type: Boolean },
-    text: { state: true },
+    text: { attribute: false },
   };
 
   declare label: string;
   declare options: ReadonlyArray<NoteOption>;
   declare busy: boolean;
   declare disabled: boolean;
-  declare private text: string;
+  /** What's typed, kept by the sheet for its item so it outlasts a failed send. */
+  declare text: string;
 
   private readonly panel = createRef<GwPopover>();
 
@@ -70,6 +71,30 @@ export class ReviewNote extends LitElement {
     );
   };
 
+  private draft(text: string) {
+    this.text = text;
+    this.dispatchEvent(new CustomEvent<string>("draft", { detail: text }));
+  }
+
+  /** The popover counts any edit as a change; only text that would be lost is one. Its own mark comes first. */
+  private readonly marked = () => {
+    const panel = this.panel.value;
+
+    if (panel !== undefined) panel.dirty = this.text.trim() !== "";
+  };
+
+  /** Its Discard button, inside the popover's shadow, throws the note away. */
+  private readonly discarded = (event: Event) => {
+    const pressed = event
+      .composedPath()
+      .some(
+        (each) =>
+          each instanceof Element && each.part.contains("discard-confirm"),
+      );
+
+    if (pressed) this.draft("");
+  };
+
   override render() {
     return html`<gw-button
         appearance="filled"
@@ -84,6 +109,9 @@ export class ReviewNote extends LitElement {
         heading=${this.label}
         ${ref(this.panel)}
         @close=${this.closed}
+        @input=${this.marked}
+        @change=${this.marked}
+        @click=${this.discarded}
       >
         <gw-input
           multiline
@@ -93,7 +121,7 @@ export class ReviewNote extends LitElement {
           hint="What to change. It goes to the builder as you write it."
           .value=${this.text}
           @input=${(event: Event) => {
-            this.text = valueOf(event);
+            this.draft(valueOf(event));
           }}
         ></gw-input>
         ${this.options.map(

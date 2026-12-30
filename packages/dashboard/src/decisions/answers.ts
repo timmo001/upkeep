@@ -76,6 +76,14 @@ export class HeldAnswers {
 
   constructor(private readonly host: AnswerHost) {}
 
+  /** Whether a typed answer or note hasn't gone: not one for an item since answered. */
+  get holdsText() {
+    return [...this.drafts].some(
+      ([id, text]) =>
+        text.trim() !== "" && !this.gone.has(id) && !this.sent.has(id),
+    );
+  }
+
   private change(next: Partial<HeldAnswers>) {
     Object.assign(this, next);
     this.host.requestUpdate();

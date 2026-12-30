@@ -13,7 +13,8 @@ import { ContextConsumer } from "@lit/context";
 import { getStorage } from "@timmo001/groundwork-ui/storage.ts";
 import "@timmo001/groundwork-ui/define/gw-segmented.ts";
 import { GwSegmented } from "@timmo001/groundwork-ui/gw-segmented.ts";
-import { css, html, LitElement, nothing } from "lit";
+import { sheetQuery } from "@timmo001/groundwork-ui/adaptive.ts";
+import { css, html, LitElement, nothing, unsafeCSS } from "lit";
 import { html as staticHtml, unsafeStatic } from "lit/static-html.js";
 import { openContext } from "../shell/contexts.ts";
 import { areaOf, areasIn } from "../shell/registry.ts";
@@ -49,11 +50,25 @@ export class Activity extends LitElement {
       min-height: 0;
     }
 
+    /* A tab still loading stands in at full height, as an area does in the shell's bottom sheet */
+    @media ${unsafeCSS(sheetQuery())} {
+      upkeep-live:not(:defined),
+      upkeep-log:not(:defined) {
+        min-block-size: 100dvh;
+      }
+    }
+
     /* A bottom sheet has no height of its own to fill: the tab scrolls in what is left under the tabs */
     upkeep-live[data-bottom],
     upkeep-log[data-bottom] {
       flex: none;
-      block-size: calc(var(--gw-sheet-height, 85vh) - 7.5rem);
+      block-size: calc(
+        var(
+            --gw-sheet-body-height,
+            calc(var(--gw-sheet-height, 85vh) - 3.5rem)
+          ) -
+          4rem
+      );
     }
   `;
 

@@ -1037,15 +1037,28 @@ export class WorkSheet extends Sheet {
     );
   }
 
+  /** Whether a new item, an edit or a link is typed and not saved. */
+  get holdsText() {
+    return (
+      (this.creating?.title.trim() ?? "") !== "" ||
+      this.drafts.size > 0 ||
+      [...this.linking.values()].some((form) => form.text.trim() !== "")
+    );
+  }
+
   private draftOf(work: Work): Draft {
     return this.drafts.get(work.id) ?? { title: work.title, body: work.body };
   }
 
   private setDraft(work: Work, part: Partial<Draft>) {
-    this.drafts = new Map(this.drafts).set(work.id, {
-      ...this.draftOf(work),
-      ...part,
-    });
+    const next = { ...this.draftOf(work), ...part };
+    const drafts = new Map(this.drafts).set(work.id, next);
+
+    // Typed back to what's saved is no draft
+    if (next.title === work.title && next.body === work.body)
+      drafts.delete(work.id);
+
+    this.drafts = drafts;
   }
 
   private readonly rowMenu = new RowMenu((row) => {

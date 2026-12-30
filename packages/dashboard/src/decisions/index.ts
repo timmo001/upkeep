@@ -144,7 +144,10 @@ export class Decisions extends Sheet implements AnswerHost {
       /* A bottom sheet has no height of its own to fill: the lists scroll in what it allows */
       :host([data-bottom]) {
         flex: none;
-        block-size: calc(min(var(--gw-sheet-height, 85vh), 100dvh) - 3.5rem);
+        block-size: var(
+          --gw-sheet-body-height,
+          calc(min(var(--gw-sheet-height, 85vh), 100dvh) - 3.5rem)
+        );
       }
 
       upkeep-split {
@@ -479,6 +482,10 @@ export class Decisions extends Sheet implements AnswerHost {
     subscribe: true,
   });
   private readonly answers = new HeldAnswers(this);
+
+  get holdsText() {
+    return this.answers.holdsText;
+  }
   private handled: unknown;
   private sheet: GwSheet | null = null;
   /** The rows as the last update drew them, for finding the one next to a row that has gone. */

@@ -431,7 +431,10 @@ export class SettingsSheet extends Sheet implements Guard {
       /* A bottom sheet has no height of its own to fill: the panes scroll in what it allows */
       :host([data-bottom]) {
         flex: none;
-        block-size: calc(min(var(--gw-sheet-height, 85vh), 100dvh) - 3.5rem);
+        block-size: var(
+          --gw-sheet-body-height,
+          calc(min(var(--gw-sheet-height, 85vh), 100dvh) - 3.5rem)
+        );
       }
 
       upkeep-split {
