@@ -1293,12 +1293,17 @@ export class UpkeepPullRequests extends LitElement {
   // Popovers
 
   /**
-   * Words that didn't reach a coordinator or GitHub are kept to send again, so
-   * the sheet asks before closing over them. What's still being typed is in a
-   * popover, which is modal and asks for itself.
+   * Words that didn't reach a coordinator or GitHub are kept to send again, and
+   * words may still be being typed in the comment or coordinator popover, which
+   * Back passes by, so the sheet asks before closing over either.
    */
   get holdsText() {
+    const typed = (prompt: GwPopover | undefined, input: GwInput | undefined) =>
+      prompt?.open === true && (input?.value.trim() ?? "") !== "";
+
     return (
+      typed(this.textPrompt, this.textInput) ||
+      typed(this.askPrompt, this.askInput) ||
       this.unposted.size > 0 ||
       [...this.unsent.values()].some((each) => each.words !== "")
     );

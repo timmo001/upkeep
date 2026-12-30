@@ -1,8 +1,9 @@
 /**
  * A comment GitHub didn't take, or a message a coordinator didn't get, on the
  * Issues and PRs sheet: closing the sheet asks, keeping has the words back in
- * the popover, and discarding closes. The server has no GitHub token and no
- * OpenCode, so every one fails.
+ * the popover, and discarding closes. The same holds on Back for words still
+ * being typed in the popover. The server has no GitHub token and no OpenCode,
+ * so every send fails.
  *
  * A trip waits on fetches and timers, which Tear only moves on between actions,
  * so one action starts it and others wait for it. A step that never comes ends
@@ -231,7 +232,61 @@ const start = () => {
     await close();
     await press("Discard", () => shown("Discard"));
 
-    return [asked, kept, again, discarded, unsent, held, sheet()];
+    const dropped = sheet();
+
+    // Words still being typed are asked about on Back, which passes the popover by
+    const reopen = async () => {
+      await wait(600);
+
+      if (app !== null && "go" in app && app.go instanceof Function)
+        app.go("pull-requests");
+
+      await press("row", () => all("li.item [data-open]")[0]);
+    };
+
+    const back = async () => {
+      history.back();
+      await wait(600);
+
+      return `${shown("Keep editing") === undefined ? "" : "asks "}${sheet()}`;
+    };
+
+    const typing = async (
+      open: () => Promise<void>,
+      field: () => ReturnType<typeof input>,
+      text: string,
+    ) => {
+      await reopen();
+      await open();
+      await until("field", () => field() !== undefined);
+
+      const found = field();
+
+      if (found !== undefined) found.value = text;
+
+      const asks = await back();
+
+      await press("Keep editing", () => shown("Keep editing"));
+
+      const stays = `${String(field()?.checkVisibility())} ${String(field()?.value)}`;
+
+      await back();
+      await press("Discard", () => shown("Discard"));
+
+      return [asks, stays, sheet()];
+    };
+
+    return [
+      asked,
+      kept,
+      again,
+      discarded,
+      unsent,
+      held,
+      dropped,
+      ...(await typing(comment, input, "Still typing")),
+      ...(await typing(ask, words, "Still asking")),
+    ];
   };
 
   const root = document.documentElement;
@@ -254,7 +309,7 @@ const read = () => ({
 export default sheetTest<Kind, never, typeof View.Type>({
   id: "github-unsent",
   sheet: "pull-requests",
-  maxSteps: 120,
+  maxSteps: 240,
   horizonMs: 500,
   seed,
   view: View,
@@ -280,6 +335,12 @@ export default sheetTest<Kind, never, typeof View.Type>({
         "none",
         "asks pull-requests",
         "pull-requests Words to send",
+        "none",
+        "asks pull-requests",
+        "true Still typing",
+        "none",
+        "asks pull-requests",
+        "true Still asking",
         "none",
       ]);
   },
