@@ -53,7 +53,12 @@ import {
   write,
 } from "./chat/standin.ts";
 import { areaTest, type ChatAction, type Full } from "./chat/suite.ts";
-import { type Action, launchers, serverView } from "./system-harness.ts";
+import {
+  type Action,
+  type DashboardWorld,
+  launchers,
+  serverView,
+} from "./system-harness.ts";
 
 const session = (id: string) => SessionId.make(id);
 
@@ -545,7 +550,7 @@ const plain = (text: string) =>
 const slack = 160;
 
 /** The chat at the step before, by world, to hold the next one against. */
-const before = new WeakMap<object, Full["chat"]>();
+const before = new WeakMap<DashboardWorld, Full["chat"]>();
 
 /**
  * The line above the box holds every running agent the chat started, waiting
@@ -553,7 +558,7 @@ const before = new WeakMap<object, Full["chat"]>();
  * being read in it. While it's used, its rows keep their places.
  */
 const checkLine = (
-  w: object,
+  w: DashboardWorld,
   chat: Full["chat"],
   ended: ReadonlyArray<string>,
   waits: (id: string) => boolean,
@@ -566,6 +571,7 @@ const checkLine = (
   const running = ["ses_w1", "ses_sub1", "ses_wk"].filter(
     (id) => cards.get(chat.session)?.includes(id) && !ended.includes(id),
   );
+
   const { line, place } = chat;
 
   if (chat.messages.length > 0 || line !== null)
@@ -605,6 +611,7 @@ const checkLine = (
   if (line === null) return;
 
   const ids = line.cards.map((card) => card.id);
+
   const sorted = running
     .toReversed()
     .toSorted((a, b) => Number(waits(b)) - Number(waits(a)));
@@ -642,17 +649,12 @@ const checkLine = (
   ).toEqual(true);
 
   const waiting = ids.filter(waits).length;
+  const asked = waiting > 1 ? `permission ×${waiting}` : "permission";
 
   expect(
     line.permission,
     "the-line-says-when-an-agent-waits-on-a-permission",
-  ).toEqual(
-    waiting === 0
-      ? ""
-      : waiting === 1
-        ? "permission"
-        : `permission ×${waiting}`,
-  );
+  ).toEqual(waiting === 0 ? "" : asked);
 };
 
 export default areaTest<Server>({
@@ -694,6 +696,7 @@ export default areaTest<Server>({
               ),
             ),
           ];
+
     const agentChanges: Array<Choice<Action<ChatAction, Server>>> = quiet
       ? [
           ...(["ses_w1", "ses_wk", "ses_sub1"] as const).map((id) =>

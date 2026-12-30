@@ -563,6 +563,7 @@ const lineNow = async (page: Page) => {
     const root = document
       .querySelector("upkeep-app")
       ?.shadowRoot?.querySelector("upkeep-chat")?.shadowRoot;
+
     const scroller = root?.querySelector("[data-scroller]");
     const line = root?.querySelector(".running");
     const expansion = line?.querySelector("gw-expansion");
@@ -574,9 +575,14 @@ const lineNow = async (page: Page) => {
     if (scroller == null) return undefined;
 
     const edge = scroller.getBoundingClientRect().top;
+
     const first = [...scroller.querySelectorAll(".row")].find(
       (row) => row.getBoundingClientRect().bottom > edge + 1,
     );
+
+    const box = root
+      ?.querySelector("upkeep-composer")
+      ?.shadowRoot?.querySelector("textarea[data-composer]");
 
     return {
       open: expansion?.hasAttribute("open") === true,
@@ -589,12 +595,7 @@ const lineNow = async (page: Page) => {
       under:
         (root?.querySelector("upkeep-composer")?.getBoundingClientRect()
           .bottom ?? 0) - window.innerHeight,
-      draft:
-        root
-          ?.querySelector("upkeep-composer")
-          ?.shadowRoot?.querySelector<HTMLTextAreaElement>(
-            "textarea[data-composer]",
-          )?.value ?? "",
+      draft: box instanceof HTMLTextAreaElement ? box.value : "",
     };
   });
 };
@@ -610,7 +611,9 @@ const doLine = async (
 
   // Pressed from inside the page: Tear holds its frames, which a pointer's press waits on
   const press = () =>
-    summary.evaluate((element) => (element as HTMLElement).click());
+    summary.evaluate((element) => {
+      if (element instanceof HTMLElement) element.click();
+    });
 
   const settled = async (open: boolean, name: string) => {
     const now = await lineNow(page);
@@ -1739,7 +1742,9 @@ const doChat = async (page: Page, action: ChatAction) => {
     const summary = page.locator("upkeep-chat .running summary");
 
     if (action.line === true && !(await link.isVisible()))
-      await summary.evaluate((element) => (element as HTMLElement).click());
+      await summary.evaluate((element) => {
+        if (element instanceof HTMLElement) element.click();
+      });
 
     const worker = () =>
       page.evaluate(
@@ -2043,6 +2048,7 @@ const extra = (page: Page) =>
     const running = chatRoot?.querySelector(".running");
     const expansion = running?.querySelector("gw-expansion");
     const edge = scroller?.getBoundingClientRect().top ?? 0;
+
     const firstRow = [...(scroller?.querySelectorAll(".row") ?? [])].find(
       (row) => row.getBoundingClientRect().bottom > edge + 1,
     );

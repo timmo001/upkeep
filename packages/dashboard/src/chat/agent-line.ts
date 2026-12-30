@@ -85,7 +85,9 @@ export class AgentLine implements ReactiveController {
 
   /** The thread's box, which the open cards take their room from. */
   private frame(line: HTMLElement) {
-    return line.parentNode?.querySelector<HTMLElement>(".frame") ?? null;
+    const found = line.parentNode?.querySelector(".frame");
+
+    return found instanceof HTMLElement ? found : null;
   }
 
   /**
@@ -94,9 +96,9 @@ export class AgentLine implements ReactiveController {
    */
   private fit() {
     const line = this.element.value;
-    const stack = line?.querySelector<HTMLElement>(".stack");
+    const stack = line?.querySelector(".stack");
 
-    if (line === undefined || stack == null) return;
+    if (line === undefined || !(stack instanceof HTMLElement)) return;
 
     const frame = this.frame(line);
     const root = line.getRootNode();
@@ -106,15 +108,18 @@ export class AgentLine implements ReactiveController {
     const rem = Number.parseFloat(
       getComputedStyle(document.documentElement).fontSize,
     );
+
     // The same whatever the cards take now: what one gives up the other has,
     // less what already reaches past the chat's foot
     const room =
       frame.clientHeight +
       line.offsetHeight -
       (root.host.scrollHeight - root.host.clientHeight);
+
     // What the cards can take before the box is pushed: the room less the
     // closed line and the open panel's padding
     const spare = room - 7 * rem;
+
     // Some thread stays over them, until that leaves the cards too little
     const most = Math.max(
       spare - 6 * rem,

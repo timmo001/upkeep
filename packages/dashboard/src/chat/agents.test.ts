@@ -320,13 +320,17 @@ propTest(
     ),
     ([entries, picked]) => {
       const cards = cardsOf(entries.map(([entry]) => entry));
+
       const agents = cards.map((card, index) => ({
         card,
         at: entries[index]?.[1] ?? 0,
       }));
+
       const at = (card: Card) =>
         agents.find((each) => each.card.id === card.id)?.at ?? 0;
+
       const waits = (card: Card) => card.asking + card.below > 0;
+
       const sorted = lineOrder(agents);
 
       expect(sorted.map((card) => card.id).toSorted()).toEqual(

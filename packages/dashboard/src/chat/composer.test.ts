@@ -589,6 +589,7 @@ propTest(
       });
 
       if (percent <= 60) expect(up).toEqual(true);
+
       if (percent >= 70) expect(up).toEqual(false);
     },
   ),
