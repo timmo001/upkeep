@@ -263,8 +263,12 @@ const sessionsHost = host<App, Act, Reply, Snap>({
           [...coordinatorIds, "general"] as const,
           (coordinator) =>
             Effect.gen(function* () {
+              const { name } = yield* coordinators.get({
+                coordinator: CoordinatorId.make(coordinator),
+              });
+
               const session = yield* sessions.start({
-                title: `Coordinator: ${coordinator}`,
+                title: `Coordinator: ${name}`,
                 role: "coordinator",
                 why: "Its own session",
                 prompt: "",
