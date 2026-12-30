@@ -420,6 +420,27 @@ export class App extends LitElement {
       padding: 0;
     }
 
+    /* Tall in the registry: a bottom sheet opens at its largest, less 1px, as content no
+       taller than the opening height gets that one size and no smaller to drag to.
+       Groundwork's own attribute replaces this (work_01MB3DMRCW1NR08G7SJVJQ2RQY) */
+    gw-sheet[data-tall] {
+      --gw-adaptive-sheet-open-height: calc(
+        min(
+            var(--gw-adaptive-sheet-height, 90dvh),
+            100dvh - env(safe-area-inset-top, 0px) - var(
+                --gw-adaptive-sheet-top-gap,
+                48px
+              )
+          ) -
+          1px
+      );
+    }
+
+    /* Inherited, so unset again for what's inside: its menus and selects open as they would */
+    gw-sheet[data-tall] > * {
+      --gw-adaptive-sheet-open-height: initial;
+    }
+
     /* An area still loading stands in at full height, so a bottom sheet opens
        at its opening size: one sized from the sheet's height would otherwise
        arrive at none, and never grow */
@@ -1573,6 +1594,7 @@ export class App extends LitElement {
         data-name="sheet"
         data-sheet=${shown?.id ?? ""}
         ?data-wide=${areaOf(shown?.id)?.wide === true}
+        ?data-tall=${areaOf(shown?.id)?.tall === true}
         heading=${shown?.title ?? ""}
         wide-side="end"
         ?back=${this.depth > 0}

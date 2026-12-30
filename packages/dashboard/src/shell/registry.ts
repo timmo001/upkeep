@@ -28,6 +28,8 @@ export interface Area {
   readonly folded?: boolean;
   /** A sheet that is more than a list: about three quarters of the window up to a cap, still over the page (`data-wide` on its `gw-sheet`; the width is one setting in the shell). */
   readonly wide?: boolean;
+  /** A bottom sheet that opens at its largest (`data-tall` on its `gw-sheet`). */
+  readonly tall?: boolean;
   readonly load: () => Promise<object>;
 }
 
@@ -107,6 +109,7 @@ export const areas = [
     tag: "upkeep-pull-requests",
     launcher: true,
     wide: true,
+    tall: true,
     load: () => import("../pull-requests/index.ts"),
   },
   {
@@ -136,6 +139,7 @@ export const areas = [
     tag: "upkeep-automations",
     launcher: true,
     wide: true,
+    tall: true,
     load: () => import("../automations/index.ts"),
   },
   {
