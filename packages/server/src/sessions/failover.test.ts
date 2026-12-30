@@ -145,6 +145,7 @@ test("a model that isn't signed in is a kind of its own, and a 403 or a tool's o
       status: 401,
     },
     { type: "provider.auth", message: "Sign in again" },
+    { type: "provider.auth", message: "403 Forbidden: sign in again" },
     {
       type: "provider.invalid-request",
       message: "Unauthorized",
@@ -162,6 +163,7 @@ test("a model that isn't signed in is a kind of its own, and a 403 or a tool's o
       message: "Access to this endpoint is forbidden",
       status: 403,
     },
+    { type: "provider.auth", message: "Access forbidden (403)" },
     { type: "unknown", message: "the server answered 401", status: 401 },
     { type: "unknown", message: "gh: you are not logged in" },
     refusedOf("OpenCode refused (401): Unauthorized"),

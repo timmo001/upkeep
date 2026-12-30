@@ -72,6 +72,10 @@ const authType = "provider.auth";
 // auth login\` …`
 const signedOutWords = /\bnot logged in\b|claude auth login/i;
 
+// For a `provider.auth` with no status, to tell access refused from a sign-in
+const forbiddenWords = /\b403\b|\bforbidden\b/i;
+const signInWords = /\b(?:sign|log)(?:ed|ged|ing|ging)?[ -]?in\b|auth login/i;
+
 /**
  * Whether the model isn't signed in on that computer. A 403 is more often about
  * access than about the sign-in, so it needs the words. A refused start carries
@@ -83,9 +87,12 @@ const signedOut = (failure: Said, text: string): boolean => {
 
   if (signedOutWords.test(text)) return true;
 
-  if (failure.type === authType) return failure.status !== 403;
+  if (failure.type !== authType)
+    return failure.type !== "" && failure.status === 401;
 
-  return failure.type !== "" && failure.status === 401;
+  if (failure.status !== undefined) return failure.status !== 403;
+
+  return !forbiddenWords.test(text) || signInWords.test(text);
 };
 
 /** What a failed turn was: blocked by the provider's safeguards, the model not signed in, a model OpenCode doesn't serve, a limit (429, usage, spend, the weekly limit), the context too big for the window, a provider error (5xx, overloaded, a dropped or cut-off request), or anything else, which moves nothing. */
