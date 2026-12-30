@@ -90,7 +90,7 @@ import {
   replaceEntry,
   spendJump,
 } from "./entry.ts";
-import { askBeforeLosingText, guardOf } from "./guard.ts";
+import { guardOf, holdsText } from "./guard.ts";
 import {
   type Area,
   areaOf,
@@ -770,6 +770,15 @@ export class App extends LitElement {
 
     if (found === undefined) return;
 
+    // Activity's tabs are areas of its sheet, and a row in the open sheet leaves it where it is
+    const into = isSheet(target.area)
+      ? target.area
+      : found.place === "activity"
+        ? "activity"
+        : undefined;
+
+    if (into !== this.sheetId && this.asking(() => this.go(to))) return;
+
     this.target = target;
 
     // A link to a row, such as a commit, opens the sheet at it
@@ -803,7 +812,7 @@ export class App extends LitElement {
   };
 
   private readonly close = () => {
-    if (this.waiting(this.close)) return;
+    if (this.waiting(this.close) || this.asking(this.close)) return;
 
     this.target = undefined;
 
@@ -820,24 +829,74 @@ export class App extends LitElement {
     this.provideOpen();
   };
 
-  /** Escape, the scrim or the chevron closed the sheet: only it goes, and a drawer under it stays. */
-  private readonly sheetClosed = (event: Event) => {
-    if (event.target !== event.currentTarget || this.sheetId === undefined)
-      return;
-
+  /** The person is closing the sheet: whether it asks goes by what its area holds now. */
+  private readonly beforeSheetCloses = (event: Event) => {
     const sheet = this.sheets.get("sheet");
-    const guard = guardOf(sheet?.firstElementChild);
 
-    // A sheet holding unsaved edits stays until its own question is answered
+    if (event.target !== event.currentTarget || sheet === undefined) return;
+
+    // A step kept for an earlier question was not let go, so it stays untaken
+    this.keptStep = undefined;
+
+    const area = sheet.firstElementChild;
+    const guard = guardOf(area);
+
+    // Settings asks its own question, and the sheet stays until it's answered
     if (guard?.unsaved === true) {
-      sheet?.show();
+      event.preventDefault();
       guard.leave(() => this.closeSheet());
 
       return;
     }
 
-    this.closeSheet();
+    sheet.dirty = holdsText(area);
   };
+
+  /** Escape, the scrim or the chevron closed the sheet: only it goes, and a drawer under it stays. */
+  private readonly sheetClosed = (event: Event) => {
+    if (event.target !== event.currentTarget || this.sheetId === undefined)
+      return;
+
+    // Discarded on the way somewhere: on to there
+    const step = this.keptStep;
+
+    this.keptStep = undefined;
+
+    if (step === undefined) this.closeSheet();
+    else step();
+  };
+
+  /** Where the person was heading when the sheet asked about its unsent text. */
+  private keptStep: (() => void) | undefined;
+
+  /**
+   * Whether `then` would lose what the open sheet holds. If so its question is
+   * asked, or Settings' own, and `then` runs only once that's discarded.
+   */
+  private asking(then: () => void) {
+    const sheet = this.sheets.get("sheet");
+    const area = sheet?.firstElementChild;
+    const guard = guardOf(area);
+
+    if (guard?.unsaved === true) {
+      setTimeout(() => guard.leave(then));
+
+      return true;
+    }
+
+    if (sheet?.open !== true || !holdsText(area)) return false;
+
+    // Once the command menu this may come from has closed and handed focus back, so the question has it
+    setTimeout(() => {
+      if (!sheet.open) return;
+
+      // Asks, or goes back to editing while it's already asking. Kept after, as asking forgets the step kept before
+      sheet.toggle();
+      this.keptStep = then;
+    });
+
+    return true;
+  }
 
   private closeSheet() {
     if (this.waiting(() => this.closeSheet())) return;
@@ -913,17 +972,24 @@ export class App extends LitElement {
     if (event.target === event.currentTarget) history.back();
   };
 
-  /** Unsaved edits hold their sheet against Back: the step is undone, then taken again once they're let go. */
+  /** Unsaved edits or unsent text hold their sheet against Back: the step is undone, then taken again once they're let go. */
   private holds(event: PopStateEvent, before: number | undefined) {
-    const guard = guardOf(this.sheets.get("sheet")?.firstElementChild);
+    const sheet = this.sheets.get("sheet");
+    const area = sheet?.firstElementChild;
     const url = new URL(location.href);
 
     if (
-      guard?.unsaved !== true ||
       this.sheetId === undefined ||
-      sheetIn(url) === this.sheetId
+      sheetIn(url) === this.sheetId ||
+      (guardOf(area)?.unsaved !== true &&
+        !(sheet?.open === true && holdsText(area)))
     )
       return false;
+
+    // Runs `leave` at once if there's nothing left to ask about, such as text sent meanwhile
+    const askThen = (leave: () => void) => {
+      if (!this.asking(leave)) leave();
+    };
 
     // Only a followed address sends its own event, and it goes one forward
     const taken = !event.isTrusted
@@ -937,13 +1003,15 @@ export class App extends LitElement {
 
     if (taken !== 0 && Math.abs(taken) < history.length) {
       this.step(-taken, (landed) =>
-        guard.leave(() => (landed ? history.go(taken) : this.follow())),
+        askThen(() =>
+          landed ? this.step(taken, () => this.follow()) : this.follow(),
+        ),
       );
     } else {
       // No telling which way it came: the sheet takes an entry over this one, and leaving goes back to it
       url.searchParams.set("sheet", this.sheetId);
       pushSheet("page", url);
-      guard.leave(() => history.back());
+      askThen(() => this.step(-1, () => this.follow()));
     }
 
     return true;
@@ -1187,6 +1255,8 @@ export class App extends LitElement {
     } else if (this.sheetId === undefined && this.drawer === side) {
       this.drawer = undefined;
     } else {
+      if (this.asking(() => this.toggle(side))) return;
+
       this.closeSheets(() => {
         this.drawer = side;
       });
@@ -1368,13 +1438,11 @@ export class App extends LitElement {
   private readonly sheetActions = createRef<HTMLDivElement>();
 
   private readonly reload = createRef<Reload>();
+
   private keepSheet(name: string) {
     return (element: Element | undefined) => {
-      if (element instanceof GwSheet) {
-        this.sheets.set(name, element);
-
-        if (name === "sheet") askBeforeLosingText(element);
-      } else this.sheets.delete(name);
+      if (element instanceof GwSheet) this.sheets.set(name, element);
+      else this.sheets.delete(name);
     };
   }
 
@@ -1598,7 +1666,9 @@ export class App extends LitElement {
         heading=${shown?.title ?? ""}
         wide-side="end"
         ?back=${this.depth > 0}
+        ask-before-close
         @back=${this.sheetBack}
+        @before-close=${this.beforeSheetCloses}
         @close=${this.sheetClosed}
         >${shown === undefined ? nothing : element(shown)}
         <div slot="actions" data-sheet-actions ${ref(this.sheetActions)}></div

@@ -1,11 +1,10 @@
 /**
- * A sheet that holds edits tells the shell, which asks it before the sheet
- * closes: `unsaved` says whether any are held, and `leave` asks the person
- * first and calls `proceed` only if they let the edits go. Groundwork's sheet
- * has no way to refuse its own closing (a popover or dialog does, with
- * `dirty`), so the shell closes it, finds it guarded, and opens it again.
+ * What a sheet's area holds that closing it would lose. One with edits of its
+ * own to save is a `Guard`, which asks its own question: `unsaved` says whether
+ * any are held, and `leave` asks the person first and calls `proceed` only if
+ * they let the edits go. Any other says with `holdsText` that it holds typed
+ * text, and the sheet asks.
  */
-import type { GwSheet } from "@timmo001/groundwork-ui/gw-sheet.ts";
 import { Predicate } from "effect";
 
 export interface Guard {
@@ -26,26 +25,5 @@ export const guardOf = (element: Element | null | undefined) =>
   isGuard(element) ? element : undefined;
 
 /** Whether the element says it holds typed text that closing it would lose. */
-const holdsText = (element: Element | null) =>
+export const holdsText = (element: Element | null | undefined) =>
   Predicate.hasProperty(element, "holdsText") && element.holdsText === true;
-
-/**
- * Has a sheet ask before closing only while its area holds unsent text, so
- * text that was sent or deleted again doesn't count. Groundwork marks a sheet
- * edited on any input and says nothing as it closes, but it reads
- * `askBeforeClose` then, so the area is asked at that moment.
- */
-export const askBeforeLosingText = (sheet: GwSheet) => {
-  Object.defineProperty(sheet, "askBeforeClose", {
-    configurable: true,
-    get: () => {
-      const holds = holdsText(sheet.firstElementChild);
-
-      // It only asks about a sheet marked as edited
-      if (holds) Object.assign(sheet, { dirty: true });
-
-      return holds;
-    },
-    set: () => {},
-  });
-};
