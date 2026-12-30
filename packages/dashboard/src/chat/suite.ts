@@ -585,6 +585,10 @@ const lineNow = async (page: Page) => {
       first: `${first?.getAttribute("data-key")}@${Math.round((first?.getBoundingClientRect().top ?? 0) - edge)}`,
       onSummary: focused?.tagName === "SUMMARY",
       onCard: focused?.closest(".running .agent") != null,
+      /** How far the message box reaches past the bottom of the window. */
+      under:
+        (root?.querySelector("upkeep-composer")?.getBoundingClientRect()
+          .bottom ?? 0) - window.innerHeight,
       draft:
         root
           ?.querySelector("upkeep-composer")
@@ -617,6 +621,9 @@ const doLine = async (
 
     if (before !== undefined && before.away && now.first !== before.first)
       throw new Error("the-line-keeps-the-place-being-read");
+
+    if (before !== undefined && before.under <= 1 && now.under > 1)
+      throw new Error("the-open-line-leaves-the-message-box-on-screen");
 
     // Only from the very end: short of it, the chat may not have moved there yet
     if (before !== undefined && before.gap <= 1 && now.gap > 1)
@@ -668,7 +675,9 @@ const doLine = async (
 
   if (how === "outside") {
     // The thread's own corner, where there's no message to press
-    const corner = await page.locator("upkeep-chat [data-scroller]").boundingBox();
+    const corner = await page
+      .locator("upkeep-chat [data-scroller]")
+      .boundingBox();
 
     if (corner === null) return;
 

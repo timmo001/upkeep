@@ -28,6 +28,11 @@ export class AgentLine implements ReactiveController {
   /** The order the cards are drawn in, to hold while the line is being used. */
   private shown: ReadonlyArray<SessionId> = [];
   private readonly element = createRef<HTMLElement>();
+  private readonly resizing = new ResizeObserver(() => {
+    cancelAnimationFrame(this.fitting);
+    this.fitting = requestAnimationFrame(() => this.fit());
+  });
+  private fitting = 0;
 
   constructor(host: ReactiveControllerHost) {
     this.host = host;
@@ -60,7 +65,63 @@ export class AgentLine implements ReactiveController {
 
     window[change]("keydown", this.onKey, true);
     window[change]("pointerdown", this.onPress, true);
+    this.resizing.disconnect();
+
+    const line = this.element.value;
+
+    if (open && line !== undefined) {
+      this.resizing.observe(line);
+
+      const frame = this.frame(line);
+
+      if (frame !== null) this.resizing.observe(frame);
+
+      // At once too: the observer's own pass waits for a frame
+      this.fit();
+    }
+
     this.host.requestUpdate();
+  }
+
+  /** The thread's box, which the open cards take their room from. */
+  private frame(line: HTMLElement) {
+    return line.parentNode?.querySelector<HTMLElement>(".frame") ?? null;
+  }
+
+  /**
+   * Keeps the open cards to the room there is, so a permission card or a long
+   * message in the box leaves a few lines of the thread over them.
+   */
+  private fit() {
+    const line = this.element.value;
+    const stack = line?.querySelector<HTMLElement>(".stack");
+
+    if (line === undefined || stack == null) return;
+
+    const frame = this.frame(line);
+    const root = line.getRootNode();
+
+    if (frame === null || !(root instanceof ShadowRoot)) return;
+
+    const rem = Number.parseFloat(
+      getComputedStyle(document.documentElement).fontSize,
+    );
+    // The same whatever the cards take now: what one gives up the other has,
+    // less what already reaches past the chat's foot
+    const room =
+      frame.clientHeight +
+      line.offsetHeight -
+      (root.host.scrollHeight - root.host.clientHeight);
+    // What the cards can take before the box is pushed: the room less the
+    // closed line and the open panel's padding
+    const spare = room - 7 * rem;
+    // Some thread stays over them, until that leaves the cards too little
+    const most = Math.max(
+      spare - 6 * rem,
+      Math.min(6 * rem, Math.max(0, spare)),
+    );
+
+    stack.style.maxHeight = `min(34rem, 45dvh, ${most}px)`;
   }
 
   private readonly onPress = (event: Event) => {
