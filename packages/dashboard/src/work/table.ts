@@ -183,7 +183,6 @@ export const columnsOf = (
 
 /** The coordinator with how many pieces each has, and the quick filters. */
 export const filtersOf = (
-  rows: ReadonlyArray<Row>,
   coordinators: ReadonlyArray<CoordinatorId>,
   nameOf: (id: CoordinatorId) => string,
 ): ReadonlyArray<TableFilter> => [
@@ -192,10 +191,7 @@ export const filtersOf = (
     label: "Coordinator",
     as: "select",
     allLabel: "Every coordinator",
-    choices: coordinators.map((id) => ({
-      value: id,
-      label: `${nameOf(id)} (${rows.filter((row) => row.work.coordinator === id && row.group !== "done").length})`,
-    })),
+    choices: coordinators.map((id) => ({ value: id, label: nameOf(id) })),
   },
   {
     id: "group",

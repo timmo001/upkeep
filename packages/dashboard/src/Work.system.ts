@@ -303,14 +303,16 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
 
       const coordinators: Record<string, number> = {};
 
-      for (const set of root?.querySelector("gw-table")?.filters ?? [])
-        if (set.id === "coordinator")
-          for (const choice of set.choices ?? []) {
-            const found = String(choice.label).match(/^(.*) \((\d+)\)$/);
+      const select = table
+        ?.querySelector("gw-filter-bar")
+        ?.shadowRoot?.querySelector("gw-select");
 
-            if (found?.[1] !== undefined)
-              coordinators[found[1]] = Number(found[2]);
-          }
+      // One count a choice: a label with two wouldn't read
+      for (const option of select?.options ?? []) {
+        const found = String(option.label).match(/^([^()]+) \((\d+)\)$/);
+
+        if (found?.[1] !== undefined) coordinators[found[1]] = Number(found[2]);
+      }
 
       return {
         counts,
@@ -499,7 +501,6 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
 
     if (view.loaded && view.rows.length > 0) {
       const works = [...stored.values()];
-      const open = works.filter((each) => each.state !== "done");
 
       const inState = (...states: ReadonlyArray<string>) =>
         works.filter((each) => states.includes(each.state)).length;
@@ -519,12 +520,12 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
 
       expect(
         view.coordinators["General"] ?? 0,
-        "a-coordinator-counts-its-open-work",
-      ).toEqual(open.filter((each) => each.coordinator === general).length);
+        "a-coordinator-counts-its-work",
+      ).toEqual(works.filter((each) => each.coordinator === general).length);
       expect(
         Object.values(view.coordinators).reduce((sum, count) => sum + count, 0),
-        "the-coordinators-count-the-open-work",
-      ).toEqual(open.length);
+        "the-coordinators-count-all-the-work",
+      ).toEqual(works.length);
     }
 
     const shown = new Set(view.rows.map((row) => row.id));

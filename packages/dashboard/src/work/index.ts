@@ -411,7 +411,6 @@ export class WorkSheet extends Sheet {
       home: Home,
     ) =>
       filtersOf(
-        rows,
         [
           ...new Set([
             ...inOrder(coordinators, home).map((found) => found.id),
