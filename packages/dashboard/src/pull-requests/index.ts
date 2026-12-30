@@ -1831,7 +1831,7 @@ export class UpkeepPullRequests extends LitElement {
               .slice(shown.length)
               .map((pill) => pill.text)
               .join(", ")}
-            aria-label=${`${rest} more labels`}
+            aria-label=${`${rest} more ${rest === 1 ? "label" : "labels"}`}
             @click=${(event: Event) => {
               event.stopPropagation();
               this.expanded.add(item.url);
@@ -3892,7 +3892,7 @@ export class UpkeepPullRequests extends LitElement {
     if (url === undefined)
       return html`<gw-empty-state
         class="empty"
-        heading="Pick a pull request"
+        heading="Pick an issue or pull request"
         data-empty="detail"
         >Its checks, conversation and changes show here.</gw-empty-state
       >`;
