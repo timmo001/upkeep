@@ -220,6 +220,13 @@ GitHub but not write to it, and nothing about that asks you:
   speak for a coordinator or hand a pull request to Shepherd. The only `dot`
   tool that writes there is the commit.
 - It can't publish: no artifacts, and no writes by the `files` tools.
+- It has no SSH key or agent: the private keys in `~/.ssh`, GPG's private keys
+  and the agents' sockets are hidden, and `SSH_AUTH_SOCK` is unset. So its git
+  reaches GitHub over HTTPS with no login, where only a public repository can be
+  fetched, and it can't sign in to another machine by key. Its commits aren't
+  signed there: Upkeep signs them as it pushes them, where the machine's git
+  signs commits. A machine care run, and a machine that sets
+  `UPKEEP_NO_BWRAP`, keep the keys.
 
 The session is made with no shell at all, and the plugin lifts that once it has
 it in hand. So a machine whose plugin is older than the worker starts no run's
@@ -231,7 +238,7 @@ round it. The shell is refused by what a command says, so one that builds or
 hides those names still finds your login. Its `upkeep`, `opencode2` and `files`
 commands that start, wake, answer or publish are refused as written only, and it
 can still hand a pull request to Shepherd from the shell. Tools a project turns
-on for itself, beyond a GitHub server, aren't covered. Git still pushes over SSH.
+on for itself, beyond a GitHub server, aren't covered.
 
 ### The prompt
 

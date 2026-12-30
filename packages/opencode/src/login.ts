@@ -4,12 +4,13 @@
  * folder and a token nothing accepts, so nothing it runs can post as the user.
  * Its first line runs the same shell again inside bubblewrap, with the places a
  * login is kept empty, so a script the command runs can't find it either.
- * Upkeep's and OpenCode's own logins go the same way. The home is read-only in
- * there but for where the run's work is, so it can't leave something for the
- * user's shell, services or git to run outside; the file tools write by the
- * same list. Reading GitHub goes through the `gh` tools, which keep
- * the login. A machine care run needs root and the user's services, so it gets
- * the token but no bwrap.
+ * Upkeep's and OpenCode's own logins go the same way, and so do the SSH keys
+ * and agents: its commits aren't signed there, which Upkeep does as it pushes
+ * them. The home is read-only in there but for where the run's work is, so it
+ * can't leave something for the user's shell, services or git to run outside;
+ * the file tools write by the same list. Reading GitHub goes through the `gh`
+ * tools, which keep the login. A machine care run needs root and the user's
+ * services, so it gets the token but no bwrap.
  *
  * The worker starts such a session with `shellLock`, no shell at all, and it's
  * lifted here. So a plugin that predates this never hands a run the login.
@@ -92,6 +93,52 @@ const isFolder = (path: string) => {
   }
 };
 
+const entriesOf = (folder: string): Array<Dirent> => {
+  try {
+    return readdirSync(folder, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+};
+
+/** What of `~/.ssh` a run still reads: no private key is among these. */
+const sshRead =
+  /^(?:config|config\.d|known_hosts2?|known_hosts\.old|allowed_signers)$|\.pub$/;
+
+/** Where `ssh-agent`, and `sshd` for a forwarded one, make their sockets. */
+const agentFolders = (env: Environment, user: number | undefined) =>
+  [env["TMPDIR"], "/tmp"].flatMap((base) =>
+    base
+      ? entriesOf(base)
+          .filter(
+            (entry) => entry.isDirectory() && entry.name.startsWith("ssh-"),
+          )
+          .map((entry) => `${base}/${entry.name}`)
+          .filter((path) => isFolder(path) && lstatSync(path).uid === user)
+      : [],
+  );
+
+/**
+ * The SSH keys and agent a file at a time: what `~/.ssh` links to elsewhere,
+ * GPG's sockets, which can answer as an agent, and the agent the environment
+ * names.
+ */
+const keyFiles = (env: Environment) => {
+  const { home } = places(env);
+
+  return existing([
+    ...entriesOf(`${home}/.ssh`)
+      .filter((entry) => !sshRead.test(entry.name))
+      .map((entry) => `${home}/.ssh/${entry.name}`),
+    ...entriesOf(`${home}/.gnupg`)
+      .filter(
+        (entry) => entry.name.startsWith("S.") || entry.name === "secring.gpg",
+      )
+      .map((entry) => `${home}/.gnupg/${entry.name}`),
+    env["SSH_AUTH_SOCK"],
+  ]).filter((path) => !statSync(path).isDirectory());
+};
+
 /** Programs that reach the Inbox's agents or the user's browser. */
 const programs = ["plannotator", "browse"];
 
@@ -154,6 +201,10 @@ const secrets = (env: Environment) => {
         ".var/app",
         ".plannotator",
         ".copilot",
+        // Private keys, and the sockets agents answer on
+        ".ssh",
+        ".1password",
+        ".gnupg/private-keys-v1.d",
       ],
     ),
     // `browse` has the relay's token, `klipper` what was on the clipboard
@@ -170,13 +221,14 @@ const secrets = (env: Environment) => {
     `/run/user/${user}`,
   ]);
 
-  // Of podman, Herdr, pitchfork and tmux: nothing in them to read. A run can
-  // write /tmp, and a file or link put there would stop bwrap starting
+  // Of podman, Herdr, pitchfork, tmux and `ssh-agent`: nothing in them to read.
+  // A run can write /tmp, and a file or link put there would stop bwrap starting
   const sockets = existing(
     [
       ...under(states, ["pitchfork/sock"]),
       `/tmp/tmux-${user}`,
       `/tmp/opencode-pty-${user}`,
+      ...agentFolders(env, user),
     ].filter(isFolder),
   );
 
@@ -210,6 +262,7 @@ const secrets = (env: Environment) => {
     ...existing(under([`${home}/.local/bin`], programs)).filter(
       (file) => basename(file) !== "mise",
     ),
+    ...keyFiles(env),
   ].filter((file) => !within(file, folders));
 
   return { folders, sockets, files };
@@ -222,14 +275,6 @@ const canWrite = (path: string) => {
     return true;
   } catch {
     return false;
-  }
-};
-
-const entriesOf = (folder: string): Array<Dirent> => {
-  try {
-    return readdirSync(folder, { withFileTypes: true });
-  } catch {
-    return [];
   }
 };
 
@@ -474,6 +519,49 @@ const sshDropIns = (marker: string) => {
   return [["--ro-bind", copy, dropIns]];
 };
 
+/** What of `~/.ssh` goes back over the empty folder that hides its keys. */
+const sshRestored = (env: Environment) => {
+  const ssh = `${places(env).home}/.ssh`;
+  const [folder] = existing([ssh]);
+
+  if (folder === undefined) return [];
+
+  return entriesOf(folder)
+    .filter((entry) => sshRead.test(entry.name))
+    .flatMap((entry) =>
+      existing([`${folder}/${entry.name}`]).map((source) => [
+        "--ro-bind",
+        source,
+        `${folder}/${entry.name}`,
+      ]),
+    );
+};
+
+/**
+ * Git's settings for a run, through the environment. It has no key, so it signs
+ * nothing, which Upkeep does as it pushes the commits, and it reaches GitHub
+ * over HTTPS, without a login.
+ */
+const gitSettings = (env: Environment) => {
+  const settings = [
+    ["commit.gpgsign", "false"],
+    ["tag.gpgsign", "false"],
+    ["url.https://github.com/.insteadOf", "git@github.com:"],
+    ["url.https://github.com/.insteadOf", "ssh://git@github.com/"],
+  ];
+
+  // After any the environment already gives
+  const given = Number(env["GIT_CONFIG_COUNT"]) || 0;
+
+  return [
+    ["GIT_CONFIG_COUNT", `${given + settings.length}`],
+    ...settings.flatMap(([key = "", value = ""], index) => [
+      [`GIT_CONFIG_KEY_${given + index}`, key],
+      [`GIT_CONFIG_VALUE_${given + index}`, value],
+    ]),
+  ];
+};
+
 /** bwrap's options, for the places that exist now. */
 export const bwrapOptions = (
   marker: string,
@@ -484,23 +572,10 @@ export const bwrapOptions = (
   const { roots, writable, sealed, crowded, gitDir } = reach(env, directory);
   const cache = runCache(env);
 
-  // git over SSH and signed commits. It's bound last, so a link put in its
-  // place mustn't bring back a hidden socket, such as systemd's
-  const named = env["SSH_AUTH_SOCK"] ?? "";
-  const hidden = [...folders, ...sockets];
-
-  const replaceable =
-    !within(named, hidden) &&
-    (!within(named, roots) || within(named, writable));
-
-  const agent = existing([named]).filter(
-    (path) =>
-      statSync(path).isSocket() &&
-      (path === named || !replaceable || !within(path, hidden)),
-  );
-
   const unset = [
     "DBUS_SESSION_BUS_ADDRESS",
+    "SSH_AUTH_SOCK",
+    "SSH_AGENT_PID",
     launcherToken,
     "UPKEEP_TOKEN",
     "UPKEEP_ADMIN_TOKEN",
@@ -539,9 +614,13 @@ export const bwrapOptions = (
     ...sshDropIns(marker),
     ...[...folders, ...sockets].map((folder) => ["--tmpfs", folder]),
     ...files.map((file) => ["--ro-bind", "/dev/null", file]),
-    ...agent.map((socket) => ["--bind", socket, socket]),
+    ...sshRestored(env),
     ...[...new Set(unset)].map((name) => ["--unsetenv", name]),
-    ...caches.map(([name = "", value = ""]) => ["--setenv", name, value]),
+    ...[...caches, ...gitSettings(env)].map(([name = "", value = ""]) => [
+      "--setenv",
+      name,
+      value,
+    ]),
   ].flat();
 };
 

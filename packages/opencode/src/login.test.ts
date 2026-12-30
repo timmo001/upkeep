@@ -445,29 +445,48 @@ test("browsers, the Inbox and the relay are hidden, and mise's folders are made"
   }
 });
 
-test("an agent's socket swapped for a link brings back no hidden one", () => {
-  const runtime = join(home, "runtime");
-  const real = join(runtime, "systemd");
-  const link = join(work, "agent.sock");
+test("a run gets no SSH key and no agent, and signs nothing", () => {
+  const ssh = join(home, ".ssh");
+  const temporary = join(home, "tmp");
+  const agents = join(temporary, "ssh-made-up");
+  const elsewhere = join(home, "keys", "deploy");
 
-  rmSync(runtime, { recursive: true, force: true });
-  rmSync(link, { force: true });
-  mkdirSync(real, { recursive: true });
-  mkdirSync(work, { recursive: true });
+  rmSync(ssh, { recursive: true, force: true });
+  mkdirSync(ssh, { recursive: true });
+  mkdirSync(join(home, "keys"), { recursive: true });
+  mkdirSync(agents, { recursive: true });
+  writeFileSync(join(ssh, "id_ed25519"), "made-up");
+  writeFileSync(join(ssh, "known_hosts"), "");
+  writeFileSync(elsewhere, "made-up");
+  symlinkSync(elsewhere, join(ssh, "deploy"));
 
   const socket = Bun.listen({
-    unix: join(real, "private"),
+    unix: join(home, "agent.sock"),
     socket: { data: () => {} },
   });
 
-  symlinkSync(join(real, "private"), link);
+  const options = bwrapOptions(folder, {
+    ...env,
+    TMPDIR: temporary,
+    SSH_AUTH_SOCK: join(home, "agent.sock"),
+    GIT_CONFIG_COUNT: "1",
+  }).join(" ");
 
-  const given = { ...env, XDG_RUNTIME_DIR: runtime, SSH_AUTH_SOCK: link };
-
-  expect(bwrapOptions(folder, given, work).join(" ")).not.toContain(
-    join(real, "private"),
-  );
   socket.stop(true);
+
+  expect(options).toContain(`--tmpfs ${ssh}`);
+  expect(options).toContain(`--tmpfs ${agents}`);
+  expect(options).toContain(`/dev/null ${elsewhere}`);
+  expect(options).toContain(`/dev/null ${join(home, "agent.sock")}`);
+  expect(options).not.toContain("id_ed25519");
+  expect(options.indexOf(`--tmpfs ${ssh}`)).toBeLessThan(
+    options.indexOf(`--ro-bind ${ssh}/known_hosts ${ssh}/known_hosts`),
+  );
+  expect(options).toContain("--unsetenv SSH_AUTH_SOCK");
+  // After the one the environment already gives
+  expect(options).toContain("--setenv GIT_CONFIG_COUNT 5");
+  expect(options).toContain("--setenv GIT_CONFIG_KEY_1 commit.gpgsign");
+  expect(options).toContain("--setenv GIT_CONFIG_VALUE_1 false");
 });
 
 test("another session's command is left as it was", async () => {
