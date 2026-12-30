@@ -15,8 +15,19 @@ import "@timmo001/groundwork-ui/define/gw-segmented.ts";
 import "@timmo001/groundwork-ui/define/gw-skeleton.ts";
 import { GwCheckbox } from "@timmo001/groundwork-ui/gw-checkbox.ts";
 import * as Coordinators from "@upkeep/api/coordinators/Service";
-import { approveLine, changed, saidOf, seenOf, tick } from "@upkeep/api/held/pull";
-import type { Held, PullCard, PullNote, ReviewDetail } from "@upkeep/api/held/Schema";
+import {
+  approveLine,
+  changed,
+  saidOf,
+  seenOf,
+  tick,
+} from "@upkeep/api/held/pull";
+import type {
+  Held,
+  PullCard,
+  PullNote,
+  ReviewDetail,
+} from "@upkeep/api/held/Schema";
 import * as HeldService from "@upkeep/api/held/Service";
 import type { HeldId } from "@upkeep/api/ids";
 import type { Whoami } from "@upkeep/api/infra/Schema";
@@ -74,7 +85,10 @@ const short = (sha: string) => sha.slice(0, 7);
 
 const baseName = (path: string) => path.split("/").at(-1) ?? path;
 
-const counts = (file: { readonly added?: number; readonly removed?: number }) =>
+const counts = (file: {
+  readonly added?: number;
+  readonly removed?: number;
+}) =>
   file.added === undefined && file.removed === undefined
     ? "Not shown"
     : `+${file.added ?? 0} −${file.removed ?? 0}`;
@@ -137,7 +151,8 @@ export class Pull extends Sheet {
 
         if (
           footer !== null &&
-          field.getBoundingClientRect().bottom > footer.getBoundingClientRect().top
+          field.getBoundingClientRect().bottom >
+            footer.getBoundingClientRect().top
         )
           field.scrollIntoView({ block: "center" });
       });
@@ -166,7 +181,9 @@ export class Pull extends Sheet {
     );
     this.calls.run(
       remote,
-      Effect.flatMap(Coordinators.Service, (coordinators) => coordinators.list()).pipe(
+      Effect.flatMap(Coordinators.Service, (coordinators) =>
+        coordinators.list(),
+      ).pipe(
         Effect.tap((list) =>
           Effect.sync(() => {
             this.names = new Map(list.map((each) => [each.id, each.name]));
@@ -177,7 +194,10 @@ export class Pull extends Sheet {
     );
     this.calls.run(
       remote,
-      this.load().pipe(Effect.ignore, Effect.repeat(Schedule.spaced("3 seconds"))),
+      this.load().pipe(
+        Effect.ignore,
+        Effect.repeat(Schedule.spaced("3 seconds")),
+      ),
     );
   }
 
@@ -209,7 +229,8 @@ export class Pull extends Sheet {
         const card = (yield* held.detail({ held: replaces }))?.pull;
         const answer = (yield* held.get({ held: replaces })).answer;
 
-        if (card !== undefined) first = { card, ticked: answer?.ticked?.length ?? 0 };
+        if (card !== undefined)
+          first = { card, ticked: answer?.ticked?.length ?? 0 };
       }
 
       this.read = { item, detail, ...(first !== undefined && { first }) };
@@ -240,7 +261,9 @@ export class Pull extends Sheet {
           ...(choice === "approve"
             ? {
                 seen: seenOf(card),
-                ticked: card.boxes.map((box) => box.line).filter((line) => this.ticked.has(line)),
+                ticked: card.boxes
+                  .map((box) => box.line)
+                  .filter((line) => this.ticked.has(line)),
               }
             : { notes: this.typed() }),
         }),
@@ -268,7 +291,9 @@ export class Pull extends Sheet {
 
   /** Opens a comment's field, and drops any other left empty. */
   private comment(key: string, note: Omit<PullNote, "text">) {
-    const notes = new Map([...this.notes].filter(([, each]) => each.text !== ""));
+    const notes = new Map(
+      [...this.notes].filter(([, each]) => each.text !== ""),
+    );
 
     if (!notes.has(key)) notes.set(key, { ...note, text: "" });
 
@@ -285,7 +310,9 @@ export class Pull extends Sheet {
 
     this.comment(key, { line });
     void this.updateComplete.then(() =>
-      this.renderRoot.querySelector<HTMLElement>(`textarea[data-key="${key}"]`)?.focus(),
+      this.renderRoot
+        .querySelector<HTMLElement>(`textarea[data-key="${key}"]`)
+        ?.focus(),
     );
   }
 
@@ -302,7 +329,10 @@ export class Pull extends Sheet {
   /** The fields under the text's lines from `from` up to `to`. */
   private fields(from: number, to: number) {
     return [...this.notes]
-      .filter(([, note]) => note.path === undefined && note.line >= from && note.line < to)
+      .filter(
+        ([, note]) =>
+          note.path === undefined && note.line >= from && note.line < to,
+      )
       .map(([key, note]) =>
         keyed(
           key,
@@ -327,7 +357,11 @@ export class Pull extends Sheet {
 
     if (!(row instanceof HTMLElement) || row.dataset.line === undefined) return;
 
-    const rows = [...this.renderRoot.querySelectorAll<HTMLElement>("[data-text-rows] [data-line]")];
+    const rows = [
+      ...this.renderRoot.querySelectorAll<HTMLElement>(
+        "[data-text-rows] [data-line]",
+      ),
+    ];
     const at = rows.indexOf(row);
     const to = {
       ArrowDown: rows[at + 1],
@@ -339,7 +373,10 @@ export class Pull extends Sheet {
     if (to !== undefined) {
       this.at = Number(to.dataset.line);
       to.focus();
-    } else if ((event.key === "Enter" || event.key === " ") && row.tagName !== "BUTTON")
+    } else if (
+      (event.key === "Enter" || event.key === " ") &&
+      row.tagName !== "BUTTON"
+    )
       this.commentText(Number(row.dataset.line));
     else if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
 
@@ -367,8 +404,16 @@ export class Pull extends Sheet {
     </gw-alert>`;
   }
 
-  private top(item: Held, detail: ReviewDetail, card: PullCard, title: string, facts: unknown) {
-    const machine = this.moving.value?.machines.find((each) => each.id === detail.machine)?.name;
+  private top(
+    item: Held,
+    detail: ReviewDetail,
+    card: PullCard,
+    title: string,
+    facts: unknown,
+  ) {
+    const machine = this.moving.value?.machines.find(
+      (each) => each.id === detail.machine,
+    )?.name;
 
     return html`<header>
       <p class="meta">
@@ -387,7 +432,8 @@ export class Pull extends Sheet {
   }
 
   private headFacts(card: PullCard) {
-    return html`<span><strong>${card.repo}</strong> into <code>${card.base}</code></span
+    return html`<span
+        ><strong>${card.repo}</strong> into <code>${card.base}</code></span
       ><span>from <code>${card.headRepo}:${card.branch}</code></span
       >${
         card.commit === undefined
@@ -410,7 +456,11 @@ export class Pull extends Sheet {
   private drawn(card: PullCard, open: boolean, whole: boolean) {
     const references = referencesOf(card.body);
     const markdown = (text: string) =>
-      githubText(references === "" ? text : `${text}\n\n${references}`, card.repo, card.blanks);
+      githubText(
+        references === "" ? text : `${text}\n\n${references}`,
+        card.repo,
+        card.blanks,
+      );
     const blocks = blocksOf(card.body, card.boxes);
     const first = blocks.find((block) => block.kind === "text")?.line;
 
@@ -434,7 +484,9 @@ export class Pull extends Sheet {
           tabindex=${open ? (block.line === (this.at || first) ? "0" : "-1") : nothing}
           title=${open ? "Press to comment" : nothing}
           @click=${(event: Event) => {
-            const onLink = event.composedPath().some((each) => each instanceof HTMLAnchorElement);
+            const onLink = event
+              .composedPath()
+              .some((each) => each instanceof HTMLAnchorElement);
 
             if (open && !onLink) this.commentText(block.line);
           }}
@@ -469,7 +521,8 @@ export class Pull extends Sheet {
             ?disabled=${!open}
             @click=${() => this.commentText(number)}
           >
-            <span class="no">${number}</span><span class="code">${line(text)}</span>
+            <span class="no">${number}</span
+            ><span class="code">${line(text)}</span>
           </button>
           ${this.fields(number, number + 1)}`;
       })}
@@ -477,13 +530,21 @@ export class Pull extends Sheet {
   }
 
   /** One of the user's boxes beside its text; pressing either ticks it. */
-  private box(line: number, label: string, markdown: string, disabled: boolean) {
+  private box(
+    line: number,
+    label: string,
+    markdown: string,
+    disabled: boolean,
+  ) {
     return html`<div
       class="check"
       @click=${(event: Event) => {
         const onControl = event
           .composedPath()
-          .some((each) => each instanceof HTMLAnchorElement || each instanceof GwCheckbox);
+          .some(
+            (each) =>
+              each instanceof HTMLAnchorElement || each instanceof GwCheckbox,
+          );
 
         if (!disabled && !onControl) this.tickBox(line, !this.ticked.has(line));
       }}
@@ -553,9 +614,12 @@ export class Pull extends Sheet {
   }
 
   private diff(patch: string, open: boolean, detail?: ReviewDetail) {
-    const comments: ReadonlyArray<LineComment> = [...this.notes.values()].flatMap(
-      ({ path, side, line, text }) =>
-        path === undefined || side === undefined ? [] : [{ path, side, line, text }],
+    const comments: ReadonlyArray<LineComment> = [
+      ...this.notes.values(),
+    ].flatMap(({ path, side, line, text }) =>
+      path === undefined || side === undefined
+        ? []
+        : [{ path, side, line, text }],
     );
 
     return html`<upkeep-diff
@@ -589,7 +653,10 @@ export class Pull extends Sheet {
           ? nothing
           : html`<ul>
               ${commits.map(
-                (commit) => html`<li><code>${short(commit.sha)}</code> ${commit.subject}</li>`,
+                (commit) =>
+                  html`<li>
+                    <code>${short(commit.sha)}</code> ${commit.subject}
+                  </li>`,
               )}
             </ul>`
       }
@@ -614,9 +681,9 @@ export class Pull extends Sheet {
   private nextBox() {
     this.view = "drawn";
     void this.updateComplete.then(() => {
-      const next = [...this.renderRoot.querySelectorAll<HTMLElement>("[data-box]")].find(
-        (box) => !this.ticked.has(Number(box.dataset.box)),
-      );
+      const next = [
+        ...this.renderRoot.querySelectorAll<HTMLElement>("[data-box]"),
+      ].find((box) => !this.ticked.has(Number(box.dataset.box)));
 
       next?.scrollIntoView({ block: "center" });
       next?.querySelector<HTMLElement>("gw-checkbox input")?.focus();
@@ -698,7 +765,9 @@ export class Pull extends Sheet {
         ${
           card.replaces === undefined
             ? nothing
-            : html`<a href="/?sheet=review&held=${card.replaces}">The first card</a>`
+            : html`<a href="/?sheet=review&held=${card.replaces}"
+                >The first card</a
+              >`
         }
       </gw-alert>
       ${
@@ -710,7 +779,8 @@ export class Pull extends Sheet {
                 ${card.others?.commits.map(
                   (commit) =>
                     html`<li>
-                      <code>${short(commit.sha)}</code> “${commit.subject}” (on the branch)
+                      <code>${short(commit.sha)}</code> “${commit.subject}” (on
+                      the branch)
                     </li>`,
                 )}
                 ${
@@ -720,7 +790,8 @@ export class Pull extends Sheet {
                     ? nothing
                     : html`<li>
                         The agent's commit is now
-                        <code>${short(card.commit)}</code> (was <code>${short(was.commit)}</code>)
+                        <code>${short(card.commit)}</code> (was
+                        <code>${short(was.commit)}</code>)
                       </li>`
                 }
                 ${
@@ -748,7 +819,8 @@ export class Pull extends Sheet {
   private edit(detail: ReviewDetail, card: PullCard, open: boolean) {
     const before = card.before ?? card;
     const sameWords = before.body === card.body;
-    const boxesOnly = sameWords && before.title === card.title && before.base === card.base;
+    const boxesOnly =
+      sameWords && before.title === card.title && before.base === card.base;
     const lines = card.body.split("\n");
     const after = tick(card.body, [...this.ticked]);
     const boxes = plural(card.boxes.length, "box", "boxes");
@@ -772,15 +844,18 @@ export class Pull extends Sheet {
         ${
           sameWords
             ? html`<p>
-                The other ${lines.length - (this.ticked.size || card.boxes.length)} lines of the
-                text stay exactly as they are.
+                The other
+                ${lines.length - (this.ticked.size || card.boxes.length)} lines
+                of the text stay exactly as they are.
               </p>`
             : nothing
         }
         ${
           before.title === card.title
             ? nothing
-            : html`<p>Title before: ${before.title}<br />After: ${card.title}</p>`
+            : html`<p>
+                Title before: ${before.title}<br />After: ${card.title}
+              </p>`
         }
         ${
           before.base === card.base
@@ -800,7 +875,11 @@ export class Pull extends Sheet {
               ${this.box(
                 box.line,
                 box.label,
-                githubText(`${box.label}\n\n${references}`, card.repo, card.blanks),
+                githubText(
+                  `${box.label}\n\n${references}`,
+                  card.repo,
+                  card.blanks,
+                ),
                 !open,
               )}
               <span class="muted">line ${box.line}</span>
@@ -814,7 +893,9 @@ export class Pull extends Sheet {
           : html`<section data-before>
               <h3>
                 Before and after
-                <small>${boxesOnly ? "the source, around each box" : "the source"}</small>
+                <small
+                  >${boxesOnly ? "the source, around each box" : "the source"}</small
+                >
               </h3>
               <upkeep-diff
                 .patch=${unified("text.md", wholePage(before.body, after)).patch}
@@ -834,7 +915,8 @@ export class Pull extends Sheet {
     const boxes = card.boxes.length;
     const empty = boxes - this.ticked.size;
     const comments = this.typed().length;
-    const unchanged = card.before !== undefined && changed(card.before, card).length === 0;
+    const unchanged =
+      card.before !== undefined && changed(card.before, card).length === 0;
     const nothingTicked = edit && this.ticked.size === 0 && unchanged;
 
     return html`<footer>
@@ -874,8 +956,8 @@ export class Pull extends Sheet {
               </p>`
             : nothing
           : html`<p class="count" role="status">
-              ${plural(comments, "comment")} to send. Approve is off while there are any, as it
-              wouldn't send them.
+              ${plural(comments, "comment")} to send. Approve is off while there
+              are any, as it wouldn't send them.
             </p>`
       }
       ${
@@ -961,12 +1043,15 @@ export class Pull extends Sheet {
         detail,
         card,
         card.title,
-        html`<span><strong>${card.repo}</strong> into <code>${card.base}</code></span>`,
+        html`<span
+          ><strong>${card.repo}</strong> into <code>${card.base}</code></span
+        >`,
       )}
       ${
         outcome === undefined
           ? html`<gw-alert tone="info" data-working
-              >You approved it at ${timeOf(answer.at)} on the dashboard${from}.</gw-alert
+              >You approved it at ${timeOf(answer.at)} on the
+              dashboard${from}.</gw-alert
             >`
           : outcome._tag === "Done"
             ? html`<gw-alert tone="success" data-done>
@@ -976,11 +1061,14 @@ export class Pull extends Sheet {
                     >${card.repo}#${outcome.number}</a
                   >
                   at ${timeOf(outcome.at)} on ${dayOf(outcome.at)}.</strong
-                ><br />You approved it on the dashboard${from}. ${outcome.note ?? ""}
+                ><br />You approved it on the dashboard${from}.
+                ${outcome.note ?? ""}
               </gw-alert>`
             : html`<gw-alert tone="warning" data-again>
                 ${outcome.why}
-                <a href="/?sheet=review&held=${outcome.held}">See the new card</a>
+                <a href="/?sheet=review&held=${outcome.held}"
+                  >See the new card</a
+                >
               </gw-alert>`
       }
       <section data-after aria-live="polite">
@@ -1014,7 +1102,10 @@ export class Pull extends Sheet {
                         >Open the thread</gw-button
                       >`
                 }
-                <gw-button appearance="accent" variant="brand" href=${outcome.url}
+                <gw-button
+                  appearance="accent"
+                  variant="brand"
+                  href=${outcome.url}
                   >Open on GitHub</gw-button
                 >
               </div>
@@ -1037,7 +1128,8 @@ export class Pull extends Sheet {
 
     if (read === "failed" || read.detail === null || card === undefined)
       return html`<gw-empty-state heading="Nothing waiting here" data-gone
-        >This item has been answered, or it's gone. Decisions lists what is waiting.</gw-empty-state
+        >This item has been answered, or it's gone. Decisions lists what is
+        waiting.</gw-empty-state
       >`;
 
     const { item, detail, first } = read;
@@ -1052,7 +1144,8 @@ export class Pull extends Sheet {
           card,
           `Edit ${card.repo}#${card.number}`,
           html`<span>${card.title}</span>${
-              card.before?.title === card.title && card.before.base === card.base
+              card.before?.title === card.title &&
+              card.before.base === card.base
                 ? html`<span>Title and base stay as they are</span>`
                 : nothing
             }`,
@@ -1070,15 +1163,17 @@ export class Pull extends Sheet {
         card.why === undefined
           ? html`${this.explained(detail)} ${this.text(card, true)}
             ${this.changes(detail, card, true)}`
-          : html`${this.askedAgain(card, first)} ${this.changes(detail, card, true)}
-            ${this.explained(detail)} ${this.text(card, true)}`
+          : html`${this.askedAgain(card, first)}
+            ${this.changes(detail, card, true)} ${this.explained(detail)}
+            ${this.text(card, true)}`
       }`,
     )}
     ${this.footer(card, first)}`;
   }
 }
 
-if (customElements.get("upkeep-pull") === undefined) customElements.define("upkeep-pull", Pull);
+if (customElements.get("upkeep-pull") === undefined)
+  customElements.define("upkeep-pull", Pull);
 
 declare global {
   interface HTMLElementTagNameMap {

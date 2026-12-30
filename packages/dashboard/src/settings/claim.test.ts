@@ -17,7 +17,12 @@ const signIn = (id: string, approves?: boolean) =>
   });
 
 // A sign-in from before this was recorded is left among them once it opens again
-const tokens = [signIn("old"), signIn("laptop", false), signIn("phone", false), signIn("tv", true)];
+const tokens = [
+  signIn("old"),
+  signIn("laptop", false),
+  signIn("phone", false),
+  signIn("tv", true),
+];
 const ids = (claims: boolean, reopened = false) =>
   claimable(tokens, { claims, reopened }).map((token) => token.id);
 

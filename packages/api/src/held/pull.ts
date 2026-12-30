@@ -192,10 +192,13 @@ const linksOf = (body: string) => {
       text,
       to: defined.get(key(id === undefined || id === "" ? text : id)) ?? "",
     })),
-    ...Array.from(body.matchAll(html), ([, double, single, bare, text = ""]) => ({
-      text,
-      to: double ?? single ?? bare ?? "",
-    })),
+    ...Array.from(
+      body.matchAll(html),
+      ([, double, single, bare, text = ""]) => ({
+        text,
+        to: double ?? single ?? bare ?? "",
+      }),
+    ),
   ].filter(({ to }) => to !== "");
 };
 
@@ -242,8 +245,7 @@ export const misleadingLinks = (
         ((scheme === undefined && path === undefined) ||
           pathOf(says) === pathOf(goes));
 
-      if (!same)
-        found.set(`${words} ${to}`, { words, to: goes?.href ?? to });
+      if (!same) found.set(`${words} ${to}`, { words, to: goes?.href ?? to });
     }
   }
 

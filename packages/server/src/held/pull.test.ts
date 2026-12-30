@@ -185,7 +185,11 @@ test("a card's thread opens at its Inbox's full address, once it has one", async
 
       yield* sql`INSERT INTO inbox_addresses (door, url) VALUES ('station', 'https://inbox.example.test/')`;
 
-      return [before, yield* addressOf("Add a change"), yield* addressOf("Another")];
+      return [
+        before,
+        yield* addressOf("Add a change"),
+        yield* addressOf("Another"),
+      ];
     }).pipe(Effect.provide(layerMemory)),
   );
 

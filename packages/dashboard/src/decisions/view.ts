@@ -8,7 +8,12 @@
 import { heldOrder } from "@upkeep/api/held/order";
 import { pulledBackLine, recordedLine } from "@upkeep/api/held/Schema";
 import { isSkillsSubject } from "@upkeep/api/runs/heal";
-import type { Choice, Held, HeldKind, PermissionScope } from "@upkeep/api/held/Schema";
+import type {
+  Choice,
+  Held,
+  HeldKind,
+  PermissionScope,
+} from "@upkeep/api/held/Schema";
 import type { Message } from "@upkeep/api/coordinators/Schema";
 import type {
   CoordinatorId,
@@ -48,7 +53,9 @@ export const scopes: ReadonlyArray<{
 export const permissionGroups = (choices: ReadonlyArray<Choice>) => ({
   allow: choices.filter((choice) => choice.id.startsWith("allow-")),
   deny: choices.filter((choice) => choice.id === "deny"),
-  other: choices.filter((choice) => !choice.id.startsWith("allow-") && choice.id !== "deny"),
+  other: choices.filter(
+    (choice) => !choice.id.startsWith("allow-") && choice.id !== "deny",
+  ),
 });
 
 /** How an item that is no longer open was settled, as its read-only page says it: never an agent's pull-back or recorded answer as his own. */
@@ -69,11 +76,15 @@ export const closedLine = (item: Held) => {
 
       if (recorded !== undefined) return recorded;
 
-      const choice = item.choices.find((each) => each.id === item.answer?.choice);
+      const choice = item.choices.find(
+        (each) => each.id === item.answer?.choice,
+      );
 
       const said = choice?.label ?? item.answer?.text?.trim();
 
-      return said === undefined || said === "" ? "You answered" : `You answered: ${said}`;
+      return said === undefined || said === ""
+        ? "You answered"
+        : `You answered: ${said}`;
     }
   }
 };
@@ -98,7 +109,8 @@ export interface Filter {
   readonly coordinator: CoordinatorId | undefined;
 }
 
-export const splitOf = (filter: Filter, opensOn: Scope): Scope => filter.split ?? opensOn;
+export const splitOf = (filter: Filter, opensOn: Scope): Scope =>
+  filter.split ?? opensOn;
 
 /** The open items under the filter, in `HeldOrder`. Nothing closed ever shows. */
 export const visible = (
@@ -113,7 +125,8 @@ export const visible = (
       (item) =>
         item.state === "open" &&
         (split === "all" || item.area === split) &&
-        (filter.coordinator === undefined || item.coordinator === filter.coordinator),
+        (filter.coordinator === undefined ||
+          item.coordinator === filter.coordinator),
     ),
   );
 };
@@ -124,10 +137,14 @@ export const visible = (
  * superseded or withdrawn one leaves. A change that touches nothing here
  * hands the same list back, so nothing redraws.
  */
-export const applyHeld = (list: ReadonlyArray<Held>, held: Held): ReadonlyArray<Held> => {
+export const applyHeld = (
+  list: ReadonlyArray<Held>,
+  held: Held,
+): ReadonlyArray<Held> => {
   const present = list.some((item) => item.id === held.id);
 
-  if (held.state !== "open") return present ? list.filter((item) => item.id !== held.id) : list;
+  if (held.state !== "open")
+    return present ? list.filter((item) => item.id !== held.id) : list;
 
   return heldOrder([...list.filter((item) => item.id !== held.id), held]);
 };
@@ -198,7 +215,9 @@ export const entriesOf = (
   items: ReadonlyArray<Held>,
   handovers: ReadonlyArray<Message>,
 ): ReadonlyArray<Entry> => [
-  ...items.flatMap((item) => (item.state === "open" ? [Entry.Held({ id: item.id, item })] : [])),
+  ...items.flatMap((item) =>
+    item.state === "open" ? [Entry.Held({ id: item.id, item })] : [],
+  ),
   ...handovers.map((message) => Entry.Handover({ id: message.id, message })),
 ];
 
@@ -245,18 +264,21 @@ export const titleOfEntry = (entry: Entry) =>
 export const textOfEntry = (entry: Entry) =>
   Entry.$match(entry, {
     Held: ({ item }) => item.summary,
-    Handover: ({ message }) => message.body.split("\n").slice(1).join("\n").trim(),
+    Handover: ({ message }) =>
+      message.body.split("\n").slice(1).join("\n").trim(),
   });
 
 /** What a card's chip calls it: what it is, not the server's kind it was held as (a skill change isn't a Failure). */
 export const chipOf = (entry: Entry) =>
   Entry.$match(entry, {
     Handover: () => "Handover",
-    Held: ({ item }) => (categoryOf(item) === "skill" ? "Skill change" : kindLabel[item.kind]),
+    Held: ({ item }) =>
+      categoryOf(item) === "skill" ? "Skill change" : kindLabel[item.kind],
   });
 
 /** An item that asks for text gets a field to answer in: a decision with no choices says so by its kind. Any other item with no choices (a GitHub ask, a failure, an output) gets its real actions, never a box. */
-export const asksQuestion = (item: Held) => item.choices.length === 0 && item.kind === "decision";
+export const asksQuestion = (item: Held) =>
+  item.choices.length === 0 && item.kind === "decision";
 
 const slugs = /[\w.-]+\/[\w.-]+/g;
 
@@ -271,7 +293,8 @@ export const shortTitle = (title: string) => {
   const first = found[0];
   const last = found.at(-1);
 
-  if (found.length < 4 || first === undefined || last === undefined) return title;
+  if (found.length < 4 || first === undefined || last === undefined)
+    return title;
 
   return `${title.slice(0, first.index)}${found.length} repos${title.slice(last.index + last[0].length)}`;
 };
@@ -307,7 +330,8 @@ export const isPull = (item: Held) =>
   item.kind === "review" && item.about.subject?.startsWith("pull:") === true;
 
 /** Approved only on what shows all of it: a wiki-change batch and a pull request. */
-const approvedInReview = (item: Held) => item.kind === "wiki-change" || isPull(item);
+const approvedInReview = (item: Held) =>
+  item.kind === "wiki-change" || isPull(item);
 
 /**
  * The choices a card draws as answers. A wiki-change batch is never approved
@@ -317,15 +341,21 @@ const approvedInReview = (item: Held) => item.kind === "wiki-change" || isPull(i
  * the card that shows what would be sent.
  */
 export const choicesOf = (item: Held): Held["choices"] =>
-  approvedInReview(item) ? item.choices.filter((choice) => choice.id !== approval) : item.choices;
+  approvedInReview(item)
+    ? item.choices.filter((choice) => choice.id !== approval)
+    : item.choices;
 
 /** What settling an item with a choice does from its card: answers it, or for a wiki-change batch or a pull request (whatever is picked or not) opens the Review sheet for anything but a choice it offers. */
 export type Settling =
   | { readonly kind: "answer"; readonly choice: string }
   | { readonly kind: "review"; readonly link: Link };
 
-export const settleOf = (item: Held, choice: string | undefined): Settling | undefined => {
-  const offered = choice !== undefined && choicesOf(item).some((each) => each.id === choice);
+export const settleOf = (
+  item: Held,
+  choice: string | undefined,
+): Settling | undefined => {
+  const offered =
+    choice !== undefined && choicesOf(item).some((each) => each.id === choice);
 
   if (offered) return { kind: "answer", choice };
 
@@ -336,7 +366,10 @@ export const settleOf = (item: Held, choice: string | undefined): Settling | und
 
 /** The recommended choice a row offers as one press: an item that isn't a permission, whose recommendation is a choice its card answers with (a wiki change's approval is only in Review). */
 export const quickChoiceOf = (item: Held) => {
-  const settling = item.kind === "permission" ? undefined : settleOf(item, item.recommendation);
+  const settling =
+    item.kind === "permission"
+      ? undefined
+      : settleOf(item, item.recommendation);
 
   return settling?.kind === "answer"
     ? item.choices.find((choice) => choice.id === settling.choice)
@@ -416,7 +449,11 @@ export const everything: EntryFilter = {
   query: "",
 };
 
-const mentions = (entry: Entry, query: string, nameOf: (id: CoordinatorId) => string) => {
+const mentions = (
+  entry: Entry,
+  query: string,
+  nameOf: (id: CoordinatorId) => string,
+) => {
   const needle = query.trim().toLowerCase();
 
   if (needle === "") return true;
@@ -474,14 +511,21 @@ export const groupsOf = (entries: ReadonlyArray<Entry>): ReadonlyArray<Group> =>
   categories.flatMap(({ id, heading }) => {
     const found = entries.filter((entry) => categoryOfEntry(entry) === id);
 
-    return found.length === 0 ? [] : [{ category: id, heading, entries: found }];
+    return found.length === 0
+      ? []
+      : [{ category: id, heading, entries: found }];
   });
 
 /** How many entries each category would show. */
-export const countsOf = (entries: ReadonlyArray<Entry>): ReadonlyMap<Category, number> =>
+export const countsOf = (
+  entries: ReadonlyArray<Entry>,
+): ReadonlyMap<Category, number> =>
   entries.reduce(
     (counts, entry) =>
-      counts.set(categoryOfEntry(entry), (counts.get(categoryOfEntry(entry)) ?? 0) + 1),
+      counts.set(
+        categoryOfEntry(entry),
+        (counts.get(categoryOfEntry(entry)) ?? 0) + 1,
+      ),
     new Map<Category, number>(),
   );
 
@@ -501,12 +545,18 @@ export const revealing = (
   nameOf: (id: CoordinatorId) => string,
 ): EntryFilter =>
   filter.split !== undefined &&
-  shownEntries(entries, filter, opensOn, nameOf).some((entry) => entry.id === wanted)
+  shownEntries(entries, filter, opensOn, nameOf).some(
+    (entry) => entry.id === wanted,
+  )
     ? filter
     : { ...everything, split: "all" };
 
 /** The entry after or before `from` in the order shown, staying on the ends. */
-export const neighbour = (shown: ReadonlyArray<string>, from: string | undefined, by: 1 | -1) => {
+export const neighbour = (
+  shown: ReadonlyArray<string>,
+  from: string | undefined,
+  by: 1 | -1,
+) => {
   const at = from === undefined ? -1 : shown.indexOf(from);
 
   return shown[Math.min(Math.max(at + by, 0), shown.length - 1)];

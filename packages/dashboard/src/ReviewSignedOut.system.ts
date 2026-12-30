@@ -43,7 +43,8 @@ const ViewSchema = Schema.Struct({
   heading: Schema.NullOr(Schema.String),
 });
 
-type DriveAct = { readonly kind: "open"; readonly held: string } | { readonly kind: "pair" };
+type DriveAct =
+  { readonly kind: "open"; readonly held: string } | { readonly kind: "pair" };
 
 export default sheetTest<DriveAct, never, typeof ViewSchema.Type>({
   id: "review-signed-out",
@@ -65,7 +66,8 @@ export default sheetTest<DriveAct, never, typeof ViewSchema.Type>({
       return {
         present: root != null,
         paired: sessionStorage.getItem("test.paired") !== null,
-        said: root?.querySelector("[data-unpaired]")?.textContent?.trim() ?? null,
+        said:
+          root?.querySelector("[data-unpaired]")?.textContent?.trim() ?? null,
         loading: root?.querySelector("gw-skeleton-lines") != null,
         held: new URL(location.href).searchParams.get("held"),
         heading: root?.querySelector("h2")?.textContent?.trim() ?? null,
@@ -96,9 +98,15 @@ export default sheetTest<DriveAct, never, typeof ViewSchema.Type>({
   check(_w, _snap, view) {
     if (view.paired) {
       expect(view.said, "paired-says-nothing-of-it").toEqual(null);
-      expect(view.heading?.includes("change to acme/app"), "goes-on-to-the-same-item").toEqual(true);
+      expect(
+        view.heading?.includes("change to acme/app"),
+        "goes-on-to-the-same-item",
+      ).toEqual(true);
     } else if (view.present) {
-      expect(view.said?.includes("upkeep.token"), "signed-out-says-how-to-pair").toEqual(true);
+      expect(
+        view.said?.includes("upkeep.token"),
+        "signed-out-says-how-to-pair",
+      ).toEqual(true);
       expect(view.loading, "never-a-skeleton-signed-out").toEqual(false);
     }
   },

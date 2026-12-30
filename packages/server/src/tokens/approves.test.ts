@@ -269,7 +269,10 @@ test("no agent's token takes away a sign-in that may be the user's", async () =>
   );
 
   expect(outcome.refused).toEqual(Array(16).fill("Unauthorized"));
-  expect(outcome.stillOlder).toMatchObject({ scope: "dashboard", claims: true });
+  expect(outcome.stillOlder).toMatchObject({
+    scope: "dashboard",
+    claims: true,
+  });
   expect(outcome.stillCounts).toMatchObject({ approves: true });
   expect(outcome.unpicked).toBe("Unauthorized");
   expect(outcome.left).not.toContain("phone");

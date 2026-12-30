@@ -25,7 +25,10 @@
  * with Change address, and switches this phone's notifications through the
  * app (which subscribes with its own token) where a browser subscribes itself.
  */
-import type { Coordinator, UpdateCoordinator } from "@upkeep/api/coordinators/Schema";
+import type {
+  Coordinator,
+  UpdateCoordinator,
+} from "@upkeep/api/coordinators/Schema";
 import { route } from "@upkeep/api/coordinators/route";
 import * as Coordinators from "@upkeep/api/coordinators/Service";
 import type { CoordinatorId } from "@upkeep/api/ids";
@@ -69,9 +72,22 @@ import * as Requests from "@upkeep/api/requests/Service";
 import { Fired } from "@upkeep/api/runs/Schema";
 import * as Runs from "@upkeep/api/runs/Service";
 import type { ModelInfo, Role } from "@upkeep/api/sessions/Schema";
-import { DateTime, Effect, Match, Option, Predicate, Redacted, Schema } from "effect";
+import {
+  DateTime,
+  Effect,
+  Match,
+  Option,
+  Predicate,
+  Redacted,
+  Schema,
+} from "effect";
 import { patched } from "../search/patched.ts";
-import { androidApp, appAddress, appPush, changeAppAddress } from "../android-app.ts";
+import {
+  androidApp,
+  appAddress,
+  appPush,
+  changeAppAddress,
+} from "../android-app.ts";
 import type { ShellPushState } from "@timmo001/groundwork-mobile/view";
 import { sheetQuery } from "@timmo001/groundwork-ui/adaptive.ts";
 import { withViewTransition } from "@timmo001/groundwork-ui/motion.ts";
@@ -105,7 +121,13 @@ import { GwSelect } from "@timmo001/groundwork-ui/gw-select.ts";
 import { GwPopover } from "@timmo001/groundwork-ui/gw-popover.ts";
 import type { TableColumn } from "@timmo001/groundwork-ui/gw-table.ts";
 import { memoised, since } from "../live/support.ts";
-import { phArrowDown, phArrowUp, phCaretLeft, phPlus, phTrash } from "../icons.ts";
+import {
+  phArrowDown,
+  phArrowUp,
+  phCaretLeft,
+  phPlus,
+  phTrash,
+} from "../icons.ts";
 import {
   checkedOf,
   foundStyles,
@@ -284,7 +306,8 @@ const scopes: ReadonlyArray<TokenScope> = [
   "home-assistant",
 ];
 
-const scopeLabel = (scope: string) => (scope === "home-assistant" ? "Home Assistant" : scope);
+const scopeLabel = (scope: string) =>
+  scope === "home-assistant" ? "Home Assistant" : scope;
 
 const homeAssistantCan =
   "Sends requests, and sees what needs you and what's working. It can't read your work or answer for you.";
@@ -319,8 +342,10 @@ interface Field {
 
 const widthKey = "upkeep.settings.list.width";
 
-const sameOrder = (a: ReadonlyArray<string>, b: ReadonlyArray<string> | undefined) =>
-  JSON.stringify(a) === JSON.stringify(b ?? []);
+const sameOrder = (
+  a: ReadonlyArray<string>,
+  b: ReadonlyArray<string> | undefined,
+) => JSON.stringify(a) === JSON.stringify(b ?? []);
 
 /** How long a jump from the search waits for its setting to be drawn, or for the answer to the question before it. */
 const markWaitMs = 5000;
@@ -330,7 +355,9 @@ const fromList = "upkeepSettingsFromList";
 
 const pushedByList = () =>
   Option.isSome(
-    Schema.decodeUnknownOption(Schema.Struct({ [fromList]: Schema.Literal(true) }))(history.state),
+    Schema.decodeUnknownOption(
+      Schema.Struct({ [fromList]: Schema.Literal(true) }),
+    )(history.state),
   );
 
 const sectionIn = (url: URL) => {
@@ -343,7 +370,8 @@ const sectionIn = (url: URL) => {
 const moves: ReadonlyArray<string> = ["ArrowUp", "ArrowDown", "Home", "End"];
 
 const slide = (from: SectionId | undefined, to: SectionId | undefined) =>
-  to === undefined || (from !== undefined && sectionIds.indexOf(to) < sectionIds.indexOf(from))
+  to === undefined ||
+  (from !== undefined && sectionIds.indexOf(to) < sectionIds.indexOf(from))
     ? "gw-back"
     : "gw-forward";
 
@@ -542,7 +570,8 @@ export class SettingsSheet extends Sheet implements Guard {
         margin-block-end: var(--gw-space-3);
         padding-block: var(--gw-space-2);
         background: var(--gw-sheet-background, var(--gw-color-surface-overlay));
-        border-block-end: var(--gw-border-width) solid var(--gw-color-border-quiet);
+        border-block-end: var(--gw-border-width) solid
+          var(--gw-color-border-quiet);
       }
 
       .page-title h2 {
@@ -574,7 +603,8 @@ export class SettingsSheet extends Sheet implements Guard {
         display: grid;
         gap: var(--gw-space-3);
         padding-block-end: var(--gw-space-3);
-        border-block-end: var(--gw-border-width) solid var(--gw-color-border-quiet);
+        border-block-end: var(--gw-border-width) solid
+          var(--gw-color-border-quiet);
       }
 
       .group:last-of-type {
@@ -750,7 +780,8 @@ export class SettingsSheet extends Sheet implements Guard {
 
       .ranked-list > li + li {
         padding-block-start: var(--gw-space-3);
-        border-block-start: var(--gw-border-width) solid var(--gw-color-border-quiet);
+        border-block-start: var(--gw-border-width) solid
+          var(--gw-color-border-quiet);
       }
 
       .apply > gw-select {
@@ -953,14 +984,16 @@ export class SettingsSheet extends Sheet implements Guard {
   private readonly bottom = window.matchMedia(sheetQuery());
 
   /** Every setting there is, for the coordinators and kind of device, only when either changes. */
-  private readonly index = memoised((coordinators: ReadonlyArray<Coordinator>, app: boolean) => {
-    const all = settingsOf(coordinators, app);
+  private readonly index = memoised(
+    (coordinators: ReadonlyArray<Coordinator>, app: boolean) => {
+      const all = settingsOf(coordinators, app);
 
-    return {
-      all,
-      byId: new Map(all.map((setting) => [setting.id, setting])),
-    };
-  });
+      return {
+        all,
+        byId: new Map(all.map((setting) => [setting.id, setting])),
+      };
+    },
+  );
 
   private readonly keepPopover = (element: Element | undefined) => {
     this.confirmation = element instanceof GwPopover ? element : undefined;
@@ -975,7 +1008,10 @@ export class SettingsSheet extends Sheet implements Guard {
   }
 
   private confirm(event: Event, asking: Asking) {
-    this.ask(asking, event.currentTarget instanceof Element ? event.currentTarget : undefined);
+    this.ask(
+      asking,
+      event.currentTarget instanceof Element ? event.currentTarget : undefined,
+    );
   }
 
   private readonly answered = () => {
@@ -1080,7 +1116,10 @@ export class SettingsSheet extends Sheet implements Guard {
       })
       .catch(() => undefined);
 
-    const part = <A>(effect: Effect.Effect<A, never, Services>, apply: (value: A) => void) =>
+    const part = <A>(
+      effect: Effect.Effect<A, never, Services>,
+      apply: (value: A) => void,
+    ) =>
       effect.pipe(
         Effect.tap((value) => Effect.sync(() => apply(value))),
         // A server older than this dashboard dies on a request it doesn't know
@@ -1106,7 +1145,9 @@ export class SettingsSheet extends Sheet implements Guard {
             },
           ),
           part(
-            Effect.flatMap(Infra.Service, (service) => service.recommendations()),
+            Effect.flatMap(Infra.Service, (service) =>
+              service.recommendations(),
+            ),
             (recommendations) => {
               this.recommendations = recommendations;
             },
@@ -1152,7 +1193,9 @@ export class SettingsSheet extends Sheet implements Guard {
             },
           ),
           part(
-            Effect.flatMap(Notifier.Service, (service) => service.subscriptions()),
+            Effect.flatMap(Notifier.Service, (service) =>
+              service.subscriptions(),
+            ),
             (subscriptions) => {
               this.subscriptions = subscriptions;
             },
@@ -1211,7 +1254,10 @@ export class SettingsSheet extends Sheet implements Guard {
 
             const text = ok(value);
 
-            this.say(key, text === undefined ? undefined : { tone: "ok", text });
+            this.say(
+              key,
+              text === undefined ? undefined : { tone: "ok", text },
+            );
           },
           onFailure: (error) => {
             if (live()) this.say(key, { tone: "bad", text: bad(error) });
@@ -1219,7 +1265,8 @@ export class SettingsSheet extends Sheet implements Guard {
         }),
         Effect.catchCause(() =>
           Effect.sync(() => {
-            if (live()) this.say(key, { tone: "bad", text: "The server didn't answer." });
+            if (live())
+              this.say(key, { tone: "bad", text: "The server didn't answer." });
           }),
         ),
       ),
@@ -1322,7 +1369,9 @@ export class SettingsSheet extends Sheet implements Guard {
 
     this.call(
       "settings",
-      Effect.flatMap(Infra.Service, (service) => service.setSettings(decoded.value)),
+      Effect.flatMap(Infra.Service, (service) =>
+        service.setSettings(decoded.value),
+      ),
       (saved) => {
         this.saved = saved;
         this.form = toForm(saved);
@@ -1330,14 +1379,18 @@ export class SettingsSheet extends Sheet implements Guard {
         return "Saved";
       },
       // The form keeps the edit, and a refusal says why
-      (error) => (Predicate.isTagged(error, "SettingsRefused") ? error.message : "Not saved."),
+      (error) =>
+        Predicate.isTagged(error, "SettingsRefused")
+          ? error.message
+          : "Not saved.",
     );
   }
 
   private settingsDirty() {
     return (
       this.form !== undefined &&
-      (this.saved === undefined || JSON.stringify(this.form) !== JSON.stringify(toForm(this.saved)))
+      (this.saved === undefined ||
+        JSON.stringify(this.form) !== JSON.stringify(toForm(this.saved)))
     );
   }
 
@@ -1346,7 +1399,9 @@ export class SettingsSheet extends Sheet implements Guard {
       this.limits !== undefined &&
       (this.saved === undefined ||
         JSON.stringify(this.limits) !==
-          JSON.stringify(toLimitsForm(this.saved.loadLimits ?? defaultLoadLimits)))
+          JSON.stringify(
+            toLimitsForm(this.saved.loadLimits ?? defaultLoadLimits),
+          ))
     );
   }
 
@@ -1380,11 +1435,15 @@ export class SettingsSheet extends Sheet implements Guard {
                     days: weekdays
                       .map((each) => each.id)
                       .filter((id) =>
-                        id === day.id ? !form.days.includes(id) : form.days.includes(id),
+                        id === day.id
+                          ? !form.days.includes(id)
+                          : form.days.includes(id),
                       ),
                   })}
                 ><span class="full">${day.label}</span
-                ><span class="short" aria-hidden="true">${day.label.charAt(0)}</span></gw-button
+                ><span class="short" aria-hidden="true"
+                  >${day.label.charAt(0)}</span
+                ></gw-button
               >`,
           )}
         </gw-control-group>
@@ -1406,8 +1465,11 @@ export class SettingsSheet extends Sheet implements Guard {
         <h3>Herdr spaces</h3>
         <div class="fields" data-spaces>
           ${this.coordinators.map((found) =>
-            this.field(`space-${found.id}`, form.spaces[found.id] ?? "", (space) =>
-              this.edit({ spaces: { ...form.spaces, [found.id]: space } }),
+            this.field(
+              `space-${found.id}`,
+              form.spaces[found.id] ?? "",
+              (space) =>
+                this.edit({ spaces: { ...form.spaces, [found.id]: space } }),
             ),
           )}
         </div>
@@ -1488,7 +1550,8 @@ export class SettingsSheet extends Sheet implements Guard {
         ...gone.map((entity) => ({ value: entity, label: entity })),
       ]}
       @change=${(event: Event) => {
-        if (event.target instanceof GwSelect) this.edit({ speakers: event.target.values });
+        if (event.target instanceof GwSelect)
+          this.edit({ speakers: event.target.values });
       }}
     ></gw-select>`;
   }
@@ -1517,7 +1580,8 @@ export class SettingsSheet extends Sheet implements Guard {
 
     const entries = change(this.listIn(form, list));
 
-    if (list.where === "roles") this.editModels({ roles: { ...form.roles, [list.role]: entries } });
+    if (list.where === "roles")
+      this.editModels({ roles: { ...form.roles, [list.role]: entries } });
     else if (list.where === "overrides")
       this.editModels({
         overrides: {
@@ -1540,7 +1604,10 @@ export class SettingsSheet extends Sheet implements Guard {
     if (form === undefined || this.repoToAdd === "") return;
 
     this.editModels({ repos: { ...form.repos, [this.repoToAdd]: {} } });
-    this.openBlocks = new Map(this.openBlocks).set(`repos:${this.repoToAdd}`, true);
+    this.openBlocks = new Map(this.openBlocks).set(
+      `repos:${this.repoToAdd}`,
+      true,
+    );
     this.repoToAdd = "";
   }
 
@@ -1550,7 +1617,9 @@ export class SettingsSheet extends Sheet implements Guard {
     if (form === undefined) return;
 
     this.editModels({
-      repos: Object.fromEntries(Object.entries(form.repos).filter(([each]) => each !== slug)),
+      repos: Object.fromEntries(
+        Object.entries(form.repos).filter(([each]) => each !== slug),
+      ),
     });
   }
 
@@ -1570,7 +1639,9 @@ export class SettingsSheet extends Sheet implements Guard {
 
     this.call(
       "models",
-      Effect.flatMap(Infra.Service, (service) => service.setProfiles(decoded.value)),
+      Effect.flatMap(Infra.Service, (service) =>
+        service.setProfiles(decoded.value),
+      ),
       (saved) => {
         this.profiles = saved;
         this.profilesForm = toProfilesForm(saved);
@@ -1606,7 +1677,11 @@ export class SettingsSheet extends Sheet implements Guard {
     const list = form.roles[role] ?? [];
     const model = this.applyModel.get(key) ?? ranked.models[0];
 
-    const next = withModelAt(list, model, Number(this.applyAt.get(key) ?? list.length));
+    const next = withModelAt(
+      list,
+      model,
+      Number(this.applyAt.get(key) ?? list.length),
+    );
 
     this.editModels({ roles: { ...form.roles, [role]: next } });
     this.say("models", {
@@ -1642,11 +1717,16 @@ export class SettingsSheet extends Sheet implements Guard {
             });
           })
         : Effect.sleep("3 seconds").pipe(
-            Effect.andThen(Effect.flatMap(Infra.Service, (service) => service.recommendations())),
+            Effect.andThen(
+              Effect.flatMap(Infra.Service, (service) =>
+                service.recommendations(),
+              ),
+            ),
             Effect.flatMap((next) =>
               next.checkedAt !== undefined &&
               (before === undefined ||
-                DateTime.toEpochMillis(next.checkedAt) > DateTime.toEpochMillis(before))
+                DateTime.toEpochMillis(next.checkedAt) >
+                  DateTime.toEpochMillis(before))
                 ? Effect.sync(() => {
                     this.recommendations = next;
                     this.refresh = "idle";
@@ -1757,10 +1837,12 @@ export class SettingsSheet extends Sheet implements Guard {
       ${
         found === undefined || found.checkedAt === undefined
           ? html`<span class="muted" data-recommended-empty
-              >Recommended: nothing yet. Model check reads the rankings once a week.</span
+              >Recommended: nothing yet. Model check reads the rankings once a
+              week.</span
             >`
           : html`<span class="muted" data-checked
-              >Recommended: sources checked ${this.agoText(found.checkedAt)}</span
+              >Recommended: sources checked
+              ${this.agoText(found.checkedAt)}</span
             >`
       }
       ${this.refreshControl()}
@@ -1770,7 +1852,10 @@ export class SettingsSheet extends Sheet implements Guard {
           : html`<span class="pick-hint" data-unmapped>
               Not mapped:
               ${found.unmapped
-                .map((each) => `${each.name} (${sourceName(each.source)}, ${each.rank})`)
+                .map(
+                  (each) =>
+                    `${each.name} (${sourceName(each.source)}, ${each.rank})`,
+                )
                 .join(", ")}.
             </span>`
       }
@@ -1798,7 +1883,9 @@ export class SettingsSheet extends Sheet implements Guard {
       >Recommended${
         count === 0
           ? nothing
-          : html` <gw-chip size="xs" tone="accent" data-to-add>${count} to add</gw-chip>`
+          : html` <gw-chip size="xs" tone="accent" data-to-add
+              >${count} to add</gw-chip
+            >`
       }</gw-button
     >`;
   }
@@ -1824,7 +1911,9 @@ export class SettingsSheet extends Sheet implements Guard {
         ${
           at.length === 0
             ? nothing
-            : html`<gw-chip size="small" tone="accent" data-place>${placeText(at)}</gw-chip>`
+            : html`<gw-chip size="small" tone="accent" data-place
+                >${placeText(at)}</gw-chip
+              >`
         }
         ${
           ranked.problem === undefined
@@ -1836,7 +1925,9 @@ export class SettingsSheet extends Sheet implements Guard {
         ${
           ranked.context === undefined
             ? nothing
-            : html`<span class="pick-hint">${contextText(ranked.context)} context</span>`
+            : html`<span class="pick-hint"
+                >${contextText(ranked.context)} context</span
+              >`
         }
       </div>
       ${
@@ -1872,7 +1963,10 @@ export class SettingsSheet extends Sheet implements Guard {
                         label: each,
                       }))}
                       @change=${(event: Event) => {
-                        this.applyModel = new Map(this.applyModel).set(key, valueOf(event));
+                        this.applyModel = new Map(this.applyModel).set(
+                          key,
+                          valueOf(event),
+                        );
                       }}
                     ></gw-select>`
               }
@@ -1897,13 +1991,19 @@ export class SettingsSheet extends Sheet implements Guard {
   }
 
   /** A role's models as the rankings see them: those to add first, then those in its list. */
-  private recommendedBody(role: Role, entry: RoleRecommendation, list: ReadonlyArray<string>) {
+  private recommendedBody(
+    role: Role,
+    entry: RoleRecommendation,
+    list: ReadonlyArray<string>,
+  ) {
     const found = this.recommendations;
     const { outside, inList, elsewhere } = standingIn(list, entry);
     const offered = new Set(outside);
 
     // A model just added leaves what it did where its row was
-    const toAdd = entry.others.filter((each) => offered.has(each) || this.added.has(each.name));
+    const toAdd = entry.others.filter(
+      (each) => offered.has(each) || this.added.has(each.name),
+    );
 
     const rows = (models: ReadonlyArray<Ranked>) =>
       html`<ul class="ranked-list">
@@ -1923,9 +2023,13 @@ export class SettingsSheet extends Sheet implements Guard {
           : html`<ul class="sources">
               ${found.sources.map(
                 (source) =>
-                  html`<li class="pick-hint" data-source=${source.id}>${sourceText(source)}</li>`,
+                  html`<li class="pick-hint" data-source=${source.id}>
+                    ${sourceText(source)}
+                  </li>`,
               )}
-              <li class="pick-hint">Checked ${this.agoText(found.checkedAt)}</li>
+              <li class="pick-hint">
+                Checked ${this.agoText(found.checkedAt)}
+              </li>
             </ul>`
       }
       <div class="refresh">${this.refreshControl()}</div>
@@ -1989,7 +2093,11 @@ export class SettingsSheet extends Sheet implements Guard {
       ${
         role === undefined || entry === undefined
           ? nothing
-          : this.recommendedBody(role, entry, this.profilesForm?.roles[role] ?? [])
+          : this.recommendedBody(
+              role,
+              entry,
+              this.profilesForm?.roles[role] ?? [],
+            )
       }
     </gw-dialog>`;
   }
@@ -2026,10 +2134,16 @@ export class SettingsSheet extends Sheet implements Guard {
   }
 
   /** A model in a list: a picker of the machine's models, or the text it is written as when none could be listed. */
-  private modelField(id: string, label: string, value: string, set: (value: string) => void) {
+  private modelField(
+    id: string,
+    label: string,
+    value: string,
+    set: (value: string) => void,
+  ) {
     const list = this.modelList;
 
-    if (list.models === undefined && !list.loading) return this.text(id, label, value, set);
+    if (list.models === undefined && !list.loading)
+      return this.text(id, label, value, set);
 
     return html`<upkeep-model-picker
       appearance="field"
@@ -2104,7 +2218,9 @@ export class SettingsSheet extends Sheet implements Guard {
       ${help === "" ? nothing : html`<span class="pick-hint">${help}</span>`}
       ${
         entries.length === 0
-          ? html`<span class="pick-hint" data-uses-global> Uses the global list </span>`
+          ? html`<span class="pick-hint" data-uses-global>
+              Uses the global list
+            </span>`
           : html`<ol class="entries">
               ${entries.map(
                 (entry, index) =>
@@ -2114,14 +2230,33 @@ export class SettingsSheet extends Sheet implements Guard {
                       `${id}-${index}`,
                       `${label}, model ${index + 1}`,
                       entry,
-                      (value) => this.changeList(list, (each) => withEntryAt(each, index, value)),
+                      (value) =>
+                        this.changeList(list, (each) =>
+                          withEntryAt(each, index, value),
+                        ),
                     )}
                     <div class="entry-tools">
-                      ${tool("up", index, phArrowUp, "Move up", index === 0, () =>
-                        this.changeList(list, (each) => withEntryMoved(each, index, -1)),
+                      ${tool(
+                        "up",
+                        index,
+                        phArrowUp,
+                        "Move up",
+                        index === 0,
+                        () =>
+                          this.changeList(list, (each) =>
+                            withEntryMoved(each, index, -1),
+                          ),
                       )}
-                      ${tool("down", index, phArrowDown, "Move down", index === last, () =>
-                        this.changeList(list, (each) => withEntryMoved(each, index, 1)),
+                      ${tool(
+                        "down",
+                        index,
+                        phArrowDown,
+                        "Move down",
+                        index === last,
+                        () =>
+                          this.changeList(list, (each) =>
+                            withEntryMoved(each, index, 1),
+                          ),
                       )}
                       ${tool(
                         "remove",
@@ -2129,7 +2264,10 @@ export class SettingsSheet extends Sheet implements Guard {
                         phTrash,
                         "Remove",
                         required && entries.length === 1,
-                        () => this.changeList(list, (each) => withoutEntry(each, index)),
+                        () =>
+                          this.changeList(list, (each) =>
+                            withoutEntry(each, index),
+                          ),
                       )}
                     </div>
                   </li>`,
@@ -2170,7 +2308,10 @@ export class SettingsSheet extends Sheet implements Guard {
         const { currentTarget } = event;
 
         if (currentTarget instanceof HTMLDetailsElement)
-          this.openBlocks = new Map(this.openBlocks).set(blockKey, currentTarget.open);
+          this.openBlocks = new Map(this.openBlocks).set(
+            blockKey,
+            currentTarget.open,
+          );
       }}
     >
       <summary data-find=${ifDefined(find)}>
@@ -2221,9 +2362,9 @@ export class SettingsSheet extends Sheet implements Guard {
 
     return html`<section data-section="models">
       <p class="muted">
-        Each role has its models in order, and a session starts on the first it can use. A
-        repository's list wins over its coordinator's, which wins over the global list. Nothing here
-        picks one for you.
+        Each role has its models in order, and a session starts on the first it
+        can use. A repository's list wins over its coordinator's, which wins
+        over the global list. Nothing here picks one for you.
       </p>
       ${
         models === undefined || from === undefined
@@ -2235,8 +2376,8 @@ export class SettingsSheet extends Sheet implements Guard {
       ${
         models === undefined && !this.modelList.loading
           ? html`<p class="muted" data-models-problem>
-              ${this.modelList.problem ?? "No model list."} Write a model as provider/model, with
-              #variant if it has one.
+              ${this.modelList.problem ?? "No model list."} Write a model as
+              provider/model, with #variant if it has one.
             </p>`
           : nothing
       }
@@ -2262,8 +2403,8 @@ export class SettingsSheet extends Sheet implements Guard {
       <div class="group">
         <h3>Coordinator overrides</h3>
         <p class="muted">
-          A coordinator's own list for any role, for its sessions and its workers. A role left empty
-          uses the global list.
+          A coordinator's own list for any role, for its sessions and its
+          workers. A role left empty uses the global list.
         </p>
         <div class="overrides">
           ${this.coordinators.map((found) =>
@@ -2280,8 +2421,8 @@ export class SettingsSheet extends Sheet implements Guard {
       <div class="group">
         <h3>Repository overrides</h3>
         <p class="muted">
-          For a repository that needs different models, such as one reviewed on another provider.
-          Wins over the coordinator's list.
+          For a repository that needs different models, such as one reviewed on
+          another provider. Wins over the coordinator's list.
         </p>
         <div class="overrides">
           ${Object.entries(form.repos)
@@ -2363,7 +2504,10 @@ export class SettingsSheet extends Sheet implements Guard {
 
     const { remit } = parsed;
 
-    if (!sameRemit(remit, found.remit) && this.previews.get(found.id)?.step !== "ready") {
+    if (
+      !sameRemit(remit, found.remit) &&
+      this.previews.get(found.id)?.step !== "ready"
+    ) {
       this.preview(found, remit);
 
       return;
@@ -2425,9 +2569,12 @@ export class SettingsSheet extends Sheet implements Guard {
   private workerMachinesField(found: Coordinator, form: CoordForm) {
     const { label, help } = this.about("worker-machines");
 
-    const rest = this.machines.filter((each) => !form.machines.includes(each.id));
+    const rest = this.machines.filter(
+      (each) => !form.machines.includes(each.id),
+    );
 
-    const set = (machines: ReadonlyArray<MachineId>) => this.editCoordinator(found, { machines });
+    const set = (machines: ReadonlyArray<MachineId>) =>
+      this.editCoordinator(found, { machines });
 
     return html`<div class="group" data-find="worker-machines">
       <h3>${label}</h3>
@@ -2477,7 +2624,8 @@ export class SettingsSheet extends Sheet implements Guard {
               @change=${(event: Event) => {
                 const picked = valueOf(event);
 
-                if (picked !== "") set([...form.machines, MachineId.make(picked)]);
+                if (picked !== "")
+                  set([...form.machines, MachineId.make(picked)]);
               }}
             ></gw-select>`
       }
@@ -2538,7 +2686,10 @@ export class SettingsSheet extends Sheet implements Guard {
 
           return {
             subject: subjectText(subject),
-            now: before === undefined ? "unknown" : this.nameOf(before.coordinator),
+            now:
+              before === undefined
+                ? "unknown"
+                : this.nameOf(before.coordinator),
             after: this.nameOf(after.coordinator),
             changes: before?.coordinator !== after.coordinator,
           };
@@ -2579,7 +2730,9 @@ export class SettingsSheet extends Sheet implements Guard {
     const preview = this.previews.get(found.id);
 
     const warnings =
-      parsed.remit === undefined ? [] : clashes(found.id, parsed.remit, this.coordinators);
+      parsed.remit === undefined
+        ? []
+        : clashes(found.id, parsed.remit, this.coordinators);
 
     return html`<div class="coordinator" data-coordinator=${found.id}>
       <div class="fields">
@@ -2604,20 +2757,25 @@ export class SettingsSheet extends Sheet implements Guard {
       ${
         parsed.error === undefined
           ? nothing
-          : html`<gw-alert tone="warning" data-remit-error>${parsed.error}</gw-alert>`
+          : html`<gw-alert tone="warning" data-remit-error
+              >${parsed.error}</gw-alert
+            >`
       }
       ${warnings.map(
         (clash) =>
           html`<gw-alert tone="warning" data-clash data-other=${clash.other}>
-            ${clash.entry} is already in ${this.nameOf(clash.other)}'s remit. The server will refuse
-            this.
+            ${clash.entry} is already in ${this.nameOf(clash.other)}'s remit.
+            The server will refuse this.
           </gw-alert>`,
       )}
       ${
         preview === undefined
           ? nothing
           : preview.step === "loading"
-            ? html`<gw-skeleton-lines lines="3" aria-busy="true"></gw-skeleton-lines>`
+            ? html`<gw-skeleton-lines
+                lines="3"
+                aria-busy="true"
+              ></gw-skeleton-lines>`
             : html`<gw-table
                 data-preview
                 label="Routing preview"
@@ -2631,14 +2789,27 @@ export class SettingsSheet extends Sheet implements Guard {
 
   /** The coordinator being edited: the one picked, else the first. */
   private pickedCoordinator() {
-    return this.coordinators.find((found) => found.id === this.coordinator) ?? this.coordinators[0];
+    return (
+      this.coordinators.find((found) => found.id === this.coordinator) ??
+      this.coordinators[0]
+    );
   }
 
   /** Save and what it said, in the header row of the section it saves, in view as the form scrolls. */
   private saving(id: SectionId) {
-    const save = (scope: string, note: string, disabled: boolean, label: string, run: () => void) =>
+    const save = (
+      scope: string,
+      note: string,
+      disabled: boolean,
+      label: string,
+      run: () => void,
+    ) =>
       html`<div class="save">
-        <gw-button size="small" data-save=${scope} ?disabled=${disabled} @click=${run}
+        <gw-button
+          size="small"
+          data-save=${scope}
+          ?disabled=${disabled}
+          @click=${run}
           >${label}</gw-button
         >
         ${this.note(note)}
@@ -2648,11 +2819,15 @@ export class SettingsSheet extends Sheet implements Guard {
       case "times":
         return this.form === undefined
           ? nothing
-          : save("settings", "settings", !this.settingsDirty(), "Save", () => this.saveSettings());
+          : save("settings", "settings", !this.settingsDirty(), "Save", () =>
+              this.saveSettings(),
+            );
       case "models":
         return this.profilesForm === undefined
           ? nothing
-          : save("models", "models", !this.modelsDirty(), "Save", () => this.saveModels());
+          : save("models", "models", !this.modelsDirty(), "Save", () =>
+              this.saveModels(),
+            );
       case "coordinators": {
         const found = this.pickedCoordinator();
 
@@ -2664,14 +2839,17 @@ export class SettingsSheet extends Sheet implements Guard {
         const changed =
           form.name !== found.name ||
           form.description !== found.description ||
-          (parsed.remit !== undefined && !sameRemit(parsed.remit, found.remit)) ||
+          (parsed.remit !== undefined &&
+            !sameRemit(parsed.remit, found.remit)) ||
           !sameOrder(form.machines, found.workerMachines);
 
         return save(
           "coordinator",
           found.id,
           !changed || parsed.remit === undefined,
-          this.previews.get(found.id)?.step === "ready" ? "Save these changes" : "Save",
+          this.previews.get(found.id)?.step === "ready"
+            ? "Save these changes"
+            : "Save",
           () => this.saveCoordinator(found),
         );
       }
@@ -2714,10 +2892,14 @@ export class SettingsSheet extends Sheet implements Guard {
           .value=${picked?.id ?? ""}
           .options=${this.coordinators.map((found) => ({
             value: found.id,
-            label: this.coordinatorChanged(found) ? `${found.name} (unsaved)` : found.name,
+            label: this.coordinatorChanged(found)
+              ? `${found.name} (unsaved)`
+              : found.name,
           }))}
           @change=${(event: Event) => {
-            this.coordinator = this.coordinators.find((found) => found.id === valueOf(event))?.id;
+            this.coordinator = this.coordinators.find(
+              (found) => found.id === valueOf(event),
+            )?.id;
           }}
         ></gw-select>
         ${picked === undefined ? nothing : this.coordinatorBlock(picked)}
@@ -2745,7 +2927,9 @@ export class SettingsSheet extends Sheet implements Guard {
   }
 
   private issue() {
-    const decoded = decodeToken(this.tokenBody(this.tokenForm, this.tokenName.trim()));
+    const decoded = decodeToken(
+      this.tokenBody(this.tokenForm, this.tokenName.trim()),
+    );
 
     if (Option.isNone(decoded)) {
       this.say("tokens", {
@@ -2758,7 +2942,9 @@ export class SettingsSheet extends Sheet implements Guard {
 
     this.call(
       "tokens",
-      Effect.flatMap(Infra.Service, (service) => service.issueToken(decoded.value)),
+      Effect.flatMap(Infra.Service, (service) =>
+        service.issueToken(decoded.value),
+      ),
       (issued) => {
         this.issued = issued;
         this.tokens = [...this.tokens, issued.token];
@@ -2777,7 +2963,9 @@ export class SettingsSheet extends Sheet implements Guard {
 
     this.call(
       "tokens",
-      Effect.flatMap(Infra.Service, (service) => service.revokeToken({ id: token.id })),
+      Effect.flatMap(Infra.Service, (service) =>
+        service.revokeToken({ id: token.id }),
+      ),
       () => {
         remove();
         this.readDevices();
@@ -2795,9 +2983,13 @@ export class SettingsSheet extends Sheet implements Guard {
   private setScope(token: AccessToken, scope: "light" | "dashboard") {
     this.call(
       "tokens",
-      Effect.flatMap(Infra.Service, (service) => service.setTokenScope({ id: token.id, scope })),
+      Effect.flatMap(Infra.Service, (service) =>
+        service.setTokenScope({ id: token.id, scope }),
+      ),
       (changed) => {
-        this.tokens = this.tokens.map((each) => (each.id === changed.id ? changed : each));
+        this.tokens = this.tokens.map((each) =>
+          each.id === changed.id ? changed : each,
+        );
         this.readDevices();
 
         return `${changed.name} is ${scope === "light" ? "light" : "full"} from their next load`;
@@ -2820,7 +3012,9 @@ export class SettingsSheet extends Sheet implements Guard {
       data-switch-scope
       @click=${(event: Event) =>
         this.confirm(event, {
-          heading: light ? `Give ${token.name} the full dashboard?` : `Make ${token.name} light?`,
+          heading: light
+            ? `Give ${token.name} the full dashboard?`
+            : `Make ${token.name} light?`,
           text: light
             ? "They'll see everything and can do anything you can."
             : "They'll only be able to send requests and read their own replies.",
@@ -2858,7 +3052,10 @@ export class SettingsSheet extends Sheet implements Guard {
         tone: "bad",
         text: Match.value(form.scope).pipe(
           Match.when("light", () => "Pairing a light user needs their name."),
-          Match.when("home-assistant", () => "Pairing Home Assistant needs a name."),
+          Match.when(
+            "home-assistant",
+            () => "Pairing Home Assistant needs a name.",
+          ),
           Match.orElse(() => "Pairing a worker needs the machine it is for."),
         ),
       });
@@ -2868,7 +3065,9 @@ export class SettingsSheet extends Sheet implements Guard {
 
     this.call(
       "pairing",
-      Effect.flatMap(Infra.Service, (service) => service.startPairing(decoded.value)),
+      Effect.flatMap(Infra.Service, (service) =>
+        service.startPairing(decoded.value),
+      ),
       (pairing) => {
         this.pairing = pairing;
 
@@ -2893,12 +3092,16 @@ export class SettingsSheet extends Sheet implements Guard {
 
   private unsubscribe(subscription: Subscribed) {
     const remove = () => {
-      this.subscriptions = this.subscriptions.filter((each) => each.id !== subscription.id);
+      this.subscriptions = this.subscriptions.filter(
+        (each) => each.id !== subscription.id,
+      );
     };
 
     this.call(
       "notifications",
-      Effect.flatMap(Notifier.Service, (service) => service.unsubscribe({ id: subscription.id })),
+      Effect.flatMap(Notifier.Service, (service) =>
+        service.unsubscribe({ id: subscription.id }),
+      ),
       () => {
         remove();
 
@@ -3022,9 +3225,14 @@ export class SettingsSheet extends Sheet implements Guard {
           )}
         </ul>
         <div class="fields">
-          ${this.text("token-name", "New token name", this.tokenName, (value) => {
-            this.tokenName = value;
-          })}
+          ${this.text(
+            "token-name",
+            "New token name",
+            this.tokenName,
+            (value) => {
+              this.tokenName = value;
+            },
+          )}
           <gw-select
             label="Scope"
             data-field="token-scope"
@@ -3037,9 +3245,14 @@ export class SettingsSheet extends Sheet implements Guard {
           ></gw-select>
           ${
             token.scope === "worker"
-              ? this.text("token-machine", "Machine", token.machine, (machine) => {
-                  this.tokenForm = { ...token, machine };
-                })
+              ? this.text(
+                  "token-machine",
+                  "Machine",
+                  token.machine,
+                  (machine) => {
+                    this.tokenForm = { ...token, machine };
+                  },
+                )
               : nothing
           }
           ${
@@ -3051,7 +3264,9 @@ export class SettingsSheet extends Sheet implements Guard {
           }
         </div>
         <div class="row">
-          <gw-button size="small" data-issue @click=${() => this.issue()}>Issue token</gw-button>
+          <gw-button size="small" data-issue @click=${() => this.issue()}
+            >Issue token</gw-button
+          >
           ${this.note("tokens")}
         </div>
       </div>
@@ -3071,9 +3286,14 @@ export class SettingsSheet extends Sheet implements Guard {
           ></gw-select>
           ${
             pair.scope === "worker"
-              ? this.text("pair-machine", "Machine", pair.machine, (machine) => {
-                  this.pairForm = { ...pair, machine };
-                })
+              ? this.text(
+                  "pair-machine",
+                  "Machine",
+                  pair.machine,
+                  (machine) => {
+                    this.pairForm = { ...pair, machine };
+                  },
+                )
               : nothing
           }
           ${
@@ -3097,7 +3317,9 @@ export class SettingsSheet extends Sheet implements Guard {
           }
         </div>
         <div class="row">
-          <gw-button size="small" data-pair @click=${() => this.pair()}>Start pairing</gw-button>
+          <gw-button size="small" data-pair @click=${() => this.pair()}
+            >Start pairing</gw-button
+          >
           ${this.note("pairing")}
         </div>
         ${
@@ -3107,7 +3329,8 @@ export class SettingsSheet extends Sheet implements Guard {
                 data-pairing
                 code=${this.pairing.code}
                 link=${pairingLink(
-                  new URL(location.href).searchParams.get("server") ?? document.baseURI,
+                  new URL(location.href).searchParams.get("server") ??
+                    document.baseURI,
                   this.pairing.code,
                 )}
                 expires=${DateTime.formatIso(this.pairing.expiresAt)}
@@ -3135,7 +3358,8 @@ export class SettingsSheet extends Sheet implements Guard {
   private loadLimitsGroup() {
     if (this.saved === undefined) return nothing;
 
-    const form = this.limits ?? toLimitsForm(this.saved.loadLimits ?? defaultLoadLimits);
+    const form =
+      this.limits ?? toLimitsForm(this.saved.loadLimits ?? defaultLoadLimits);
 
     const limit = (id: string, key: keyof LimitsForm) =>
       this.field(
@@ -3152,8 +3376,10 @@ export class SettingsSheet extends Sheet implements Guard {
       <h3>When a machine is busy or stressed</h3>
       <div class="fields">
         ${limit("busy-memory", "busyMemory")} ${limit("busy-swap", "busySwap")}
-        ${limit("stressed-memory", "stressedMemory")} ${limit("stressed-swap", "stressedSwap")}
-        ${limit("load-multiple", "loadMultiple")} ${limit("in-use-memory", "inUseMemory")}
+        ${limit("stressed-memory", "stressedMemory")}
+        ${limit("stressed-swap", "stressedSwap")}
+        ${limit("load-multiple", "loadMultiple")}
+        ${limit("in-use-memory", "inUseMemory")}
         ${limit("in-use-load-multiple", "inUseLoadMultiple")}
         ${limit("min-free-disk", "minFreeDisk")}
       </div>
@@ -3173,7 +3399,10 @@ export class SettingsSheet extends Sheet implements Guard {
           data-save-limits
           ?disabled=${this.limits === undefined}
           @click=${() => {
-            const limits = fromLimitsForm(form, this.saved?.loadLimits ?? defaultLoadLimits);
+            const limits = fromLimitsForm(
+              form,
+              this.saved?.loadLimits ?? defaultLoadLimits,
+            );
 
             if (limits === undefined)
               this.say("limits", {
@@ -3206,7 +3435,10 @@ export class SettingsSheet extends Sheet implements Guard {
 
         return "Saved";
       },
-      (error) => (Predicate.isTagged(error, "SettingsRefused") ? error.message : "Not saved."),
+      (error) =>
+        Predicate.isTagged(error, "SettingsRefused")
+          ? error.message
+          : "Not saved.",
     );
   }
 
@@ -3231,7 +3463,9 @@ export class SettingsSheet extends Sheet implements Guard {
         }),
       ),
       (changed) => {
-        this.machines = this.machines.map((each) => (each.id === changed.id ? changed : each));
+        this.machines = this.machines.map((each) =>
+          each.id === changed.id ? changed : each,
+        );
 
         return name === ""
           ? `${machine.id} shows its id again`
@@ -3244,7 +3478,11 @@ export class SettingsSheet extends Sheet implements Guard {
   private backupsSection() {
     return html`<section data-section="backups">
       <div class="row">
-        <gw-button size="small" data-backup-now data-find="backup-now" @click=${() => this.backUp()}
+        <gw-button
+          size="small"
+          data-backup-now
+          data-find="backup-now"
+          @click=${() => this.backUp()}
           >Back up now</gw-button
         >
         ${this.note("backups")}
@@ -3255,7 +3493,9 @@ export class SettingsSheet extends Sheet implements Guard {
             html`<li class="item" data-backup=${backup.id}>
               <span>${DateTime.formatIso(backup.at)}</span>
               <span class="muted">${backup.bytes} bytes</span>
-              <gw-chip size="small" tone=${backup.integrity === "ok" ? "success" : "danger"}
+              <gw-chip
+                size="small"
+                tone=${backup.integrity === "ok" ? "success" : "danger"}
                 >${backup.integrity === "ok" ? "Integrity ok" : "Integrity failed"}</gw-chip
               >
             </li>`,
@@ -3304,12 +3544,16 @@ export class SettingsSheet extends Sheet implements Guard {
           });
 
           if (registration === undefined)
-            return yield* Effect.fail("The browser has no service worker for this page.");
+            return yield* Effect.fail(
+              "The browser has no service worker for this page.",
+            );
 
           const made = yield* Effect.tryPromise({
             try: async () => {
               // One made with another key, such as the server's last, can't be reused
-              await (await registration.pushManager.getSubscription())?.unsubscribe();
+              await (
+                await registration.pushManager.getSubscription()
+              )?.unsubscribe();
 
               return registration.pushManager.subscribe({
                 userVisibleOnly: true,
@@ -3323,7 +3567,11 @@ export class SettingsSheet extends Sheet implements Guard {
           const p256dh = keys?.["p256dh"];
           const auth = keys?.["auth"];
 
-          if (endpoint === undefined || p256dh === undefined || auth === undefined)
+          if (
+            endpoint === undefined ||
+            p256dh === undefined ||
+            auth === undefined
+          )
             return yield* Effect.fail("The browser gave no push keys.");
 
           return yield* service.subscribe({
@@ -3351,7 +3599,11 @@ export class SettingsSheet extends Sheet implements Guard {
 
     this.phoneBusy = true;
 
-    void (this.phonePush === "subscribed" ? appPush.unsubscribe() : appPush.subscribe())
+    void (
+      this.phonePush === "subscribed"
+        ? appPush.unsubscribe()
+        : appPush.subscribe()
+    )
       .then((state) => {
         this.phonePush = state;
         this.readDevices();
@@ -3412,7 +3664,11 @@ export class SettingsSheet extends Sheet implements Guard {
   }
 
   /** Turns one group of pushes on or off for one device. */
-  private setCategory(subscription: Subscribed, category: Category, on: boolean) {
+  private setCategory(
+    subscription: Subscribed,
+    category: Category,
+    on: boolean,
+  ) {
     const now = subscription.categories ?? [];
 
     const categories = Category.literals.filter((each) =>
@@ -3540,13 +3796,19 @@ export class SettingsSheet extends Sheet implements Guard {
         ${this.subscriptions.map(
           (subscription) =>
             html`<li class="item" data-subscription=${subscription.id}>
-              <strong>${subscription.label === "" ? subscription.id : subscription.label}</strong>
+              <strong
+                >${subscription.label === "" ? subscription.id : subscription.label}</strong
+              >
               ${
                 Predicate.isTagged(subscription.kind, "Light")
-                  ? html`<span class="muted" data-person>${subscription.kind.name}</span>`
+                  ? html`<span class="muted" data-person
+                      >${subscription.kind.name}</span
+                    >`
                   : nothing
               }
-              <span class="muted">Subscribed ${this.agoText(subscription.at)}</span>
+              <span class="muted"
+                >Subscribed ${this.agoText(subscription.at)}</span
+              >
               <gw-button
                 size="xs"
                 appearance="outlined"
@@ -3574,7 +3836,8 @@ export class SettingsSheet extends Sheet implements Guard {
       ${
         this.subscriptions.length === 0 && this.computers.length === 0
           ? html`<gw-empty-state heading="No device is subscribed"
-              >Subscribe this device above, or another from its own dashboard.</gw-empty-state
+              >Subscribe this device above, or another from its own
+              dashboard.</gw-empty-state
             >`
           : nothing
       }
@@ -3584,27 +3847,34 @@ export class SettingsSheet extends Sheet implements Guard {
 
   /** A full device's group switches, or what a device without them is sent. */
   private deviceGets(subscription: Subscribed) {
-    return DeviceKind.match(subscription.kind ?? DeviceKind.cases.Full.make({}), {
-      Full: () =>
-        html`<div class="categories" data-categories>
-          ${Category.literals.map(
-            (category) =>
-              html`<gw-switch
-                label=${categoryLabels[category]}
-                hint=${categoryHelp[category]}
-                data-category=${category}
-                data-find=${`category-${category}`}
-                .checked=${live((subscription.categories ?? []).includes(category))}
-                @change=${(event: Event) =>
-                  this.setCategory(subscription, category, checkedOf(event))}
-              ></gw-switch>`,
-          )}
-        </div>`,
-      Light: () =>
-        html`<span class="muted gets">Light user: only gets replies to their requests</span>`,
-      Revoked: () =>
-        html`<span class="muted gets">Its token was revoked, so it gets nothing</span>`,
-    });
+    return DeviceKind.match(
+      subscription.kind ?? DeviceKind.cases.Full.make({}),
+      {
+        Full: () =>
+          html`<div class="categories" data-categories>
+            ${Category.literals.map(
+              (category) =>
+                html`<gw-switch
+                  label=${categoryLabels[category]}
+                  hint=${categoryHelp[category]}
+                  data-category=${category}
+                  data-find=${`category-${category}`}
+                  .checked=${live((subscription.categories ?? []).includes(category))}
+                  @change=${(event: Event) =>
+                    this.setCategory(subscription, category, checkedOf(event))}
+                ></gw-switch>`,
+            )}
+          </div>`,
+        Light: () =>
+          html`<span class="muted gets"
+            >Light user: only gets replies to their requests</span
+          >`,
+        Revoked: () =>
+          html`<span class="muted gets"
+            >Its token was revoked, so it gets nothing</span
+          >`,
+      },
+    );
   }
 
   /** The section being shown: where there is room for both, one is always picked. */
@@ -3621,7 +3891,9 @@ export class SettingsSheet extends Sheet implements Guard {
         case "models":
           return this.modelsDirty();
         case "coordinators":
-          return this.coordinators.some((found) => this.coordinatorChanged(found));
+          return this.coordinators.some((found) =>
+            this.coordinatorChanged(found),
+          );
         case "machines":
           return this.limitsDirty();
         default:
@@ -3744,7 +4016,8 @@ export class SettingsSheet extends Sheet implements Guard {
 
     url.searchParams.set("section", id);
 
-    if (this.narrow && this.section === undefined) pushRow({ [fromList]: true }, url);
+    if (this.narrow && this.section === undefined)
+      pushRow({ [fromList]: true }, url);
     else history.replaceState(history.state, "", url);
 
     this.show(id, slide(this.shownSection(), id));
@@ -3777,7 +4050,11 @@ export class SettingsSheet extends Sheet implements Guard {
 
     const left = this.shownSection();
 
-    if (left !== undefined && asked !== left && this.unsavedIn().includes(left)) {
+    if (
+      left !== undefined &&
+      asked !== left &&
+      this.unsavedIn().includes(left)
+    ) {
       const url = new URL(location.href);
 
       if (this.section === undefined) url.searchParams.delete("section");
@@ -3839,21 +4116,29 @@ export class SettingsSheet extends Sheet implements Guard {
     const selector = `[data-find="${CSS.escape(id)}"]`;
 
     const shown = (element: Element | null | undefined) =>
-      element instanceof HTMLElement && element.getClientRects().length > 0 ? element : undefined;
+      element instanceof HTMLElement && element.getClientRects().length > 0
+        ? element
+        : undefined;
 
     return (
       shown(this.found(selector)) ??
       shown(
-        this.renderRoot.querySelector("upkeep-chat-settings")?.shadowRoot?.querySelector(selector),
+        this.renderRoot
+          .querySelector("upkeep-chat-settings")
+          ?.shadowRoot?.querySelector(selector),
       ) ??
-      (id.startsWith("coordinator-") ? this.found("[data-pick-menu]") : undefined)
+      (id.startsWith("coordinator-")
+        ? this.found("[data-pick-menu]")
+        : undefined)
     );
   }
 
   /** Marks a setting a search jumped to for a moment, and puts the focus on it. */
   private mark(element: HTMLElement) {
     clearTimeout(this.marking);
-    this.renderRoot.querySelector("[data-found]")?.removeAttribute("data-found");
+    this.renderRoot
+      .querySelector("[data-found]")
+      ?.removeAttribute("data-found");
     element.setAttribute("data-found", "");
     element.scrollIntoView({ block: "center" });
 
@@ -3876,7 +4161,9 @@ export class SettingsSheet extends Sheet implements Guard {
     this.markUntil = Date.now() + markWaitMs;
 
     if (setting.coordinator !== undefined)
-      this.coordinator = this.coordinators.find((found) => found.id === setting.coordinator)?.id;
+      this.coordinator = this.coordinators.find(
+        (found) => found.id === setting.coordinator,
+      )?.id;
 
     if (setting.id.startsWith("override-"))
       this.openBlocks = new Map(this.openBlocks).set(
@@ -3893,7 +4180,9 @@ export class SettingsSheet extends Sheet implements Guard {
   private readonly onFocus = (event: Event) => {
     const row = event
       .composedPath()
-      .find((each) => each instanceof HTMLElement && each.hasAttribute("data-key"));
+      .find(
+        (each) => each instanceof HTMLElement && each.hasAttribute("data-key"),
+      );
 
     if (row instanceof HTMLElement) this.cursor = row.dataset["key"];
   };
@@ -3927,7 +4216,9 @@ export class SettingsSheet extends Sheet implements Guard {
   private readonly onSearchKey = (event: KeyboardEvent) => {
     if (event.key === "ArrowDown") {
       event.preventDefault();
-      (this.found('.rows > .row[tabindex="0"]') ?? this.rowElements()[0])?.focus();
+      (
+        this.found('.rows > .row[tabindex="0"]') ?? this.rowElements()[0]
+      )?.focus();
     } else if (event.key === "Escape" && this.query !== "") {
       event.preventDefault();
       event.stopPropagation();
@@ -3953,20 +4244,23 @@ export class SettingsSheet extends Sheet implements Guard {
     }
   }
 
-  private readonly findings = memoised((query: string, all: ReadonlyArray<Setting>) =>
-    find(query, all),
+  private readonly findings = memoised(
+    (query: string, all: ReadonlyArray<Setting>) => find(query, all),
   );
 
   private rows(unsaved: ReadonlyArray<SectionId>) {
     const query = this.query.trim();
 
-    const hits = query === "" ? undefined : this.findings(query, this.settingList().all);
+    const hits =
+      query === "" ? undefined : this.findings(query, this.settingList().all);
 
     const shown = this.shownSection();
     const keys = hits?.map((hit) => hit.id) ?? sectionIds;
 
     const tabbable =
-      keys.find((key) => key === this.cursor) ?? keys.find((key) => key === shown) ?? keys[0];
+      keys.find((key) => key === this.cursor) ??
+      keys.find((key) => key === shown) ??
+      keys[0];
 
     if (hits !== undefined)
       return html`<div
@@ -3988,7 +4282,9 @@ export class SettingsSheet extends Sheet implements Guard {
               @click=${(event: Event) =>
                 this.jump(
                   hit,
-                  event.currentTarget instanceof Element ? event.currentTarget : undefined,
+                  event.currentTarget instanceof Element
+                    ? event.currentTarget
+                    : undefined,
                 )}
             >
               <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -3996,7 +4292,11 @@ export class SettingsSheet extends Sheet implements Guard {
               </svg>
               <span class="title">${hit.label}</span>
               <span class="hint">${hit.help}</span>
-              <span class="end"><gw-chip size="xs">${sections[hit.section].title}</gw-chip></span>
+              <span class="end"
+                ><gw-chip size="xs"
+                  >${sections[hit.section].title}</gw-chip
+                ></span
+              >
             </button>`,
         )}
         ${
@@ -4026,7 +4326,9 @@ export class SettingsSheet extends Sheet implements Guard {
           @click=${(event: Event) =>
             this.select(
               id,
-              event.currentTarget instanceof Element ? event.currentTarget : undefined,
+              event.currentTarget instanceof Element
+                ? event.currentTarget
+                : undefined,
             )}
         >
           <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -4045,9 +4347,13 @@ export class SettingsSheet extends Sheet implements Guard {
   private body(id: SectionId) {
     switch (id) {
       case "times":
-        return this.form === undefined ? nothing : this.settingsSection(this.form);
+        return this.form === undefined
+          ? nothing
+          : this.settingsSection(this.form);
       case "models":
-        return this.profilesForm === undefined ? nothing : this.modelsSection(this.profilesForm);
+        return this.profilesForm === undefined
+          ? nothing
+          : this.modelsSection(this.profilesForm);
       case "chat":
         return html`<upkeep-chat-settings></upkeep-chat-settings>`;
       case "coordinators":
@@ -4065,11 +4371,18 @@ export class SettingsSheet extends Sheet implements Guard {
 
   override render() {
     if (!this.loaded)
-      return html`<gw-skeleton-lines lines="6" aria-busy="true"></gw-skeleton-lines>`;
+      return html`<gw-skeleton-lines
+        lines="6"
+        aria-busy="true"
+      ></gw-skeleton-lines>`;
 
     const shown = this.shownSection();
 
-    const page = this.narrow ? (this.section === undefined ? "list" : "detail") : undefined;
+    const page = this.narrow
+      ? this.section === undefined
+        ? "list"
+        : "detail"
+      : undefined;
 
     return html`<upkeep-split page=${page ?? nothing} storage-key=${widthKey}>
         <div class="list" slot="list" data-pane="list">
@@ -4125,7 +4438,12 @@ export class SettingsSheet extends Sheet implements Guard {
         @close=${this.answered}
       >
         <p>${this.asking?.text}</p>
-        <gw-button slot="actions" size="small" variant="danger" value="confirm" data-confirm
+        <gw-button
+          slot="actions"
+          size="small"
+          variant="danger"
+          value="confirm"
+          data-confirm
           >${this.asking?.label ?? "Confirm"}</gw-button
         >
       </gw-popover>
@@ -4135,7 +4453,11 @@ export class SettingsSheet extends Sheet implements Guard {
 
   override updated() {
     this.dataset["section"] = this.shownSection() ?? "";
-    this.dataset["page"] = this.narrow ? (this.section === undefined ? "list" : "detail") : "split";
+    this.dataset["page"] = this.narrow
+      ? this.section === undefined
+        ? "list"
+        : "detail"
+      : "split";
     this.dataset["query"] = this.query;
     this.dataset["unsaved"] = this.unsavedIn().join(",");
     this.dataset["asking"] = String(this.asking !== undefined);
@@ -4143,7 +4465,8 @@ export class SettingsSheet extends Sheet implements Guard {
     if (this.markedId === undefined) delete this.dataset["marked"];
     else this.dataset["marked"] = this.markedId;
 
-    if (this.toMark !== undefined && Date.now() > this.markUntil) this.toMark = undefined;
+    if (this.toMark !== undefined && Date.now() > this.markUntil)
+      this.toMark = undefined;
 
     // A setting a search jumped to is marked as soon as it is drawn
     if (this.toMark !== undefined) {
@@ -4161,7 +4484,11 @@ export class SettingsSheet extends Sheet implements Guard {
     }
 
     // The list was hidden behind a page: its scroll and its row come back with it
-    if (this.narrow && this.section === undefined && this.returnTo !== undefined) {
+    if (
+      this.narrow &&
+      this.section === undefined &&
+      this.returnTo !== undefined
+    ) {
       const rows = this.found(".rows");
 
       if (rows !== undefined) rows.scrollTop = this.listScroll;

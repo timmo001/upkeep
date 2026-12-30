@@ -19,7 +19,8 @@ export interface CommentSlot extends LineSpot {
   readonly comment: true;
 }
 
-export const spotKey = (spot: LineSpot) => `${spot.path}:${spot.side}:${spot.line}`;
+export const spotKey = (spot: LineSpot) =>
+  `${spot.path}:${spot.side}:${spot.line}`;
 
 const spotOf = (path: string, row: HTMLElement): LineSpot => ({
   path,
@@ -74,14 +75,17 @@ export class Fields {
       const area = box.querySelector("textarea");
 
       if (comment === undefined) this.#made.delete(key);
-      else if (area !== null && area.value !== comment.text) area.value = comment.text;
+      else if (area !== null && area.value !== comment.text)
+        area.value = comment.text;
     }
   }
 }
 
 const listening = new WeakSet<ShadowRoot>();
 
-const rowsOf = (root: ShadowRoot) => [...root.querySelectorAll<HTMLElement>("[data-line]")];
+const rowsOf = (root: ShadowRoot) => [
+  ...root.querySelectorAll<HTMLElement>("[data-line]"),
+];
 
 const moveTo = (rows: ReadonlyArray<HTMLElement>, to: HTMLElement) => {
   for (const row of rows) row.tabIndex = row === to ? 0 : -1;
@@ -93,7 +97,11 @@ const moveTo = (rows: ReadonlyArray<HTMLElement>, to: HTMLElement) => {
  * Makes a drawn file's lines one tab stop: the arrows, Home and End move
  * between them, removed lines too, and Enter or Space presses one.
  */
-export const keyboardLines = (root: ShadowRoot, path: string, press: (spot: LineSpot) => void) => {
+export const keyboardLines = (
+  root: ShadowRoot,
+  path: string,
+  press: (spot: LineSpot) => void,
+) => {
   const rows = rowsOf(root);
   const current = rows.find((row) => row.tabIndex === 0) ?? rows[0];
 

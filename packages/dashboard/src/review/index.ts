@@ -79,7 +79,13 @@ import "../pull/index.ts";
 import { memoised } from "../live/support.ts";
 import { namesOf } from "../sessions/moves.ts";
 import { Sheet, sheetStyles, type Services } from "../search/sheet.ts";
-import { changeDiff, changeSummary, fileCounts, filesHeading, filesOfChange } from "./code.ts";
+import {
+  changeDiff,
+  changeSummary,
+  fileCounts,
+  filesHeading,
+  filesOfChange,
+} from "./code.ts";
 import { followLink } from "../decisions/links.ts";
 import { followGithubLink } from "../shell/github-link.ts";
 import { apply, chainOf, land, unified, wholePage } from "./diff.ts";
@@ -110,14 +116,17 @@ const reading: Read = { kind: "loading" };
 const noMachines: ReadonlyArray<Machine> = [];
 
 /** Fields and controls that own their keys: j and k leave them alone. */
-const owns = "input, textarea, select, gw-input, gw-menu-button, gw-segmented, [contenteditable]";
+const owns =
+  "input, textarea, select, gw-input, gw-menu-button, gw-segmented, [contenteditable]";
 
 /** What the item is called on its line: a skill change says so, whatever kind it was held as. */
 const labelOf = (item: Held) =>
   categoryOf(item) === "skill" ? "Skill change" : kindLabel[item.kind];
 
 /** A page's proposals gathered by what they replace, in the order they land. */
-type Layout = ReadonlyArray<readonly [WikiPath, ReadonlyArray<Cluster<Proposal>>]>;
+type Layout = ReadonlyArray<
+  readonly [WikiPath, ReadonlyArray<Cluster<Proposal>>]
+>;
 
 /** The page as each proposal finds it, landing one after another on what the last wrote. */
 interface Chain {
@@ -208,7 +217,8 @@ export class Review extends Sheet implements AnswerHost {
         align-items: flex-start;
         justify-content: space-between;
         padding: var(--gw-space-3) var(--gw-space-4);
-        border-block-end: var(--gw-border-width) solid var(--gw-color-border-quiet);
+        border-block-end: var(--gw-border-width) solid
+          var(--gw-color-border-quiet);
       }
 
       .heading {
@@ -278,7 +288,8 @@ export class Review extends Sheet implements AnswerHost {
         min-height: var(--gw-target-min, 2.25rem);
         padding: var(--gw-space-2) var(--gw-space-3);
         cursor: pointer;
-        border-block-end: var(--gw-border-width) solid var(--gw-color-border-quiet);
+        border-block-end: var(--gw-border-width) solid
+          var(--gw-color-border-quiet);
       }
 
       .row:hover {
@@ -493,7 +504,8 @@ export class Review extends Sheet implements AnswerHost {
         gap: var(--gw-space-2);
         min-width: 0;
         padding: var(--gw-space-2) 0 0;
-        border-block-end: var(--gw-border-width) solid var(--gw-color-border-quiet);
+        border-block-end: var(--gw-border-width) solid
+          var(--gw-color-border-quiet);
       }
 
       .clash > gw-alert,
@@ -605,7 +617,9 @@ export class Review extends Sheet implements AnswerHost {
     this.names = new Map();
     this.done = false;
 
-    this.addEventListener("click", (event) => followGithubLink(event, this.open.value));
+    this.addEventListener("click", (event) =>
+      followGithubLink(event, this.open.value),
+    );
     this.addEventListener("keydown", this.onKey);
 
     new ContextConsumer(this, {
@@ -634,7 +648,9 @@ export class Review extends Sheet implements AnswerHost {
     this.pages = new Map();
     this.calls.run(
       remote,
-      Effect.flatMap(Coordinators.Service, (coordinators) => coordinators.list()).pipe(
+      Effect.flatMap(Coordinators.Service, (coordinators) =>
+        coordinators.list(),
+      ).pipe(
         Effect.tap((list) =>
           Effect.sync(() => {
             this.names = new Map(list.map((each) => [each.id, each.name]));
@@ -701,7 +717,9 @@ export class Review extends Sheet implements AnswerHost {
 
     const found =
       wanted === undefined
-        ? items.find((each) => each.kind === "wiki-change" || each.kind === "review")
+        ? items.find(
+            (each) => each.kind === "wiki-change" || each.kind === "review",
+          )
         : items.find((each) => each.id === wanted);
 
     if (found !== undefined) {
@@ -710,7 +728,9 @@ export class Review extends Sheet implements AnswerHost {
       return found;
     }
 
-    return this.last !== undefined && this.answers.busy.has(this.last.id) ? this.last : undefined;
+    return this.last !== undefined && this.answers.busy.has(this.last.id)
+      ? this.last
+      : undefined;
   }
 
   /** What j and k move between: a wiki batch's proposals, or a review's files. */
@@ -740,13 +760,17 @@ export class Review extends Sheet implements AnswerHost {
   /** The proposals still to decide, in the order they land. */
   private visible(): ReadonlyArray<Proposal> {
     return this.loaded.kind === "ready"
-      ? this.loaded.proposals.filter((proposal) => !this.rejected.has(proposal.id))
+      ? this.loaded.proposals.filter(
+          (proposal) => !this.rejected.has(proposal.id),
+        )
       : [];
   }
 
   /** The proposals still to decide, by page and by what they replace. */
   private layout(): Layout {
-    return pagesOf(this.visible()).map(([path, group]) => [path, clustersOf(group)] as const);
+    return pagesOf(this.visible()).map(
+      ([path, group]) => [path, clustersOf(group)] as const,
+    );
   }
 
   /** How many entries have several changes that replace each other. */
@@ -761,7 +785,9 @@ export class Review extends Sheet implements AnswerHost {
   /** The row of a proposal, a file or an entry's result, found by its name. */
   private proposalRow(id: string) {
     const found = Array.from(
-      this.renderRoot.querySelectorAll("[data-proposal], [data-file], [data-result]"),
+      this.renderRoot.querySelectorAll(
+        "[data-proposal], [data-file], [data-result]",
+      ),
     ).find((row) => row instanceof HTMLElement && rowName(row) === id);
 
     return found instanceof HTMLElement ? found : undefined;
@@ -849,7 +875,9 @@ export class Review extends Sheet implements AnswerHost {
 
     this.calls.run(
       remote,
-      Effect.flatMap(HeldService.Service, (held) => held.detail({ held: item.id })).pipe(
+      Effect.flatMap(HeldService.Service, (held) =>
+        held.detail({ held: item.id }),
+      ).pipe(
         Effect.match({
           onSuccess: (detail): Code =>
             detail === null ? { kind: "none" } : { kind: "ready", detail },
@@ -900,9 +928,13 @@ export class Review extends Sheet implements AnswerHost {
     const key = rows.map(({ id }) => id).join(",");
     const known = this.chains.get(path);
 
-    if (known !== undefined && known.read === read && known.key === key) return known;
+    if (known !== undefined && known.read === read && known.key === key)
+      return known;
 
-    const { before } = chainOf(read.kind === "found" ? read.page.markdown : "", rows);
+    const { before } = chainOf(
+      read.kind === "found" ? read.page.markdown : "",
+      rows,
+    );
 
     const chain: Chain = { read, key, before };
 
@@ -920,7 +952,10 @@ export class Review extends Sheet implements AnswerHost {
 
     const before = chain.before.get(proposal.id) ?? "";
 
-    const value = unified(proposal.path, wholePage(before, apply(before, proposal)));
+    const value = unified(
+      proposal.path,
+      wholePage(before, apply(before, proposal)),
+    );
 
     this.diffs.set(proposal.id, { chain, value });
 
@@ -937,7 +972,10 @@ export class Review extends Sheet implements AnswerHost {
 
     const before = chain.before.get(cluster.proposals[0]?.id ?? "") ?? "";
 
-    const value = unified(path, wholePage(before, land(before, cluster.proposals)));
+    const value = unified(
+      path,
+      wholePage(before, land(before, cluster.proposals)),
+    );
 
     this.diffs.set(id, { chain, value });
 
@@ -949,11 +987,13 @@ export class Review extends Sheet implements AnswerHost {
     switch (read.kind) {
       case "missing":
         return html`<gw-alert tone="info"
-          >This page isn't in the wiki yet, so the whole proposal is new.</gw-alert
+          >This page isn't in the wiki yet, so the whole proposal is
+          new.</gw-alert
         >`;
       case "failed":
         return html`<gw-alert tone="warning"
-          >The server didn't answer for this page, so only the new text shows.</gw-alert
+          >The server didn't answer for this page, so only the new text
+          shows.</gw-alert
         >`;
       case "loading":
       case "found":
@@ -962,7 +1002,10 @@ export class Review extends Sheet implements AnswerHost {
   }
 
   /** The diff, or what stands in for it while the page is read and when there's nothing to change. */
-  private patchView(value: { readonly patch: string } | undefined, unchanged: string) {
+  private patchView(
+    value: { readonly patch: string } | undefined,
+    unchanged: string,
+  ) {
     if (value === undefined)
       return html`<gw-skeleton-lines
         lines="4"
@@ -970,7 +1013,8 @@ export class Review extends Sheet implements AnswerHost {
         aria-label="Reading the page"
       ></gw-skeleton-lines>`;
 
-    if (value.patch === "") return html`<p class="recommended" data-unchanged>${unchanged}</p>`;
+    if (value.patch === "")
+      return html`<p class="recommended" data-unchanged>${unchanged}</p>`;
 
     return html`<upkeep-diff copy .patch=${value.patch}></upkeep-diff>`;
   }
@@ -978,7 +1022,8 @@ export class Review extends Sheet implements AnswerHost {
   private detail(proposal: Proposal) {
     const read = this.pages.get(proposal.path) ?? reading;
 
-    const value = read.kind === "loading" ? undefined : this.diffOf(proposal, read);
+    const value =
+      read.kind === "loading" ? undefined : this.diffOf(proposal, read);
 
     const only = this.visible().length === 1;
     const queued = this.queued.has(proposal.id);
@@ -988,7 +1033,10 @@ export class Review extends Sheet implements AnswerHost {
         <h4>${this.headingOf(proposal)}</h4>
         ${
           queued
-            ? html`<gw-chip size="small" tone="success" data-queued=${proposal.id}
+            ? html`<gw-chip
+                size="small"
+                tone="success"
+                data-queued=${proposal.id}
                 >Queued to land</gw-chip
               >`
             : only
@@ -1021,7 +1069,8 @@ export class Review extends Sheet implements AnswerHost {
           ${
             value === undefined
               ? nothing
-              : html`· <span data-counts>+${value.added} −${value.removed}</span>`
+              : html`·
+                  <span data-counts>+${value.added} −${value.removed}</span>`
           }
         </dd>
       </dl>
@@ -1034,9 +1083,13 @@ export class Review extends Sheet implements AnswerHost {
   private resultDetail(path: WikiPath, cluster: Cluster<Proposal>) {
     const read = this.pages.get(path) ?? reading;
 
-    const value = read.kind === "loading" ? undefined : this.resultOf(path, cluster, read);
+    const value =
+      read.kind === "loading" ? undefined : this.resultOf(path, cluster, read);
 
-    return html`<div class="detail" data-result-detail=${`${path}|${cluster.key}`}>
+    return html`<div
+      class="detail"
+      data-result-detail=${`${path}|${cluster.key}`}
+    >
       ${this.note(read)}
       ${this.patchView(value, "The page already says this: approving them changes nothing.")}
     </div>`;
@@ -1044,7 +1097,8 @@ export class Review extends Sheet implements AnswerHost {
 
   /** What a proposal is called on its panel: its entry, or for a whole page whether it's new or replaces one. */
   private headingOf(proposal: Proposal) {
-    if (proposal.kind !== "new-page") return proposal.heading ?? "The page's body";
+    if (proposal.kind !== "new-page")
+      return proposal.heading ?? "The page's body";
 
     const read = this.pages.get(proposal.path);
 
@@ -1082,7 +1136,10 @@ export class Review extends Sheet implements AnswerHost {
 
   /** Whether the change is where the user is: picked, or its row has the focus. */
   private atProposal(id: string) {
-    return this.picked.selected === id || this.proposalRow(id)?.matches(":focus-within") === true;
+    return (
+      this.picked.selected === id ||
+      this.proposalRow(id)?.matches(":focus-within") === true
+    );
   }
 
   /** What the sheet's one closing toast says: how many changes were queued and how many rejected, when it was both. */
@@ -1104,7 +1161,9 @@ export class Review extends Sheet implements AnswerHost {
 
   /** The menu of a change's row: what its page's own buttons do, when it has them. */
   private readonly rowMenu = new RowMenu((row) => {
-    const proposal = this.visible().find((each) => each.id === row.getAttribute("data-proposal"));
+    const proposal = this.visible().find(
+      (each) => each.id === row.getAttribute("data-proposal"),
+    );
 
     return proposal === undefined
       ? undefined
@@ -1137,7 +1196,9 @@ export class Review extends Sheet implements AnswerHost {
 
   /** Presses the change's own button when it's in view, so why it didn't work shows under it; else a toast says it. */
   private fromMenu(verb: "approve" | "reject", proposal: Proposal) {
-    const button = this.renderRoot.querySelector(`[data-${verb}="${proposal.id}"]`);
+    const button = this.renderRoot.querySelector(
+      `[data-${verb}="${proposal.id}"]`,
+    );
 
     if (button instanceof GwActionButton && button.checkVisibility()) {
       void button.run();
@@ -1166,12 +1227,16 @@ export class Review extends Sheet implements AnswerHost {
     return this.decide(
       "reject",
       proposal,
-      Effect.flatMap(Wiki.Service, (wiki) => wiki.reject({ proposal: proposal.id })).pipe(
+      Effect.flatMap(Wiki.Service, (wiki) =>
+        wiki.reject({ proposal: proposal.id }),
+      ).pipe(
         Effect.map(gone),
         // Already rejected, landed or deleted elsewhere: it's gone either way
         Effect.catchTag("ProposalNotFound", () => Effect.sync(gone)),
         Effect.catchCause(() =>
-          Effect.succeed("The server didn't answer, so the change isn't rejected. Try again."),
+          Effect.succeed(
+            "The server didn't answer, so the change isn't rejected. Try again.",
+          ),
         ),
       ),
     );
@@ -1194,7 +1259,9 @@ export class Review extends Sheet implements AnswerHost {
     return this.decide(
       "approve",
       proposal,
-      Effect.flatMap(Wiki.Service, (wiki) => wiki.approve({ proposal: proposal.id })).pipe(
+      Effect.flatMap(Wiki.Service, (wiki) =>
+        wiki.approve({ proposal: proposal.id }),
+      ).pipe(
         Effect.map(queued),
         // Not approved: show what the change really is now
         Effect.catchTag("NotApproved", () =>
@@ -1206,7 +1273,10 @@ export class Review extends Sheet implements AnswerHost {
 
               // Rejected or landed elsewhere: gone from the sheet either way
               if (now === undefined) {
-                this.rejectedNow(proposal, held && next !== undefined ? next : undefined);
+                this.rejectedNow(
+                  proposal,
+                  held && next !== undefined ? next : undefined,
+                );
 
                 return undefined;
               }
@@ -1217,7 +1287,9 @@ export class Review extends Sheet implements AnswerHost {
         ),
         Effect.catchTag("ProposalNotFound", () => Effect.sync(queued)),
         Effect.catchCause(() =>
-          Effect.succeed("The server didn't answer, so the change isn't approved. Try again."),
+          Effect.succeed(
+            "The server didn't answer, so the change isn't approved. Try again.",
+          ),
         ),
       ),
     );
@@ -1252,7 +1324,10 @@ export class Review extends Sheet implements AnswerHost {
       .then((why) => {
         if (why === undefined) return;
 
-        if (this.renderRoot.querySelector(`[data-${verb}="${proposal.id}"]`) === null)
+        if (
+          this.renderRoot.querySelector(`[data-${verb}="${proposal.id}"]`) ===
+          null
+        )
           toast(why, { tone: "danger", key: "review" });
 
         throw new Error(why);
@@ -1281,7 +1356,9 @@ export class Review extends Sheet implements AnswerHost {
 
     // Anything else starts on the item's heading: an answer is never where the focus lands, so Enter on open can't push, drop or send anything
     const target =
-      first === undefined ? this.renderRoot.querySelector("[data-title]") : this.proposalRow(first);
+      first === undefined
+        ? this.renderRoot.querySelector("[data-title]")
+        : this.proposalRow(first);
 
     if (!(target instanceof HTMLElement)) return;
 
@@ -1292,7 +1369,9 @@ export class Review extends Sheet implements AnswerHost {
   /** gw-sheet puts the focus on its close button as it opens, so that is when the proposals take it. */
   private readonly onSheetFocus = (event: FocusEvent) => {
     if (
-      !event.composedPath().some((target) => target instanceof Element && target.matches(".close"))
+      !event
+        .composedPath()
+        .some((target) => target instanceof Element && target.matches(".close"))
     )
       return;
 
@@ -1311,13 +1390,18 @@ export class Review extends Sheet implements AnswerHost {
   private revealFile(path: string) {
     this.revealed = path;
 
-    void this.updateComplete.then(() => this.renderRoot.querySelector("upkeep-diff")?.reveal(path));
+    void this.updateComplete.then(() =>
+      this.renderRoot.querySelector("upkeep-diff")?.reveal(path),
+    );
   }
 
   private readonly onKey = (event: KeyboardEvent) => {
-    if (event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return;
+    if (event.ctrlKey || event.metaKey || event.altKey || event.isComposing)
+      return;
 
-    const path = event.composedPath().filter((target) => target instanceof Element);
+    const path = event
+      .composedPath()
+      .filter((target) => target instanceof Element);
 
     // Escape closes the page on a narrow screen before it closes the sheet, unless a field or a menu has it
     if (
@@ -1359,12 +1443,17 @@ export class Review extends Sheet implements AnswerHost {
     const step = steps.get(event.key);
 
     // The arrows scroll a page: they move between rows only from a row
-    if (step === undefined || (event.key.startsWith("Arrow") && id === undefined)) return;
+    if (
+      step === undefined ||
+      (event.key.startsWith("Arrow") && id === undefined)
+    )
+      return;
 
     const order = this.order();
     const at = id === undefined ? -1 : order.indexOf(id);
 
-    const next = order[at === -1 ? (step === 1 ? 0 : order.length - 1) : at + step];
+    const next =
+      order[at === -1 ? (step === 1 ? 0 : order.length - 1) : at + step];
 
     event.preventDefault();
 
@@ -1399,7 +1488,9 @@ export class Review extends Sheet implements AnswerHost {
   private reconcile(item: Held | undefined) {
     const wiki = item?.kind === "wiki-change";
 
-    const ready = wiki ? this.loaded.kind === "ready" : this.code.kind === "ready";
+    const ready = wiki
+      ? this.loaded.kind === "ready"
+      : this.code.kind === "ready";
 
     if (item === undefined || !ready) return;
 
@@ -1415,12 +1506,14 @@ export class Review extends Sheet implements AnswerHost {
         this.picked.select(
           at < 0
             ? order[0]
-            : [...this.lastOrder.slice(at + 1), ...this.lastOrder.slice(0, at).toReversed()].find(
-                (id) => order.includes(id),
-              ),
+            : [
+                ...this.lastOrder.slice(at + 1),
+                ...this.lastOrder.slice(0, at).toReversed(),
+              ].find((id) => order.includes(id)),
         );
       }
-    } else if (chosen === undefined && !this.picked.narrow) this.picked.select(order[0]);
+    } else if (chosen === undefined && !this.picked.narrow)
+      this.picked.select(order[0]);
 
     this.lastOrder = order;
 
@@ -1534,8 +1627,9 @@ export class Review extends Sheet implements AnswerHost {
         clashes > 0
           ? html`<p class="reason" data-blocked>
               ${actingLabels(item)} is off while
-              ${clashes === 1 ? "one entry has" : `${clashes} entries have`} changes that replace
-              each other: it would keep only the last of each. Reject the ones to leave out first.
+              ${clashes === 1 ? "one entry has" : `${clashes} entries have`}
+              changes that replace each other: it would keep only the last of
+              each. Reject the ones to leave out first.
             </p>`
           : nothing
       }
@@ -1568,7 +1662,11 @@ export class Review extends Sheet implements AnswerHost {
 
     const count = (layout ?? []).reduce(
       (sum, [, clusters]) =>
-        sum + clusters.reduce((inner, cluster) => inner + cluster.proposals.length, 0),
+        sum +
+        clusters.reduce(
+          (inner, cluster) => inner + cluster.proposals.length,
+          0,
+        ),
       0,
     );
 
@@ -1587,8 +1685,8 @@ export class Review extends Sheet implements AnswerHost {
         <h3 data-title tabindex="-1">
           ${
             wiki
-              ? html`${count} ${count === 1 ? "change" : "changes"} to ${layout.length}
-                ${layout.length === 1 ? "page" : "pages"}`
+              ? html`${count} ${count === 1 ? "change" : "changes"} to
+                ${layout.length} ${layout.length === 1 ? "page" : "pages"}`
               : item.title
           }
         </h3>
@@ -1606,7 +1704,9 @@ export class Review extends Sheet implements AnswerHost {
               </div>`
             : recommended === undefined
               ? nothing
-              : html`<p class="recommended" data-recommendation>Recommended: ${recommended}</p>`
+              : html`<p class="recommended" data-recommendation>
+                  Recommended: ${recommended}
+                </p>`
         }
       </div>
       ${this.footer(item, clashes)}
@@ -1636,7 +1736,10 @@ export class Review extends Sheet implements AnswerHost {
   private rowProps(id: string) {
     return {
       current: this.picked.selected === id ? "true" : "false",
-      tab: (this.reached ?? this.picked.selected ?? this.order()[0]) === id ? 0 : -1,
+      tab:
+        (this.reached ?? this.picked.selected ?? this.order()[0]) === id
+          ? 0
+          : -1,
     };
   }
 
@@ -1690,7 +1793,10 @@ export class Review extends Sheet implements AnswerHost {
           cluster.proposals,
           (proposal) => proposal.id,
           (proposal, at) =>
-            this.proposalItem(proposal, `${this.headingOf(proposal)} · ${at + 1} of ${count}`),
+            this.proposalItem(
+              proposal,
+              `${this.headingOf(proposal)} · ${at + 1} of ${count}`,
+            ),
         )}
       </ul>
     </li>`;
@@ -1705,7 +1811,9 @@ export class Review extends Sheet implements AnswerHost {
 
     const result = this.results().find((each) => each.id === chosen);
 
-    return result === undefined ? nothing : this.resultDetail(result.path, result.cluster);
+    return result === undefined
+      ? nothing
+      : this.resultDetail(result.path, result.cluster);
   }
 
   /** The batch: its proposals by page as the list, and the one picked beside it. */
@@ -1737,7 +1845,8 @@ export class Review extends Sheet implements AnswerHost {
                     (cluster) => {
                       const [only] = cluster.proposals;
 
-                      return cluster.proposals.length === 1 && only !== undefined
+                      return cluster.proposals.length === 1 &&
+                        only !== undefined
                         ? this.proposalItem(only, this.headingOf(only))
                         : this.clash(path, cluster);
                     },
@@ -1793,7 +1902,13 @@ export class Review extends Sheet implements AnswerHost {
         item,
         detail,
         this.nameOf(item.coordinator),
-        (link) => followLink(link, item.coordinator, this.open.value, this.selected.value),
+        (link) =>
+          followLink(
+            link,
+            item.coordinator,
+            this.open.value,
+            this.selected.value,
+          ),
         this.machineNames(this.moving.value?.machines ?? noMachines),
       )}
     </div>`;
@@ -1831,8 +1946,8 @@ export class Review extends Sheet implements AnswerHost {
         </ul>
       </div>
       <div class="page" slot="detail" data-page-of=${chosen ?? ""}>
-        ${this.back("Back to the files")} ${this.picked.narrow ? nothing : summary}
-        ${changeDiff(detail)}
+        ${this.back("Back to the files")}
+        ${this.picked.narrow ? nothing : summary} ${changeDiff(detail)}
       </div>
     </upkeep-split>`;
   }
@@ -1842,8 +1957,8 @@ export class Review extends Sheet implements AnswerHost {
     if (item.kind !== "review")
       return categoryOf(item) === "skill"
         ? html`<gw-alert tone="info" data-no-change
-            >Upkeep didn't keep this change's diff, so there's nothing to look at.
-            ${noDiffOffer(item)}</gw-alert
+            >Upkeep didn't keep this change's diff, so there's nothing to look
+            at. ${noDiffOffer(item)}</gw-alert
           >`
         : nothing;
 
@@ -1900,8 +2015,9 @@ export class Review extends Sheet implements AnswerHost {
     )
       return html`<div class="body" data-plain>
         <gw-alert tone="warning" data-unpaired>
-          This browser isn't paired with Upkeep, so it can't show what's waiting. To pair it, set a
-          dashboard token as <code>upkeep.token</code> in its local storage for this address, then
+          This browser isn't paired with Upkeep, so it can't show what's
+          waiting. To pair it, set a dashboard token as
+          <code>upkeep.token</code> in its local storage for this address, then
           reload this page.
         </gw-alert>
       </div>`;

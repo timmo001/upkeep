@@ -63,16 +63,21 @@ export const threadUrl = Effect.gen(function* () {
 
   return (subject: string) =>
     Effect.gen(function* () {
-      const [thread] = yield* sql<{ readonly id: string }>`SELECT id FROM inbox_threads
+      const [thread] = yield* sql<{
+        readonly id: string;
+      }>`SELECT id FROM inbox_threads
         WHERE subject = ${subject} ORDER BY id DESC LIMIT 1`;
 
       if (thread === undefined) return undefined;
 
       const door = yield* threadDoor(thread.id);
 
-      const address = door === undefined ? undefined : yield* inboxAddress(door);
+      const address =
+        door === undefined ? undefined : yield* inboxAddress(door);
 
-      return address === undefined ? undefined : remoteThread(address, thread.id);
+      return address === undefined
+        ? undefined
+        : remoteThread(address, thread.id);
     }).pipe(Effect.provideService(SqlClient.SqlClient, sql), Effect.orDie);
 });
 

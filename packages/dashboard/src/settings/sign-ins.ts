@@ -88,7 +88,10 @@ export class SignIns extends Sheet {
   protected override opened(remote: Remote) {
     this.calls.run(
       remote,
-      this.load().pipe(Effect.ignore, Effect.repeat(Schedule.spaced("10 seconds"))),
+      this.load().pipe(
+        Effect.ignore,
+        Effect.repeat(Schedule.spaced("10 seconds")),
+      ),
     );
   }
 
@@ -156,7 +159,9 @@ export class SignIns extends Sheet {
           : html`<strong>${token.name}</strong>`
       }
       ${token.id === me?.token ? html`<span class="muted">This one</span>` : nothing}
-      <gw-chip size="small">${token.approves === true ? "Counts" : "Doesn't count"}</gw-chip>
+      <gw-chip size="small"
+        >${token.approves === true ? "Counts" : "Doesn't count"}</gw-chip
+      >
       <span class="muted"
         >Made ${when(token.createdAt)},
         ${token.lastUsed === undefined ? "never used" : `last used ${when(token.lastUsed)}`}</span
@@ -171,7 +176,9 @@ export class SignIns extends Sheet {
               ?disabled=${this.busy}
               @click=${() =>
                 this.change(
-                  Effect.flatMap(Infra.Service, (infra) => infra.countToken({ id: token.id })),
+                  Effect.flatMap(Infra.Service, (infra) =>
+                    infra.countToken({ id: token.id }),
+                  ),
                 )}
               >Make this one count</gw-button
             >`
@@ -187,23 +194,25 @@ export class SignIns extends Sheet {
 
     const choices = claimable(tokens, this.me ?? {});
     const rest = tokens.filter((token) => !choices.includes(token));
-    const names = choices.filter((token) => this.picked.has(token.id)).map((token) => token.name);
+    const names = choices
+      .filter((token) => this.picked.has(token.id))
+      .map((token) => token.name);
     const [first, ...others] = choices
       .filter((token) => this.picked.has(token.id))
       .map((token) => token.id);
 
     return html`<h3>Sign-ins that can approve pull requests</h3>
       <p class="muted">
-        Upkeep opens a pull request in your name only when you approve it from a sign-in you made.
-        One an agent could have made doesn't count. This makes a faked approval harder, not
-        impossible.
+        Upkeep opens a pull request in your name only when you approve it from a
+        sign-in you made. One an agent could have made doesn't count. This makes
+        a faked approval harder, not impossible.
       </p>
       ${
         choices.length === 0
           ? nothing
           : html`<gw-alert tone="warning" data-claim>
-                Which of these did you make yourself? Tick only those. You're asked this once, and
-                the ones you don't tick stay as they are.
+                Which of these did you make yourself? Tick only those. You're
+                asked this once, and the ones you don't tick stay as they are.
               </gw-alert>
               <ul>
                 ${choices.map((token) => this.row(token, true))}
@@ -211,7 +220,8 @@ export class SignIns extends Sheet {
               ${
                 this.asking
                   ? html`<p role="status">
-                      These will count: ${names.join(", ")}. This can't be asked again.
+                      These will count: ${names.join(", ")}. This can't be asked
+                      again.
                     </p>`
                   : nothing
               }

@@ -316,7 +316,8 @@ const detail = ServerRpcs.toLayerHandler(
       if (kept?.pull === undefined) return kept;
 
       const { about } = yield* held.get(input);
-      const url = about.thread === undefined ? undefined : yield* addressOf(about.thread);
+      const url =
+        about.thread === undefined ? undefined : yield* addressOf(about.thread);
 
       return url === undefined ? kept : { ...kept, threadUrl: url };
     });

@@ -144,7 +144,9 @@ export const make = Effect.gen(function* () {
 
       if (mine.approves === 1) return true;
 
-      return target?.approves === null && !(yield* claimed) && mine.approves === null;
+      return (
+        target?.approves === null && !(yield* claimed) && mine.approves === null
+      );
     });
 
   // Why nothing was revoked or lowered: the row is there, so it's protected
