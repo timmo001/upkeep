@@ -85,6 +85,11 @@ test("the searches people make land in the section that holds the setting", () =
   });
   expect(sectionOf("pairing")).toEqual(["access"]);
   expect(find("stream", all)[0]?.section).toBe("chat");
+
+  for (const query of ["desktop", "laptop", "computer", "pop-up"])
+    expect(find(query, all).map((setting) => setting.id)).toContain(
+      "desktop-popups",
+    );
 });
 
 test("a coordinator is found by name, and says which to pick", () => {

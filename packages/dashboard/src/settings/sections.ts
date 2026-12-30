@@ -403,7 +403,13 @@ export const settingsOf = (
   entry(
     "subscriptions",
     "Devices and computers",
-    "What gets notifications; unsubscribe a device, or turn a computer's pop-ups off.",
+    "What gets notifications, and unsubscribing a device.",
+    "notifications",
+  ),
+  entry(
+    "desktop-popups",
+    "Desktop pop-ups",
+    "Turn them off for a laptop or other computer, or pick groups.",
     "notifications",
   ),
   ...Object.entries(categoryHelp).map(([category, help]) =>

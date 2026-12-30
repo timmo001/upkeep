@@ -3712,7 +3712,7 @@ export class SettingsSheet extends Sheet implements Guard {
   }
 
   /** A computer in the list of devices: whether it shows pop-ups, and which. */
-  private computerItem(computer: Computer) {
+  private computerItem(computer: Computer, find: string | undefined) {
     const { on, categories } = computer;
     const machine = this.machines.find((each) => each.id === computer.machine);
 
@@ -3724,7 +3724,11 @@ export class SettingsSheet extends Sheet implements Guard {
         ...change,
       });
 
-    return html`<li class="item" data-computer=${computer.machine}>
+    return html`<li
+      class="item"
+      data-computer=${computer.machine}
+      data-find=${ifDefined(find)}
+    >
       <strong>${this.machineName(computer.machine)}</strong>
       <span class="muted">Computer</span>
       ${
@@ -3824,7 +3828,12 @@ export class SettingsSheet extends Sheet implements Guard {
               ${this.deviceGets(subscription)}
             </li>`,
         )}
-        ${this.computers.map((computer) => this.computerItem(computer))}
+        ${this.computers.map((computer, index) =>
+          this.computerItem(
+            computer,
+            index === 0 ? "desktop-popups" : undefined,
+          ),
+        )}
       </ul>
       ${
         this.subscriptions.length === 0 && this.computers.length === 0
