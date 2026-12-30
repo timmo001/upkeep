@@ -70,6 +70,7 @@ export type { Options } from "../runs/testing.ts";
 export interface ConnectOptions {
   readonly runners?: ReadonlyArray<Runner>;
   readonly lanes?: number;
+  readonly takesRuns?: boolean;
   readonly takesSessions?: boolean;
   /** Its worker can be handed sessions over, and have them handed over. */
   readonly handover?: boolean;
@@ -838,7 +839,7 @@ export const standIns = Layer.effectContext(
             },
             placement: {
               lanes: options.lanes ?? 2,
-              takesRuns: true,
+              takesRuns: options.takesRuns ?? true,
               takesSessions: options.takesSessions ?? true,
               herdrHome: options.herdrHome ?? false,
             },

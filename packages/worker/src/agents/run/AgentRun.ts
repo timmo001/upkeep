@@ -824,10 +824,10 @@ export const make = Effect.gen(function* () {
                     ledger?.remember(spec.key, started.id) ?? Effect.void,
                 ),
                 Effect.catchTags({
-                  NoRunner: () =>
+                  NoRunner: (error) =>
                     Effect.fail(
                       new Unavailable({
-                        message: "No machine can run the agent",
+                        message: error.why ?? "No machine can run the agent",
                         transient: true,
                       }),
                     ),

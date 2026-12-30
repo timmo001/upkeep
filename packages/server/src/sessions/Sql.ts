@@ -147,6 +147,7 @@ import { CoordinatorHooks } from "../coordinators/Hooks.ts";
 import { Channel, type WorkerClient } from "../machines/Channel.ts";
 import { canTakeWork } from "../machines/load.ts";
 import { place } from "../machines/place.ts";
+import { placedAs, whyNot } from "./runAgent.ts";
 import { Files } from "../requests/Files.ts";
 import { deferredFixSubject } from "../runs/Sql.ts";
 import { ServerConfig } from "../store/Config.ts";
@@ -2142,12 +2143,41 @@ export const layerSql = Layer.effectContext(
       runner: Runner | undefined,
       machine: MachineId | undefined,
       tried: ReadonlyArray<MachineId> = [],
+      why?: string,
     ) =>
       new NoRunner({
         ...(runner !== undefined && { runner }),
         ...(machine !== undefined && { machine }),
         ...(tried.length > 0 && { tried }),
+        ...(why !== undefined && { why }),
       });
+
+    const kindOf = Effect.fnUntraced(function* (spec: StartSpec) {
+      const run =
+        spec.run === undefined
+          ? Option.none()
+          : yield* runs.get({ run: spec.run }).pipe(Effect.option);
+
+      return placedAs(spec, Option.getOrUndefined(run));
+    });
+
+    /** `NoRunner` for a start nothing was placed for; a run's agent also says why. */
+    const unplaced = Effect.fnUntraced(function* (
+      spec: StartSpec,
+      prefer: ReadonlyArray<MachineId>,
+      kind: PlaceRequest["kind"],
+    ) {
+      const why =
+        spec.run === undefined || spec.machine === undefined
+          ? undefined
+          : whyNot(
+              kind,
+              spec,
+              (yield* machines.list()).find((each) => each.id === spec.machine),
+            );
+
+      return yield* noRunnerFor(spec.runner, spec.machine, prefer, why);
+    });
 
     /** Each machine's live sessions, for spreading what names no machine. */
     const liveByMachine = sql<{
@@ -2212,9 +2242,11 @@ export const layerSql = Layer.effectContext(
     const placeStart = Effect.fnUntraced(function* (
       spec: StartSpec,
       prefer: ReadonlyArray<MachineId>,
+      /** The start as asked, when `spec` names a machine it didn't. */
+      asked: StartSpec = spec,
     ) {
       const request: PlaceRequest = {
-        kind: "session",
+        kind: yield* kindOf(asked),
         ...(spec.runner !== undefined && { runner: spec.runner }),
         ...(spec.machine !== undefined && { machine: spec.machine }),
         ...(prefer.length > 0 && { prefer }),
@@ -2352,7 +2384,9 @@ export const layerSql = Layer.effectContext(
               times: startWaits,
               while: (error) =>
                 Predicate.isTagged(error, "MachineGone")
-                  ? justAway({ kind: "session", machine: placed })
+                  ? Effect.flatMap(kindOf(spec), (kind) =>
+                      justAway({ kind, machine: placed }),
+                    )
                   : Effect.succeed(false),
             }),
             Effect.result,
@@ -2455,8 +2489,8 @@ export const layerSql = Layer.effectContext(
       const { spec, prefer } = yield* bounded(asked, coordinator);
 
       const placed = yield* placeOrWait(spec, prefer).pipe(
-        Effect.catchTag("NoMachine", () =>
-          Effect.fail(noRunnerFor(spec.runner, spec.machine, prefer)),
+        Effect.catchTag("NoMachine", (error) =>
+          unplaced(spec, prefer, error.request.kind),
         ),
       );
 
@@ -2752,7 +2786,7 @@ export const layerSql = Layer.effectContext(
       const placing = yield* (
         under === undefined
           ? placeStart(spec, prefer)
-          : placeStart(Object.assign({}, spec, { machine: under }), [])
+          : placeStart(Object.assign({}, spec, { machine: under }), [], spec)
       ).pipe(Effect.result);
 
       if (Result.isFailure(placing)) return;
@@ -2927,9 +2961,7 @@ export const layerSql = Layer.effectContext(
         Effect.catchTag("NoMachine", (error) =>
           waits && error.busy === true
             ? Effect.succeed(Option.none<MachineId>())
-            : Effect.fail(
-                noRunnerFor(bound.spec.runner, bound.spec.machine, prefer),
-              ),
+            : unplaced(bound.spec, prefer, error.request.kind),
         ),
       );
 

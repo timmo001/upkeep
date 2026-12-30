@@ -702,6 +702,8 @@ export class NoRunner extends Schema.TaggedError<NoRunner>()("NoRunner", {
   machine: Schema.optionalKey(MachineId),
   /** The coordinator's machines, none of which could take it. */
   tried: Schema.optionalKey(Schema.Array(MachineId)),
+  /** Why a run's agent couldn't be placed on its machine, for the person to read. */
+  why: Schema.optionalKey(Schema.String),
 }) {}
 
 /** Herdr or hc refused to bring a session to the front; `message` says why, for the person to read. */
