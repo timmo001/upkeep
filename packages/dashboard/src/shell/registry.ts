@@ -130,6 +130,7 @@ export const areas = [
     launcher: true,
     folded: true,
     wide: true,
+    tall: true,
     load: () => import("../work/index.ts"),
   },
   {

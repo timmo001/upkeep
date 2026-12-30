@@ -1,46 +1,41 @@
 /**
- * The Work sheet, `<upkeep-work>`, a wide sheet (about three quarters of the
- * window up to a cap, and the whole window on a narrow one) still over it:
- * the work on the left, the picked piece on the right, and on a narrow screen
- * the list alone with the piece as a page of its own.
+ * The Work sheet, `<upkeep-work>`, a wide sheet with all the work as one
+ * queue: a `gw-table` (`table.ts`) of each piece's title and written line,
+ * what Upkeep sees, its coordinator and workers and its age, in the server's
+ * groups and order. The last three groups start folded. The table's own bar
+ * has the search, the coordinator and a quick filter for each group; what's
+ * folded and picked there is kept on this device (the search starts empty).
  *
- * The left pane is a list or a board, switched at its top and kept on this
- * device. The list holds every piece of work in a compact row (title, kind,
- * its stage, state, coordinator and how long since it changed), grouped by
- * project and goal under headings that stay in view and fold, with work that
- * has no goal last. The board has a column for each state with how many it
- * holds, and a compact card for each piece of work (title, kind, stage,
- * coordinator, age): with nothing picked it takes the whole sheet, picking a
- * card opens the piece beside it and the board narrows to make room (its
- * columns scroll across), and on a narrow screen its columns scroll across
- * with one almost a screen wide. Above either are a search of titles and ids,
- * the coordinator, the five state chips with how many each would show (with
- * one on, the board has only that state's column), the kind and the
- * repository, kept on this device (the search starts empty). Both draw from
- * one memoised model: the tree is loaded once with `work.projects`,
- * `work.goals` and `work.list`, then `work.changes` is applied one piece of
- * work at a time through `applyWork`, so a change moves one row or card and
- * nothing refetches or polls.
+ * The queue is `work.queue`, read while the sheet shows: after `work.changes`
+ * and on a timer, as the Inbox, sessions and pull requests move rows without
+ * changing any work. A move, a park or a done shows at once (`queue.ts`) and
+ * is put back with a word if the server refuses it.
  *
- * The picked piece's side has its body, its own stages with Advance and a move
- * to another, its state, its links, the workers on it and why they are
- * running (`live.snapshot` and `live.changes` for that work, so they change
- * as they start and end), its Inbox thread and its branch claims, and can be
- * edited, moved on, linked and unlinked. Starting work is the coordinator's,
- * never the dashboard's. A jump here (`open({ area: "work", params })`) picks
- * the piece in either view. It is in the address (`work`), so on a narrow
- * screen, or over a board, Back, the chevron and Escape return to the list or
- * board.
+ * With nothing picked the table has the whole sheet. A picked piece opens
+ * beside it, or as a page of its own on a narrow screen, with why it's in its
+ * group, what's written about it, the workers on it (`live.snapshot` and
+ * `live.changes`), its body, stages, state, links, Inbox thread and branch
+ * claims, and can be edited, moved on, linked and unlinked. Starting work is
+ * the coordinator's, never the dashboard's. A jump here
+ * (`open({ area: "work", params })`) picks the piece. It is in the address
+ * (`work`), so Back, the chevron and Escape return to the list.
  */
-import { CoordinatorId, type GoalId, RepoSlug, WorkId } from "@upkeep/api/ids";
+import { CoordinatorId, WorkId } from "@upkeep/api/ids";
 import type { Coordinator } from "@upkeep/api/coordinators/Schema";
 import * as Coordinators from "@upkeep/api/coordinators/Service";
 import { type LiveChange, LiveItem } from "@upkeep/api/live/Schema";
 import * as Live from "@upkeep/api/live/Service";
 import { unauthorized } from "@upkeep/api/remote";
+import {
+  type Queue,
+  Reason,
+  Service as QueueService,
+  type Group,
+  groups,
+  type Row,
+} from "@upkeep/api/work/Queue";
 import type {
   BranchClaim,
-  Goal,
   GoalNotFound,
   Kind,
   Link,
@@ -52,9 +47,13 @@ import type {
   WorkPatch,
 } from "@upkeep/api/work/Schema";
 import * as WorkService from "@upkeep/api/work/Service";
-import { getStorage } from "@timmo001/groundwork-ui/storage.ts";
+import { ContextConsumer } from "@lit/context";
 import { toast } from "@timmo001/groundwork-ui/gw-toast.ts";
+import type { GwTable, TableRow } from "@timmo001/groundwork-ui/gw-table.ts";
+import type { MenuItem } from "@timmo001/groundwork-ui/gw-menu-button.ts";
+import { getStorage } from "@timmo001/groundwork-ui/storage.ts";
 import {
+  Cause,
   DateTime,
   Effect,
   Fiber,
@@ -64,22 +63,23 @@ import {
   Schedule,
   Schema,
   Stream,
+  Struct,
 } from "effect";
-import { css, html, nothing, type PropertyValues } from "lit";
+import { css, html, nothing, render, type PropertyValues } from "lit";
+import { createRef, ref } from "lit/directives/ref.js";
 import { repeat } from "lit/directives/repeat.js";
 import "@timmo001/groundwork-ui/define/gw-alert.ts";
 import "@timmo001/groundwork-ui/define/gw-button.ts";
+import "@timmo001/groundwork-ui/define/gw-card.ts";
 import "@timmo001/groundwork-ui/define/gw-checkbox.ts";
 import "@timmo001/groundwork-ui/define/gw-chip.ts";
 import "@timmo001/groundwork-ui/define/gw-copy.ts";
 import "@timmo001/groundwork-ui/define/gw-empty-state.ts";
 import "@timmo001/groundwork-ui/define/gw-expansion.ts";
 import "@timmo001/groundwork-ui/define/gw-input.ts";
-import "@timmo001/groundwork-ui/define/gw-segmented.ts";
 import "@timmo001/groundwork-ui/define/gw-select.ts";
 import "@timmo001/groundwork-ui/define/gw-skeleton.ts";
-import { phCaretDown, phCaretRight } from "../icons.ts";
-import { applyChange, keyOf } from "../live/apply.ts";
+import { applyChange as applyLive, keyOf } from "../live/apply.ts";
 import {
   follow,
   type Following,
@@ -88,22 +88,17 @@ import {
   stop,
   Clock,
 } from "../live/support.ts";
-import {
-  moreButton,
-  moreStyles,
-  type RowAction,
-  RowMenu,
-} from "../row-menu.ts";
+import type { RowAction } from "../row-menu.ts";
 import { checkedOf, Sheet, valueOf } from "../search/sheet.ts";
 import { copy } from "../sessions/actions.ts";
 import { stateWords } from "../sessions/nav.ts";
+import { sheetActionsContext } from "../shell/contexts.ts";
+import { homeContext } from "../shell/home.ts";
 import { itemLink } from "../shell/item-link.ts";
 import { MasterDetail, masterDetailStyles } from "../shell/master-detail.ts";
+import { type Home, inOrder } from "../shell/order.ts";
 import type { Remote } from "../shell/remote.ts";
-import { ContextConsumer } from "@lit/context";
-import { inOrder } from "../shell/order.ts";
-import { homeContext } from "../shell/home.ts";
-import { boardStep, isBoardKey } from "./board.ts";
+import { ago, TableRows } from "../shell/table.ts";
 import {
   linkItem,
   linkKinds,
@@ -112,72 +107,73 @@ import {
   parseLink,
 } from "./link.ts";
 import {
-  applyWork,
-  buildTree,
-  columnsOf,
-  countsOf,
-  everyWork,
-  type Filter,
-  filtersSet,
-  needsGoals,
-  noFilter,
-  shown,
-  stateLabel,
-  states,
-  type Tree,
-} from "./tree.ts";
+  applyChange,
+  type Change,
+  chipOf,
+  foldedByDefault,
+  groupLabel,
+  movesOf,
+  oldest,
+  reasonDetail,
+  reasonWords,
+  saidOf,
+  searchText,
+} from "./queue.ts";
+import { columnsOf, filtersOf, rowsOf, saidIcon } from "./table.ts";
 
 const kinds: ReadonlyArray<Kind> = ["task", "bug", "feature", "research"];
 
-/** Where a change was asked for: a control that stays, or a row's menu, which has closed. */
+/** Where an action was asked for: a control that stays, or a row's menu, which has closed. */
 type From = "button" | "menu";
 
 const allStages: ReadonlyArray<Stage> = ["research", "spec", "build", "review"];
 
-const everything = "all";
+const states: ReadonlyArray<State> = [
+  "todo",
+  "in-progress",
+  "review",
+  "done",
+  "backlog",
+];
+
+const stateLabel: Record<State, string> = {
+  todo: "To do",
+  "in-progress": "In progress",
+  review: "Review",
+  done: "Done",
+  backlog: "Backlog",
+};
 
 const storage = getStorage();
 
 const filtersKey = "upkeep.work.filters";
-const foldedKey = "upkeep.work.folded";
-const viewKey = "upkeep.work.view";
+const foldedKey = "upkeep.work.groups";
 const widthKey = "upkeep.work.list.width";
 
-const views = ["list", "board"] as const;
+interface Filters {
+  readonly query: string;
+  readonly coordinator: CoordinatorId | undefined;
+  readonly groups: ReadonlyArray<Group>;
+}
 
-type View = (typeof views)[number];
+const noFilters: Filters = { query: "", coordinator: undefined, groups: [] };
 
-const viewOptions = [
-  { value: "list", label: "List" },
-  { value: "board", label: "Board" },
-] satisfies ReadonlyArray<{ value: View; label: string }>;
-
-const storedView = (): View =>
-  Option.getOrElse(
-    Schema.decodeUnknownOption(Schema.Literals(views))(storage.get(viewKey)),
-    () => "list",
-  );
-
-/** What stays of the filters on this device: not the search, which starts empty. */
 const Stored = Schema.Struct({
   coordinator: Schema.optionalKey(CoordinatorId),
-  states: Schema.optionalKey(Schema.Array(Schema.Literals(states))),
-  kind: Schema.optionalKey(Schema.Literals(kinds)),
-  repo: Schema.optionalKey(RepoSlug),
+  groups: Schema.optionalKey(Schema.Array(Schema.Literals(groups))),
 });
 
-const storedFilters = (): Filter => {
-  const found = Schema.decodeUnknownOption(Stored)(storage.get(filtersKey));
+const storedFilters = (): Filters => {
+  const stored = Option.getOrElse(
+    Schema.decodeUnknownOption(Stored)(storage.get(filtersKey)),
+    (): typeof Stored.Type => ({}),
+  );
 
-  return Option.isNone(found)
-    ? noFilter
-    : {
-        ...noFilter,
-        coordinator: found.value.coordinator,
-        states: found.value.states ?? [],
-        kind: found.value.kind,
-        repo: found.value.repo,
-      };
+  return {
+    query: "",
+    coordinator: stored.coordinator,
+    groups: stored.groups ?? [],
+  };
 };
 
 const storedFolded = () =>
@@ -185,15 +181,28 @@ const storedFolded = () =>
     Schema.decodeUnknownOption(Schema.Array(Schema.String))(
       storage.get(foldedKey),
     ),
-    () => [],
+    () => foldedByDefault,
   );
 
 const decodeWork = Schema.decodeUnknownOption(WorkId);
 
-/** The group of work with no goal. */
-const looseId = "loose";
+/** Whether the table has every group with a match open, whatever is kept folded. */
+const narrowing = (filters: Filters) =>
+  filters.query.trim() !== "" || filters.groups.length > 0;
 
-/** What is typed into one piece of work's editor. */
+/** The rows the table shows, for Previous and Next to walk. */
+const matching = (rows: ReadonlyArray<Row>, filters: Filters) => {
+  const query = filters.query.toLowerCase();
+
+  return rows.filter(
+    (row) =>
+      (filters.coordinator === undefined ||
+        row.work.coordinator === filters.coordinator) &&
+      (filters.groups.length === 0 || filters.groups.includes(row.group)) &&
+      searchText(row).toLowerCase().includes(query),
+  );
+};
+
 interface Draft {
   readonly title: string;
   readonly body: string;
@@ -203,278 +212,76 @@ interface Creating {
   readonly title: string;
   readonly kind: Kind;
   readonly stages: ReadonlyArray<Stage>;
-  readonly goal: GoalId | undefined;
 }
 
-const options = (list: ReadonlyArray<{ value: string; label: string }>) => list;
+/** A change shown before the server has it: `settled` is the last read sent when the server took it. */
+interface Pending {
+  readonly change: Change;
+  settled: number | undefined;
+}
 
 const emptyCreating: Creating = {
   title: "",
   kind: "task",
   stages: ["build"],
-  goal: undefined,
-};
-
-const stateTone = {
-  backlog: "neutral",
-  todo: "important",
-  "in-progress": "info",
-  review: "accent",
-  done: "success",
-} as const satisfies Record<State, string>;
-
-const ago = (work: Work, now: number) => {
-  const found = since(DateTime.toEpochMillis(work.updatedAt), now);
-
-  return found === "now" ? "now" : found;
 };
 
 export class WorkSheet extends Sheet {
   static override readonly properties = {
-    tree: { state: true },
-    loaded: { state: true },
+    queue: { state: true },
+    older: { state: true },
     problem: { state: true },
+    pending: { state: true },
     filters: { state: true },
     folded: { state: true },
-    layout: { state: true },
+    peeked: { state: true },
     coordinators: { state: true },
     claims: { state: true },
     workers: { state: true },
+    lone: { state: true },
     drafts: { state: true },
     errors: { state: true },
     busy: { state: true },
     creating: { state: true },
-    filtersOpen: { state: true },
     linking: { state: true },
   };
 
   static override readonly styles = [
     masterDetailStyles,
-    moreStyles,
     css`
-      .item {
-        grid-template-columns: minmax(0, 1fr) auto auto;
-        grid-template-areas:
-          "title state more"
-          "meta meta meta";
-      }
-
-      @container (width >= 34rem) {
-        .item {
-          grid-template-columns:
-            minmax(8rem, 1fr) 5rem 5.5rem 6.5rem minmax(4rem, 7rem)
-            2.5rem auto;
-          grid-template-areas: "title kind stage state coordinator age more";
-        }
-      }
-
-      .item > [data-menu-trigger] {
-        grid-area: more;
-      }
-
-      .item .open {
-        grid-area: title;
-      }
-
-      .item .kind {
-        grid-area: kind;
-      }
-
-      .item .stage {
-        grid-area: stage;
-      }
-
-      .item .state {
-        grid-area: state;
-        justify-self: end;
-      }
-
-      .item .coordinator {
-        grid-area: coordinator;
-      }
-
-      .item .age {
-        grid-area: age;
-        text-align: end;
-      }
-
-      .item .meta {
+      /* The table takes the pane's height, so its rows scroll under its bar and headings */
+      .list {
         display: flex;
-        grid-area: meta;
-        gap: var(--gw-space-2);
-        align-items: center;
-        min-width: 0;
-        padding-block-end: var(--gw-space-1);
-      }
-
-      .item .kind,
-      .item .stage,
-      .item .coordinator,
-      .item .age {
-        display: none;
-      }
-
-      @container (width >= 34rem) {
-        .item .kind,
-        .item .stage,
-        .item .coordinator,
-        .item .age {
-          display: block;
-        }
-
-        .item .meta {
-          display: none;
-        }
-      }
-
-      .item[data-stale] .title::after,
-      .card[data-stale] .title::after {
-        content: " ·";
-        color: var(--gw-color-text-warning, var(--gw-color-text-secondary));
-      }
-
-      .bar > gw-segmented {
-        flex: none;
-      }
-
-      .bar > gw-input[data-filter="query"] {
-        flex: 1 1 8rem;
-      }
-
-      .bar > .tally > .line {
-        flex: 1 1 auto;
-        justify-content: space-between;
-      }
-
-      /* A narrow list keeps the view switch, the search and the tally, and folds the rest behind one Filters button that says how many are set */
-      .bar .fold {
-        display: none;
-      }
-
-      .fold gw-chip {
-        margin-inline-start: var(--gw-space-1);
-      }
-
-      @container (width < 34rem) {
-        .bar .fold {
-          display: inline-flex;
-        }
-
-        .bar:not([data-filters-open]) .secondary {
-          display: none;
-        }
-      }
-
-      .ident {
-        overflow-wrap: anywhere;
-        white-space: normal;
-      }
-
-      /* The board scrolls across, and down, as one: a column's heading stays in view over its cards */
-      .list > .scroll[data-board] {
-        overflow: auto;
-        scroll-snap-type: x proximity;
-      }
-
-      .board {
-        display: flex;
-        gap: var(--gw-space-3);
-        align-items: stretch;
-        box-sizing: border-box;
-        min-block-size: 100%;
-        padding: var(--gw-space-1) var(--gw-space-3) var(--gw-space-4);
-      }
-
-      .column {
-        display: flex;
-        flex: 1 0 14rem;
         flex-direction: column;
         gap: var(--gw-space-2);
-        min-width: 14rem;
-      }
-
-      @container (width < 34rem) {
-        .column {
-          flex: 0 0 min(85cqw, 20rem);
-          scroll-snap-align: start;
-        }
-      }
-
-      .column > ul {
-        display: grid;
-        gap: var(--gw-space-2);
-      }
-
-      .column-heading {
-        position: sticky;
-        inset-block-start: 0;
-        z-index: 1;
-        display: flex;
-        gap: var(--gw-space-2);
-        align-items: center;
-        justify-content: space-between;
-        padding: var(--gw-space-1) var(--gw-space-2);
-        font-size: var(--gw-font-size-s);
-        font-weight: var(--gw-font-weight-strong);
-        color: var(--gw-color-text-secondary);
-        background: var(--gw-color-surface-overlay);
-        border-radius: var(--gw-radius-control);
-      }
-
-      .nothing {
+        box-sizing: border-box;
+        min-height: 0;
         padding: var(--gw-space-2);
-        text-align: center;
       }
 
-      .card {
-        display: grid;
-        grid-template-columns: minmax(0, 1fr) auto;
-        gap: var(--gw-space-1);
-        align-items: start;
-        min-width: 0;
-        padding: var(--gw-space-1) var(--gw-space-2) var(--gw-space-2);
-        cursor: pointer;
-        background: var(--gw-color-surface-raised);
-        border: var(--gw-border-width) solid var(--gw-color-border-quiet);
-        border-radius: var(--gw-radius-panel);
-      }
-
-      .card:hover {
-        background: var(--gw-color-fill-neutral-hovered);
-      }
-
-      .card[aria-current="true"] {
-        background: var(--gw-color-fill-accent-quiet);
-      }
-
-      .card:has(.open:focus-visible) {
-        outline: var(--gw-focus-width) solid var(--gw-color-focus);
-        outline-offset: calc(-1 * var(--gw-focus-width));
-      }
-
-      .card .title {
-        display: -webkit-box;
-        -webkit-box-orient: vertical;
-        -webkit-line-clamp: 2;
-        line-clamp: 2;
-        white-space: normal;
-        overflow-wrap: anywhere;
-      }
-
-      .card .meta {
-        display: flex;
-        grid-column: 1 / -1;
-        gap: var(--gw-space-2);
-        align-items: center;
-        min-width: 0;
+      gw-table {
+        flex: 1;
+        min-height: 0;
       }
 
       .new {
         display: grid;
         gap: var(--gw-space-3);
-        padding: var(--gw-space-3);
-        border-block-end: var(--gw-border-width) solid
-          var(--gw-color-border-quiet);
+        padding: var(--gw-space-2);
+      }
+
+      .head {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--gw-space-2);
+        align-items: center;
+        padding-block-start: var(--gw-space-2);
+      }
+
+      .head .position {
+        flex: 1 1 0;
+        min-width: 0;
+        white-space: normal;
       }
 
       .body {
@@ -490,12 +297,28 @@ export class WorkSheet extends Sheet {
       }
 
       .links li,
-      .workers li {
+      .workers li,
+      .sees li {
         display: flex;
         flex-wrap: wrap;
         gap: var(--gw-space-2);
         align-items: center;
         overflow-wrap: anywhere;
+      }
+
+      .said {
+        display: flex;
+        gap: var(--gw-space-2);
+        overflow-wrap: anywhere;
+      }
+
+      .said[data-faded] {
+        opacity: 0.6;
+      }
+
+      .ident {
+        overflow-wrap: anywhere;
+        white-space: normal;
       }
 
       .grow {
@@ -505,207 +328,245 @@ export class WorkSheet extends Sheet {
     `,
   ];
 
-  declare private tree: Tree;
-  declare private loaded: boolean;
+  declare private queue: Queue | undefined;
+  /** The server has no `work.queue`. */
+  declare private older: boolean;
   declare private problem: string | undefined;
-  declare private filters: Filter;
+  declare private pending: ReadonlyArray<Pending>;
+  declare private filters: Filters;
   declare private folded: ReadonlyArray<string>;
-  declare private layout: View;
+  /** The groups folded while something narrows the list. */
+  declare private peeked: ReadonlyArray<string>;
   declare private coordinators: ReadonlyArray<Coordinator>;
-  private readonly homeCoordinator = new ContextConsumer(this, {
-    context: homeContext,
-    subscribe: true,
-  });
   declare private claims: ReadonlyArray<BranchClaim>;
   /** What is running for the picked work: its sessions, runs and checks, and why. */
   declare private workers: ReadonlyArray<LiveItem>;
+  /** A picked piece the queue doesn't hold, such as one done long ago; `null` when the server has none. */
+  declare private lone: Work | null | undefined;
   declare private drafts: ReadonlyMap<WorkId, Draft>;
   declare private errors: ReadonlyMap<WorkId, string>;
   declare private busy: ReadonlySet<WorkId>;
   declare private creating: Creating | undefined;
-  /** Whether the filters a narrow list folds away are showing. */
-  declare private filtersOpen: boolean;
   declare private linking: ReadonlyMap<
     WorkId,
     { readonly kind: LinkKind; readonly text: string }
   >;
 
-  private goals: ReadonlyArray<Goal> = [];
+  private readonly homeCoordinator = new ContextConsumer(this, {
+    context: homeContext,
+    subscribe: true,
+  });
+
+  /** The sheet header's place, for New work. */
+  private readonly headerSlot = new ContextConsumer(this, {
+    context: sheetActionsContext,
+    subscribe: true,
+  });
+
   private createError: string | undefined;
   private seenTarget: unknown;
-  private revealed: WorkId | undefined;
+  private reads = 0;
+  private landed = 0;
+  private asked: WorkId | undefined;
+  private tableScroll: number | undefined;
+  private entries: ReadonlyMap<string, Row> = new Map();
   private feeding:
     { readonly work: WorkId; readonly fiber: Following } | undefined;
+
+  private readonly table = createRef<GwTable>();
+  private readonly tableRows = new TableRows(this.table);
 
   private readonly md = new MasterDetail<WorkId>(this, {
     sheet: "work",
     param: "work",
     widthKey,
     decode: (raw) => Option.getOrUndefined(decodeWork(raw)),
+    // The rows are in the table's own shadow root
+    reveal: (id) => void this.tableRows.returnFocus(id, this.tableScroll),
   });
 
-  /** The tree under the filters, the chips' counts and the rows the keys reach, only when the tree, the filters or the folds change. */
-  private readonly view = memoised(
-    (tree: Tree, filters: Filter, folded: ReadonlyArray<string>) => {
-      const everyone = everyWork(tree);
-      const rows = shown(tree, filters);
-      const columns = columnsOf(everyWork(rows), filters);
+  private readonly shownRows = memoised(
+    (queue: Queue | undefined, pending: ReadonlyArray<Pending>) =>
+      pending.reduce(
+        (rows, each) => applyChange(rows, each.change),
+        queue?.rows ?? [],
+      ),
+  );
 
-      const groups = [
-        ...rows.projects.map((node) => ({
-          id: String(node.project.id),
-          title: node.project.title,
-          goals: node.goals.map((item) => ({
-            id: String(item.goal.id),
-            title: item.goal.title,
-            work: item.work,
-          })),
-        })),
-        ...(rows.loose.length === 0
-          ? []
-          : [
-              {
-                id: looseId,
-                title: "No goal",
-                goals: [{ id: looseId, title: "", work: rows.loose }],
-              },
-            ]),
-      ].map((group) => ({
-        ...group,
-        count: group.goals.reduce((sum, goal) => sum + goal.work.length, 0),
-      }));
+  /** The table's rows, again when the queue changes or the time they say does. */
+  private readonly tabled = memoised(
+    (rows: ReadonlyArray<Row>, _tick: number) => ({
+      rows: rowsOf(rows),
+      entries: new Map(rows.map((row) => [String(row.work.id), row])),
+    }),
+  );
 
-      return {
-        groups,
-        total: everyone.length,
-        shown: everyWork(rows).length,
-        counts: countsOf(everyone, filters),
-        repos: [...new Set(everyone.flatMap((work) => work.repos))].toSorted(),
-        stops: groups
-          .filter((group) => !folded.includes(group.id))
-          .flatMap((group) =>
-            group.goals.flatMap((goal) =>
-              goal.work.map((work) => String(work.id)),
-            ),
-          ),
-        columns,
-        board: columns.map((column) =>
-          column.work.map((work) => String(work.id)),
-        ),
-      };
+  private readonly filterSets = memoised(
+    (
+      rows: ReadonlyArray<Row>,
+      coordinators: ReadonlyArray<Coordinator>,
+      home: Home,
+    ) =>
+      filtersOf(
+        rows,
+        [
+          ...new Set([
+            ...inOrder(coordinators, home).map((found) => found.id),
+            ...rows.map((row) => row.work.coordinator),
+          ]),
+        ],
+        (id) => this.nameOf(id),
+      ),
+  );
+
+  private readonly filterValues = memoised((filters: Filters) => ({
+    coordinator:
+      filters.coordinator === undefined ? [] : [String(filters.coordinator)],
+    group: filters.groups.map(String),
+  }));
+
+  private readonly columns = columnsOf(
+    {
+      entry: (row) => this.entries.get(String(row["id"])),
+      now: () => Date.now(),
+      nameOf: (id) => this.nameOf(id),
     },
+    (rows, shown) => this.oldestOf(rows, shown),
   );
 
   constructor() {
     super();
     new Clock(this);
-    this.tree = buildTree([], [], []);
-    this.loaded = false;
+    // The table has the whole width until a piece is open beside it
+    this.md.listAlone = true;
+    this.md.listFallbackRem = 36;
+    this.queue = undefined;
+    this.older = false;
     this.problem = undefined;
+    this.pending = [];
     this.filters = storedFilters();
     this.folded = storedFolded();
-    this.layout = storedView();
+    this.peeked = [];
     this.coordinators = [];
     this.claims = [];
     this.workers = [];
+    this.lone = undefined;
     this.drafts = new Map();
     this.errors = new Map();
     this.busy = new Set();
     this.creating = undefined;
     this.linking = new Map();
-    this.filtersOpen = false;
   }
 
   override disconnectedCallback() {
     super.disconnectedCallback();
     stop(this.feeding?.fiber);
     this.feeding = undefined;
+
+    const header = this.headerSlot.value;
+
+    if (header !== undefined) render(nothing, header);
   }
 
   protected override opened(remote: Remote) {
     stop(this.feeding?.fiber);
     this.feeding = undefined;
+    this.older = false;
     this.calls.run(remote, this.follow());
     this.calls.run(remote, this.loadCoordinators());
   }
 
-  /** The tree once, then every change to its work; a dropped stream reconnects and loads again. */
+  /** One read of the queue; a slower one that lands after it is dropped. */
+  private read() {
+    return Effect.suspend(() => {
+      const sent = ++this.reads;
+
+      return Effect.flatMap(QueueService, (service) => service.queue()).pipe(
+        Effect.map((queue) => {
+          if (sent < this.landed) return;
+
+          this.landed = sent;
+          this.queue = queue;
+          this.problem = undefined;
+          this.pending = this.pending.filter(
+            (each) => each.settled === undefined || sent <= each.settled,
+          );
+        }),
+      );
+    });
+  }
+
+  /** The queue once, then again after changes to work and on a timer; a dropped stream reconnects. */
   private follow() {
     return Effect.gen({ self: this }, function* () {
       const work = yield* WorkService.Service;
-      const early: Array<Work> = [];
-      let listed = false;
 
-      const following = yield* work.changes().pipe(
-        Stream.runForEach((item) =>
-          Effect.sync(() => (listed ? this.take(item) : early.push(item))),
-        ),
+      const changed = work.changes().pipe(
+        Stream.tap((item) => Effect.sync(() => this.take(item))),
+        Stream.debounce("500 millis"),
+        Stream.map(() => undefined),
+      );
+
+      const following = yield* Stream.merge(
+        changed,
+        Stream.fromSchedule(Schedule.spaced("10 seconds")),
+      ).pipe(
+        Stream.runForEach(() => this.read()),
         Effect.forkScoped({ startImmediately: true }),
       );
 
-      const [projects, goals, list, claims] = yield* Effect.all(
-        [work.projects(), work.goals({}), work.list({}), work.claims({})],
-        { concurrency: "unbounded" },
-      );
+      yield* this.read();
 
-      this.goals = goals;
-      this.claims = claims;
-      this.tree = buildTree(projects, goals, list);
-      this.loaded = true;
-      this.problem = undefined;
-
-      for (const item of early) this.take(item);
-
-      listed = true;
+      this.claims = yield* work.claims({});
 
       yield* Fiber.join(following);
     }).pipe(
       Effect.scoped,
       Effect.tapCause((cause) =>
         Effect.sync(() => {
-          this.problem = Option.isSome(unauthorized(cause))
-            ? "The server refused this page's token. Pair it again."
-            : "The server isn't answering. Trying again.";
+          if (Cause.pretty(cause).includes("Unknown request tag"))
+            this.older = true;
+          else
+            this.problem = Option.isSome(unauthorized(cause))
+              ? "The server refused this page's token. Pair it again."
+              : "The server isn't answering. Trying again.";
         }),
       ),
       Effect.sandbox,
       Effect.retry({
         schedule: Schedule.spaced("5 seconds"),
-        while: (cause) => Option.isNone(unauthorized(cause)),
+        while: (cause) => !this.older && Option.isNone(unauthorized(cause)),
       }),
-      Effect.repeat(Schedule.spaced("1 second")),
       Effect.ignore,
     );
   }
 
-  /** One change, placed in the tree; goals are read again only when it names one the tree doesn't hold, and claims when it touches work that is picked or holds them (reaching done frees them). */
-  private take(item: Work) {
-    const unknown = needsGoals(this.tree, item);
+  /** Reads again now, after a change of this page's own. */
+  private refresh() {
+    const remote = this.remote.value;
 
-    this.tree = applyWork(this.tree, item);
+    if (remote !== undefined)
+      this.calls.run(remote, this.read().pipe(Effect.ignore));
+  }
+
+  /** One changed piece, put on its row at once; the next read places it. Claims are read again when it touches work that is picked or holds them (reaching done frees them). */
+  private take(item: Work) {
+    const { queue } = this;
+
+    if (queue !== undefined)
+      this.queue = Struct.assign(queue, {
+        rows: queue.rows.map((row) =>
+          row.work.id === item.id ? Struct.assign(row, { work: item }) : row,
+        ),
+      });
+
+    if (this.lone?.id === item.id) this.lone = item;
 
     if (
       this.md.selected === item.id ||
       this.claims.some((claim) => claim.work === item.id)
     )
       this.refreshClaims();
-
-    const remote = this.remote.value;
-
-    if (unknown && remote !== undefined)
-      this.calls.run(
-        remote,
-        Effect.gen({ self: this }, function* () {
-          const work = yield* WorkService.Service;
-
-          const projects = yield* work.projects();
-
-          this.goals = yield* work.goals({});
-          this.tree = buildTree(projects, this.goals, [
-            ...this.tree.byId.values(),
-          ]);
-        }).pipe(Effect.ignore),
-      );
   }
 
   private refreshClaims() {
@@ -758,7 +619,7 @@ export class WorkSheet extends Sheet {
     };
 
     const changed = (change: LiveChange) => {
-      if (current()) this.workers = applyChange(this.workers, change);
+      if (current()) this.workers = applyLive(this.workers, change);
     };
 
     this.feeding = {
@@ -793,72 +654,62 @@ export class WorkSheet extends Sheet {
     };
   }
 
+  /** Reads a picked piece the queue doesn't hold, once per pick. */
+  private fetchLone() {
+    const id = this.md.selected;
+    const remote = this.remote.value;
+
+    if (id !== this.asked) {
+      this.asked = undefined;
+      this.lone = undefined;
+    }
+
+    if (
+      id === undefined ||
+      remote === undefined ||
+      this.queue === undefined ||
+      this.asked === id ||
+      this.queue.rows.some((row) => row.work.id === id)
+    )
+      return;
+
+    this.asked = id;
+
+    this.calls.run(
+      remote,
+      Effect.flatMap(WorkService.Service, (service) =>
+        service.get({ work: id }),
+      ).pipe(
+        Effect.match({
+          onSuccess: (work) => {
+            if (this.asked === id) this.lone = work;
+          },
+          onFailure: () => {
+            if (this.asked === id) this.lone = null;
+          },
+        }),
+        Effect.ignoreCause,
+      ),
+    );
+  }
+
   private nameOf(id: CoordinatorId) {
     return this.coordinators.find((found) => found.id === id)?.name ?? id;
   }
 
-  private filter(patch: Partial<Filter>) {
+  private filter(patch: Partial<Filters>) {
     this.filters = { ...this.filters, ...patch };
     storage.set(filtersKey, {
       ...(this.filters.coordinator !== undefined && {
         coordinator: this.filters.coordinator,
       }),
-      states: this.filters.states,
-      ...(this.filters.kind !== undefined && { kind: this.filters.kind }),
-      ...(this.filters.repo !== undefined && { repo: this.filters.repo }),
+      ...(this.filters.groups.length > 0 && { groups: this.filters.groups }),
     });
   }
 
-  private toggled(state: State) {
-    return this.filters.states.includes(state)
-      ? this.filters.states.filter((each) => each !== state)
-      : states.filter(
-          (each) => each === state || this.filters.states.includes(each),
-        );
+  private rows() {
+    return this.shownRows(this.queue, this.pending);
   }
-
-  private fold(id: string) {
-    this.folded = this.folded.includes(id)
-      ? this.folded.filter((each) => each !== id)
-      : [...this.folded, id];
-    storage.set(foldedKey, this.folded);
-  }
-
-  private show(layout: View) {
-    this.layout = layout;
-    storage.set(viewKey, layout);
-  }
-
-  /** The arrow keys on the board: along a column, home and end to its ends, and across to the next column. */
-  private readonly onBoardKey = (event: KeyboardEvent) => {
-    if (
-      !isBoardKey(event.key) ||
-      event.altKey ||
-      event.ctrlKey ||
-      event.metaKey ||
-      event.shiftKey
-    )
-      return;
-
-    const from = MasterDetail.openOf(event);
-
-    if (from === undefined) return;
-
-    event.preventDefault();
-    event.stopPropagation();
-
-    const to = boardStep(
-      this.view(this.tree, this.filters, this.folded).board,
-      from,
-      event.key,
-    );
-
-    if (to === undefined) return;
-
-    this.md.cursor = to;
-    this.md.focusOpen(to);
-    this.requestUpdate();
-  };
 
   private flag(id: WorkId, on: boolean) {
     const next = new Set(this.busy);
@@ -885,6 +736,8 @@ export class WorkSheet extends Sheet {
       service: WorkService.Interface,
     ) => Effect.Effect<Work, StageNotAllowed | WorkNotFound | GoalNotFound>,
     from: From = "button",
+    done: () => void = () => undefined,
+    failed: () => void = () => undefined,
   ) {
     const remote = this.remote.value;
 
@@ -895,6 +748,7 @@ export class WorkSheet extends Sheet {
 
     // A menu has closed, so with the work's detail not showing, the refusal goes in a toast
     const refuse = (message: string) => {
+      failed();
       this.fail(work.id, message);
 
       if (from === "menu" && this.md.selected !== work.id)
@@ -905,7 +759,11 @@ export class WorkSheet extends Sheet {
       remote,
       Effect.flatMap(WorkService.Service, run).pipe(
         Effect.match({
-          onSuccess: (changed) => this.take(changed),
+          onSuccess: (changed) => {
+            done();
+            this.take(changed);
+            this.refresh();
+          },
           onFailure: (error) =>
             Match.value(error).pipe(
               Match.tagsExhaustive({
@@ -927,11 +785,31 @@ export class WorkSheet extends Sheet {
     );
   }
 
-  private patch(work: Work, patch: WorkPatch, from: From = "button") {
+  /** A move, park or done: shown at once, and put back with a word if it fails. */
+  private shift(work: Work, change: Change, from: From) {
+    if (this.busy.has(work.id) || this.remote.value === undefined) return;
+
+    const pending: Pending = { change, settled: undefined };
+
+    this.pending = [...this.pending, pending];
+
     this.change(
       work,
-      (service) => service.update({ work: work.id, patch }),
+      (service) =>
+        service.update({
+          work: work.id,
+          patch:
+            change.kind === "move"
+              ? { place: change.move }
+              : { state: change.kind === "park" ? "backlog" : "done" },
+        }),
       from,
+      () => {
+        pending.settled = this.reads;
+      },
+      () => {
+        this.pending = this.pending.filter((each) => each !== pending);
+      },
     );
   }
 
@@ -967,7 +845,20 @@ export class WorkSheet extends Sheet {
   }
 
   private setState(work: Work, state: State, from: From = "button") {
-    if (state !== work.state) this.patch(work, { state }, from);
+    if (state === work.state) return;
+
+    if (state === "backlog" || state === "done")
+      this.shift(
+        work,
+        { kind: state === "done" ? "done" : "park", work: work.id },
+        from,
+      );
+    else
+      this.change(
+        work,
+        (service) => service.update({ work: work.id, patch: { state } }),
+        from,
+      );
   }
 
   private link(work: Work) {
@@ -1000,30 +891,28 @@ export class WorkSheet extends Sheet {
 
     this.createError = undefined;
 
-    const base = {
-      kind: form.kind,
-      title: form.title.trim(),
-      stages: form.stages,
-      coordinator,
-    };
-
     this.calls.run(
       remote,
       Effect.flatMap(WorkService.Service, (service) =>
-        service.create(
-          form.goal === undefined ? base : { ...base, goal: form.goal },
-        ),
+        service.create({
+          kind: form.kind,
+          title: form.title.trim(),
+          stages: form.stages,
+          coordinator,
+        }),
       ).pipe(
         Effect.match({
           onSuccess: (created) => {
-            this.take(created);
             this.creating = undefined;
+            this.asked = created.id;
+            this.lone = created;
             this.md.pick(created.id);
+            this.refresh();
           },
           onFailure: (error) => {
             this.createError = Predicate.isTagged(error, "StageNotAllowed")
               ? `${error.stage} isn't allowed here: stages run research, spec, build, review, each once.`
-              : "That goal no longer exists.";
+              : "The server didn't take it. Try again.";
             this.requestUpdate();
           },
         }),
@@ -1061,24 +950,60 @@ export class WorkSheet extends Sheet {
     this.drafts = drafts;
   }
 
-  private readonly rowMenu = new RowMenu((row) => {
-    const id = Option.getOrUndefined(decodeWork(row.getAttribute("data-work")));
-    const work = id === undefined ? undefined : this.tree.byId.get(id);
-
-    return work === undefined
-      ? undefined
-      : { name: work.title, actions: this.menuOf(work) };
-  });
-
-  /** A row's or card's menu: the detail's stage and state controls and its way to Activity, and the ID to copy. */
+  /** A row's menu: its place in the queue, the detail's stage and state controls, its way to Activity and the ID to copy. */
   private menuOf(work: Work): ReadonlyArray<RowAction> {
     // Another device may have moved the work while the menu was open
-    const latest = () => this.tree.byId.get(work.id) ?? work;
+    const latest = () =>
+      this.rows().find((row) => row.work.id === work.id)?.work ?? work;
+
+    const moves = movesOf(this.rows(), work.id);
+
+    const move = (
+      value: "up" | "top",
+      label: string,
+    ): ReadonlyArray<RowAction> => {
+      const found = moves[value];
+
+      return found === undefined
+        ? []
+        : [
+            {
+              value,
+              label,
+              run: () =>
+                this.shift(
+                  latest(),
+                  { kind: "move", work: work.id, move: found },
+                  "menu",
+                ),
+            },
+          ];
+    };
 
     return [
       ...(this.busy.has(work.id)
         ? []
         : [
+            ...move("up", "Move up"),
+            ...move("top", "Move to the top"),
+            ...(work.state === "backlog" || work.state === "done"
+              ? []
+              : [
+                  {
+                    value: "park",
+                    label: "Park (to the backlog)",
+                    run: () => this.setState(latest(), "backlog", "menu"),
+                  },
+                ]),
+            ...(work.state === "done"
+              ? []
+              : [
+                  {
+                    value: "done",
+                    label: "Mark done",
+                    run: () => this.setState(latest(), "done", "menu"),
+                  },
+                ]),
             {
               value: "advance",
               label: "Next stage",
@@ -1112,311 +1037,95 @@ export class WorkSheet extends Sheet {
     ];
   }
 
+  /** A row's menu, which the table asks for as it needs it. */
+  private readonly menu = (row: TableRow): ReadonlyArray<MenuItem> => {
+    const entry = this.entries.get(String(row["id"]));
+
+    return entry === undefined
+      ? []
+      : this.menuOf(entry.work).map(({ run: _run, ...item }) => item);
+  };
+
+  private readonly onRowMenu = (
+    event: CustomEvent<{ value: string; item: string }>,
+  ) => {
+    const entry = this.entries.get(event.detail.value);
+
+    if (entry !== undefined)
+      this.menuOf(entry.work)
+        .find((action) => action.value === event.detail.item)
+        ?.run();
+  };
+
+  private readonly onRowPress = (event: CustomEvent<{ value: string }>) => {
+    const id = Option.getOrUndefined(decodeWork(event.detail.value));
+
+    if (id === undefined) return;
+
+    this.tableScroll = this.md.narrow
+      ? this.tableRows.scroller()?.scrollTop
+      : undefined;
+    this.md.pick(id);
+  };
+
+  /** The table's search, filters and folding are its own: what stays of them is kept here. */
+  private readonly onTableChange = (event: Event) => {
+    const table = this.table.value;
+
+    // A select's `change` comes through the table too
+    if (table === undefined || event.composedPath()[0] !== table) return;
+
+    const next: Filters = {
+      query: table.query,
+      coordinator: Option.getOrUndefined(
+        Schema.decodeUnknownOption(CoordinatorId)(
+          table.filterValues["coordinator"]?.[0],
+        ),
+      ),
+      groups: groups.filter((group) =>
+        table.filterValues["group"]?.includes(group),
+      ),
+    };
+
+    if (JSON.stringify(next) !== JSON.stringify(this.filters)) {
+      this.peeked = [];
+      this.filter(next);
+    } else if (narrowing(this.filters)) this.peeked = table.toggledGroups;
+    else {
+      this.folded = table.toggledGroups;
+      storage.set(foldedKey, this.folded);
+    }
+  };
+
+  /** How long the oldest of the rows nobody is on has been so, beside their heading. */
+  private oldestOf(rows: ReadonlyArray<TableRow>, shown?: Node | string) {
+    if (rows[0]?.["group"] !== "nobody") return undefined;
+
+    const found = oldest(
+      rows.flatMap((row) => this.entries.get(String(row["id"])) ?? []),
+      Date.now(),
+    );
+
+    if (found === undefined) return undefined;
+
+    const node =
+      shown instanceof HTMLElement ? shown : document.createElement("span");
+
+    node.textContent = `oldest ${found}`;
+
+    return node;
+  }
+
   private openActivity(work: Work) {
     this.open.value?.open({ area: "live", params: { work: work.id } });
   }
 
-  private row(work: Work, now: number, tabbable: boolean) {
-    const id = String(work.id);
-    const picked = this.md.selected === work.id;
-    const coordinator = this.nameOf(work.coordinator);
+  private openChat(coordinator: CoordinatorId, session?: Row["session"]) {
+    this.selected.value?.select(coordinator);
 
-    return html`<li
-      class="item"
-      data-row=${id}
-      data-work=${id}
-      data-kind=${work.kind}
-      data-state=${work.state}
-      data-stage=${work.stage ?? ""}
-      data-coordinator=${work.coordinator}
-      data-title=${work.title}
-      ?data-stale=${work.stale}
-      aria-current=${picked ? "true" : nothing}
-      @click=${() => this.md.pick(work.id)}
-    >
-      <button
-        type="button"
-        class="open"
-        data-open=${id}
-        tabindex=${tabbable ? 0 : -1}
-      >
-        <span class="title">${work.title}</span>
-      </button>
-      <span class="kind"><gw-chip size="xs">${work.kind}</gw-chip></span>
-      <span class="quiet stage">${work.stage ?? "no stage"}</span>
-      <span class="state"
-        ><gw-chip size="xs" tone=${stateTone[work.state]} data-state-chip
-          >${stateLabel[work.state]}</gw-chip
-        ></span
-      >
-      <span class="quiet coordinator">${coordinator}</span>
-      <span
-        class="quiet age"
-        title=${`Created ${DateTime.toDate(work.createdAt).toLocaleString()}, changed ${DateTime.toDate(work.updatedAt).toLocaleString()}`}
-        >${ago(work, now)}</span
-      >
-      <span class="meta quiet"
-        >${[work.kind, work.stage ?? "no stage", coordinator, ago(work, now)].join(" · ")}</span
-      >
-      ${moreButton}
-    </li>`;
-  }
+    if (session !== undefined) this.selected.value?.selectSession(session);
 
-  private group(
-    group: ReturnType<typeof this.view>["groups"][number],
-    now: number,
-    tabbable: string | undefined,
-  ) {
-    const open = !this.folded.includes(group.id);
-
-    return html`<section
-      class="group"
-      data-group=${group.id}
-      data-key=${group.id}
-    >
-      <button
-        type="button"
-        class="heading"
-        data-fold=${group.id}
-        aria-expanded=${open}
-        @click=${() => this.fold(group.id)}
-      >
-        <svg viewBox="0 0 24 24" aria-hidden="true">
-          <path d=${open ? phCaretDown : phCaretRight}></path>
-        </svg>
-        <span>${group.title}</span>
-        <gw-chip size="xs">${group.count}</gw-chip>
-      </button>
-      ${
-        open
-          ? group.goals.map(
-              (goal) =>
-                html`<div data-goal=${goal.id}>
-                  ${
-                    goal.title === ""
-                      ? nothing
-                      : html`<h4 class="subheading">${goal.title}</h4>`
-                  }
-                  <ul>
-                    ${repeat(
-                      goal.work,
-                      (work) => work.id,
-                      (work) =>
-                        this.row(work, now, String(work.id) === tabbable),
-                    )}
-                  </ul>
-                </div>`,
-            )
-          : nothing
-      }
-    </section>`;
-  }
-
-  private card(work: Work, now: number, tabbable: boolean) {
-    const id = String(work.id);
-
-    return html`<li
-      class="card"
-      data-work=${id}
-      data-kind=${work.kind}
-      data-state=${work.state}
-      data-stage=${work.stage ?? ""}
-      data-coordinator=${work.coordinator}
-      data-title=${work.title}
-      ?data-stale=${work.stale}
-      aria-current=${this.md.selected === work.id ? "true" : nothing}
-      @click=${() => this.md.pick(work.id)}
-    >
-      <button
-        type="button"
-        class="open"
-        data-open=${id}
-        tabindex=${tabbable ? 0 : -1}
-      >
-        <span class="title">${work.title}</span>
-      </button>
-      ${moreButton}
-      <span class="meta">
-        <gw-chip size="xs">${work.kind}</gw-chip>
-        <span class="quiet"
-          >${[work.stage ?? "no stage", this.nameOf(work.coordinator), ago(work, now)].join(" · ")}</span
-        >
-      </span>
-    </li>`;
-  }
-
-  private board(
-    columns: ReturnType<typeof this.view>["columns"],
-    now: number,
-    tabbable: string | undefined,
-  ) {
-    return html`<div class="board" data-board @keydown=${this.onBoardKey}>
-      ${columns.map(
-        (column) =>
-          html`<section class="column" data-column=${column.state}>
-            <h3 class="column-heading">
-              <span>${stateLabel[column.state]}</span>
-              <gw-chip size="xs" data-column-count
-                >${column.work.length}</gw-chip
-              >
-            </h3>
-            ${
-              column.work.length === 0
-                ? html`<p class="quiet nothing" data-nothing>Nothing here</p>`
-                : html`<ul>
-                    ${repeat(
-                      column.work,
-                      (work) => work.id,
-                      (work) =>
-                        this.card(work, now, String(work.id) === tabbable),
-                    )}
-                  </ul>`
-            }
-          </section>`,
-      )}
-    </div>`;
-  }
-
-  private bar(view: ReturnType<typeof this.view>) {
-    const { filters } = this;
-    const { counts } = view;
-    const set = filtersSet(filters);
-
-    return html`<div
-      class="bar"
-      role="group"
-      aria-label="Work filters"
-      data-bar
-      ?data-filters-open=${this.filtersOpen}
-    >
-      <gw-segmented
-        size="small"
-        label="Show work as"
-        data-view
-        .value=${this.layout}
-        .options=${viewOptions}
-        @change=${(event: Event) =>
-          this.show(valueOf(event) === "board" ? "board" : "list")}
-      ></gw-segmented>
-      <gw-input
-        type="search"
-        size="small"
-        label="Search"
-        label-hidden
-        placeholder="Search title or id"
-        data-filter="query"
-        .value=${filters.query}
-        @input=${(event: Event) => this.filter({ query: valueOf(event) })}
-      ></gw-input>
-      <gw-select
-        class="secondary"
-        size="small"
-        label="Coordinator"
-        label-hidden
-        data-filter="coordinator"
-        .value=${filters.coordinator ?? everything}
-        .options=${options([
-          { value: everything, label: "Every coordinator" },
-          ...inOrder(this.coordinators, this.homeCoordinator.value).map(
-            (found) => ({
-              value: found.id,
-              label: `${found.name} (${counts.coordinators[found.id] ?? 0})`,
-            }),
-          ),
-        ])}
-        @change=${(event: Event) =>
-          this.filter({
-            coordinator: this.coordinators.find(
-              (found) => found.id === valueOf(event),
-            )?.id,
-          })}
-      ></gw-select>
-      <gw-select
-        class="secondary"
-        size="small"
-        label="Kind"
-        label-hidden
-        data-filter="kind"
-        .value=${filters.kind ?? everything}
-        .options=${options([
-          { value: everything, label: "Any kind" },
-          ...kinds.map((kind) => ({
-            value: kind,
-            label: `${kind} (${counts.kinds[kind]})`,
-          })),
-        ])}
-        @change=${(event: Event) =>
-          this.filter({
-            kind: kinds.find((found) => found === valueOf(event)),
-          })}
-      ></gw-select>
-      <gw-select
-        class="secondary"
-        size="small"
-        label="Repo"
-        label-hidden
-        data-filter="repo"
-        .value=${filters.repo ?? everything}
-        .options=${options([
-          { value: everything, label: "Any repo" },
-          ...view.repos.map((repo) => ({ value: repo, label: repo })),
-        ])}
-        @change=${(event: Event) =>
-          this.filter({
-            repo: view.repos.find((found) => found === valueOf(event)),
-          })}
-      ></gw-select>
-      <div class="chips secondary">
-        ${states.map(
-          (state) =>
-            html`<gw-button
-              size="small"
-              appearance="outlined"
-              variant="neutral"
-              toggle
-              data-filter-state=${state}
-              ?pressed=${filters.states.includes(state)}
-              @click=${() => this.filter({ states: this.toggled(state) })}
-              >${stateLabel[state]} ${counts.states[state]}</gw-button
-            >`,
-        )}
-      </div>
-      <div class="tally">
-        <gw-button
-          class="fold"
-          size="small"
-          appearance="outlined"
-          variant="neutral"
-          toggle
-          data-filters-toggle
-          aria-expanded=${this.filtersOpen}
-          ?pressed=${this.filtersOpen}
-          @click=${() => {
-            this.filtersOpen = !this.filtersOpen;
-          }}
-          >Filters${
-            set === 0
-              ? nothing
-              : html` <gw-chip size="xs" data-filters-count>${set}</gw-chip>`
-          }</gw-button
-        >
-        <div class="line">
-          <gw-chip size="small" data-count
-            >${view.shown} of ${view.total}</gw-chip
-          >
-          <gw-button
-            size="small"
-            data-new
-            @click=${() => {
-              this.createError = undefined;
-              this.creating =
-                this.creating === undefined ? emptyCreating : undefined;
-            }}
-            >New work</gw-button
-          >
-        </div>
-      </div>
-    </div>`;
+    this.open.value?.open("chat");
   }
 
   private newWork() {
@@ -1441,32 +1150,13 @@ export class WorkSheet extends Sheet {
           label="Kind"
           data-field="new-kind"
           .value=${form.kind}
-          .options=${options(kinds.map((kind) => ({ value: kind, label: kind })))}
+          .options=${kinds.map((kind) => ({ value: kind, label: kind }))}
           @change=${(event: Event) => {
             const kind = kinds.find((found) => found === valueOf(event));
 
             if (kind !== undefined) set({ kind });
           }}
         ></gw-select>
-        <gw-select
-          size="small"
-          label="Goal"
-          data-field="new-goal"
-          .value=${form.goal ?? everything}
-          .options=${options([
-            { value: everything, label: "No goal" },
-            ...this.goals.map((goal) => ({
-              value: goal.id,
-              label: goal.title,
-            })),
-          ])}
-          @change=${(event: Event) =>
-            set({
-              goal: this.goals.find((goal) => goal.id === valueOf(event))?.id,
-            })}
-        ></gw-select>
-      </div>
-      <div class="actions">
         ${allStages.map(
           (stage) =>
             html`<gw-checkbox
@@ -1512,6 +1202,23 @@ export class WorkSheet extends Sheet {
     </div>`;
   }
 
+  private headerView() {
+    return html`<gw-button
+      size="small"
+      appearance="outlined"
+      variant="neutral"
+      data-new
+      @click=${() => {
+        this.createError = undefined;
+        this.creating = this.creating === undefined ? emptyCreating : undefined;
+
+        // The form is over the list, which a piece's own page hides
+        if (this.md.narrow) this.md.back();
+      }}
+      >New work</gw-button
+    >`;
+  }
+
   /** A link as it reads; a pull request's or issue's opens in the app. */
   private linkLabel(link: Link) {
     const item = linkItem(link);
@@ -1528,14 +1235,13 @@ export class WorkSheet extends Sheet {
 
   /** What is running for the work, each with why it is, or that nothing is. */
   private workersOf(work: Work, now: number) {
-    return html`<section data-workers>
-      <h3>Workers</h3>
+    return html`<gw-card heading="Who's on it" level="3" data-workers>
       ${
         this.workers.length === 0
           ? html`<p class="quiet" data-empty="workers">
               Nothing is running on this work.
             </p>`
-          : html`<ul>
+          : html`<ul class="workers">
               ${repeat(
                 this.workers,
                 (item) => keyOf(item),
@@ -1573,18 +1279,9 @@ export class WorkSheet extends Sheet {
                             appearance="outlined"
                             variant="neutral"
                             data-worker-chat
-                            @click=${() => {
-                              const open = this.open.value;
-
-                              open?.leaveThen(() => {
-                                this.selected.value?.select(work.coordinator);
-                                this.selected.value?.selectSession(
-                                  item.session,
-                                );
-                                open.open("chat");
-                              });
-                            }}
-                            >Open chat</gw-button
+                            @click=${() =>
+                              this.openChat(work.coordinator, item.session)}
+                            >Open agent</gw-button
                           >`
                         : nothing
                     }
@@ -1593,10 +1290,131 @@ export class WorkSheet extends Sheet {
               )}
             </ul>`
       }
-    </section>`;
+    </gw-card>`;
   }
 
-  private detail(work: Work, now: number) {
+  /** Why the queue has the row where it does, and what's written about it. */
+  private seen(row: Row, now: number) {
+    const chip = chipOf(row, now);
+    const said = saidOf(row, now, (id) => this.nameOf(id));
+
+    return html`<gw-card heading="Upkeep sees" level="3" data-seen>
+        <ul class="sees">
+          ${
+            row.reasons.length === 0
+              ? html`<li>
+                  <gw-chip size="xs" tone=${chip.tone}>${chip.words}</gw-chip>
+                </li>`
+              : row.reasons.map(
+                  (reason, index) =>
+                    html`<li>
+                      <gw-chip
+                        size="xs"
+                        tone=${index === 0 ? chip.tone : "neutral"}
+                        >${reasonWords(reason, now)}</gw-chip
+                      >
+                      <span class="quiet">${reasonDetail(reason)}</span>
+                      ${
+                        Reason.guards.Held(reason)
+                          ? html`<gw-button
+                              size="xs"
+                              appearance="outlined"
+                              variant="neutral"
+                              @click=${() =>
+                                this.open.value?.open({
+                                  area: "decisions",
+                                  params: { held: reason.held },
+                                })}
+                              >Open in Decisions</gw-button
+                            >`
+                          : nothing
+                      }
+                    </li>`,
+                )
+          }
+        </ul>
+        <p class="quiet">
+          Last change ${ago(DateTime.toEpochMillis(row.work.updatedAt), now)},
+          ${DateTime.toDate(row.work.updatedAt).toLocaleDateString(undefined, {
+            day: "numeric",
+            month: "short",
+          })}
+        </p>
+        ${
+          row.threadDone === undefined
+            ? nothing
+            : html`<p class="quiet">Its Inbox thread is finished.</p>`
+        }
+      </gw-card>
+      ${
+        said === undefined
+          ? nothing
+          : html`<gw-card heading="Written about it" level="3">
+              <p class="said" ?data-faded=${said.faded}>
+                ${saidIcon}<span>${said.lead}: “${said.text}”</span>
+              </p>
+              ${
+                said.next === undefined
+                  ? nothing
+                  : html`<p class="quiet">Next: ${said.next}</p>`
+              }
+              ${
+                said.until === undefined
+                  ? nothing
+                  : html`<p class="quiet">
+                      Until ${DateTime.toDate(said.until).toLocaleDateString()}
+                    </p>`
+              }
+            </gw-card>`
+      }`;
+  }
+
+  /** Close or Back, where the piece is in its group, and the ones either side. */
+  private head(row: Row, rows: ReadonlyArray<Row>) {
+    const shown = matching(rows, this.filters);
+    const at = shown.findIndex((each) => each.work.id === row.work.id);
+    const group = shown.filter((each) => each.group === row.group);
+
+    const step = (label: string, to: Row | undefined) =>
+      html`<gw-button
+        size="small"
+        appearance="outlined"
+        variant="neutral"
+        data-step=${label.toLowerCase()}
+        ?disabled=${to === undefined}
+        @click=${() => {
+          if (to !== undefined) this.md.pick(to.work.id);
+        }}
+        >${label}</gw-button
+      >`;
+
+    return html`<div class="head">
+      ${
+        this.md.narrow
+          ? this.md.backButton("Back to the work")
+          : html`<gw-button
+              size="small"
+              appearance="outlined"
+              variant="neutral"
+              data-action="close"
+              @click=${() => this.md.back()}
+              >Close</gw-button
+            >`
+      }
+      <span class="quiet position"
+        >${
+          at === -1
+            ? groupLabel[row.group]
+            : `${groupLabel[row.group]} · ${group.indexOf(row) + 1} of ${group.length}`
+        }</span
+      >
+      ${step("Previous", at <= 0 ? undefined : shown[at - 1])}
+      ${step("Next", at === -1 ? undefined : shown[at + 1])}
+    </div>`;
+  }
+
+  private detail(row: Row, rows: ReadonlyArray<Row>, now: number) {
+    const { work } = row;
     const draft = this.draftOf(work);
     const busy = this.busy.has(work.id);
     const error = this.errors.get(work.id);
@@ -1608,19 +1426,32 @@ export class WorkSheet extends Sheet {
 
     const held = this.claims.filter((claim) => claim.work === work.id);
     const dirty = draft.title !== work.title || draft.body !== work.body;
+    const { pull } = row;
+
+    const action = (
+      label: string,
+      data: string,
+      run: () => void,
+      disabled = false,
+    ) =>
+      html`<gw-button
+        size="small"
+        appearance="outlined"
+        variant="neutral"
+        data-action=${data}
+        ?disabled=${disabled}
+        @click=${run}
+        >${label}</gw-button
+      >`;
 
     return html`<div
       class="details"
       data-detail=${work.id}
       data-row=${`detail:${work.id}`}
     >
+      ${this.head(row, rows)}
       <div class="page-title">
-        ${this.md.backButton("Back to the work")}
         <h2>${work.title}</h2>
-        <gw-chip size="small">${work.kind}</gw-chip>
-        <gw-chip size="small" tone=${stateTone[work.state]}
-          >${stateLabel[work.state]}</gw-chip
-        >
         ${
           work.stale
             ? html`<gw-chip size="small" tone="warning" data-stale-chip
@@ -1630,21 +1461,69 @@ export class WorkSheet extends Sheet {
         }
       </div>
       <p class="quiet ident" data-ident>
-        ${this.nameOf(work.coordinator)} · ${work.id}
-        ${work.repos.length === 0 ? "" : `· ${work.repos.join(", ")}`}
+        ${[
+          this.nameOf(work.coordinator),
+          work.kind,
+          work.stage ?? "no stage",
+          stateLabel[work.state],
+          ...work.repos,
+          work.id,
+        ].join(" · ")}
       </p>
-      ${
-        work.body === ""
-          ? nothing
-          : html`<p class="body" data-body>${work.body}</p>`
-      }
+      <div class="actions">
+        ${
+          work.state === "done"
+            ? nothing
+            : html`<gw-button
+                size="small"
+                data-action="done"
+                ?disabled=${busy}
+                @click=${() => this.setState(work, "done")}
+                >Mark done</gw-button
+              >`
+        }
+        ${
+          work.state === "done" || work.state === "backlog"
+            ? nothing
+            : action("Park", "park", () => this.setState(work, "backlog"), busy)
+        }
+        ${
+          pull === undefined
+            ? nothing
+            : action("Pull request", "pull", () =>
+                this.open.value?.open({
+                  area: "pull-requests",
+                  params: {
+                    item: `https://github.com/${pull.repo}/pull/${pull.number}`,
+                  },
+                }),
+              )
+        }
+        ${
+          row.session === undefined
+            ? nothing
+            : action("Open agent", "agent", () =>
+                this.openChat(work.coordinator, row.session),
+              )
+        }
+        ${action("Ask coordinator", "coordinator", () =>
+          this.openChat(work.coordinator),
+        )}
+      </div>
       ${
         error === undefined
           ? nothing
           : html`<gw-alert tone="danger" data-error>${error}</gw-alert>`
       }
-      <section>
-        <h3>Stages</h3>
+      ${this.seen(row, now)} ${this.workersOf(work, now)}
+      ${
+        work.body === ""
+          ? nothing
+          : html`<gw-card heading="What it is" level="3">
+              <p class="body" data-body>${work.body}</p>
+            </gw-card>`
+      }
+      <gw-card heading="Stages" level="3">
         <div class="stages" data-stages>
           ${work.stages.map(
             (stage) =>
@@ -1672,7 +1551,7 @@ export class WorkSheet extends Sheet {
             label="Move to stage"
             data-field="stage"
             .value=${work.stage ?? ""}
-            .options=${options(allStages.map((stage) => ({ value: stage, label: stage })))}
+            .options=${allStages.map((stage) => ({ value: stage, label: stage }))}
             @change=${(event: Event) => {
               const stage = allStages.find((found) => found === valueOf(event));
 
@@ -1684,7 +1563,7 @@ export class WorkSheet extends Sheet {
             label="State"
             data-field="state"
             .value=${work.state}
-            .options=${options(states.map((state) => ({ value: state, label: stateLabel[state] })))}
+            .options=${states.map((state) => ({ value: state, label: stateLabel[state] }))}
             @change=${(event: Event) => {
               const state = states.find((found) => found === valueOf(event));
 
@@ -1698,10 +1577,8 @@ export class WorkSheet extends Sheet {
           ${work.flow.review ? "with a review" : "no review"};
           ${work.flow.push === "push" ? "push" : "commit only"}
         </p>
-      </section>
-      ${this.workersOf(work, now)}
-      <section>
-        <h3>Links</h3>
+      </gw-card>
+      <gw-card heading="Links" level="3">
         <ul class="links" data-links>
           ${work.links.map(
             (link) =>
@@ -1728,7 +1605,7 @@ export class WorkSheet extends Sheet {
             label="Link a"
             data-field="link-kind"
             .value=${form.kind}
-            .options=${options(linkKinds.map((found) => ({ value: found.id, label: found.label })))}
+            .options=${linkKinds.map((found) => ({ value: found.id, label: found.label }))}
             @change=${(event: Event) => {
               const kind = linkKinds.find(
                 (found) => found.id === valueOf(event),
@@ -1762,9 +1639,8 @@ export class WorkSheet extends Sheet {
             >Link</gw-button
           >
         </div>
-      </section>
-      <section data-thread>
-        <h3>Inbox thread</h3>
+      </gw-card>
+      <gw-card heading="Inbox thread" level="3" data-thread>
         ${
           work.thread === undefined
             ? html`<p class="quiet">No Inbox thread for this work.</p>`
@@ -1774,12 +1650,11 @@ export class WorkSheet extends Sheet {
                 data-thread-id
               ></gw-copy>`
         }
-      </section>
+      </gw-card>
       ${
         held.length === 0
           ? nothing
-          : html`<section>
-              <h3>Branches</h3>
+          : html`<gw-card heading="Branches" level="3">
               <ul class="links" data-claims>
                 ${held.map(
                   (claim) =>
@@ -1789,7 +1664,7 @@ export class WorkSheet extends Sheet {
                     </li>`,
                 )}
               </ul>
-            </section>`
+            </gw-card>`
       }
       <gw-expansion heading="Edit" data-edit>
         <div class="details">
@@ -1835,139 +1710,152 @@ export class WorkSheet extends Sheet {
     </div>`;
   }
 
-  /** A jump here picks the piece, once the tree has it. */
+  /** A jump here picks the piece, or filters to a coordinator. */
   private jumped() {
     const target = this.open.value?.target;
 
     if (target === this.seenTarget) return;
 
+    this.seenTarget = target;
+
     const asked = target?.area === "work" ? target.params : undefined;
-    const wanted = asked?.work;
 
-    if (wanted === undefined) {
-      this.seenTarget = target;
-
-      // Show all from the right column: this coordinator's open work
+    // From the right column: this coordinator's work
+    if (asked?.work === undefined) {
       if (asked?.coordinator !== undefined)
-        this.filter({
-          ...noFilter,
-          coordinator: asked.coordinator,
-          states: states.filter((state) => state !== "done"),
-        });
+        this.filter({ ...noFilters, coordinator: asked.coordinator });
 
       return;
     }
 
-    if (!this.tree.byId.has(wanted)) return;
+    const wanted = asked.work;
 
-    this.seenTarget = target;
     this.md.pick(wanted);
     void this.updateComplete.then(() =>
-      this.md.found(`[data-open="${CSS.escape(wanted)}"]`)?.scrollIntoView({
-        block: "nearest",
-      }),
+      this.tableRows.returnFocus(wanted, undefined),
     );
   }
 
   protected override updated(changed: PropertyValues) {
     super.updated(changed);
     this.jumped();
-
-    // The board narrows to make room for the detail, which can leave the picked card off to the side
-    if (this.layout === "board" && this.md.selected !== this.revealed) {
-      const picked = this.md.selected;
-
-      this.revealed = picked;
-
-      if (picked !== undefined)
-        this.md
-          .found(`[data-open="${CSS.escape(picked)}"]`)
-          ?.scrollIntoView({ block: "nearest", inline: "nearest" });
-    }
-
     this.feed(this.md.selected);
-    this.dataset["load"] = this.loaded ? "ready" : "loading";
-    this.dataset["states"] = this.filters.states.join(",");
+    this.fetchLone();
+    this.dataset["load"] =
+      this.queue === undefined && !this.older ? "loading" : "ready";
     this.dataset["coordinator"] = this.filters.coordinator ?? "";
-    this.dataset["kind"] = this.filters.kind ?? "";
-    this.dataset["repo"] = this.filters.repo ?? "";
+    this.dataset["groups"] = this.filters.groups.join(",");
     this.dataset["query"] = this.filters.query;
-    this.dataset["view"] = this.layout;
+    this.dataset["folded"] = (
+      narrowing(this.filters) ? this.peeked : this.folded
+    ).join(",");
+
+    const header = this.headerSlot.value;
+
+    // It updates once more after the sheet has gone to another area
+    if (header !== undefined && this.isConnected)
+      render(this.older ? nothing : this.headerView(), header, { host: this });
+  }
+
+  private list(rows: ReadonlyArray<Row>, now: number) {
+    if (this.older)
+      return html`<gw-empty-state
+        class="empty"
+        data-empty="older"
+        heading="No queue on this server"
+        >The server is older than this page. Update it to see the
+        work.</gw-empty-state
+      >`;
+
+    if (this.queue === undefined)
+      return html`<gw-skeleton-lines
+        lines="6"
+        data-empty
+        aria-busy="true"
+      ></gw-skeleton-lines>`;
+
+    if (rows.length === 0)
+      return html`<gw-empty-state class="empty" data-empty heading="No work yet"
+        >Work the coordinators start shows here.</gw-empty-state
+      >`;
+
+    const table = this.tabled(rows, Math.floor(now / 15_000));
+
+    this.entries = table.entries;
+
+    return html`<gw-table
+      ${ref(this.table)}
+      label="Work"
+      row-key="id"
+      group="group"
+      contained
+      fill
+      pressable-rows
+      current-row=${this.md.selected ?? ""}
+      search="always"
+      search-label="Search title, agent or id"
+      filters-label="Work filters"
+      count-label="{count} pieces"
+      clear-label="Clear filters"
+      empty-label="No work yet"
+      no-match-label="No work matches"
+      no-filter-match-label="No work matches"
+      .columns=${this.columns}
+      .rows=${table.rows}
+      .menu=${this.menu}
+      .filters=${this.filterSets(rows, this.coordinators, this.homeCoordinator.value)}
+      .filterValues=${this.filterValues(this.filters)}
+      .query=${this.filters.query}
+      .toggledGroups=${narrowing(this.filters) ? this.peeked : this.folded}
+      @change=${this.onTableChange}
+      @row-press=${this.onRowPress}
+      @menu-select=${this.onRowMenu}
+    ></gw-table>`;
   }
 
   override render() {
     const now = Date.now();
-    const view = this.view(this.tree, this.filters, this.folded);
+    const rows = this.rows();
     const picked = this.md.selected;
-    const work = picked === undefined ? undefined : this.tree.byId.get(picked);
 
-    this.md.stops = this.layout === "board" ? view.board.flat() : view.stops;
-    this.md.listAlone = this.layout === "board";
-    this.md.listFallbackRem = this.layout === "board" ? 44 : undefined;
+    const row =
+      picked === undefined
+        ? undefined
+        : (rows.find((found) => found.work.id === picked) ??
+          (this.lone?.id === picked
+            ? {
+                work: this.lone,
+                group: Match.value(this.lone.state).pipe(
+                  Match.when("done", () => "done" as const),
+                  Match.when("backlog", () => "backlog" as const),
+                  Match.orElse(() => "queued" as const),
+                ),
+                reasons: [],
+                on: [],
+                since: this.lone.updatedAt,
+              }
+            : undefined));
 
-    const tabbable = this.md.tabbable();
-
-    const list = html`${this.bar(view)}
-      ${
-        this.problem === undefined
-          ? nothing
-          : html`<gw-alert tone="warning" data-problem
-              >${this.problem}</gw-alert
-            >`
-      }
-      ${this.newWork()}
-      <div class="scroll" ?data-board=${this.layout === "board"}>
-        ${
-          view.shown === 0
-            ? this.loaded
-              ? html`<gw-empty-state
-                  class="empty"
-                  data-empty
-                  heading=${view.total === 0 ? "No work yet" : "No work matches"}
-                  >${
-                    view.total === 0
-                      ? "Work the coordinators start shows here."
-                      : html`<gw-button
-                          size="small"
-                          appearance="outlined"
-                          variant="neutral"
-                          data-action="clear-filters"
-                          @click=${() => this.filter({ ...noFilter })}
-                          >Clear the filters</gw-button
-                        >`
-                  }</gw-empty-state
-                >`
-              : html`<gw-skeleton-lines
-                  lines="6"
-                  data-empty
-                  aria-busy="true"
-                ></gw-skeleton-lines>`
-            : html`<gw-context-menu
-                targets="li.item, li.card"
-                @open=${this.rowMenu.open}
-                @select=${this.rowMenu.select}
-              >
-                ${
-                  this.layout === "board"
-                    ? this.board(view.columns, now, tabbable)
-                    : view.groups.map((group) =>
-                        this.group(group, now, tabbable),
-                      )
-                }
-              </gw-context-menu>`
-        }
-      </div>`;
+    const list = html`${
+      this.problem === undefined
+        ? nothing
+        : html`<gw-alert tone="warning" data-problem>${this.problem}</gw-alert>`
+    }
+    ${
+      this.queue?.inbox === "unknown"
+        ? html`<gw-alert tone="warning" data-inbox-unknown
+            >The Inbox can't be seen, so no thread counts as waiting.</gw-alert
+          >`
+        : nothing
+    }
+    ${this.newWork()} ${this.list(rows, now)}`;
 
     const detail =
       picked === undefined
-        ? html`<gw-empty-state
-            class="empty"
-            heading="Pick some work"
-            data-empty="detail"
-            >Its stages, workers and links show here.</gw-empty-state
-          >`
-        : work === undefined
-          ? this.loaded
+        ? html``
+        : row !== undefined
+          ? this.detail(row, rows, now)
+          : this.lone === null
             ? html`<gw-empty-state
                 class="empty"
                 heading="That work isn't there"
@@ -1983,8 +1871,7 @@ export class WorkSheet extends Sheet {
             : html`<gw-skeleton-lines
                 lines="6"
                 aria-busy="true"
-              ></gw-skeleton-lines>`
-          : this.detail(work, now);
+              ></gw-skeleton-lines>`;
 
     return this.md.render(list, detail);
   }

@@ -408,17 +408,31 @@ Issues and PRs takes its default when the list loads or refreshes.
 
 ### Work
 
-**Work** is a list and the picked work's detail side by side, over the whole
-window. The list is the tree, Project › Goal › work, and a **Board** switch (kept
-on this device) shows the same filtered work as a column for each state instead,
-with a compact card for each piece of work. Pick a card and its detail opens
-beside the board; Escape closes it. Each piece of work shows only its own
-stages, its flow options, links and branch claims, and can be created, edited,
-moved on, linked and unlinked. Starting work is the coordinator's, never the
-dashboard's.
+**Work** is the queue: one table of every piece of work, grouped by where it
+stands, from the same rules Upkeep uses everywhere. In order, the groups are
+**Waiting on you**, **Working**, **Waiting**, **In progress, nobody on it**,
+**Queued**, **Backlog** and **Done in the last day**. The last three start
+folded; search, the coordinator filter and the group buttons above the table
+open what they match. Each row shows what Upkeep sees (an Inbox question, your
+review, a running agent, a wait for a machine) as a chip and a few words, the
+coordinator and who is on it, and how long it has been there. What the agent or
+you last wrote about it sits under the title, faded after a day.
 
-A row's or card's menu has **Next stage**, **Move to stage** and **State** with
-the current ones ticked, **Open in Activity** and **Copy ID**.
+Pick a row and its detail opens beside the table, or as a page of its own on a
+phone. It has everything about the piece: its stages, flow options, links and
+branch claims, its title and body, **Mark done**, **Park**, **Pull request**,
+**Open agent** and **Ask coordinator**, and steps to the previous and next
+piece. **New work** is at the top of the sheet. Starting work is the
+coordinator's, never the dashboard's.
+
+A row's menu (⋮, a right-click or a long press) has **Move up**, **Move to the
+top**, **Park (to the backlog)**, **Mark done**, **Next stage**, **Move to
+stage**, **State**, **Open in Activity** and **Copy ID**. Moves show at once and
+are put back, with a word, if they fail. Backlog and done work can't be moved.
+
+The right column shows one line for the coordinator, such as "2 waiting,
+5 working, 19 queued", which opens the sheet filtered to it. A server too old to
+have the queue says so instead of showing an empty sheet.
 
 ### Automations
 
