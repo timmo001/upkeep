@@ -483,8 +483,7 @@ const madeUnder = (root: string, names: string) => {
 
 /**
  * The user's own, read-only over the run's caches where they have them: without
- * these a run downloads them again, and offline it fails. What mise trusts is
- * among them, so a run can't add to it.
+ * these a run downloads them again, and offline it fails.
  */
 const sharedCaches = (env: Environment, cache: string) => {
   const mise = miseFolders(env);
@@ -493,13 +492,32 @@ const sharedCaches = (env: Environment, cache: string) => {
     [`${mise.cache}/aqua-registry`, "mise/aqua-registry"],
     [env["HK_CACHE_DIR"] || `${userCache(env)}/hk`, "hk"],
     [`${userCache(env)}/pkl`, "pkl"],
-    [`${mise.state}/trusted-configs`, "mise-state/trusted-configs"],
   ].flatMap(([own = "", name = ""]) => {
     const [source] = existing([own]);
     const over = source === undefined ? undefined : madeUnder(cache, name);
 
     return source && over ? [["--ro-bind", source, over]] : [];
   });
+};
+
+/**
+ * A run's `mise` state, with what's trusted read-only inside it: the user's own,
+ * or an empty folder where they have none. Bound by itself from a folder no run
+ * can write, so none can move it aside and leave the next command without that.
+ */
+const miseState = (env: Environment, state: string) => {
+  const trusted = madeUnder(state, "mise-state/trusted-configs");
+
+  if (trusted === undefined) return [];
+
+  const [own] = existing([`${miseFolders(env).state}/trusted-configs`]);
+
+  return [
+    ["--bind", dirname(trusted), dirname(trusted)],
+    own
+      ? ["--ro-bind", own, trusted]
+      : ["--tmpfs", trusted, "--remount-ro", trusted],
+  ];
 };
 
 /** `blood` keeps state under the home, whatever it's told about caches. */
@@ -657,8 +675,11 @@ export const reach = (env: Environment, directory: string | undefined) => {
     // Other worktrees of the repository, whose own git reads these
     ...(crowded ? [] : existing(others)),
     ...reached(env, roots),
-    // Never a run's to write, wherever its folder is: what's there runs outside
-    ...existing([`${home}/.hutch`]).filter((path) => bindable(path, roots)),
+    // Never a run's to write, wherever its folder is: what's in the first runs
+    // outside, and the second holds what `bwrapOptions` binds over
+    ...existing([`${home}/.hutch`, runState(env)]).filter((path) =>
+      bindable(path, roots),
+    ),
   ];
 
   return { roots, writable, sealed, crowded, gitDir: git?.own };
@@ -764,7 +785,9 @@ export const bwrapOptions = (
   const cache = runCache(env);
 
   mkdirSync(cache, { recursive: true });
+  mkdirSync(runState(env), { recursive: true });
 
+  const state = realpathSync(runState(env));
   const { folders, sockets, files } = secrets(env);
   const { roots, writable, sealed, crowded, gitDir } = reach(env, directory);
 
@@ -811,7 +834,7 @@ export const bwrapOptions = (
     // the ones they have are read from theirs
     ["MISE_CACHE_DIR", `${cache}/mise`],
     ["MISE_DATA_DIR", `${cache}/mise-data`],
-    ["MISE_STATE_DIR", `${cache}/mise-state`],
+    ["MISE_STATE_DIR", `${state}/mise-state`],
     [
       "MISE_SHARED_INSTALL_DIRS",
       [`${miseFolders(env).data}/installs`, env["MISE_SHARED_INSTALL_DIRS"]]
@@ -832,6 +855,7 @@ export const bwrapOptions = (
     ...sealed.map((path) => ["--ro-bind", path, path]),
     // Before what's hidden, so a link in the caches can't put one over that
     ...sharedCaches(env, realpathSync(cache)),
+    ...miseState(env, state),
     ...bloodState(env),
     // `mise install` rewrites the links beside the user's installs, and fails
     // on a read-only one. Each command writes those into memory of its own

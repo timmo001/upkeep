@@ -54,6 +54,62 @@ test.skipIf(!canStart)(
   },
 );
 
+/** Runs a command in the block, as a run's session in `directory` would. */
+const run = (script: string, directory?: string, from = env) =>
+  Bun.spawnSync(
+    [
+      "/usr/bin/bwrap",
+      ...bwrapOptions(marker, from, directory),
+      "/bin/sh",
+      "-c",
+      script,
+    ],
+    { env: { PATH: "/usr/bin", HOME: from.HOME } },
+  )
+    .stdout.toString()
+    .trim();
+
+/** Moves the state folder aside and links one of the run's own in its place. */
+const swap = [
+  'mv "$MISE_STATE_DIR" "$MISE_STATE_DIR-old"',
+  'mkdir -p "$MISE_STATE_DIR" "$HOME/.cache/upkeep/run-cache/fake"',
+  'ln -s "$HOME/.cache/upkeep/run-cache/fake" "$MISE_STATE_DIR/trusted-configs"',
+  "true",
+].join("; ");
+
+const trust =
+  'touch "$MISE_STATE_DIR/trusted-configs/made" 2>/dev/null && echo trusted || echo refused';
+
+test.skipIf(!canStart)(
+  "a run can't lift the read-only trusted-configs for its next command",
+  () => {
+    mkdirSync(join(home, ".local/state/mise/trusted-configs"), {
+      recursive: true,
+    });
+
+    run(swap);
+
+    expect(run(trust)).toBe("refused");
+  },
+);
+
+test.skipIf(!canStart)(
+  "a user with no trusted-configs gets an empty, read-only folder for a run",
+  () => {
+    const bare = join(home, "bare");
+
+    mkdirSync(bare, { recursive: true });
+
+    expect(
+      run(
+        `ls -A "$MISE_STATE_DIR/trusted-configs"; ${trust}`,
+        undefined,
+        { HOME: bare },
+      ),
+    ).toBe("refused");
+  },
+);
+
 test("a run caches beside the user's caches, and reads theirs without writing them", () => {
   const cache = join(home, ".cache", "upkeep", "run-cache");
 
@@ -61,11 +117,14 @@ test("a run caches beside the user's caches, and reads theirs without writing th
     [".cache/mise/aqua-registry", "mise/aqua-registry"],
     [".cache/hk", "hk"],
     [".cache/pkl", "pkl"],
-    [".local/state/mise/trusted-configs", "mise-state/trusted-configs"],
   ].map(([from = "", over = ""]) => [join(home, from), join(cache, over)]);
 
   for (const [from = ""] of own) mkdirSync(from, { recursive: true });
 
+  const trusted = join(home, ".local/state/mise/trusted-configs");
+  const state = join(home, ".cache/upkeep/run-state/mise-state");
+
+  mkdirSync(trusted, { recursive: true });
   rmSync(cache, { recursive: true, force: true });
 
   const options = () => bwrapOptions(marker, env).join(" ");
@@ -74,12 +133,16 @@ test("a run caches beside the user's caches, and reads theirs without writing th
   for (const [from, over] of own)
     expect(made).toContain(`--ro-bind ${from} ${over}`);
 
+  expect(made).toContain(
+    `--bind ${state} ${state} --ro-bind ${trusted} ${state}/trusted-configs`,
+  );
+  expect(made).toContain(`--setenv MISE_STATE_DIR ${state}`);
+
   for (const [name, value] of [
     ["pnpm_config_store_dir", "pnpm"],
     ["GOPATH", "go"],
     ["GOMODCACHE", "go/pkg/mod"],
     ["MISE_DATA_DIR", "mise-data"],
-    ["MISE_STATE_DIR", "mise-state"],
   ])
     expect(made).toContain(`--setenv ${name} ${cache}/${value}`);
 
