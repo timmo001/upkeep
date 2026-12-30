@@ -518,6 +518,62 @@ test("a push signs the commits a run made without a key, and keeps who made them
   for (const each of seen.commits) expect(each).toContain("\ngpgsig ");
 });
 
+for (const whose of [Whose.Approved, Whose.Automatic])
+  test(`a push leaves the unsigned commit that was under the run's own as it was, ${whose({ since: [] })._tag.toLowerCase()}`, async () => {
+    const repo = seedOrigin(root, "acme/site");
+    const key = `${root}/key`;
+    const bare = remote(repo);
+
+    Bun.spawnSync(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key]);
+
+    // A pull request head from a fork: no branch of origin reaches it
+    const theirs = sh(bare, [
+      "commit-tree",
+      "main^{tree}",
+      "-p",
+      "main",
+      "-m",
+      "Theirs",
+    ]);
+
+    sh(bare, ["update-ref", "refs/pull/99/head", theirs]);
+
+    const commits = await program(
+      Effect.gen(function* () {
+        const checkouts = yield* Checkouts;
+
+        const made = yield* checkouts.worktree({
+          repo,
+          ref: "refs/pull/99/head",
+          name: "agent",
+          run: one,
+        });
+
+        write(made, "a.txt", "a");
+        sh(made.path, ["add", "-A"]);
+        sh(made.path, ["commit", "--quiet", "--no-gpg-sign", "-m", "Ours"]);
+        sh(made.path, ["config", "gpg.format", "ssh"]);
+        sh(made.path, ["config", "user.signingkey", key]);
+        sh(made.path, ["config", "commit.gpgsign", "true"]);
+
+        yield* checkouts.push(made, {
+          whose: whose({ since: [theirs] }),
+          branch: "theirs-fix",
+          run: one,
+          hold: false,
+        });
+
+        return {
+          under: sh(bare, ["rev-parse", "theirs-fix^"]),
+          ours: sh(bare, ["cat-file", "commit", "theirs-fix"]),
+        };
+      }),
+    );
+
+    expect(commits.under).toBe(theirs);
+    expect(commits.ours).toContain("\ngpgsig ");
+  });
+
 test("a push writes an agent's commits around its merge again, signed as git is set to, and leaves the files be", async () => {
   const repo = seedOrigin(root, "acme/site");
   const { tip, main } = diverged(repo, true);

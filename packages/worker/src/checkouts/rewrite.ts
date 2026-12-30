@@ -23,15 +23,17 @@ const isSigned = (commit: string) =>
  * any other stays as it is. Commits already in `moved` aren't written twice,
  * and those written here are added to it.
  *
- * Where commits are signed here, one with no signature counts as changed: an
- * agent's run has no key, so this is where its commits are signed. A commit
- * whose message stays keeps its committer and that date too.
+ * Where commits are signed here, one of `sign` with no signature counts as
+ * changed: an agent's run has no key, so this is where its commits are signed.
+ * Any other keeps its id unless its message or parents change. A commit whose
+ * message stays keeps its committer and that date too.
  */
 export const rewrite = Effect.fnUntraced(function* (
   git: Git.Git,
   cwd: string,
   head: string,
   shas: ReadonlyArray<string>,
+  sign: ReadonlySet<string>,
   messageOf: (message: string, sha: string) => string,
   moved: Moved,
   env: Readonly<Record<string, string>> = {},
@@ -74,7 +76,9 @@ export const rewrite = Effect.fnUntraced(function* (
     const message = messageOf(old, sha);
 
     const unsigned =
-      signed && !isSigned(yield* git.run(["cat-file", "commit", sha], { cwd }));
+      signed &&
+      sign.has(sha) &&
+      !isSigned(yield* git.run(["cat-file", "commit", sha], { cwd }));
 
     if (
       !unsigned &&

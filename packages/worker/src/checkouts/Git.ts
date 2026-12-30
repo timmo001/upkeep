@@ -41,6 +41,8 @@ export interface Options {
 
 /** The environment that gives git a token for github.com over HTTPS. */
 export const authEnv = (token: Redacted.Redacted) => ({
+  // A token is for HTTPS, so nothing it goes with reaches for the user's SSH key
+  GIT_SSH_COMMAND: "false",
   GIT_CONFIG_COUNT: "1",
   GIT_CONFIG_KEY_0: "http.https://github.com/.extraheader",
   GIT_CONFIG_VALUE_0: `AUTHORIZATION: basic ${btoa(`x-access-token:${Redacted.value(token)}`)}`,

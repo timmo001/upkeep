@@ -80,6 +80,8 @@ const unstampAll = Effect.fnUntraced(function* (
       path,
       head,
       own.map((each) => each.sha),
+      // The push that follows signs the run's own
+      new Set(),
       (message, sha) =>
         stripped.has(sha) ? Trailer.without(message) : message,
       moved,

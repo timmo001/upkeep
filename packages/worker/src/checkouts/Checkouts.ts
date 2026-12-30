@@ -1360,6 +1360,12 @@ export const make = (config: CheckoutsConfig) =>
       stamp: NonNullable<PushInput["stamp"]>,
       whose: Whose,
     ) {
+      // What was there before: a commit any of these reaches is never written again just to sign it
+      const earlier = [
+        ...moves.flatMap((move) => move.expected ?? []),
+        ...(Whose.$is("Rewrite")(whose) ? [] : whose.since),
+      ];
+
       const listed = yield* Effect.forEach(moves, (move) =>
         Effect.gen(function* () {
           const target = move.worktree;
@@ -1398,6 +1404,19 @@ export const make = (config: CheckoutsConfig) =>
             options(target.path),
           );
 
+          const authored = Whose.$is("Rewrite")(whose)
+            ? new Set<string>()
+            : yield* writtenHere(target, head, ahead, whose.since);
+
+          const made = yield* listIn(target.path, [
+            "--ignore-missing",
+            head,
+            "--not",
+            target.base,
+            "--remotes=origin",
+            ...earlier,
+          ]);
+
           return {
             target,
             head,
@@ -1409,9 +1428,8 @@ export const make = (config: CheckoutsConfig) =>
                   ? [head]
                   : [],
             ),
-            authored: Whose.$is("Rewrite")(whose)
-              ? new Set<string>()
-              : yield* writtenHere(target, head, ahead, whose.since),
+            authored,
+            signable: [...made.map((each) => each.sha), ...authored],
             count: Number(count.trim()),
           };
         }),
@@ -1427,6 +1445,8 @@ export const make = (config: CheckoutsConfig) =>
 
       const moved: Rewrite.Moved = new Map();
       const written = new Map<string, { from: Sha; to: Sha }>();
+      // Across the worktrees, as a stack's lower layer writes what an upper one lists too
+      const sign = new Set(listed.flatMap((each) => each.signable));
 
       for (const { target, head, shas, stamped, authored } of listed.toSorted(
         (a, b) => a.count - b.count,
@@ -1436,6 +1456,7 @@ export const make = (config: CheckoutsConfig) =>
           target.path,
           head,
           shas,
+          sign,
           (message, sha) => {
             const marked =
               stamped.has(sha) && Trailer.runOf(message) !== run
