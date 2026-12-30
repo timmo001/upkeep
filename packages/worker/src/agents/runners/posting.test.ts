@@ -49,3 +49,18 @@ test("a run has only the reads of Upkeep's and Triage's tools, a new one refused
   ])
     expect([tool, effect(tool)]).toEqual([tool, "deny"]);
 });
+
+test("a run can't reach OpenCode's own server, but for the list of models", () => {
+  expect(effect("opencode_models")).toBe("allow");
+
+  for (const action of [
+    // A script's `fetch("opencode:///api/…")`
+    "opencode_api",
+    "opencode_session_create",
+    "opencode_session_prompt",
+    "opencode_worktree_create",
+    "opencode_artifact_create",
+    "opencode_a_tool_yet_to_come",
+  ])
+    expect([action, effect(action)]).toEqual([action, "deny"]);
+});

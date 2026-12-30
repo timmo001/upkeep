@@ -115,12 +115,10 @@ const off = [
   ...startPrograms,
   // Starts or wakes a session, or runs a prompt later
   "opencode2.write *",
-  "opencode_session_*",
   ...["create", "update", "resume", "pause", "delete"].map(
     (tool) => `automation_${tool}`,
   ),
-  // Publishes a page or a file
-  ...["create", "update", "delete"].map((tool) => `opencode_artifact_${tool}`),
+  // Publishes a file
   "files.write *",
   // No run uses these, to read or to change
   "ha-bridge_*",
@@ -144,6 +142,10 @@ const only = (
 ];
 
 export const noPosting: ReadonlyArray<PermissionRule> = [
+  // OpenCode's own tools start and prompt sessions that still have the login,
+  // and publish pages. `opencode_api`, a script's `fetch` of its server, does
+  // the same and is no tool, so only its name here refuses it
+  ...only("opencode", ["models"]),
   // `repo_clone` isn't kept: a clone over SSH from the shell does the same
   ...writesOnly("gh.write", ["run_download", "release_download"]),
   deny("gh.bot *"),
