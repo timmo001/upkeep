@@ -37,6 +37,7 @@ export const restricted: Readonly<
   "requests.fresh": fullPages,
   "requests.home": fullPages,
   "coordinators.send": all,
+  "work.queue": ["dashboard", "cli", "plugin"],
   "work.release": all,
   "work.claimForRun": ["worker"],
   "log.append": writers,

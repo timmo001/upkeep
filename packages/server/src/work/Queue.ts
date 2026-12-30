@@ -15,7 +15,7 @@ import type {
   SessionId,
   WorkId,
 } from "@upkeep/api/ids";
-import { Waiting } from "@upkeep/api/inbox/Schema";
+import { type Thread, Waiting } from "@upkeep/api/inbox/Schema";
 import * as Inbox from "@upkeep/api/inbox/Service";
 import type { Machine } from "@upkeep/api/machines/Schema";
 import * as Machines from "@upkeep/api/machines/Service";
@@ -34,10 +34,10 @@ import {
 } from "@upkeep/api/work/Queue";
 import { Link, Speaker, type State, type Work } from "@upkeep/api/work/Schema";
 import * as WorkService from "@upkeep/api/work/Service";
-import { DateTime, Duration, Effect, Option } from "effect";
+import { DateTime, Duration, Effect, Option, Order } from "effect";
 import { Finished } from "../inbox/waiting.ts";
 import { PullRequests } from "../pull-requests/PullRequests.ts";
-import { blockers, queueOrder } from "./order.ts";
+import { blockers, inQueue } from "./order.ts";
 
 /** How long done work stays in the queue. */
 const doneFor = Duration.hours(24);
@@ -130,6 +130,8 @@ export interface Facts {
     Pick<ShepherdPr, "repo" | "number" | "state" | "addedAt">
   >;
   readonly waiting: Waiting;
+  /** Every Inbox thread Upkeep sent in, with the work each names. */
+  readonly threads: ReadonlyArray<Pick<Thread, "id" | "work">>;
   readonly finished: ReadonlyMap<InboxThreadId, DateTime.Utc>;
   readonly machines: ReadonlyArray<Pick<Machine, "id" | "connected">>;
   /** The coordinator of each session that wrote a status. */
@@ -194,6 +196,9 @@ const rowOf = (
   const linkedThreads = [
     ...(work.thread === undefined ? [] : [work.thread]),
     ...work.links.filter(Link.guards.Thread).map((link) => link.thread),
+    ...facts.threads
+      .filter((each) => each.work === work.id)
+      .map((each) => each.id),
   ];
 
   const waitingThreads = Waiting.guards.Known(facts.waiting)
@@ -302,7 +307,11 @@ const rowOf = (
 
   const waitsFor = [
     ...sessions
-      .filter((each) => each.queued === true || away.has(each.machine))
+      .filter(
+        (each) =>
+          each.queued === true ||
+          (away.has(each.machine) && each.state !== "idle"),
+      )
       .map((each) =>
         Reason.cases.Machine.make({
           group: "waiting",
@@ -385,7 +394,17 @@ const rowOf = (
     since: sinceOf(each),
   }));
 
-  const thread = waitingThreads[0]?.thread ?? linkedThreads[0];
+  // The one that asks, else an open one before a done one, then the newest: ids sort by time
+  const thread =
+    waitingThreads[0]?.thread ??
+    linkedThreads.toSorted(
+      Order.combine(
+        Order.mapInput(Order.Number, (id: InboxThreadId) =>
+          facts.finished.has(id) ? 1 : 0,
+        ),
+        Order.flip(Order.String),
+      ),
+    )[0];
 
   const pull =
     reasons.find(Reason.isAnyOf(["PullRequest", "Shepherd"])) ??
@@ -434,11 +453,10 @@ const rowOf = (
 
 export const queueOf = (facts: Facts): Queue => {
   const blocked = blockers(facts.work);
-  const order = queueOrder(facts.work);
 
-  const rows = facts.work
-    .toSorted(order)
-    .flatMap((work) => rowOf(facts, work, blocked.get(work.id)) ?? []);
+  const rows = inQueue(facts.work).flatMap(
+    (work) => rowOf(facts, work, blocked.get(work.id)) ?? [],
+  );
 
   const counts = {
     "waiting-on-you": 0,
@@ -481,10 +499,19 @@ export const reader = Effect.gen(function* () {
   const finished = yield* Finished;
   const machines = yield* Machines.Service;
 
-  const sessionOf = (session: SessionId) =>
-    sessions.get({ session }).pipe(Effect.option);
-
   return Effect.gen(function* () {
+    const found = new Map<SessionId, Option.Option<Session>>();
+
+    const sessionOf = Effect.fnUntraced(function* (session: SessionId) {
+      const by =
+        found.get(session) ??
+        (yield* sessions.get({ session }).pipe(Effect.option));
+
+      found.set(session, by);
+
+      return by;
+    });
+
     const all = yield* work.list({});
     const open = yield* sessions.list({ states: live });
     const queued = yield* runs.list({});
@@ -496,9 +523,9 @@ export const reader = Effect.gen(function* () {
         continue;
 
       const by = yield* sessionOf(run.fired.session);
-      const found = Option.getOrUndefined(by)?.owner.work;
+      const owned = Option.getOrUndefined(by)?.owner.work;
 
-      if (found !== undefined) startedFor.set(run.id, found);
+      if (owned !== undefined) startedFor.set(run.id, owned);
     }
 
     const speakers = new Map<SessionId, CoordinatorId>();
@@ -526,6 +553,7 @@ export const reader = Effect.gen(function* () {
       pulls: (yield* pulls.list).items,
       shepherd: yield* github.shepherdList({}),
       waiting: yield* inbox.waiting(),
+      threads: yield* inbox.threads({}),
       finished: yield* finished,
       machines: yield* machines.list(),
       speakers,

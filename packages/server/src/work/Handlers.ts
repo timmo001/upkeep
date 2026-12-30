@@ -5,9 +5,10 @@
  * Inbox threads and what Decisions holds.
  */
 import { CurrentCaller } from "@upkeep/api/auth";
-import type { SessionId } from "@upkeep/api/ids";
+import { Unauthorized } from "@upkeep/api/infra/Schema";
 import { ServerRpcs } from "@upkeep/api/server";
 import * as Sessions from "@upkeep/api/sessions/Service";
+import type { UpdateWork } from "@upkeep/api/work/Schema";
 import { type Editor, Service } from "@upkeep/api/work/Service";
 import { Effect, Layer, Option } from "effect";
 import { requireMachine, requireScope } from "../tokens/scope.ts";
@@ -21,25 +22,41 @@ export const layer = Layer.unwrap(
     const sessions = yield* Sessions.Service;
     const queue = yield* Queue.reader;
 
-    /** The user, or else the agent with the coordinator whose session it is. */
-    const editorOf = Effect.fnUntraced(function* (
-      session: SessionId | undefined,
-    ) {
+    /**
+     * The user, or else the agent with the coordinator whose session it is.
+     * Only the user, that work's coordinator and a session on the work write
+     * its line.
+     */
+    const editorOf = Effect.fnUntraced(function* (input: UpdateWork) {
       const { scope } = yield* CurrentCaller;
+      const { session } = input;
 
-      if (session === undefined)
-        return scope === "dashboard" || scope === "cli"
-          ? "user"
-          : ({ coordinator: undefined } satisfies Editor);
+      if (session === undefined && (scope === "dashboard" || scope === "cli")) {
+        return "user";
+      }
 
-      const found = Option.getOrUndefined(
-        yield* sessions.get({ session }).pipe(Effect.option),
-      );
+      const found =
+        session === undefined
+          ? undefined
+          : Option.getOrUndefined(
+              yield* sessions.get({ session }).pipe(Effect.option),
+            );
 
-      return {
-        coordinator:
-          found?.role === "coordinator" ? found.owner.coordinator : undefined,
-      } satisfies Editor;
+      const coordinator =
+        found?.role === "coordinator" ? found.owner.coordinator : undefined;
+
+      if (
+        input.patch.status !== undefined &&
+        found?.owner.work !== input.work &&
+        coordinator !== (yield* work.get({ work: input.work })).coordinator
+      ) {
+        return yield* new Unauthorized({
+          message:
+            "Only the user, this work's coordinator or a session on this work writes its status",
+        });
+      }
+
+      return { coordinator } satisfies Editor;
     });
 
     return Layer.mergeAll(
@@ -67,7 +84,7 @@ export const layer = Layer.unwrap(
       ),
       ServerRpcs.toLayerHandler("work.update", (input) =>
         requireScope(...editors).pipe(
-          Effect.andThen(editorOf(input.session)),
+          Effect.andThen(editorOf(input)),
           Effect.flatMap((editor) => work.update(input, editor)),
         ),
       ),

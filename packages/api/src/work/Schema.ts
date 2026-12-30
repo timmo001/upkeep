@@ -115,7 +115,11 @@ export const Status = Schema.Struct({
 
 export interface Status extends Schema.Schema.Type<typeof Status> {}
 
-/** Its place in the queue, lowest first. No `by` on a row only kept above one that was moved. */
+/**
+ * Its place in the queue, lowest first. By `user`, or with no `by` on a row
+ * only kept above one the user placed, `rank` is among all queued rows. By
+ * `coordinator`, it's the order among that coordinator's own.
+ */
 export const Place = Schema.Struct({
   rank: Schema.Int,
   by: Schema.optionalKey(Schema.Literals(["user", "coordinator"])),
@@ -208,7 +212,7 @@ export const WorkPatch = Schema.Struct({
   flow: Schema.optionalKey(Flow),
   /** `null` clears the line; setting the work done clears it too. */
   status: Schema.optionalKey(Schema.NullOr(NewStatus)),
-  /** `null` takes its place away. An agent moves only its coordinator's `todo` work, never above a row the user placed. */
+  /** Moves `todo` work; `null` takes its place away. An agent orders only its coordinator's work, among itself, and never a row the user placed. */
   place: Schema.optionalKey(Schema.NullOr(Move)),
 });
 

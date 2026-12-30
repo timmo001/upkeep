@@ -147,7 +147,7 @@ const toWork = (row: WorkRow) =>
     }),
   });
 
-/** What the store holds of a `Work` beside what was given: nothing done keeps a line, and nothing done or parked a place. */
+/** What the store holds of a `Work` beside what was given: nothing done keeps a line, nothing done or parked a place, and a coordinator's order doesn't follow work to another. */
 const settled = (
   before: Work,
   { doneAt: _doneAt, status, place, ...after }: Work,
@@ -162,7 +162,9 @@ const settled = (
   ...(after.state !== "done" && status !== undefined && { status }),
   ...(after.state !== "done" &&
     after.state !== "backlog" &&
-    place !== undefined && { place }),
+    place !== undefined &&
+    (place.by !== "coordinator" ||
+      before.coordinator === after.coordinator) && { place }),
 });
 
 const toClaim = (row: ClaimRow) =>
@@ -297,13 +299,14 @@ export const make = Effect.gen(function* () {
     const others: Array<Work> = [];
 
     for (const each of all) {
+      if (!places.has(each.id) || each.id === work.id) continue;
+
       const place = places.get(each.id);
+      const { place: _previous, ...rest } = each;
 
-      if (place === undefined || each.id === work.id) continue;
+      yield* sql`UPDATE work SET place = ${place?.rank ?? null}, placed_by = ${place?.by ?? null} WHERE id = ${each.id}`;
 
-      yield* sql`UPDATE work SET place = ${place.rank}, placed_by = ${place.by ?? null} WHERE id = ${each.id}`;
-
-      others.push({ ...each, place });
+      others.push(place === undefined ? rest : { ...rest, place });
     }
 
     return { place: places.get(work.id) ?? work.place, others };
@@ -585,18 +588,20 @@ export const make = Effect.gen(function* () {
 
           let others: ReadonlyArray<Work> = [];
 
-          // An agent orders only its own coordinator's queued rows, and none the user placed
+          // Only queued rows are ordered. An agent orders only its own coordinator's, and none the user placed
           const ordering =
             move !== undefined &&
-            draft.state !== "done" &&
-            draft.state !== "backlog" &&
+            draft.state === "todo" &&
             (by === "user" ||
               (by.coordinator === before.coordinator &&
-                draft.state === "todo" &&
+                by.coordinator === draft.coordinator &&
                 before.place?.by !== "user"));
 
-          if (ordering && move === null) delete draft.place;
-          else if (ordering && move !== null) {
+          // A place kept above a user's row isn't an agent's to take away
+          if (ordering && move === null) {
+            if (by === "user" || draft.place?.by === "coordinator")
+              delete draft.place;
+          } else if (ordering && move !== null) {
             const arranged = yield* arrange(
               draft,
               move,

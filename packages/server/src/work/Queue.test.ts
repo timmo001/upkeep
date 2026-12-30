@@ -131,6 +131,7 @@ const facts = (extra: Partial<Facts>): Facts => ({
     threads: [],
   }),
   finished: new Map(),
+  threads: [],
   machines: [
     { id: MachineId.make("station"), connected: true },
     { id: MachineId.make("desk"), connected: false },
@@ -238,6 +239,9 @@ test("waiting on something else: a machine, others, Shepherd, open work or a dat
       sessions: [worker("idle", { machine: MachineId.make("desk") })],
     }),
     placed({
+      sessions: [worker("running", { machine: MachineId.make("desk") })],
+    }),
+    placed({
       work: [
         work("w", {
           links: [Link.cases.Run.make({ run: RunId.make("run_1") })],
@@ -261,7 +265,8 @@ test("waiting on something else: a machine, others, Shepherd, open work or a dat
     placed({ work: [lined("2026-12-29T00:00:00Z")] }),
   ]).toEqual([
     ["waiting", "Machine"],
-    ["waiting", "Machine"],
+    ["queued"],
+    ["working", "Worker", "Machine"],
     ["waiting", "Run"],
     ["waiting", "PullRequest"],
     ["waiting", "Shepherd"],
@@ -358,6 +363,38 @@ test("a finished thread is said on its row, and no Inbox list is said too", () =
   expect(
     queueOf({ ...all, waiting: Waiting.cases.Unknown.make({}) }).inbox,
   ).toBe("unknown");
+});
+
+test("a thread the Inbox holds for the work is its thread, an open one before a done one, then the newest", () => {
+  const named = (id: string) => ({
+    id: InboxThreadId.make(id),
+    work: WorkId.make("w"),
+  });
+
+  const only = queueOf(
+    facts({
+      threads: [named("msg_1")],
+      finished: new Map([[InboxThreadId.make("msg_1"), before]]),
+    }),
+  ).rows[0];
+
+  expect([only?.thread, only?.threadDone]).toEqual([
+    InboxThreadId.make("msg_1"),
+    before,
+  ]);
+
+  const several = queueOf(
+    facts({
+      work: [work("w", { thread: InboxThreadId.make("msg_1") })],
+      threads: [named("msg_2"), named("msg_3")],
+      finished: new Map([[InboxThreadId.make("msg_3"), before]]),
+    }),
+  ).rows[0];
+
+  expect([several?.thread, several?.threadDone]).toEqual([
+    InboxThreadId.make("msg_2"),
+    undefined,
+  ]);
 });
 
 const stored = <A, E>(
@@ -522,9 +559,148 @@ test("rows with no place come newest first, the user's moves hold and a coordina
   expect(result.under).toEqual([
     ["a", "user"],
     ["b", "coordinator"],
-    ["d", undefined],
-    ["c", undefined],
+    ["d", "coordinator"],
+    ["c", "coordinator"],
   ]);
   expect(result.kept).toEqual(result.under);
   expect(result.parked.place).toBeUndefined();
+});
+
+/** Every row in order, with its place as `user`, `coordinator` or bare. */
+const places = Effect.gen(function* () {
+  const service = yield* Service;
+
+  return queueOf(facts({ work: yield* service.list({}) })).rows.map(
+    ({ work }) =>
+      work.place === undefined
+        ? work.title
+        : `${work.title} ${work.place.by ?? "kept"} ${work.place.rank}`,
+  );
+});
+
+test("the user's move orders only queued rows, and in-progress rows between get no place", async () => {
+  const result = await stored(
+    Effect.gen(function* () {
+      const a = yield* create("a");
+      const b = yield* create("b");
+      const c = yield* create("c", "in-progress");
+
+      yield* create("d", "review");
+      yield* create("e");
+      yield* update(a.id, { place: { before: b.id } });
+
+      // Not a queued row, to move or to move against
+      yield* update(c.id, { place: { to: "top" } });
+      yield* update(b.id, { place: { before: c.id } });
+
+      const service = yield* Service;
+
+      return (yield* service.list({}))
+        .toSorted((left, right) => left.title.localeCompare(right.title))
+        .map((each) => [each.title, each.place]);
+    }),
+  );
+
+  expect(result).toEqual([
+    ["a", { rank: 2, by: "user" }],
+    ["b", undefined],
+    ["c", undefined],
+    ["d", undefined],
+    ["e", { rank: 1 }],
+  ]);
+});
+
+test("once the row the user placed is done, the rows kept above it sort as unplaced", async () => {
+  const result = await stored(
+    Effect.gen(function* () {
+      const a = yield* create("a");
+
+      yield* create("b");
+
+      const c = yield* create("c");
+
+      yield* update(a.id, { place: { after: c.id } });
+      yield* create("x");
+
+      const held = yield* places;
+
+      yield* update(a.id, { state: "done" });
+      yield* create("y");
+
+      return { held, done: yield* places };
+    }),
+  );
+
+  expect(result.held).toEqual(["c kept 1", "a user 2", "x", "b"]);
+  expect(result.done.slice(0, 4)).toEqual(["y", "x", "c kept 1", "b"]);
+});
+
+test("a coordinator's move orders its own rows and leaves every other where it was", async () => {
+  const own: Editor = { coordinator: general };
+  const other = CoordinatorId.make("other");
+
+  const result = await stored(
+    Effect.gen(function* () {
+      const a = yield* create("a");
+      const b = yield* create("b", "todo", other);
+
+      yield* create("c");
+
+      const d = yield* create("d", "todo", other);
+
+      yield* create("e");
+      yield* update(d.id, { place: { to: "top" } });
+
+      const before = yield* places;
+
+      // Another coordinator's row is no target
+      yield* update(a.id, { place: { before: b.id } }, own);
+      yield* update(a.id, { place: { after: d.id } }, own);
+
+      const untouched = yield* places;
+
+      yield* update(a.id, { place: { to: "top" } }, own);
+
+      const moved = yield* places;
+
+      yield* create("f");
+
+      return { before, untouched, moved, made: yield* places };
+    }),
+  );
+
+  expect(result.before).toEqual(["d user 1", "e", "c", "b", "a"]);
+  expect(result.untouched).toEqual(result.before);
+  expect(result.moved).toEqual([
+    "d user 1",
+    "a coordinator 1",
+    "e coordinator 2",
+    "b",
+    "c coordinator 3",
+  ]);
+  expect(result.made).toEqual(["d user 1", "f", ...result.moved.slice(1)]);
+});
+
+test("a coordinator's top is above its own rows kept over a user's row, which stays put", async () => {
+  const own: Editor = { coordinator: general };
+
+  const result = await stored(
+    Effect.gen(function* () {
+      const a = yield* create("a");
+      const x = yield* create("x", "todo", CoordinatorId.make("other"));
+
+      yield* create("b");
+      yield* update(x.id, { place: { after: a.id } });
+
+      const before = yield* places;
+
+      yield* update(a.id, { place: { to: "top" } }, own);
+      yield* update(a.id, { place: null }, own);
+
+      return { before, moved: yield* places };
+    }),
+  );
+
+  expect(result.before).toEqual(["b kept 1", "a kept 2", "x user 3"]);
+  expect(result.moved).toEqual(["a kept 1", "b kept 2", "x user 3"]);
 });

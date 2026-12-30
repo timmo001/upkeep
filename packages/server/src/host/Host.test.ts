@@ -566,12 +566,68 @@ test("the queue puts work by what the server holds, names a coordinator's line a
     {
       work: result.second,
       group: "queued",
-      place: undefined,
+      place: { rank: 2, by: "coordinator" },
       saidBy: undefined,
     },
   ]);
   expect(result.inbox).toBe("unknown");
   expect(result.worker).toStartWith("Unauthorized");
+});
+
+test("a line isn't written by another coordinator or by a token with no session", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const { cli, plugin, worker } = yield* tokens;
+
+      // General's coordinator session
+      yield* link;
+      yield* observe;
+
+      const http = <A, E>(token: string, effect: Effect.Effect<A, E, Remote>) =>
+        HttpServer.addressFormattedWith((server) =>
+          effect.pipe(Effect.provide(remote(server, token))),
+        );
+
+      const made = yield* http(
+        cli,
+        Effect.flatMap(WorkService, (work) =>
+          work.create({
+            kind: "task",
+            title: "theirs",
+            stages: [],
+            coordinator: CoordinatorId.make("upkeep"),
+          }),
+        ),
+      );
+
+      const write = (session?: SessionId) =>
+        Effect.flatMap(WorkService, (work) =>
+          work.update({
+            work: made.id,
+            patch: { status: { text: "Mine now" } },
+            ...(session !== undefined && { session }),
+          }),
+        );
+
+      const refused = [
+        yield* outcome(write(linked), plugin),
+        yield* outcome(write(), plugin),
+        yield* outcome(write(), worker),
+      ];
+
+      const kept = yield* http(
+        cli,
+        Effect.flatMap(WorkService, (work) => work.get({ work: made.id })),
+      );
+
+      return { refused, status: kept.status };
+    }),
+  );
+
+  for (const each of result.refused)
+    expect(each).toStartWith("Unauthorized: Only the user");
+
+  expect(result.status).toBeUndefined();
 });
 
 test("a light user's request wakes General, its reply comes back, and no other light token reads it", async () => {
