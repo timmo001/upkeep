@@ -33,6 +33,7 @@ import {
   Schema,
 } from "effect";
 import { Base64 } from "effect/encoding";
+import { uncover } from "../agents/run/RunSettings.ts";
 import { Checkouts } from "../checkouts/Checkouts.ts";
 import {
   type CheckoutsConfig,
@@ -475,6 +476,8 @@ export const make = (config: CheckoutsConfig) =>
       readonly mirror: string;
       readonly path: string;
     }) {
+      yield* uncover(made.path);
+
       yield* git
         .attempt(["worktree", "remove", "--force", made.path], {
           cwd: made.mirror,
