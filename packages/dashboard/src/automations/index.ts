@@ -1720,10 +1720,29 @@ export class AutomationsSheet extends LitElement {
 
   /** The row's button, which the table draws once the row is in view: else the row Tab reaches, so the focus stays in the list. */
   private focusRow(id: string) {
-    (
-      this.inTable(`tr[data-key="row:${CSS.escape(id)}"] > td > .press`) ??
-      this.inTable(`td > .press[tabindex="0"]`)
-    )?.focus();
+    (this.rowButton(id) ?? this.inTable(`td > .press[tabindex="0"]`))?.focus();
+  }
+
+  private rowButton(id: string) {
+    return this.inTable(`tr[data-key="row:${CSS.escape(id)}"] > td > .press`);
+  }
+
+  /** The focus back on a row once the table has drawn, at the scroll the list had. */
+  private async returnFocus(id: string, scroll: number | undefined) {
+    await this.table.value?.updateComplete;
+
+    const scroller = this.scroller();
+
+    if (scroller !== undefined && scroll !== undefined)
+      scroller.scrollTop = scroll;
+
+    // A row not drawn yet needs one frame laid out; a tab in the background gets it on its return
+    if (this.rowButton(id) === undefined)
+      await new Promise((drawn) =>
+        window.requestAnimationFrame(() => window.setTimeout(drawn)),
+      );
+
+    this.focusRow(id);
   }
 
   /** An element the table draws in its own shadow root. */
@@ -1992,17 +2011,7 @@ export class AutomationsSheet extends LitElement {
 
       this.returnTo = undefined;
 
-      // The split and the table draw after this, and the row only once it shows
-      window.requestAnimationFrame(() =>
-        window.requestAnimationFrame(() => {
-          const scroller = this.scroller();
-
-          if (scroller !== undefined && scroll !== undefined)
-            scroller.scrollTop = scroll;
-
-          window.requestAnimationFrame(() => this.focusRow(id));
-        }),
-      );
+      void this.returnFocus(id, scroll);
     }
 
     // The detail's own page holds the focus, so Escape reaches it
