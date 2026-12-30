@@ -13,11 +13,7 @@ import "@timmo001/groundwork-ui/define/gw-markdown.ts";
 import "@timmo001/groundwork-ui/define/gw-segmented.ts";
 import "@timmo001/groundwork-ui/define/gw-skeleton.ts";
 import { approveLine } from "@upkeep/api/held/pull";
-import type {
-  Held,
-  PullNote,
-  ReviewDetail,
-} from "@upkeep/api/held/Schema";
+import type { Held, PullNote, ReviewDetail } from "@upkeep/api/held/Schema";
 import * as HeldService from "@upkeep/api/held/Service";
 import type { HeldId } from "@upkeep/api/ids";
 import type { Whoami } from "@upkeep/api/infra/Schema";
@@ -213,11 +209,7 @@ export class Pull extends Sheet {
 
   /** Whether something typed would be lost by closing. */
   get unsent() {
-    return (
-      this.notes.length > 0 ||
-      this.draft.trim() !== "" ||
-      this.feedback.trim() !== ""
-    );
+    return this.notes.length > 0 || this.draft.trim() !== "" || this.feedback.trim() !== "";
   }
 
   protected override opened(remote: Remote) {
@@ -230,10 +222,7 @@ export class Pull extends Sheet {
     );
     this.calls.run(
       remote,
-      this.load().pipe(
-        Effect.ignore,
-        Effect.repeat(Schedule.spaced("3 seconds")),
-      ),
+      this.load().pipe(Effect.ignore, Effect.repeat(Schedule.spaced("3 seconds"))),
     );
   }
 
@@ -247,9 +236,7 @@ export class Pull extends Sheet {
         last !== undefined &&
         last.item.state === item.state &&
         (item.state === "open" || last.detail?.pull?.outcome !== undefined);
-      const detail = settled
-        ? last.detail
-        : yield* held.detail({ held: this.held });
+      const detail = settled ? last.detail : yield* held.detail({ held: this.held });
 
       this.read = { item, detail };
     }).pipe(
@@ -372,9 +359,7 @@ export class Pull extends Sheet {
         ${
           card.replaces === undefined
             ? nothing
-            : html`<a href="/?sheet=review&held=${card.replaces}"
-                >The card before</a
-              >`
+            : html`<a href="/?sheet=review&held=${card.replaces}">The card before</a>`
         }
       </gw-alert>
       ${
@@ -385,9 +370,7 @@ export class Pull extends Sheet {
               <ul>
                 ${card.others.commits.map(
                   (commit) =>
-                    html`<li>
-                      <code>${commit.sha.slice(0, 8)}</code> ${commit.subject}
-                    </li>`,
+                    html`<li><code>${commit.sha.slice(0, 8)}</code> ${commit.subject}</li>`,
                 )}
               </ul>
               ${
@@ -420,10 +403,7 @@ export class Pull extends Sheet {
       <h4>Before and after</h4>
       ${rows.map(
         (row) =>
-          html`<p>
-            <strong>${row.name}</strong><br />Before: ${row.was}<br />After:
-            ${row.now}
-          </p>`,
+          html`<p><strong>${row.name}</strong><br />Before: ${row.was}<br />After: ${row.now}</p>`,
       )}
       ${
         before.body === card.body && boxes.length === 0
@@ -456,17 +436,13 @@ export class Pull extends Sheet {
                   this.ticked = ticked;
                 }}
               >
-                <gw-markdown
-                  .content=${githubText(block.label, card.repo, blanks)}
-                ></gw-markdown>
+                <gw-markdown .content=${githubText(block.label, card.repo, blanks)}></gw-markdown>
                 <span class="muted">Yours to tick</span>
               </gw-checkbox>
               ${open ? this.adder({ line: block.line }) : nothing}
             </div>`
           : html`<div class="block">
-              <gw-markdown
-                .content=${githubText(block.text, card.repo, blanks)}
-              ></gw-markdown>
+              <gw-markdown .content=${githubText(block.text, card.repo, blanks)}></gw-markdown>
               ${open ? this.adder({ line: block.line }) : nothing}
             </div>`,
       )}
@@ -499,18 +475,20 @@ export class Pull extends Sheet {
       <p class="muted">Title</p>
       <code>${line(card.title)}</code>
       <p class="muted">Text. Press a line to comment on it.</p>
-      ${card.body.split("\n").map(
-        (text, index) =>
-          html`<button
-            class="line"
-            type="button"
-            data-line=${index + 1}
-            ?disabled=${!open}
-            @click=${() => this.comment({ line: index + 1 })}
-          >
-            <span class="muted">${index + 1}</span><code>${line(text)}</code>
-          </button>`,
-      )}
+      ${card.body
+        .split("\n")
+        .map(
+          (text, index) =>
+            html`<button
+              class="line"
+              type="button"
+              data-line=${index + 1}
+              ?disabled=${!open}
+              @click=${() => this.comment({ line: index + 1 })}
+            >
+              <span class="muted">${index + 1}</span><code>${line(text)}</code>
+            </button>`,
+        )}
     </div>`;
   }
 
@@ -528,9 +506,7 @@ export class Pull extends Sheet {
           @change=${(event: Event) => (this.view = valueOf(event))}
         ></gw-segmented>
       </div>
-      <p class=${hiddenPlain(card) ? "muted" : ""} data-hidden>
-        ${hiddenLine(card)}
-      </p>
+      <p class=${hiddenPlain(card) ? "muted" : ""} data-hidden>${hiddenLine(card)}</p>
       ${(card.blanks ?? []).map(
         (blank) =>
           html`<p class="muted" data-blank=${blank.name}>
@@ -554,15 +530,12 @@ export class Pull extends Sheet {
     return html`<section data-changes>
       <h4>Changes</h4>
       <p class="muted">
-        ${commits.length} ${commits.length === 1 ? "commit" : "commits"},
-        ${files.length} ${files.length === 1 ? "file" : "files"}${
-          open ? ". Press a line to comment." : ""
-        }
+        ${commits.length} ${commits.length === 1 ? "commit" : "commits"}, ${files.length}
+        ${files.length === 1 ? "file" : "files"}${open ? ". Press a line to comment." : ""}
       </p>
       <ul>
         ${commits.map(
-          (commit) =>
-            html`<li><code>${commit.sha.slice(0, 8)}</code> ${commit.subject}</li>`,
+          (commit) => html`<li><code>${commit.sha.slice(0, 8)}</code> ${commit.subject}</li>`,
         )}
       </ul>
       <upkeep-diff
@@ -578,8 +551,7 @@ export class Pull extends Sheet {
                   html`<gw-button
                     appearance="outlined"
                     variant="neutral"
-                    @click=${() =>
-                      this.comment({ path: file.path, side: "new", line: 1 })}
+                    @click=${() => this.comment({ path: file.path, side: "new", line: 1 })}
                     >Comment on ${file.path.split("/").at(-1)}</gw-button
                   >`,
               )}
@@ -628,8 +600,7 @@ export class Pull extends Sheet {
                     @input=${(event: Event) => {
                       const line = Number(valueOf(event));
 
-                      if (Number.isInteger(line) && line > 0)
-                        this.spot = { ...spot, line };
+                      if (Number.isInteger(line) && line > 0) this.spot = { ...spot, line };
                     }}
                   ></gw-input>`
             }
@@ -638,8 +609,7 @@ export class Pull extends Sheet {
               data-note
               .value=${this.draft}
               @input=${(event: Event) => {
-                if (event.target instanceof HTMLTextAreaElement)
-                  this.draft = event.target.value;
+                if (event.target instanceof HTMLTextAreaElement) this.draft = event.target.value;
               }}
             ></textarea>
             <div class="bar">
@@ -665,9 +635,9 @@ export class Pull extends Sheet {
   }
 
   private nextBox() {
-    const next = [
-      ...this.renderRoot.querySelectorAll<HTMLElement>("[data-box]"),
-    ].find((box) => !this.ticked.has(Number(box.dataset.box)));
+    const next = [...this.renderRoot.querySelectorAll<HTMLElement>("[data-box]")].find(
+      (box) => !this.ticked.has(Number(box.dataset.box)),
+    );
 
     next?.scrollIntoView({ block: "center" });
     next?.querySelector<HTMLElement>("gw-checkbox")?.focus();
@@ -684,8 +654,7 @@ export class Pull extends Sheet {
         data-feedback
         .value=${this.feedback}
         @input=${(event: Event) => {
-          if (event.target instanceof HTMLTextAreaElement)
-            this.feedback = event.target.value;
+          if (event.target instanceof HTMLTextAreaElement) this.feedback = event.target.value;
         }}
       ></textarea>
       <footer>
@@ -694,8 +663,8 @@ export class Pull extends Sheet {
             ? nothing
             : html`<div class="bar">
                 <p>
-                  <strong>${this.ticked.size} of ${boxes}</strong> of your boxes
-                  ticked. Empty ones stay empty.
+                  <strong>${this.ticked.size} of ${boxes}</strong> of your boxes ticked. Empty ones
+                  stay empty.
                 </p>
                 <gw-button
                   appearance="outlined"
@@ -761,8 +730,7 @@ export class Pull extends Sheet {
         ${stepsOf(card).map(
           (step) =>
             html`<li data-step=${step.id}>
-              ${step.label}:
-              ${step.at === undefined ? "not yet" : `done at ${timeOf(step.at)}`}
+              ${step.label}: ${step.at === undefined ? "not yet" : `done at ${timeOf(step.at)}`}
             </li>`,
         )}
       </ul>
@@ -774,8 +742,8 @@ export class Pull extends Sheet {
                 <a href=${outcome.url} target="_blank" rel="noreferrer"
                   >${card.repo}#${outcome.number}</a
                 >
-                ${card.number === undefined ? "opened" : "changed"} at
-                ${timeOf(outcome.at)}${from}. ${outcome.note ?? ""}
+                ${card.number === undefined ? "opened" : "changed"} at ${timeOf(outcome.at)}${from}.
+                ${outcome.note ?? ""}
               </gw-alert>`
             : html`<gw-alert tone="warning" data-again>
                 ${outcome.why}
@@ -795,35 +763,32 @@ export class Pull extends Sheet {
         aria-label="Loading the item"
       ></gw-skeleton-lines>`;
 
-    const card: Card | undefined =
-      read === "failed" ? undefined : read.detail?.pull;
+    const card: Card | undefined = read === "failed" ? undefined : read.detail?.pull;
 
     if (read === "failed" || read.detail === null || card === undefined)
       return html`<gw-empty-state heading="Nothing waiting here" data-gone
-        >This item has been answered, or it's gone. Decisions lists what is
-        waiting.</gw-empty-state
+        >This item has been answered, or it's gone. Decisions lists what is waiting.</gw-empty-state
       >`;
 
     const { item, detail } = read;
     const open = item.state === "open";
 
-    return html`${open ? this.signIn() : this.answered(item, card)}
-      ${this.top(item, card)} ${this.asked(card)} ${this.compared(card)}
-      ${
-        detail.agentSummary === undefined
-          ? nothing
-          : html`<section data-explained>
-              <h4>What the agent says it does</h4>
-              <gw-markdown .content=${detail.agentSummary}></gw-markdown>
-            </section>`
-      }
-      ${this.text(card, open)} ${this.changes(detail, card, open)}
-      ${this.comments(open)} ${open ? this.footer(card) : nothing}`;
+    return html`${open ? this.signIn() : this.answered(item, card)} ${this.top(item, card)}
+    ${this.asked(card)} ${this.compared(card)}
+    ${
+      detail.agentSummary === undefined
+        ? nothing
+        : html`<section data-explained>
+            <h4>What the agent says it does</h4>
+            <gw-markdown .content=${detail.agentSummary}></gw-markdown>
+          </section>`
+    }
+    ${this.text(card, open)} ${this.changes(detail, card, open)} ${this.comments(open)}
+    ${open ? this.footer(card) : nothing}`;
   }
 }
 
-if (customElements.get("upkeep-pull") === undefined)
-  customElements.define("upkeep-pull", Pull);
+if (customElements.get("upkeep-pull") === undefined) customElements.define("upkeep-pull", Pull);
 
 declare global {
   interface HTMLElementTagNameMap {

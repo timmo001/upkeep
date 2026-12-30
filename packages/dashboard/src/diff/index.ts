@@ -26,21 +26,10 @@ import "@timmo001/groundwork-ui/define/gw-alert.ts";
 import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-markdown.ts";
 import "@timmo001/groundwork-ui/define/gw-segmented.ts";
-import {
-  CopyFeedback,
-  copiedIcon,
-  copyIcon,
-} from "@timmo001/groundwork-ui/copy.ts";
+import { CopyFeedback, copiedIcon, copyIcon } from "@timmo001/groundwork-ui/copy.ts";
 import { GwSegmented } from "@timmo001/groundwork-ui/gw-segmented.ts";
 import type { ReviewNote } from "@upkeep/api/held/Schema";
-import {
-  css,
-  html,
-  LitElement,
-  nothing,
-  type PropertyValues,
-  render,
-} from "lit";
+import { css, html, LitElement, nothing, type PropertyValues, render } from "lit";
 import { page } from "../shell/theme.ts";
 import { type ExplainedFile, noteCard } from "./notes.ts";
 import { type Part, partsOf } from "./parts.ts";
@@ -213,8 +202,7 @@ export class UpkeepDiff extends LitElement {
     .code {
       min-width: 0;
       min-height: 3rem;
-      border-block-start: var(--gw-border-width) solid
-        var(--gw-color-border-quiet);
+      border-block-start: var(--gw-border-width) solid var(--gw-color-border-quiet);
     }
 
     .code .raw {
@@ -237,8 +225,7 @@ export class UpkeepDiff extends LitElement {
 
     .about {
       padding: var(--gw-space-2) var(--gw-space-3);
-      border-block-start: var(--gw-border-width) solid
-        var(--gw-color-border-quiet);
+      border-block-start: var(--gw-border-width) solid var(--gw-color-border-quiet);
       font-size: var(--gw-font-size-s);
     }
 
@@ -247,8 +234,7 @@ export class UpkeepDiff extends LitElement {
     }
 
     .unplaced {
-      border-block-start: var(--gw-border-width) solid
-        var(--gw-color-border-quiet);
+      border-block-start: var(--gw-border-width) solid var(--gw-color-border-quiet);
     }
 
     /* Slotted into the library's lines, which are set in monospace */
@@ -335,16 +321,14 @@ export class UpkeepDiff extends LitElement {
   readonly #near = new IntersectionObserver(
     (entries) => {
       for (const entry of entries) {
-        if (!entry.isIntersecting || !(entry.target instanceof HTMLElement))
-          continue;
+        if (!entry.isIntersecting || !(entry.target instanceof HTMLElement)) continue;
 
         const at = Number(entry.target.dataset["at"]);
         const part = this.#parts[at];
 
         this.#near.unobserve(entry.target);
 
-        if (part !== undefined && !this.#drawn.has(at))
-          void this.#draw(part, at, entry.target);
+        if (part !== undefined && !this.#drawn.has(at)) void this.#draw(part, at, entry.target);
       }
     },
     { rootMargin: "600px 0px" },
@@ -363,8 +347,7 @@ export class UpkeepDiff extends LitElement {
 
     this.#unsubscribe = page.subscribe(() => {
       requestAnimationFrame(() => {
-        for (const drawn of this.#drawn.values())
-          drawn.setThemeType(schemeOf(this));
+        for (const drawn of this.#drawn.values()) drawn.setThemeType(schemeOf(this));
       });
     });
   }
@@ -379,11 +362,7 @@ export class UpkeepDiff extends LitElement {
   }
 
   override willUpdate(changed: PropertyValues) {
-    if (
-      changed.has("patch") ||
-      changed.has("name") ||
-      changed.has("explained")
-    ) {
+    if (changed.has("patch") || changed.has("name") || changed.has("explained")) {
       this.#clear();
       this.#parts = partsOf(this.patch, this.name);
 
@@ -417,9 +396,7 @@ export class UpkeepDiff extends LitElement {
   }
 
   #scrollTo(at: number) {
-    this.renderRoot
-      .querySelector(`details[data-at="${at}"]`)
-      ?.scrollIntoView({ block: "start" });
+    this.renderRoot.querySelector(`details[data-at="${at}"]`)?.scrollIntoView({ block: "start" });
   }
 
   /**
@@ -437,8 +414,7 @@ export class UpkeepDiff extends LitElement {
       resized.disconnect();
       clearTimeout(timer);
 
-      for (const kind of reader)
-        window.removeEventListener(kind, release, true);
+      for (const kind of reader) window.removeEventListener(kind, release, true);
 
       this.#release = undefined;
     };
@@ -519,8 +495,7 @@ export class UpkeepDiff extends LitElement {
     target.replaceChildren();
 
     try {
-      const { FileDiff, parsePatchFiles, processFile } =
-        await import("@pierre/diffs");
+      const { FileDiff, parsePatchFiles, processFile } = await import("@pierre/diffs");
 
       // Cleared (a new view, patch or semantic diff) or taken off the page while the library loaded
       if (generation !== this.#generation) return;
@@ -654,8 +629,7 @@ export class UpkeepDiff extends LitElement {
     return html`<span
       class="found"
       title="What sem-jiff found: changes to read alter what the code does; changes to skim keep its meaning, such as a move, a rename or a reformat"
-      >${semantic.read} to
-      read${semantic.skim === 0 ? "" : `, ${semantic.skim} to skim`}</span
+      >${semantic.read} to read${semantic.skim === 0 ? "" : `, ${semantic.skim} to skim`}</span
     >`;
   }
 
@@ -670,17 +644,11 @@ export class UpkeepDiff extends LitElement {
         .options=${views.map((view) => ({
           value: view.value,
           label: view.label,
-          description:
-            unavailable && view.value === "semantic"
-              ? noSemantic
-              : view.description,
+          description: unavailable && view.value === "semantic" ? noSemantic : view.description,
           disabled: unavailable && view.value === "semantic",
         }))}
         @change=${(event: Event) => {
-          const value =
-            event.currentTarget instanceof GwSegmented
-              ? event.currentTarget.value
-              : "";
+          const value = event.currentTarget instanceof GwSegmented ? event.currentTarget.value : "";
 
           const chosen = views.find((view) => view.value === value);
 
@@ -691,9 +659,7 @@ export class UpkeepDiff extends LitElement {
         }}
       ></gw-segmented>
       ${
-        this.semantic.length === 0
-          ? html`<span class="description">${noSemantic}</span>`
-          : nothing
+        this.semantic.length === 0 ? html`<span class="description">${noSemantic}</span>` : nothing
       }`;
   }
 
@@ -724,8 +690,7 @@ export class UpkeepDiff extends LitElement {
 
   #tools() {
     return html`<div class="tools" data-tools>
-      ${this.controls ? this.#switch() : nothing}
-      ${this.copy ? this.#copyButton() : nothing}
+      ${this.controls ? this.#switch() : nothing} ${this.copy ? this.#copyButton() : nothing}
     </div>`;
   }
 
@@ -768,9 +733,7 @@ export class UpkeepDiff extends LitElement {
       ${
         part.warning === undefined
           ? nothing
-          : html`<gw-alert tone="warning" data-unreadable
-              >${part.warning}</gw-alert
-            >`
+          : html`<gw-alert tone="warning" data-unreadable>${part.warning}</gw-alert>`
       }
       ${
         explained === undefined

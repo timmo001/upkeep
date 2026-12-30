@@ -26,10 +26,7 @@ export type Block =
  * The text as GitHub draws it, in pieces: HTML comments outside code are left
  * out, and each of the user's boxes is a piece of its own.
  */
-export const blocksOf = (
-  body: string,
-  boxes: ReadonlyArray<PullBox>,
-): ReadonlyArray<Block> => {
+export const blocksOf = (body: string, boxes: ReadonlyArray<PullBox>): ReadonlyArray<Block> => {
   const blocks: Array<Block> = [];
   let lines: Array<string> = [];
   let start = 1;
@@ -116,11 +113,7 @@ const linked = (repo: string, number: string | number, label: string) =>
  * Markdown as GitHub would show it here: its blanks drawn by name, and `#123`
  * and `owner/repo#123` as links. Code is left as it is.
  */
-export const githubText = (
-  markdown: string,
-  repo: string,
-  blanks: ReadonlyArray<Blank> = [],
-) =>
+export const githubText = (markdown: string, repo: string, blanks: ReadonlyArray<Blank> = []) =>
   markdown
     .split(/(```[\s\S]*?```|`[^`\n]*`|\]\([^)]*\))/)
     .map((part, index) => {
@@ -158,8 +151,7 @@ export const piecesOf = (line: string): ReadonlyArray<Piece> =>
     .replace(/\r$/, "")
     .split(unseen)
     .flatMap((part, index): ReadonlyArray<Piece> => {
-      if (index % 2 === 0)
-        return part === "" ? [] : [{ kind: "text", text: part }];
+      if (index % 2 === 0) return part === "" ? [] : [{ kind: "text", text: part }];
 
       return part.startsWith("{{")
         ? [{ kind: "blank", name: part.slice(9, -2) }]
@@ -171,8 +163,7 @@ export const piecesOf = (line: string): ReadonlyArray<Piece> =>
           ];
     });
 
-const counted = (count: number, one: string) =>
-  `${count} ${one}${count === 1 ? "" : "s"}`;
+const counted = (count: number, one: string) => `${count} ${one}${count === 1 ? "" : "s"}`;
 
 /** What the drawn text doesn't show, or shows without saying it does something. */
 export const hiddenLine = ({ hidden }: PullCard) => {

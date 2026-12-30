@@ -34,15 +34,11 @@ test("draws a blank by name until its number is known, and leaves code alone", (
     branch: "docs",
   };
 
-  expect(
-    githubText("See {{upkeep:docs}} and `#1`", "octocat/repo", [blank]),
-  ).toBe("See `blank: docs, filled in once it's opened` and `#1`");
+  expect(githubText("See {{upkeep:docs}} and `#1`", "octocat/repo", [blank])).toBe(
+    "See `blank: docs, filled in once it's opened` and `#1`",
+  );
 
-  expect(
-    githubText("{{upkeep:docs}}, #2", "octocat/repo", [
-      { ...blank, number: 7 },
-    ]),
-  ).toBe(
+  expect(githubText("{{upkeep:docs}}, #2", "octocat/repo", [{ ...blank, number: 7 }])).toBe(
     "[home-assistant/home-assistant.io#7](https://github.com/home-assistant/home-assistant.io/pull/7), [#2](https://github.com/octocat/repo/pull/2)",
   );
 });
