@@ -140,13 +140,18 @@ export const groupOf = (item: PullRequestItem, scope: Scope): GroupId => {
   return aside(item, scope) ? "crossover" : item.section;
 };
 
+export type Kind = PullRequestItem["kind"];
+
+export const kinds: ReadonlyArray<Kind> = ["pull", "issue", "notification"];
+
 /** What narrows the list. */
 export interface Filters {
   readonly scope: Scope;
   readonly query: string;
   readonly repo: string | undefined;
   readonly label: string | undefined;
-  readonly kind: PullRequestItem["kind"] | undefined;
+  /** Any number at once, and every kind while none is chosen. */
+  readonly kinds: ReadonlyArray<Kind>;
 }
 
 export const refOf = (item: Pick<PullRequestItem, "repo" | "number">) =>
@@ -173,15 +178,25 @@ const matches = (item: PullRequestItem, query: string) => {
   return words.every((word) => text.includes(word));
 };
 
-/** The items a scope shows without the other filters, hidden ones apart, for the tabs' counts. */
-export const scopeCounts = (items: ReadonlyArray<PullRequestItem>) => {
-  const live = items.filter((item) => !item.hidden && !item.hiddenForever);
+/** Whether the filters let an item through; one hidden for good shows in every scope. */
+const passes = (item: PullRequestItem, filters: Filters) =>
+  (item.hiddenForever || inScope(item, filters.scope)) &&
+  (filters.repo === undefined || item.repo === filters.repo) &&
+  (filters.label === undefined || item.labels.includes(filters.label)) &&
+  (filters.kinds.length === 0 || filters.kinds.includes(item.kind)) &&
+  matches(item, filters.query);
 
-  return {
-    work: live.filter((item) => inScope(item, "work")).length,
-    personal: live.filter((item) => inScope(item, "personal")).length,
-    all: live.length,
-  };
+/** How many items a choice would show with the other filters as they are, hidden ones apart. */
+export const countOf = (
+  items: ReadonlyArray<PullRequestItem>,
+  filters: Filters,
+  choice: Partial<Filters>,
+) => {
+  const chosen = { ...filters, ...choice };
+
+  return items.filter(
+    (item) => !item.hidden && !item.hiddenForever && passes(item, chosen),
+  ).length;
 };
 
 /** The repositories and labels of what the scope shows, most items first, for the filter pickers. */
@@ -292,7 +307,7 @@ export const narrowed = (filters: Filters) =>
   filters.query !== "" ||
   filters.repo !== undefined ||
   filters.label !== undefined ||
-  filters.kind !== undefined;
+  filters.kinds.length > 0;
 
 /**
  * The issues shown under a pull request's row instead of on rows of their
@@ -335,14 +350,7 @@ export const groupsOf = (
   filters: Filters,
   mine?: Mine,
 ): ReadonlyArray<Group> => {
-  const matched = items.filter(
-    (item) =>
-      (item.hiddenForever || inScope(item, filters.scope)) &&
-      (filters.repo === undefined || item.repo === filters.repo) &&
-      (filters.label === undefined || item.labels.includes(filters.label)) &&
-      (filters.kind === undefined || item.kind === filters.kind) &&
-      matches(item, filters.query),
-  );
+  const matched = items.filter((item) => passes(item, filters));
 
   const under = foldedIssues(matched, filters.scope, mine);
   const shown = matched.filter((item) => !under.has(item.url));
@@ -452,7 +460,7 @@ export const startsFolded = (group: Group, filters: Filters) => {
   const section = groupIds.find((id) => id === group.id);
 
   return section === undefined
-    ? filters.kind === undefined &&
+    ? filters.kinds.length === 0 &&
         group.id.startsWith("repo:") &&
         group.items.every((item) => item.section === "watching")
     : foldedGroups.has(section);
@@ -594,7 +602,7 @@ export interface Neighbours {
   readonly next: Step | undefined;
 }
 
-/** `url`'s neighbours among the pull requests Shepherd's tab lists, `undefined` when it isn't one. */
+/** `url`'s neighbours among the pull requests Shepherd's view lists, `undefined` when it isn't one. */
 export const neighboursAmong = (
   steps: ReadonlyArray<Step>,
   url: string | undefined,

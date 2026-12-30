@@ -13,12 +13,13 @@
  * an item is picked and again when its fingerprint moves, and the next item
  * in the group is read ahead. Approve waits five seconds for an Undo, per
  * item, so you can step on while it counts down. Shepherd's pull requests are
- * a section and a tab of this sheet, with their setting, state and what they
- * need; a held fix shows as a chip in the list and a banner in the detail,
- * and is reviewed in the Review sheet, not here. `?repo=` in the address opens
- * the sheet on one repository's items (across every scope, and on the Shepherd
- * tab too, where the repository select stays), and the address and the filter
- * follow each other, Back and Forward included.
+ * a section of this sheet and a view of their own, opened from the sheet's
+ * header, with their setting, state and what they need; a held fix shows as a
+ * chip in the list and a banner in the detail, and is reviewed in the Review
+ * sheet, not here. `?repo=` in the address opens the sheet on one repository's
+ * items (across every scope, and in Shepherd's view too, where the repository
+ * select stays), and the address and the filter follow each other, Back and
+ * Forward included.
  */
 import { ContextConsumer } from "@lit/context";
 import "@timmo001/groundwork-ui/define/gw-action-button.ts";
@@ -27,17 +28,21 @@ import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-card.ts";
 import "@timmo001/groundwork-ui/define/gw-chip.ts";
 import "@timmo001/groundwork-ui/define/gw-empty-state.ts";
+import "@timmo001/groundwork-ui/define/gw-filter-bar.ts";
 import "@timmo001/groundwork-ui/define/gw-input.ts";
 import "@timmo001/groundwork-ui/define/gw-markdown.ts";
 import "@timmo001/groundwork-ui/define/gw-context-menu.ts";
 import "@timmo001/groundwork-ui/define/gw-menu-button.ts";
 import "@timmo001/groundwork-ui/define/gw-popover.ts";
 import "@timmo001/groundwork-ui/define/gw-section.ts";
-import "@timmo001/groundwork-ui/define/gw-segmented.ts";
 import "@timmo001/groundwork-ui/define/gw-select.ts";
 import "@timmo001/groundwork-ui/define/gw-skeleton.ts";
 import "@timmo001/groundwork-ui/define/gw-spinner.ts";
 import { GwContextMenu } from "@timmo001/groundwork-ui/gw-context-menu.ts";
+import {
+  type FilterBarSet,
+  GwFilterBar,
+} from "@timmo001/groundwork-ui/gw-filter-bar.ts";
 import { GwInput } from "@timmo001/groundwork-ui/gw-input.ts";
 import { GwPopover } from "@timmo001/groundwork-ui/gw-popover.ts";
 import { GwSelect } from "@timmo001/groundwork-ui/gw-select.ts";
@@ -64,7 +69,6 @@ import {
   type LinkedItem,
   type PullRequestList,
   type Scope,
-  sheetName,
   signalLabel,
 } from "@upkeep/api/pull-requests";
 import * as SessionsService from "@upkeep/api/sessions/Service";
@@ -75,6 +79,7 @@ import {
   LitElement,
   nothing,
   type PropertyValues,
+  render,
   type TemplateResult,
 } from "lit";
 import { keyed } from "lit/directives/keyed.js";
@@ -108,12 +113,12 @@ import {
   phArrowClockwise,
 } from "../icons.ts";
 import { Clock, since } from "../live/support.ts";
-import { valueOf } from "../search/sheet.ts";
 import {
   openContext,
   remoteContext,
   selectedContext,
   serverContext,
+  sheetActionsContext,
   type Target,
 } from "../shell/contexts.ts";
 import { entryHere } from "../shell/entry.ts";
@@ -148,6 +153,7 @@ import {
   applyChange,
   approvalTemplates,
   checksTone,
+  countOf,
   type Done,
   facetsOf,
   fillTemplate,
@@ -155,6 +161,7 @@ import {
   type Filters,
   type Group,
   groupIds,
+  kinds,
   mineOf,
   needOf,
   rowsAtFirst,
@@ -175,7 +182,6 @@ import {
   refOf,
   remember,
   reviewWords,
-  scopeCounts,
   signalColors,
   startingApproval,
   type Step,
@@ -309,6 +315,20 @@ const sleep = (ms: number, signal: AbortSignal) =>
 /** The most labels a row draws before `+N`. */
 const rowLabels = 2;
 
+const scopes: ReadonlyArray<Scope> = ["work", "personal", "all"];
+
+const scopeWords: Readonly<Record<Scope, string>> = {
+  work: "Work",
+  personal: "Personal",
+  all: "All",
+};
+
+const kindChoices: Readonly<Record<PullRequestItem["kind"], string>> = {
+  pull: "PRs",
+  issue: "Issues",
+  notification: "Notifications",
+};
+
 const linkWords = (item: PullRequestItem) =>
   item.kind === "pull" ? "Closes" : "Fixed by";
 
@@ -366,7 +386,7 @@ export class UpkeepPullRequests extends LitElement {
     scopeChoice: { state: true },
     repo: { state: true },
     label: { state: true },
-    kind: { state: true },
+    kinds: { state: true },
     view: { state: true },
     revision: { state: true },
     trail: { state: true },
@@ -385,6 +405,8 @@ export class UpkeepPullRequests extends LitElement {
     css`
       :host {
         --gw-section-gap: 0;
+        /* The closed popovers after the split would each leave a gap under the frame */
+        gap: 0;
       }
 
       .group > gw-section::part(header) {
@@ -398,6 +420,35 @@ export class UpkeepPullRequests extends LitElement {
 
       .banner-row {
         margin: var(--gw-space-2) var(--gw-space-3);
+      }
+
+      /* The bar and the list in one frame, the list scrolling inside it. Each
+         starts from its content's height, which a bottom sheet opens to */
+      .frame {
+        flex: 1 1 auto;
+        min-height: 0;
+        margin: var(--gw-space-3);
+        --gw-card-background: var(--gw-color-surface-overlay);
+        --gw-card-gap: 0;
+        --gw-card-shadow: none;
+      }
+
+      .frame::part(body) {
+        flex: 1 1 auto;
+        min-height: 0;
+      }
+
+      .frame > .scroll {
+        flex: 1 1 auto;
+        min-height: 0;
+        overflow: hidden auto;
+        overscroll-behavior: contain;
+      }
+
+      @container (max-width: 30rem) {
+        .frame {
+          margin: var(--gw-space-2);
+        }
       }
 
       .detail-empty {
@@ -424,7 +475,7 @@ export class UpkeepPullRequests extends LitElement {
   declare private scopeChoice: Scope | undefined;
   declare private repo: string | undefined;
   declare private label: string | undefined;
-  declare private kind: PullRequestItem["kind"] | undefined;
+  declare private kinds: ReadonlyArray<PullRequestItem["kind"]>;
   declare private view: "list" | "shepherd";
   /** Bumped when something kept in a map changes, so the element draws again. */
   declare private revision: number;
@@ -513,6 +564,12 @@ export class UpkeepPullRequests extends LitElement {
     subscribe: true,
   });
 
+  /** The sheet header's place, for Refresh and Shepherd. */
+  private readonly headerSlot = new ContextConsumer(this, {
+    context: sheetActionsContext,
+    subscribe: true,
+  });
+
   constructor() {
     super();
     // The list has the whole width until something is open beside it
@@ -531,7 +588,7 @@ export class UpkeepPullRequests extends LitElement {
     // A repository asked for in the address shows whole, whatever the default scope hides
     this.scopeChoice = this.repo === undefined ? undefined : "all";
     this.label = undefined;
-    this.kind = undefined;
+    this.kinds = [];
     this.view = "list";
     this.revision = 0;
     this.trail = [];
@@ -555,6 +612,11 @@ export class UpkeepPullRequests extends LitElement {
 
   override disconnectedCallback() {
     super.disconnectedCallback();
+
+    const header = this.headerSlot.value;
+
+    if (header !== undefined) render(nothing, header);
+
     window.removeEventListener("keydown", this.onKeys);
     this.stopFollowing?.();
     this.stopFollowing = undefined;
@@ -883,7 +945,7 @@ export class UpkeepPullRequests extends LitElement {
       query: this.query,
       repo: this.repo,
       label: this.label,
-      kind: this.kind,
+      kinds: this.kinds,
     };
   }
 
@@ -2185,13 +2247,138 @@ export class UpkeepPullRequests extends LitElement {
       </div>`;
   }
 
-  private bar(items: ReadonlyArray<PullRequestItem>) {
-    const counts = scopeCounts(items);
-    const facets = facetsOf(items, this.scope);
+  private bar() {
+    const filters = this.filters();
+    const shepherd = this.view === "shepherd";
+    const facets = facetsOf(this.items, this.scope);
 
-    const repos =
-      this.view === "shepherd" ? watchedRepos(this.prs) : facets.repos;
+    // The scope the sheet opens on is the bar's choice of nothing, so Clear filters goes back to it
+    const scopeValue = (scope: Scope) =>
+      scope === this.meta.opensOn ? "" : scope;
 
+    const counted = (
+      found: ReadonlyArray<{ readonly value: string }>,
+      chosen: string | undefined,
+      count: (value: string) => number,
+    ) => [
+      ...found.map(({ value }) => ({
+        value,
+        label: value,
+        count: count(value),
+      })),
+      // The one chosen stays on offer when nothing has it now
+      ...(chosen === undefined || found.some((each) => each.value === chosen)
+        ? []
+        : [{ value: chosen, label: chosen, count: 0 }]),
+    ];
+
+    const repository = (
+      found: ReadonlyArray<{ readonly value: string }>,
+      count: (value: string) => number,
+    ): FilterBarSet => ({
+      id: "repo",
+      label: "Repository",
+      as: "select",
+      allLabel: "Any repository",
+      choices: counted(found, this.repo, count),
+    });
+
+    const watched = watchedRepos(this.prs);
+
+    const sets: ReadonlyArray<FilterBarSet> = shepherd
+      ? [
+          repository(
+            watched,
+            (repo) => watched.find((found) => found.value === repo)?.count ?? 0,
+          ),
+        ]
+      : [
+          {
+            id: "scope",
+            label: "Scope",
+            as: "segmented",
+            choices: scopes.map((scope) => ({
+              value: scopeValue(scope),
+              label: scopeWords[scope],
+              count: countOf(this.items, filters, { scope }),
+            })),
+          },
+          {
+            id: "kind",
+            label: "Kind",
+            choices: kinds.map((kind) => ({
+              value: kind,
+              label: kindChoices[kind],
+              count: countOf(this.items, filters, { kinds: [kind] }),
+            })),
+          },
+          repository(facets.repos, (repo) =>
+            countOf(this.items, filters, { repo }),
+          ),
+          {
+            id: "label",
+            label: "Label",
+            as: "select",
+            allLabel: "Any label",
+            choices: counted(facets.labels, this.label, (label) =>
+              countOf(this.items, filters, { label }),
+            ),
+          },
+        ];
+
+    const on = (value: string | undefined) =>
+      value === undefined || value === "" ? [] : [value];
+
+    return html`<gw-filter-bar
+      filters-label="Filters"
+      .sets=${sets}
+      .values=${{
+        scope: on(scopeValue(this.scope)),
+        kind: this.kinds,
+        repo: on(this.repo),
+        label: on(this.label),
+      }}
+      .query=${this.query}
+      @change=${this.filtered}
+    ></gw-filter-bar>`;
+  }
+
+  private readonly filtered = (event: Event) => {
+    const bar = event.currentTarget;
+
+    if (!(bar instanceof GwFilterBar)) return;
+
+    const one = (id: string) => bar.values[id]?.[0];
+
+    this.query = bar.query;
+
+    if (this.view === "shepherd") {
+      this.setRepo(one("repo"));
+
+      return;
+    }
+
+    this.kinds = kinds.filter((kind) => bar.values["kind"]?.includes(kind));
+    this.label = one("label");
+
+    const picked = one("scope");
+    const scope = scopes.find((each) => each === picked) ?? this.meta.opensOn;
+    let repo = one("repo");
+
+    if (scope !== this.scope) {
+      this.scopeChoice = scope;
+
+      const kept = keptFilters(this.items, scope, repo, this.label);
+
+      repo = kept.repo;
+      this.label = kept.label;
+    }
+
+    this.setRepo(repo);
+  };
+
+  /** Refresh and Shepherd, in the sheet's header. */
+  private headerView() {
     const stamp =
       this.meta.collecting || this.refreshing
         ? "Collecting…"
@@ -2202,164 +2389,36 @@ export class UpkeepPullRequests extends LitElement {
     const tooSoon =
       this.meta.refreshAt !== null && this.meta.refreshAt > Date.now();
 
-    return html`<div
-      class="bar"
-      role="group"
-      aria-label=${`${sheetName} filters`}
-    >
-      <gw-segmented
+    const looked = this.prs.filter((each) => each.state !== "stopped").length;
+
+    return html`<span data-collected>${stamp}</span>
+      <gw-action-button
         size="small"
-        label="Show"
-        data-view
-        .value=${this.view}
-        .options=${[
-          { value: "list", label: sheetName },
-          {
-            value: "shepherd",
-            label: `Shepherd${this.prs.length === 0 ? "" : ` ${this.prs.filter((each) => each.state !== "stopped").length}`}`,
-          },
-        ]}
-        @change=${(event: Event) => {
-          this.view = valueOf(event) === "shepherd" ? "shepherd" : "list";
+        appearance="plain"
+        variant="neutral"
+        icon=${phArrowClockwise}
+        labels="hide"
+        label="Refresh"
+        data-action="refresh"
+        ?disabled=${tooSoon || (this.meta.collecting && !this.refreshing)}
+        title=${tooSoon ? "Collected a moment ago" : "Collect from GitHub again"}
+        .action=${() => this.refresh()}
+        >Refresh</gw-action-button
+      >
+      <gw-button
+        size="small"
+        appearance="outlined"
+        variant="neutral"
+        toggle
+        data-action="shepherd"
+        .pressed=${this.view === "shepherd"}
+        @click=${() => {
+          this.view = this.view === "shepherd" ? "list" : "shepherd";
 
           if (this.view === "shepherd") this.loadShepherd();
         }}
-      ></gw-segmented>
-      <gw-input
-        type="search"
-        size="small"
-        label="Search"
-        label-hidden
-        placeholder="Search"
-        data-filter="query"
-        .value=${this.query}
-        @input=${(event: Event) => {
-          this.query = valueOf(event);
-        }}
-      ></gw-input>
-      ${
-        this.view === "shepherd"
-          ? nothing
-          : html`<div class="scope-bar">
-              <gw-segmented
-                size="small"
-                label="Scope"
-                data-scope
-                .value=${this.scope}
-                .options=${[
-                  { value: "work", label: `Work ${counts.work}` },
-                  { value: "personal", label: `Personal ${counts.personal}` },
-                  { value: "all", label: `All ${counts.all}` },
-                ]}
-                @change=${(event: Event) => {
-                  const value = valueOf(event);
-
-                  this.scopeChoice =
-                    value === "work" || value === "personal" || value === "all"
-                      ? value
-                      : undefined;
-
-                  const kept = keptFilters(
-                    this.items,
-                    this.scope,
-                    this.repo,
-                    this.label,
-                  );
-
-                  this.setRepo(kept.repo);
-                  this.label = kept.label;
-                }}
-              ></gw-segmented>
-              <gw-action-button
-                size="small"
-                appearance="outlined"
-                variant="neutral"
-                icon=${phArrowClockwise}
-                data-action="refresh"
-                ?disabled=${tooSoon || (this.meta.collecting && !this.refreshing)}
-                title=${tooSoon ? "Collected a moment ago" : "Collect from GitHub again"}
-                .action=${() => this.refresh()}
-                >Refresh</gw-action-button
-              >
-              <span class="stamp">${stamp}</span>
-            </div>`
-      }
-      <gw-select
-        size="small"
-        label="Repository"
-        label-hidden
-        data-filter="repo"
-        search="always"
-        .value=${this.repo ?? ""}
-        .options=${[
-          { value: "", label: "Any repository" },
-          ...repos.map((found) => ({
-            value: found.value,
-            label: found.value,
-            description: `${found.count} items`,
-          })),
-          ...(this.repo === undefined ||
-          repos.some((found) => found.value === this.repo)
-            ? []
-            : [
-                {
-                  value: this.repo,
-                  label: this.repo,
-                  description: "0 items",
-                },
-              ]),
-        ]}
-        @change=${(event: Event) => {
-          this.setRepo(valueOf(event) || undefined);
-        }}
-      ></gw-select>
-      ${
-        this.view === "shepherd"
-          ? nothing
-          : html`<gw-select
-                size="small"
-                label="Label"
-                label-hidden
-                data-filter="label"
-                search="always"
-                .value=${this.label ?? ""}
-                .options=${[
-                  { value: "", label: "Any label" },
-                  ...facets.labels.map((found) => ({
-                    value: found.value,
-                    label: found.value,
-                    description: `${found.count} items`,
-                  })),
-                ]}
-                @change=${(event: Event) => {
-                  this.label = valueOf(event) || undefined;
-                }}
-              ></gw-select>
-              <gw-select
-                size="small"
-                label="Kind"
-                label-hidden
-                data-filter="kind"
-                .value=${this.kind ?? ""}
-                .options=${[
-                  { value: "", label: "Any kind" },
-                  { value: "pull", label: "Pull requests" },
-                  { value: "issue", label: "Issues" },
-                  { value: "notification", label: "Notifications" },
-                ]}
-                @change=${(event: Event) => {
-                  const value = valueOf(event);
-
-                  this.kind =
-                    value === "pull" ||
-                    value === "issue" ||
-                    value === "notification"
-                      ? value
-                      : undefined;
-                }}
-              ></gw-select>`
-      }
-    </div>`;
+        >Shepherd${this.prs.length === 0 ? "" : ` ${looked}`}</gw-button
+      >`;
   }
 
   private banners() {
@@ -2427,7 +2486,7 @@ export class UpkeepPullRequests extends LitElement {
       this.repo !== undefined &&
       this.query === "" &&
       this.label === undefined &&
-      this.kind === undefined;
+      this.kinds.length === 0;
 
     const empty =
       alone && this.repo !== undefined
@@ -2445,7 +2504,8 @@ export class UpkeepPullRequests extends LitElement {
               body: "Change the search or the filters.",
             };
 
-    return html`${this.bar(this.items)} ${this.banners()}
+    return html`<gw-card class="frame" flush>
+      ${this.bar()} ${this.banners()}
       <div class="scroll">
         ${
           groups.length === 0
@@ -2476,10 +2536,11 @@ export class UpkeepPullRequests extends LitElement {
                 )}
               </gw-context-menu>`
         }
-      </div>`;
+      </div>
+    </gw-card>`;
   }
 
-  // Drawing: the Shepherd tab
+  // Drawing: the Shepherd view
 
   private watchedShown() {
     return watchedOf(this.prs, this.items, this.watchEvents).filter(
@@ -2512,7 +2573,8 @@ export class UpkeepPullRequests extends LitElement {
             body: "Pick another repository, or clear the filter to see everything.",
           };
 
-    return html`${this.bar(this.items)}
+    return html`<gw-card class="frame" flush>
+      ${this.bar()}
       <div class="pause">
         ${
           this.shepherdAutomations.length === 0
@@ -2646,7 +2708,8 @@ export class UpkeepPullRequests extends LitElement {
                     </ul>
                   </gw-context-menu>`
         }
-      </div>`;
+      </div>
+    </gw-card>`;
   }
 
   private shepherdPanel(url: string, item: PullRequestItem | undefined) {
@@ -4082,8 +4145,15 @@ export class UpkeepPullRequests extends LitElement {
     this.dataset["count"] = String(this.items.length);
     this.dataset["query"] = this.query;
     this.dataset["repo"] = this.repo ?? "";
+    this.dataset["kinds"] = this.kinds.join(" ");
     this.dataset["shepherdLoad"] = this.shepherdLoad;
     this.dataset["approving"] = [...this.approving.keys()].join(" ");
+
+    const header = this.headerSlot.value;
+
+    // It updates once more after the sheet has gone to another area
+    if (header !== undefined && this.isConnected)
+      render(this.headerView(), header, { host: this });
 
     const item = this.selectedItem();
     const outside = this.outsideSelected();

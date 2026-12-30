@@ -48,7 +48,7 @@ Both the **Issues and PRs** and **Commits** sheets can open on one repository:
 The repository filter is set to it, and the address follows the filter as you
 change or clear it, with Back and Forward bringing the filter back to the
 address's repository. Issues and PRs shows that repository whatever the Personal
-and Work scope, on its Shepherd tab as well (where the repository filter stays),
+and Work scope, in its Shepherd view as well (where the repository filter stays),
 and says "No open issues or PRs in `<owner/name>`" when it has none; Commits
 reads that repository across every coordinator unless `?coordinator=<id>` picks
 one.
@@ -322,6 +322,16 @@ and **Add to Shepherd**, each only where it applies. A Shepherd row offers
 **Setting** and **Hours** with the current one ticked, and **Stop**.
 
 ### Issues and PRs
+
+The list is in one frame with its controls: a search, the **Repository** and
+**Label** selects, then **Work**, **Personal** or **All** beside **PRs**,
+**Issues** and **Notifications**, any number of which can be on at once. Each
+scope and kind says how many items it would show, hidden ones apart, and **Clear
+filters** drops the search and every choice, back to the scope the sheet opens
+on. On a phone the two selects are behind **Filters**. The sheet's header has
+**Refresh** with when the list was collected (left out on a phone), and
+**Shepherd** with how many it looks after, which swaps the list for Shepherd's
+view and back.
 
 The list starts with what needs you across every repository: **Needs you**,
 **Ready to approve** and **Needs a decision**. Everything else follows **By

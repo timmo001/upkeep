@@ -22,12 +22,15 @@ import {
 } from "@upkeep/api/pull-requests";
 import {
   applyChange,
+  countOf,
   type Done,
+  type Filters,
   forget,
   groupOf,
   groupsOf,
   type HeldDetail,
   keptFilters,
+  kinds,
   labelStyle,
   linkOf,
   neighboursAmong,
@@ -88,13 +91,15 @@ const itemGen = gen
     gen.bool(),
     gen.bool(),
     gen.int({ min: 0, max: sections.length - 1 }),
-    gen.bool(),
+    gen.int({ min: 0, max: 2 }),
     gen.int({ min: 0, max: 23 }),
+    gen.bool(),
   )
-  .map(([n, work, crossover, hidden, forever, section, issue, closes]) =>
+  .map(([n, work, crossover, hidden, forever, section, kind, closes, bug]) =>
     itemOf(n, {
-      kind: issue ? "issue" : "pull",
-      ...(!issue && {
+      kind: kinds[kind] ?? "pull",
+      labels: bug ? ["bug"] : [],
+      ...(kinds[kind] === "pull" && {
         links: [
           {
             url: itemOf(closes).url,
@@ -129,8 +134,27 @@ const noFilters = {
   query: "",
   repo: undefined,
   label: undefined,
-  kind: undefined,
+  kinds: [],
 } as const;
+
+/** Any mix of filters the bar can be in. */
+const filtersGen = gen
+  .tuple(
+    gen.int({ min: 0, max: 2 }),
+    gen.int({ min: -1, max: sections.length - 1 }),
+    gen.int({ min: -1, max: repos.length - 1 }),
+    gen.bool(),
+    gen.bool(),
+    gen.bool(),
+    gen.bool(),
+  )
+  .map(([scope, query, repo, bug, pull, issue, notification]): Filters => ({
+    scope: scopes[scope] ?? "all",
+    query: query < 0 ? "" : `v${query}`,
+    repo: repos[repo],
+    label: bug ? "bug" : undefined,
+    kinds: kinds.filter((_, at) => [pull, issue, notification][at]),
+  }));
 
 propTest(
   "changes applied one by one are the last write of each address not removed since",
@@ -174,23 +198,28 @@ propTest(
 );
 
 propTest(
-  "every item the filters let through is in exactly one group, under its section or its repository",
+  "every item the filters let through, in any mix, is in exactly one group, under its section or its repository",
   property(
     gen.array(itemGen, { maxLength: 12 }),
-    gen.int({ min: 0, max: 2 }),
+    filtersGen,
     gen.bool(),
-    (all, pick, fromChat) => {
+    (all, filters, fromChat) => {
       const items = [...new Map(all.map((item) => [item.url, item])).values()];
-      const scope = scopes[pick] ?? "all";
+      const { scope } = filters;
       const mine = fromChat ? alpha : undefined;
-      const groups = groupsOf(items, { ...noFilters, scope }, mine);
+      const groups = groupsOf(items, filters, mine);
       const listed = groups.flatMap((group) => group.items.map((i) => i.url));
 
       const expected = items.filter(
         (item) =>
-          item.hiddenForever ||
-          scope === "all" ||
-          (scope === "work" ? item.work || item.crossover : !item.work),
+          (item.hiddenForever ||
+            scope === "all" ||
+            (scope === "work" ? item.work || item.crossover : !item.work)) &&
+          (filters.repo === undefined || item.repo === filters.repo) &&
+          (filters.label === undefined ||
+            item.labels.includes(filters.label)) &&
+          (filters.kinds.length === 0 || filters.kinds.includes(item.kind)) &&
+          (filters.query === "" || item.title.includes(filters.query)),
       );
 
       // No item is less visible than its own section gives it: each is listed
@@ -295,6 +324,34 @@ propTest(
 );
 
 propTest(
+  "each choice's count is how many items choosing it shows, hidden ones apart",
+  property(
+    gen.array(itemGen, { maxLength: 16 }),
+    filtersGen,
+    (all, filters) => {
+      // Without links, so every item shown has a row of its own
+      const items = [
+        ...new Map(all.map((item) => [item.url, item])).values(),
+      ].map((item): PullRequestItem => ({ ...item, links: [] }));
+
+      const choices: ReadonlyArray<Partial<Filters>> = [
+        ...scopes.map((scope) => ({ scope })),
+        ...kinds.map((kind) => ({ kinds: [kind] })),
+        ...repos.map((repo) => ({ repo })),
+        { label: "bug" },
+      ];
+
+      for (const choice of choices)
+        expect(countOf(items, filters, choice)).toEqual(
+          groupsOf(items, { ...filters, ...choice })
+            .flatMap((group) => group.items)
+            .filter((item) => !item.hidden && !item.hiddenForever).length,
+        );
+    },
+  ),
+);
+
+propTest(
   "a group shows its first rows, or all of them under a narrowed list",
   property(gen.array(itemGen, { maxLength: 24 }), (all) => {
     const items = [...new Map(all.map((item) => [item.url, item])).values()];
@@ -369,8 +426,8 @@ propTest(
 );
 
 test("a repository only watched starts folded, unless a kind is chosen", () => {
-  const folded = (kind: "notification" | undefined) => {
-    const filters = { ...noFilters, scope: "all" as const, kind };
+  const folded = (chosen: ReadonlyArray<"notification">) => {
+    const filters = { ...noFilters, scope: "all" as const, kinds: chosen };
 
     return groupsOf(
       [
@@ -381,8 +438,8 @@ test("a repository only watched starts folded, unless a kind is chosen", () => {
     ).map((group) => [group.id, startsFolded(group, filters)]);
   };
 
-  expect(folded(undefined)).toEqual([["repo:acme/thing", true]]);
-  expect(folded("notification")).toEqual([["repo:acme/thing", false]]);
+  expect(folded([])).toEqual([["repo:acme/thing", true]]);
+  expect(folded(["notification"])).toEqual([["repo:acme/thing", false]]);
 });
 
 propTest(
@@ -547,7 +604,7 @@ test("a scope switch keeps a repository or label only where the new scope still 
   });
 });
 
-test("the Shepherd tab steps along its own list, ends included", () => {
+test("the Shepherd view steps along its own list, ends included", () => {
   const steps = [
     { url: "a", title: "A" },
     { url: "b", title: "B" },

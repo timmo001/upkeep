@@ -7,17 +7,17 @@
  * detail is never readable; the list, its filters, picking, stepping, hiding
  * and the approval's Undo are what the trial drives, at three widths, with a
  * link with `?repo=` that opens the sheet on one repository (with the empty
- * notice for one with nothing), the Shepherd tab (seeded with watched pull
+ * notice for one with nothing), the Shepherd view (seeded with watched pull
  * requests) filtering by repository like the list, and the browser's Forward
  * after a phone's Back, which restores the address's repository.
  *
  * Invariants: the sheet lists exactly the kept items its scope, search,
- * repository and kind let through, with an item hidden for good shown
+ * repository and chosen kinds let through, with an item hidden for good shown
  * whatever the scope, and an issue shown as its pull request's line only where
  * it needs no more than the pull request; what needs the person comes first,
  * then each repository's items together, the most pressing first; a row says
  * what it is, names its repository where no heading does, and what it closes
- * or what fixes it, as its page does; and the Shepherd tab the watched pull
+ * or what fixes it, as its page does; and the Shepherd view the watched pull
  * requests its search and repository let through; the address names the
  * repository the filter shows, however the address got there;
  * what is hidden is what the store says is hidden; the page is the list, the
@@ -440,36 +440,51 @@ export default rightTest({
             choice<Action>({
               page: {
                 kind: "press",
-                selector: `${area} [data-scope] input:not(:checked)`,
+                selector: `${area} gw-filter-bar gw-segmented input:not(:checked)`,
               },
             }),
+            ...["pull", "issue", "notification"].map((kind) =>
+              choice<Action>({
+                page: {
+                  kind: "press",
+                  selector: `${area} gw-filter-bar gw-button.choice[data-value="${kind}"]`,
+                },
+              }),
+            ),
           ]),
       choice<Action>({
         page: {
           kind: "press",
-          selector: `${area} [data-view] input:not(:checked)`,
+          selector: `gw-sheet [data-sheet-actions] [data-action="shepherd"]`,
         },
       }),
       ...queries.map((value) =>
         choice<Action>({
           page: {
             kind: "fill",
-            selector: `${area} [data-filter="query"] input`,
+            selector: `${area} gw-filter-bar gw-input input`,
             value,
           },
         }),
       ),
+      choice<Action>({
+        page: {
+          kind: "tap",
+          selector: `${area} gw-filter-bar gw-button.clear`,
+        },
+      }),
       choice<Action>({
         page: { kind: "tap", selector: `${area} [data-action="go-through"]` },
       }),
       ...[...repos, null].map((repo) =>
         choice<Action>({ page: { kind: "repo", repo } }),
       ),
+      // The repository's is the bar's first select, wherever the width puts it
       ...["", ...repos].map((value) =>
         choice<Action>({
           page: {
             kind: "choose",
-            selector: `${area} [data-filter="repo"]`,
+            selector: `${area} gw-filter-bar gw-select`,
             value,
           },
         }),
@@ -571,6 +586,7 @@ export default rightTest({
     const scope = host["scope"] ?? "all";
     const query = words(host["query"] ?? "");
     const repo = host["repo"] ?? "";
+    const chosenKinds = words(host["kinds"] ?? "");
 
     // Where the width makes the list and the detail pages, one shows
     expect(
@@ -604,6 +620,7 @@ export default rightTest({
         return (
           (item.hiding === "forever" || inScope(item)) &&
           (repo === "" || item.repo === repo) &&
+          (chosenKinds.length === 0 || chosenKinds.includes(item.kind)) &&
           query.every((word) => text.includes(word))
         );
       });
@@ -635,7 +652,7 @@ export default rightTest({
 
       expect(
         shown.map((row) => row.row).toSorted(),
-        "the-sheet-lists-the-items-its-scope-search-and-repository-let-through",
+        "the-sheet-lists-the-items-its-scope-search-repository-and-kinds-let-through",
       ).toEqual(rows.map((item) => item.url).toSorted());
 
       // The live rows as drawn, top to bottom, without what Shepherd is on
@@ -694,7 +711,7 @@ export default rightTest({
         expect(said, "a-list-with-items-has-no-empty-notice").toEqual(
           undefined,
         );
-      else if (repo !== "" && query.length === 0)
+      else if (repo !== "" && query.length === 0 && chosenKinds.length === 0)
         expect(
           said?.data["heading"],
           "a-repository-with-nothing-says-so-plainly",
@@ -816,10 +833,10 @@ export default rightTest({
         );
       });
 
-      // The Shepherd tab keeps the repository filter, and the address's repository narrows it too
+      // The Shepherd view keeps the repository filter, and the address's repository narrows it too
       expect(
         shown.map((row) => row.row).toSorted(),
-        "the-shepherd-tab-lists-the-pull-requests-its-search-and-repository-let-through",
+        "the-shepherd-view-lists-the-pull-requests-its-search-and-repository-let-through",
       ).toEqual(
         expected
           .map(
@@ -831,7 +848,7 @@ export default rightTest({
       if (expected.length === 0)
         expect(
           all.find((row) => row.row === "empty")?.data["heading"],
-          "a-shepherd-tab-with-nothing-says-where",
+          "a-shepherd-view-with-nothing-says-where",
         ).toEqual(
           repo === ""
             ? "Shepherd has nothing yet"

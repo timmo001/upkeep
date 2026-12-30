@@ -1,5 +1,5 @@
 /**
- * The look of the Pull requests sheet's rows, detail and Shepherd tab, in
+ * The look of the Issues and PRs sheet's rows, detail and Shepherd view, in
  * Groundwork's tokens. Labels and checks keep GitHub's own colours, so a
  * pull request reads here as it does on GitHub; everything else is the theme.
  */
@@ -395,19 +395,6 @@ export const rowStyles = css`
 
   .group-help {
     padding: 0 var(--gw-space-3) var(--gw-space-1);
-    font-size: var(--gw-font-size-xs);
-    color: var(--gw-color-text-secondary);
-  }
-
-  .scope-bar {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--gw-space-2);
-    align-items: center;
-  }
-
-  .stamp {
-    margin-inline-start: auto;
     font-size: var(--gw-font-size-xs);
     color: var(--gw-color-text-secondary);
   }

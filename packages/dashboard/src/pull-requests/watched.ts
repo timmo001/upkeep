@@ -1,5 +1,5 @@
 /**
- * What the Shepherd tab shows of each pull request Shepherd looks after,
+ * What the Shepherd view shows of each pull request Shepherd looks after,
  * kept apart from the element so it can be property-tested: the setting and
  * state in a person's words, what it last noticed, how many things wait for a
  * fix, and the open held fix a PR has.
@@ -129,7 +129,7 @@ export const watchedOf = (
           DateTime.toEpochMillis(a.last?.at ?? a.pr.updatedAt),
     );
 
-/** The repositories of the pull requests Shepherd has, most first, for its tab's repository filter. */
+/** The repositories of the pull requests Shepherd has, most first, for its view's repository filter. */
 export const watchedRepos = (prs: ReadonlyArray<Pick<ShepherdPr, "repo">>) =>
   [...Map.groupBy(prs, (pr) => pr.repo)]
     .map(([value, found]) => ({ value, count: found.length }))

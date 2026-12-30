@@ -452,6 +452,19 @@ export class App extends LitElement {
       display: none;
     }
 
+    /* When the Issues and PRs list was collected, left out where the sheet is at the bottom */
+    [data-sheet-actions] [data-collected] {
+      font-size: var(--gw-font-size-xs);
+      color: var(--gw-color-text-secondary);
+      white-space: nowrap;
+    }
+
+    @media ${unsafeCSS(sheetQuery())} {
+      [data-sheet-actions] [data-collected] {
+        display: none;
+      }
+    }
+
     ${reconnectingStyles}
   `;
 

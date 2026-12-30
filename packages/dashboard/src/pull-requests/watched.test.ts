@@ -1,5 +1,5 @@
 /**
- * The Shepherd tab's held fix: a pull request has the open fix held about
+ * The Shepherd view's held fix: a pull request has the open fix held about
  * its number and repository whether or not it's on the sheet, and one that
  * has settled or is about another repository isn't it.
  */
