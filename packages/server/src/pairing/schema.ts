@@ -17,4 +17,6 @@ export const statements: ReadonlyArray<string> = [
 export const columns: ReadonlyArray<Column> = [
   { table: "pairings", name: "name", type: "TEXT" },
   { table: "pairings", name: "person", type: "TEXT" },
+  // Who started it, whose token the new one counts as made by
+  { table: "pairings", name: "made_by", type: "TEXT" },
 ];

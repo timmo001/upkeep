@@ -29,6 +29,9 @@ export const restricted: Readonly<
 > = {
   "infra.setRecommendations": writers,
   "infra.setTokenScope": ["dashboard", "cli", "plugin"],
+  // Only the user's own page says which sign-ins can approve
+  "infra.countToken": ["dashboard"],
+  "infra.claimTokens": ["dashboard"],
   // A light token may call these too, for its own thread
   "requests.list": fullPages,
   "requests.changes": fullPages,

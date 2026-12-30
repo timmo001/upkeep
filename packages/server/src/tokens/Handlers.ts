@@ -4,8 +4,11 @@
  * caller; the rest are for the dashboard, the CLI, the plugin and workers. A
  * worker can't change a token between light and full.
  */
+import { CoordinatorId } from "@upkeep/api/ids";
+import { Service as Inbox } from "@upkeep/api/inbox/Service";
 import { Unauthorized } from "@upkeep/api/infra/Schema";
 import * as Infra from "@upkeep/api/infra/Service";
+import { Service as Log } from "@upkeep/api/log/Service";
 import { ServerRpcs } from "@upkeep/api/server";
 import { Effect, Layer } from "effect";
 import { Files } from "../requests/Files.ts";
@@ -60,6 +63,66 @@ export const layer = Layer.mergeAll(
         return yield* infra.setTokenScope(change);
       }),
     ),
+  ),
+  ServerRpcs.toLayerHandler(
+    "infra.countToken",
+    Effect.gen(function* () {
+      const infra = yield* Infra.Service;
+      const log = yield* Log;
+
+      return Effect.fn("Tokens.handlers.countToken")(function* (ref) {
+        yield* requireScope("dashboard");
+
+        const token = yield* infra.countToken(ref);
+        const { name } = yield* infra.whoami();
+
+        yield* log.append({
+          kind: "system",
+          notable: true,
+          level: "warn",
+          text: `The sign-in “${token.name}” can now approve what's opened in your name, made to count from “${name}”`,
+        });
+
+        return token;
+      });
+    }),
+  ),
+  ServerRpcs.toLayerHandler(
+    "infra.claimTokens",
+    Effect.gen(function* () {
+      const infra = yield* Infra.Service;
+      const log = yield* Log;
+      const inbox = yield* Inbox;
+
+      return Effect.fn("Tokens.handlers.claimTokens")(function* (input) {
+        yield* requireScope("dashboard");
+
+        const picked = yield* infra.claimTokens(input);
+        const { name } = yield* infra.whoami();
+        const text = `These sign-ins were said to be yours, from “${name}”, and can now approve what's opened in your name: ${picked.map((each) => `“${each.name}”`).join(", ")}. That can't be asked again.`;
+
+        yield* log.append({
+          kind: "system",
+          notable: true,
+          level: "warn",
+          text,
+        });
+
+        yield* inbox
+          .send({
+            subject: "Sign-ins that can approve",
+            coordinator: CoordinatorId.make("general"),
+            body: text,
+          })
+          .pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning("Couldn't tell the Inbox", cause),
+            ),
+          );
+
+        return picked;
+      });
+    }),
   ),
   ServerRpcs.toLayerHandler(
     "infra.whoami",

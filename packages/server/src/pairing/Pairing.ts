@@ -6,6 +6,7 @@
  * transaction. A device may say which scopes it takes, and a code for another
  * is left as it was.
  */
+import { CurrentCaller } from "@upkeep/api/auth";
 import {
   type CompletePairing,
   type IssuedToken,
@@ -18,7 +19,7 @@ import {
   TokenScope,
 } from "@upkeep/api/infra/Schema";
 import { normalizePairingCode } from "@timmo001/groundwork-pwa/pairing";
-import { DateTime, Duration, Effect, Schema } from "effect";
+import { DateTime, Duration, Effect, Option, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { orDieSql } from "../store/Store.ts";
 import { Secrets } from "../tokens/Secrets.ts";
@@ -38,6 +39,7 @@ interface Row {
   readonly machine: string | null;
   readonly name: string | null;
   readonly person: string | null;
+  readonly made_by: string | null;
   readonly expires_at: string;
 }
 
@@ -45,7 +47,10 @@ const decodeNewToken = Schema.decodeUnknownEffect(NewTokenSchema);
 const decodeScope = Schema.decodeUnknownEffect(TokenScope);
 
 export const make = (
-  issueToken: (input: NewToken) => Effect.Effect<IssuedToken>,
+  issueFrom: (
+    input: NewToken,
+    maker: string | undefined,
+  ) => Effect.Effect<IssuedToken>,
 ) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
@@ -80,9 +85,11 @@ export const make = (
           : undefined;
 
       const person = input.scope === "light" ? input.person : undefined;
+      const caller = yield* Effect.serviceOption(CurrentCaller);
+      const maker = Option.getOrUndefined(caller)?.token;
 
-      yield* sql`INSERT INTO pairings (code, scope, machine, name, person, expires_at)
-        VALUES (${code}, ${input.scope}, ${input.scope === "worker" ? input.machine : null}, ${name ?? null}, ${person ?? null}, ${DateTime.formatIso(expiresAt)})`.pipe(
+      yield* sql`INSERT INTO pairings (code, scope, machine, name, person, made_by, expires_at)
+        VALUES (${code}, ${input.scope}, ${input.scope === "worker" ? input.machine : null}, ${name ?? null}, ${person ?? null}, ${maker ?? null}, ${DateTime.formatIso(expiresAt)})`.pipe(
         orDieSql,
       );
 
@@ -100,7 +107,7 @@ export const make = (
         .withTransaction(
           Effect.gen(function* () {
             const rows =
-              yield* sql<Row>`SELECT scope, machine, name, person, expires_at
+              yield* sql<Row>`SELECT scope, machine, name, person, made_by, expires_at
               FROM pairings WHERE code = ${code}`;
 
             const row = rows[0];
@@ -125,7 +132,10 @@ export const make = (
 
             return yield* decodeNewToken(fields).pipe(
               Effect.orDie,
-              Effect.flatMap(issueToken),
+              // Made by whoever started it, never by whoever finishes it
+              Effect.flatMap((token) =>
+                issueFrom(token, row.made_by ?? undefined),
+              ),
             );
           }),
         )

@@ -18,7 +18,7 @@ export const layerSql = Layer.effect(
   Effect.gen(function* () {
     const settings = yield* makeSettings;
     const tokens = yield* makeTokens;
-    const pairing = yield* makePairing(tokens.issueToken);
+    const pairing = yield* makePairing(tokens.issueFrom);
     const backups = yield* makeBackups(settings.settings);
     const saved = yield* PubSub.unbounded<Settings>();
 

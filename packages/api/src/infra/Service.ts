@@ -13,6 +13,7 @@ import type {
   BackupNotFound,
   BackupRef,
   Caller,
+  ClaimTokens,
   CompletePairing,
   IssuedToken,
   NewToken,
@@ -59,6 +60,20 @@ export interface Interface {
   readonly setTokenScope: (
     input: SetTokenScope,
   ) => Effect.Effect<AccessToken, TokenNotFound>;
+  /**
+   * Makes a sign-in count for approving what's opened in the user's name,
+   * from one that already does.
+   */
+  readonly countToken: (
+    input: TokenRef,
+  ) => Effect.Effect<AccessToken, TokenNotFound | Unauthorized>;
+  /**
+   * The one time older sign-ins are asked about, from any of them: the ones
+   * picked count, and it's closed for good.
+   */
+  readonly claimTokens: (
+    input: ClaimTokens,
+  ) => Effect.Effect<ReadonlyArray<AccessToken>, Unauthorized>;
   /** The token of whoever is calling. */
   readonly whoami: () => Effect.Effect<Whoami>;
   /** Used by the RPC middleware and the HTTP host on every request. */

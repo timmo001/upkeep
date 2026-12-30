@@ -230,9 +230,23 @@ export const AccessToken = Schema.Struct({
   person: Schema.optionalKey(Person),
   createdAt: Instant,
   lastUsed: Schema.optionalKey(Instant),
+  /** The token it was issued with, or paired from; absent where that isn't known. */
+  madeBy: Schema.optionalKey(Schema.NonEmptyString),
+  /**
+   * Whether it can approve what's opened in the user's name; absent for one
+   * from before this was recorded, which can't until the user says it's theirs.
+   */
+  approves: Schema.optionalKey(Schema.Boolean),
 });
 
 export interface AccessToken extends Schema.Schema.Type<typeof AccessToken> {}
+
+/** The older tokens the user says are theirs, the one time they're asked. */
+export const ClaimTokens = Schema.Struct({
+  ids: Schema.NonEmptyArray(Schema.NonEmptyString),
+});
+
+export interface ClaimTokens extends Schema.Schema.Type<typeof ClaimTokens> {}
 
 /** A new token; its secret is only ever shown here. */
 export const IssuedToken = Schema.Struct({
@@ -288,6 +302,10 @@ export const Whoami = Schema.Struct({
   scope: TokenScope,
   name: Schema.NonEmptyString,
   person: Schema.optionalKey(Person),
+  /** Whether this sign-in can approve what's opened in the user's name. */
+  approves: Schema.optionalKey(Schema.Boolean),
+  /** Whether the user can still say from here which older sign-ins are theirs. */
+  claims: Schema.optionalKey(Schema.Boolean),
 });
 
 export interface Whoami extends Schema.Schema.Type<typeof Whoami> {}

@@ -118,6 +118,7 @@ import { repositoriesPath } from "@upkeep/api/repositories";
 import { catchUpPath, commitsPath } from "@upkeep/api/sidebar";
 import { backupsPath } from "../backups/Http.ts";
 import * as GitHubConfig from "../github/config.ts";
+import { pullFace } from "../held/pull-face.ts";
 import { requestEventsPath, requestsPath } from "../requests/Http.ts";
 import * as Config from "../store/Config.ts";
 import * as Store from "../store/Store.ts";
@@ -2124,6 +2125,87 @@ test("held.answer credits only the token's own surface, and only writers hold an
     dashboardWithdraws: "ok",
     dashboardSends: "Unauthorized: A dashboard token can't do this",
     cliAsCli: "ok",
+  });
+});
+
+test("a pull request is approved only by a sign-in that counts, and no agent's token can make one count", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const scoped = yield* tokens;
+
+      // The first dashboard token of a new server is one the user can claim
+      const mine = (yield* Effect.flatMap(InfraService, (infra) =>
+        infra.tokens(),
+      )).filter((token) => token.name === "dashboard");
+
+      const repo = RepoSlug.make("timmo001/upkeep");
+
+      const card = {
+        repo,
+        headRepo: repo,
+        branch: "feature",
+        base: "main",
+        title: "A change",
+        body: "",
+        draft: false,
+        boxes: [],
+        shepherd: false,
+        hidden: {
+          comments: [],
+          template: false,
+          invisible: [],
+          mentions: [],
+        },
+      };
+
+      const item = yield* Effect.flatMap(HeldService, (held) =>
+        held.hold({
+          kind: "review",
+          coordinator: CoordinatorId.make("general"),
+          ...pullFace(card),
+          about: { repo },
+          detail: {
+            repo,
+            branch: card.branch,
+            base: card.base,
+            commits: [],
+            patch: "",
+            diff: "",
+            handler: "pull",
+            pull: card,
+          },
+        }),
+      );
+
+      const approve = Effect.flatMap(HeldService, (held) =>
+        held.answer({ held: item.id, from: "dashboard", choice: "approve" }),
+      );
+
+      const claim = Effect.flatMap(InfraService, (infra) =>
+        Effect.forEach(mine, (token) => infra.claimTokens({ ids: [token.id] })),
+      );
+
+      const count = Effect.flatMap(InfraService, (infra) =>
+        Effect.forEach(mine, (token) => infra.countToken({ id: token.id })),
+      );
+
+      return {
+        before: yield* outcome(approve, scoped.dashboard),
+        pluginClaims: yield* outcome(claim, scoped.plugin),
+        cliCounts: yield* outcome(count, scoped.cli),
+        claim: yield* outcome(claim, scoped.dashboard),
+        after: yield* outcome(approve, scoped.dashboard),
+      };
+    }),
+  );
+
+  expect(result).toEqual({
+    before:
+      "Unauthorized: This sign-in (“dashboard”) can't approve a pull request: it isn't one you've made or said is yours, so an agent could have made it. Say which sign-ins are yours, once, from here",
+    pluginClaims: "Unauthorized: A plugin token can't do this",
+    cliCounts: "Unauthorized: A cli token can't do this",
+    claim: "ok",
+    after: "ok",
   });
 });
 

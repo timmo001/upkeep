@@ -15,9 +15,18 @@ export const statements: ReadonlyArray<string> = [
     created_at TEXT NOT NULL,
     last_used TEXT
   ) STRICT`,
+  // The one time older sign-ins were asked about: its one row closes it
+  `CREATE TABLE IF NOT EXISTS token_claim (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    by_token TEXT NOT NULL,
+    at TEXT NOT NULL
+  ) STRICT`,
 ];
 
 /** A light token's Home Assistant person entity. */
 export const columns: ReadonlyArray<Column> = [
   { table: "tokens", name: "person", type: "TEXT" },
+  // Who made it and whether it can approve; null is from before either was kept
+  { table: "tokens", name: "made_by", type: "TEXT" },
+  { table: "tokens", name: "approves", type: "INTEGER" },
 ];

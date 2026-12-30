@@ -14,6 +14,7 @@ import {
   BackupNotFound,
   BackupRef,
   Caller,
+  ClaimTokens,
   CompletePairing,
   IssuedToken,
   NewToken,
@@ -59,6 +60,15 @@ export class Rpcs extends RpcGroup.make(
     success: AccessToken,
     error: TokenNotFound,
   }),
+  Rpc.make("infra.countToken", {
+    payload: TokenRef,
+    success: AccessToken,
+    error: TokenNotFound,
+  }),
+  Rpc.make("infra.claimTokens", {
+    payload: ClaimTokens,
+    success: Schema.Array(AccessToken),
+  }),
   Rpc.make("infra.whoami", { success: Whoami }),
   Rpc.make("infra.verify", {
     payload: Verify,
@@ -98,6 +108,8 @@ export const layerRemote = Layer.effect(
       issueToken: (input) => call(client["infra.issueToken"](input)),
       revokeToken: (input) => call(client["infra.revokeToken"](input)),
       setTokenScope: (input) => call(client["infra.setTokenScope"](input)),
+      countToken: (input) => call(client["infra.countToken"](input)),
+      claimTokens: (input) => call(client["infra.claimTokens"](input)),
       whoami: () => call(client["infra.whoami"]()),
       verify: (input) => callKeepingUnauthorized(client["infra.verify"](input)),
       startPairing: (input) => call(client["infra.startPairing"](input)),

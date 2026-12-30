@@ -129,6 +129,21 @@ const answer = ServerRpcs.toLayerHandler(
       } = input;
 
       if (caller.scope === "dashboard") {
+        // Approving opens something in the user's name: not from a sign-in an
+        // agent could have made
+        if (input.choice === "approve") {
+          const card = yield* held.detail({ held: input.held });
+
+          if (card?.pull !== undefined) {
+            const me = yield* infra.whoami();
+
+            if (me.approves !== true)
+              return yield* new Unauthorized({
+                message: `This sign-in (“${me.name}”) can't approve a pull request: it isn't one you've made or said is yours, so an agent could have made it. ${me.claims === true ? "Say which sign-ins are yours, once, from here" : "From a sign-in that can, such as your phone's, make this one count"}`,
+              });
+          }
+        }
+
         const device = (yield* infra.tokens()).find(
           (token) => token.id === caller.token,
         )?.name;
