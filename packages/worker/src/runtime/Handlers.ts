@@ -9,7 +9,6 @@
 import { type InboxSent, UpdateFailed, WorkerRpcs } from "@upkeep/api/channel";
 import { protocol } from "@upkeep/api/protocol";
 import type { Stopping } from "@upkeep/api/machines/Schema";
-import type { Notification } from "@upkeep/api/notifier/Schema";
 import {
   Deferred,
   Duration,
@@ -19,7 +18,6 @@ import {
   Option,
   Queue,
   Ref,
-  Semaphore,
   Stream,
 } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
@@ -28,6 +26,7 @@ import { Executor, handBackWithin } from "./Executor.ts";
 import { Hello, Identity } from "./Hello.ts";
 import { installed } from "./Installed.ts";
 import { Lanes } from "./Lanes.ts";
+import * as Popups from "./Popups.ts";
 import { Door, SessionMover, SessionRunner } from "./Ports.ts";
 import { RunLog } from "./RunLog.ts";
 import * as Scan from "./Scan.ts";
@@ -44,62 +43,6 @@ export const sentKeys = 1_000;
  * at once, since its session carries on without the worker.
  */
 export const drainFor = Duration.minutes(2);
-
-/** The text inside an AppleScript string literal. */
-export const appleScriptEscape = (text: string) =>
-  text.replaceAll("\\", "\\\\").replaceAll('"', String.raw`\"`);
-
-/** How long a notification command may take before it's given up on. */
-const notifyTimeout = Duration.seconds(5);
-
-/**
- * The command that shows a notification on this platform, or takes back the
- * one showing as `shown`; none where there's nothing to run. On Linux the one
- * that shows prints the id the other closes it by.
- */
-export const notifyCommand = (
-  platform: string,
-  notification: Pick<Notification, "title" | "body" | "urgent" | "close">,
-  shown: Option.Option<string>,
-) => {
-  if (platform === "linux") {
-    if (notification.close === true)
-      return Option.map(shown, (id) =>
-        ChildProcess.make("gdbus", [
-          "call",
-          "--session",
-          "--dest=org.freedesktop.Notifications",
-          "--object-path=/org/freedesktop/Notifications",
-          "--method=org.freedesktop.Notifications.CloseNotification",
-          id,
-        ]),
-      );
-
-    return Option.some(
-      ChildProcess.make("notify-send", [
-        "--app-name=Upkeep",
-        "--print-id",
-        ...Option.match(shown, {
-          onNone: () => [],
-          onSome: (id) => [`--replace-id=${id}`],
-        }),
-        ...(notification.urgent ? ["--urgency=critical"] : []),
-        notification.title,
-        notification.body,
-      ]),
-    );
-  }
-
-  if (platform === "darwin" && notification.close !== true)
-    return Option.some(
-      ChildProcess.make("osascript", [
-        "-e",
-        `display notification "${appleScriptEscape(notification.body)}" with title "${appleScriptEscape(notification.title)}"`,
-      ]),
-    );
-
-  return Option.none();
-};
 
 const lastLine = (text: string) =>
   text
@@ -176,39 +119,7 @@ export const layer = WorkerRpcs.toLayer(
       };
     });
 
-    /** The id of each notification shown here, by its key, so it can be taken back. */
-    const popups = yield* Ref.make<ReadonlyMap<string, string>>(new Map());
-
-    // One at a time, so a take-back right behind its push finds the id
-    const popupTurn = yield* Semaphore.make(1);
-
-    const notify = Effect.fnUntraced(
-      function* (notification: Notification) {
-        const { key } = notification;
-        const shown = Option.fromNullishOr((yield* Ref.get(popups)).get(key));
-        const command = notifyCommand(process.platform, notification, shown);
-
-        if (Option.isNone(command)) return;
-
-        const id = (yield* spawner
-          .string(command.value)
-          .pipe(Effect.timeout(notifyTimeout))).trim();
-
-        yield* Ref.update(popups, (all) => {
-          const next = new Map(all);
-
-          // With nothing to show it on, notify-send prints 0, no id at all
-          if (notification.close === true) next.delete(key);
-          else if (id !== "" && id !== "0") next.set(key, id);
-
-          return next;
-        });
-      },
-      Effect.catch((error) =>
-        Effect.logWarning(`Couldn't show a notification: ${error.message}`),
-      ),
-      (effect) => popupTurn.withPermit(effect),
-    );
+    const notify = yield* Popups.make;
 
     const inboxSend = Effect.fnUntraced(function* (
       input: Parameters<Door["Service"]["send"]>[0],
