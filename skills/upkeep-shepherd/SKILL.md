@@ -7,8 +7,8 @@ description: Hand a pull request to Upkeep's Shepherd, take one away, change its
 
 Shepherd looks after a pull request once it's handed over: it notices failed
 checks, reviews, review threads, comments and conflicts, and fixes them on a
-worker, in a checkout of the pull request's branch. It's opt in. Never hand it
-a pull request unasked; once a push is done, ask whether to.
+worker, in a checkout of the pull request's branch. It's opt in, never unasked:
+set `shepherd` on a hand-in (`upkeep`) if wanted, else ask after pushing.
 
 It's the `shepherd` step of two automations, `shepherd` and `shepherd-sweep`,
 with a `mode`:

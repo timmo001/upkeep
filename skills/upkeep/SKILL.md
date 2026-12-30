@@ -1,6 +1,6 @@
 ---
 name: upkeep
-description: Use Upkeep's tools from an agent session to find a repository's owning coordinator, link sessions, hand over work, send an FYI or ask, hold a decision with a recommendation, propose a wiki change, report a check or queue an automation. Use when a task touches Upkeep's coordinators, work, decisions, wiki, checks or automations.
+description: Use Upkeep's tools from an agent session to find a repository's owning coordinator, link sessions, hand over work, send an FYI or ask, hold a decision, open or edit a pull request, propose a wiki change, report a check or queue an automation. Use when a task touches Upkeep's coordinators, work, decisions, wiki, checks or automations, or opens or edits a pull request.
 ---
 
 # Upkeep
@@ -11,8 +11,7 @@ and fields, such as `LinkFailed`, `BranchClaimed` or `AlreadyDeclined`: act on i
 by name. Without the plugin, run the same operation as
 `upkeep <service> <op> --json '<input>'`; `upkeep ops` lists them all.
 
-Your brief says who you are. It, and the wiki, are the current state. Don't
-restate or second-guess the coordinator prompt here.
+Your brief says who you are. It, and the wiki, are the current state.
 
 ## Find the owner
 
@@ -69,6 +68,12 @@ it only for what the user told you, never to answer for them.
 an asks-you item the user has settled; it stays settled until GitHub shows new
 activity on it. Don't ask in chat what Decisions can hold.
 
+## Open or edit a pull request
+
+To open one, or change its title, text or base, hand it to `upkeep_held_hold`
+with `pull` before pushing. Only the user approves it, once, on its card. Read
+[references/pull-requests.md](references/pull-requests.md) first.
+
 ## Propose a wiki change
 
 `upkeep_wiki_search` and `upkeep_wiki_page` read it. `upkeep_wiki_propose` takes a
@@ -118,21 +123,17 @@ repository.
 ## Queue an automation
 
 `upkeep_runs_queue` takes an `automation` and what `fired` it, here
-`{"_tag":"ByHand","by":"session"}` and optionally a `repo`. It goes through the
-gate like every other path, so an off or
-parked automation is refused and the answer says why. Don't work around a
-refusal. `upkeep_automations_list` finds them, and `upkeep_automations_tryIt`
-runs one with every output held.
+`{"_tag":"ByHand","by":"session"}` and optionally a `repo`. An off or parked
+automation is refused with the reason; don't work around it.
+`upkeep_automations_list` finds them, and `upkeep_automations_tryIt` runs one
+with every output held.
 
 ## Answer a request from home
 
-The user's own messages from the simple page, and a light user's request from
-the dashboard or a home speaker, go to the coordinator Settings picks, General
-when none is picked.
-`upkeep_requests_reply` answers either, with the `request` id from that message and,
-when a choice or a yes or no follows, up to four short `suggestions` for what
-they might say next; "Requests from home" and "Messages from the user" in
-`coordinator-agent` say how.
+`upkeep_requests_reply` answers a request from home or the user's message from
+the simple page, with its `request` id and, when a choice or a yes or no
+follows, up to four short `suggestions`. "Requests from home" and "Messages from
+the user" in `coordinator-agent` say how.
 
 ## Read what's happening
 
