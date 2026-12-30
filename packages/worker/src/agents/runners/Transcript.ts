@@ -213,6 +213,7 @@ export const read = Effect.fn("Transcript.read")(function* (
 
   const shown = found.slice(0, limit);
   const oldest = shown[shown.length - 1];
+
   // Ahead of the newest page only, and outside what it pages by
   const waiting =
     input.before === undefined

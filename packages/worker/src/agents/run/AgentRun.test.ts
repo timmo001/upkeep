@@ -12,6 +12,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { BunServices } from "@effect/platform-bun";
+import { CoordinatorNotFound } from "@upkeep/api/coordinators/Schema";
 import { Service as Coordinators } from "@upkeep/api/coordinators/Service";
 import { Service as Held } from "@upkeep/api/held/Service";
 import { RepoSlug, SessionId, Sha } from "@upkeep/api/ids";
@@ -28,6 +29,7 @@ import {
   Effect,
   Layer,
   Option,
+  Result,
   Schema,
 } from "effect";
 import { Checkouts, type Worktree } from "../../checkouts/Checkouts.ts";
@@ -186,7 +188,8 @@ const stuckRun = async (again: boolean) => {
     }),
     Layer.mock(CheckRunner, {}),
     Layer.mock(Coordinators, {
-      get: () => Effect.succeed({} as never),
+      get: ({ coordinator }) =>
+        Effect.fail(new CoordinatorNotFound({ coordinator })),
     }),
     Layer.mock(Held, {}),
     Layer.mock(Inbox, {}),
@@ -269,8 +272,8 @@ const stuckRun = async (again: boolean) => {
 test("a run waits on through a stuck script's first stop, without a repair prompt", async () => {
   const { result, calls } = await stuckRun(false);
 
+  expect(Result.isSuccess(result)).toBe(true);
   expect(result).toMatchObject({
-    _tag: "Success",
     success: { outcome: { summary: "Carried on" } },
   });
   expect(calls.filter((call) => call !== "end")).toEqual(["wait", "wait"]);
@@ -279,8 +282,8 @@ test("a run waits on through a stuck script's first stop, without a repair promp
 test("a run's step fails at once on the second stop, naming the stuck script", async () => {
   const { result, calls } = await stuckRun(true);
 
+  expect(Result.isFailure(result)).toBe(true);
   expect(result).toMatchObject({
-    _tag: "Failure",
     failure: {
       message:
         "The agent's execute script was stuck (5,000 calls), after running for 6 minutes",

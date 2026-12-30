@@ -71,6 +71,7 @@ const startsAtOnce = 4;
 const settledWithin = Duration.seconds(15);
 const sendWithin = Duration.seconds(60);
 const afterCommandWithin = Duration.seconds(5);
+
 /** How long OpenCode is given to tell a parent its subagent was cancelled. */
 const cancelledWithin = Duration.seconds(1);
 

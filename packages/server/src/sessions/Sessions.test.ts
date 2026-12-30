@@ -7546,7 +7546,7 @@ const scriptStops = (session: string) =>
 test("a stuck script is stopped and told why; a second within 15 minutes is only stopped and held, and one 16 minutes on is a first again", async () => {
   const result = await run(
     Effect.gen(function* () {
-      const fixture = yield* ready;
+      yield* ready;
       const sessions = yield* Service;
       const log = yield* Log.Service;
       const worker = yield* begin({ work: (yield* newWork(upkeep)).id });
@@ -7653,7 +7653,7 @@ test("a stuck script that can't be stopped is held the second time, saying so", 
 test("a run's session is stopped the same way, and gets no card of its own", async () => {
   const result = await run(
     Effect.gen(function* () {
-      const fixture = yield* ready;
+      yield* ready;
       const sessions = yield* Service;
       const worker = yield* begin({ run: (yield* queuedRun).id });
 

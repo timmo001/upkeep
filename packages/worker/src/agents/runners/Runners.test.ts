@@ -723,7 +723,11 @@ test("a stuck script is stopped and told why only while it's the one running, wi
 
   const left = [await stop(`${running}:0`), await stop(`${ended}:0`)];
 
-  fake.sessions.get(started.id)!.permissions.length = 0;
+  const held = fake.sessions.get(started.id);
+
+  if (held === undefined) throw new Error("The fake lost the session");
+
+  held.permissions.length = 0;
   left.push(await stop(`${ended}:0`));
 
   expect(left).toEqual([false, false, false]);
@@ -734,7 +738,8 @@ test("a stuck script is stopped and told why only while it's the one running, wi
     `handoff ${started.id}`,
   ]);
 
-  const waiting = () => fake.sessions.get(started.id)!.inbox;
+  const waiting = () => held.inbox;
+
   const reader = (before?: string) =>
     runtime.runPromise(
       Effect.flatMap(SessionRunner, (runner) =>
@@ -760,7 +765,7 @@ test("a stuck script is stopped and told why only while it's the one running, wi
   expect(fake.handoffs.at(-1)?.resume).toBe(false);
   expect(waiting()).toHaveLength(1);
   expect((await reader()).messages[0]).toMatchObject({
-    id: waiting()[0]!.id,
+    id: waiting()[0]?.id,
     role: "system",
   });
 
@@ -777,9 +782,10 @@ test("a stuck script is stopped and told why only while it's the one running, wi
   const fourth = fake.tool(started.id, "execute", "running");
 
   waiting().length = 0;
-  fake.sessions.get(started.id)!.busy = false;
+  held.busy = false;
 
   let told = false;
+
   const stopping = runtime
     .runPromise(
       Effect.flatMap(SessionRunner, (runner) =>
