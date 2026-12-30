@@ -76,8 +76,8 @@ export class ReviewNote extends LitElement {
     this.dispatchEvent(new CustomEvent<string>("draft", { detail: text }));
   }
 
-  /** The popover counts any edit as a change; only text that would be lost is one. Its own mark comes first. */
-  private readonly marked = () => {
+  /** The popover counts any edit as a change; only text that would be lost is one, so it's asked as it closes. */
+  private readonly beforeClose = () => {
     const panel = this.panel.value;
 
     if (panel !== undefined) panel.dirty = this.text.trim() !== "";
@@ -109,8 +109,7 @@ export class ReviewNote extends LitElement {
         heading=${this.label}
         ${ref(this.panel)}
         @close=${this.closed}
-        @input=${this.marked}
-        @change=${this.marked}
+        @before-close=${this.beforeClose}
         @click=${this.discarded}
       >
         <gw-input
