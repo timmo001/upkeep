@@ -222,6 +222,38 @@ test("a fix sent back is measured whole, so a small tweak can't carry a big fix 
   });
 });
 
+test("the author's note is outside the marks for outside text, and a comment is inside", async () => {
+  await withEnv("note-marks", async (env) => {
+    comment(env);
+    await pass(env, "watch");
+
+    env.probe.files = [{ name: "big.txt", content: lines(100) }];
+
+    await pass(env, "fix");
+
+    expect(await answer(env, "send-back", "make it smaller")).toBe("send-back");
+
+    comment(env, "Rename it as well");
+    await pass(env, "watch");
+
+    env.probe.files = [{ name: "tweak.txt", content: "x\n" }];
+
+    await pass(env, "fix");
+
+    const text = env.probe.prompts[1]?.text ?? "";
+    const marks = /^<outside-text>$[\s\S]*?^<\/outside-text>$/gm;
+    const inside = text.match(marks)?.join("\n") ?? "";
+    const outside = text.replace(marks, "");
+
+    expect(inside).toContain("Rename it as well");
+    expect(inside).not.toContain("make it smaller");
+    expect(outside).toContain(
+      "the author's own note on the fix they sent back, through Upkeep: make it smaller",
+    );
+    expect(outside).not.toContain("Rename it as well");
+  });
+});
+
 test("a fix sent back with no note is fixed again, and the worktree it left is released", async () => {
   await withEnv("empty-note", async (env) => {
     comment(env);

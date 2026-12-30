@@ -257,13 +257,29 @@ export const promptFor = (input: {
       `${index + 1}. ${tagOf(input.voices, item.key)}${item.author === null ? "" : `by ${item.author}: `}${item.title}${item.url === undefined ? "" : ` (${item.url})`}`,
   );
 
-  const came = input.events.map((event, index) =>
-    itemLine(event, earlier.length + index, input.voices),
-  );
+  const numbered = input.events.map((event, index) => ({
+    event,
+    index: earlier.length + index,
+  }));
+
+  // Upkeep writes this one kind itself, from the author's decision, so it's
+  // theirs to follow. Nothing read from GitHub has it
+  const notes = numbered
+    .filter(({ event }) => event.kind === "feedback")
+    .map(
+      ({ event, index }) =>
+        `${index + 1}. feedback, the author's own note on the fix they sent back, through Upkeep: ${event.title}`,
+    );
+
+  const came = numbered
+    .filter(({ event }) => event.kind !== "feedback")
+    .map(({ event, index }) => itemLine(event, index, input.voices));
 
   const context = (input.contextThreads ?? []).map(contextLine);
 
-  const outside = material([...dealt, ...came, ...context].join("\n"));
+  const outside = material(
+    [...dealt, ...came, ...notes, ...context].join("\n"),
+  );
 
   const marked = (lines: ReadonlyArray<string>) => [
     outside.open,
@@ -311,9 +327,9 @@ export const promptFor = (input: {
         ]),
     "What came in, for you to deal with:",
     "",
-    ...(came.length === 0
+    ...(input.events.length === 0
       ? ["Nothing new from the pull request itself."]
-      : marked(came)),
+      : [...(came.length === 0 ? [] : marked(came)), ...notes]),
     "",
     ...(context.length === 0
       ? []
