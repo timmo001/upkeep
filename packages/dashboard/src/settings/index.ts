@@ -1121,7 +1121,8 @@ export class SettingsSheet extends Sheet implements Guard {
     ) =>
       effect.pipe(
         Effect.tap((value) => Effect.sync(() => apply(value))),
-        Effect.ignore,
+        // A server older than this dashboard dies on a request it doesn't know
+        Effect.ignoreCause,
       );
 
     this.calls.run(
@@ -3626,7 +3627,10 @@ export class SettingsSheet extends Sheet implements Guard {
     this.call(
       "notifications",
       Effect.flatMap(Notifier.Service, (service) =>
-        Effect.all([service.subscriptions(), service.computers()]),
+        Effect.all([
+          service.subscriptions(),
+          service.computers().pipe(Effect.catchCause(() => Effect.succeed([]))),
+        ]),
       ),
       ([subscriptions, computers]) => {
         this.subscriptions = subscriptions;
