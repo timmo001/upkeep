@@ -140,11 +140,7 @@ test("a card nobody named a thread for goes to its work's, or to one of its own"
           card,
         ),
         yield* threadOf({ work: threaded }, { owner: { coordinator } }, card),
-        yield* threadOf(
-          {},
-          { owner: { coordinator, work: threaded } },
-          card,
-        ),
+        yield* threadOf({}, { owner: { coordinator, work: threaded } }, card),
         yield* threadOf({ work: unthreaded }, { owner: { coordinator } }, card),
         yield* threadOf({}, { owner: { coordinator } }, card),
       ];
