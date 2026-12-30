@@ -132,13 +132,14 @@ test.skipIf(!canStart)(
     writeFileSync(`${linked}/commondir`, "../..\n");
     writeFileSync(`${tree}/.git`, `gitdir: ${linked}\n`);
 
-    const kept = '"$MISE_DATA_DIR" "$MISE_STATE_DIR" "$HUTCH_HOME" "$GOPATH"';
+    const kept =
+      '"$MISE_DATA_DIR" "$MISE_STATE_DIR" "$HUTCH_HOME" "$GOPATH" "$UV_TOOL_DIR"';
     const leave = `for at in ${kept}; do mkdir -p "$at/bin" && touch "$at/bin/left"; done; echo ${kept}`;
     const look = `for at in ${kept}; do ls "$at/bin" 2>/dev/null; done`;
     const theirs = run(leave, one).split(" ");
 
-    expect(theirs).toHaveLength(4);
-    expect(run(look, tree).split("\n")).toHaveLength(4);
+    expect(theirs).toHaveLength(5);
+    expect(run(look, tree).split("\n")).toHaveLength(5);
     expect(run(look, two)).toBe("");
 
     for (const folder of theirs)

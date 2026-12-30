@@ -523,7 +523,7 @@ const keptFolder = (env: Environment, keptBy: string) => {
 
 /** Each bound by itself, so none can be moved aside for a link to another's. */
 const keptPrograms = (state: string) =>
-  ["mise-data", "hutch", "go"].flatMap((name) => {
+  ["mise-data", "hutch", "go", "uv-tools"].flatMap((name) => {
     const folder = madeUnder(state, name);
 
     return folder ? [["--bind", folder, folder]] : [];
@@ -868,6 +868,8 @@ export const bwrapOptions = (
     ["GOPATH", `${state}/go`],
     ["GOMODCACHE", `${cache}/go/pkg/mod`],
     ["HUTCH_HOME", `${state}/hutch`],
+    // `uvx` locks and writes here, even for a program it only runs once
+    ["UV_TOOL_DIR", `${state}/uv-tools`],
     ["TEMP", hutchTemp],
     // Or Python and the like would take TEMP, which is emptied after each command
     ...(env["TMPDIR"] ? [] : [["TMPDIR", "/tmp"]]),
