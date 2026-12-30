@@ -48,8 +48,28 @@ const noToken = "no-github-login-in-an-upkeep-run";
 /** The user's own login, which OpenCode's launcher sets for its GitHub server. */
 const launcherToken = "DOT_GH_MCP_BEARER";
 
+/**
+ * A run's installs copy their packages, so its folder shares no file with a
+ * cache another folder installs from. The worker sets the same names
+ * (worker/src/checkouts/ownFiles.ts).
+ */
+const copyingInstalls = [
+  "BUN_OPTIONS=--backend=copyfile",
+  "BUN_INSTALL_GLOBAL_STORE=0",
+  "pnpm_config_package_import_method=clone-or-copy",
+  "pnpm_config_enable_global_virtual_store=false",
+  "npm_config_package_import_method=clone-or-copy",
+  "npm_config_enable_global_virtual_store=false",
+  "AUBE_PACKAGE_IMPORT_METHOD=clone-or-copy",
+  "AUBE_ENABLE_GLOBAL_VIRTUAL_STORE=false",
+  "AUBE_SIDE_EFFECTS_CACHE=false",
+  "UV_LINK_MODE=copy",
+  "YARN_NM_MODE=classic",
+].join(" ");
+
+// Set on the command's own line, so a shell with no bwrap has them too
 export const withoutLogin = (folder: string, command: string) =>
-  `export GH_CONFIG_DIR='${folder}' GH_TOKEN=${noToken}; unset GITHUB_TOKEN GH_HOST ${launcherToken}\n${command}`;
+  `export GH_CONFIG_DIR='${folder}' GH_TOKEN=${noToken} ${copyingInstalls}; unset GITHUB_TOKEN GH_HOST ${launcherToken}\n${command}`;
 
 export type Environment = Readonly<Record<string, string | undefined>>;
 

@@ -10,6 +10,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   renameSync,
   rmSync,
   symlinkSync,
@@ -604,6 +605,63 @@ test("only listed names stay in a run's environment, and no token under any", ()
   expect(sed.stdout.toString().split("\0").filter(Boolean)).toEqual(
     [...dropped, "EDITOR", "OTHER"].flatMap((name) => ["--unsetenv", name]),
   );
+});
+
+test.each(
+  Object.entries({
+    BUN_OPTIONS: "--backend=copyfile",
+    BUN_INSTALL_GLOBAL_STORE: "0",
+    pnpm_config_package_import_method: "clone-or-copy",
+    pnpm_config_enable_global_virtual_store: "false",
+    npm_config_package_import_method: "clone-or-copy",
+    npm_config_enable_global_virtual_store: "false",
+    AUBE_PACKAGE_IMPORT_METHOD: "clone-or-copy",
+    AUBE_ENABLE_GLOBAL_VIRTUAL_STORE: "false",
+    AUBE_SIDE_EFFECTS_CACHE: "false",
+    UV_LINK_MODE: "copy",
+    YARN_NM_MODE: "classic",
+  }),
+)("a run's command has %s", (name, value) => {
+  const out = Bun.spawnSync([
+    "bash",
+    "-c",
+    withoutLogin(folder, `printenv ${name}`),
+  ]);
+
+  expect(out.stdout.toString().trim()).toBe(value);
+});
+
+test("a package a run changes in place changes no other folder's", () => {
+  const root = mkdtempSync(join(tmpdir(), "own-"));
+  const inside = (name: string) => `${root}/${name}/node_modules/dep/index.js`;
+
+  mkdirSync(`${root}/package`);
+  writeFileSync(`${root}/package/package.json`, '{"name":"dep"}');
+  writeFileSync(`${root}/package/index.js`, "clean");
+  Bun.spawnSync(["tar", "-C", root, "-czf", `${root}/dep.tgz`, "package"]);
+
+  for (const name of ["first", "second"]) {
+    mkdirSync(`${root}/${name}`);
+    writeFileSync(
+      `${root}/${name}/package.json`,
+      `{"name":"${name}","dependencies":{"dep":"file:${root}/dep.tgz"}}`,
+    );
+
+    const installed = Bun.spawnSync(
+      ["bash", "-c", withoutLogin(folder, `'${process.execPath}' install`)],
+      {
+        cwd: `${root}/${name}`,
+        env: { ...process.env, BUN_INSTALL_CACHE_DIR: `${root}/cache` },
+      },
+    );
+
+    expect(installed.exitCode).toBe(0);
+  }
+
+  writeFileSync(inside("first"), "changed");
+
+  expect(readFileSync(inside("second"), "utf8")).toBe("clean");
+  rmSync(root, { recursive: true, force: true });
 });
 
 test("another session's command is left as it was", async () => {
