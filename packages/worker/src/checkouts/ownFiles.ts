@@ -69,9 +69,10 @@ const openFile = (path: Buffer) =>
 /** What a name that has gone, or is another kind of thing now, fails with. */
 const moved = new Set(["ENOENT", "ELOOP", "ENOTDIR", "EISDIR", "ENXIO"]);
 
-const unlessMoved = (work: Promise<void>) =>
+const unlessMoved = (work: Promise<void>, lost?: () => void) =>
   work.catch((error: NodeJS.ErrnoException) => {
     if (!moved.has(error.code ?? "")) throw error;
+    lost?.();
   });
 
 const own = async (folder: FileHandle, name: Buffer, between: Between) => {
@@ -133,37 +134,56 @@ const own = async (folder: FileHandle, name: Buffer, between: Between) => {
 const atOnce = 64;
 
 /**
- * Copies the linked files under a folder. Says where one of those it came
- * across is, from the folder, as a copy isn't sure to have taken its place.
+ * Copies the linked files under a folder. Says where one unsettled name is, from
+ * the folder: a linked file, as a copy isn't sure to have taken its place, or a
+ * listed name that's gone or another kind of thing, as what it named may now be
+ * in a folder already walked.
  */
 const walk = async (
   path: string | Buffer,
   between: Between,
 ): Promise<string | undefined> => {
   const folder = await open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
-  let linked: string | undefined;
+  let unsettled: string | undefined;
 
   try {
-    const names = await readdir(held(folder), { encoding: "buffer" });
+    // As latin1 keeps each byte: Bun gives no kinds beside names as buffers
+    const listed = await readdir(held(folder), {
+      encoding: "latin1",
+      withFileTypes: true,
+    });
+
     const folders: Array<Buffer> = [];
 
-    for (let from = 0; from < names.length; from += atOnce) {
+    for (let from = 0; from < listed.length; from += atOnce) {
       // All settle before the folder closes: a later one would reach through
       // a number that's another folder's by then
       const settled = await Promise.allSettled(
-        names.slice(from, from + atOnce).map((name) =>
-          unlessMoved(
+        listed.slice(from, from + atOnce).map((entry) => {
+          const name = Buffer.from(entry.name, "latin1");
+
+          const unsettle = () => {
+            unsettled = name.toString();
+          };
+
+          return unlessMoved(
             (async () => {
               const found = await lstat(within(folder, name));
+              const linked = found.isFile() && found.nlink > 1;
+
+              if (
+                linked ||
+                (entry.isDirectory() && !found.isDirectory()) ||
+                (entry.isFile() && !found.isFile())
+              )
+                unsettle();
 
               if (found.isDirectory()) folders.push(name);
-              else if (found.isFile() && found.nlink > 1) {
-                linked = name.toString();
-                await own(folder, name, between);
-              }
+              else if (linked) await own(folder, name, between);
             })(),
-          ),
-        ),
+            unsettle,
+          );
+        }),
       );
 
       const failed = settled.find((each) => each.status === "rejected");
@@ -175,18 +195,21 @@ const walk = async (
       between.opening?.();
       await unlessMoved(
         walk(within(folder, name), between).then((inside) => {
-          if (inside !== undefined) linked = `${name.toString()}/${inside}`;
+          if (inside !== undefined) unsettled = `${name.toString()}/${inside}`;
         }),
+        () => {
+          unsettled = name.toString();
+        },
       );
     }
 
-    return linked;
+    return unsettled;
   } finally {
     await folder.close();
   }
 };
 
-/** How many walks may come across a linked file before the pass gives up. */
+/** How many walks may come across an unsettled name before the pass gives up. */
 const walks = 5;
 
 /**
@@ -194,8 +217,9 @@ const walks = 5;
  * symlinks. For what the settings above don't reach: folders installed before
  * them, and bun's `file:` folders, which it links whatever the backend.
  *
- * A file that changes or moves while it's copied keeps its links, so the folder
- * is walked until a walk comes across none, and `StillShared` if none does.
+ * A file that changes or moves while it's copied keeps its links, and one moved
+ * to a folder already walked isn't seen, so the folder is walked until a walk
+ * comes across no link and loses no name, and `StillShared` if none does.
  *
  * Only on Linux, which has `/proc` to hold a folder by. macOS has no block to
  * keep an agent out of the rest either.
@@ -207,20 +231,20 @@ export const ownFiles = (
   process.platform !== "linux"
     ? Effect.void
     : Effect.gen(function* () {
-        let linked: string | undefined;
+        let unsettled: string | undefined;
 
         for (let walked = 0; walked < walks; walked++) {
-          linked = yield* Effect.tryPromise({
+          unsettled = yield* Effect.tryPromise({
             try: () => walk(folder, between),
             catch: (cause) =>
               new StillShared({ path: folder, message: String(cause) }),
           });
 
-          if (linked === undefined) return;
+          if (unsettled === undefined) return;
         }
 
         return yield* new StillShared({
           path: folder,
-          message: `${folder}/${linked} still had another link after ${walks} walks`,
+          message: `${folder}/${unsettled} was still linked, or kept changing, after ${walks} walks`,
         });
       });

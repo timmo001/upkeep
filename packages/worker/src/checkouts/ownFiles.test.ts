@@ -190,7 +190,7 @@ test.each([
 
   untouched();
 
-  // Held open by then, the folder moved aside still gets its own copy
+  // The folder moved aside still gets its own copy, then or on the next walk
   if (lstatSync(`${root}/folder/deep`).isSymbolicLink())
     expect(readFileSync(`${root}/folder/was/file`, "utf8")).toBe("cached");
 });
@@ -216,8 +216,36 @@ test("a linked file that keeps being written fails the pass", async () => {
   });
 
   await expect(Effect.runPromise(pass)).rejects.toThrow(
-    "folder/deep/file still had another link",
+    "folder/deep/file was still linked, or kept changing",
   );
+});
+
+test("a folder moved before it's opened still gets its own copy", async () => {
+  linked();
+
+  await Effect.runPromise(
+    ownFiles(`${root}/folder`, {
+      opening: at(1, () =>
+        renameSync(`${root}/folder/deep`, `${root}/folder/was`),
+      ),
+    }),
+  );
+
+  expect(statSync(`${root}/folder/was/file`).nlink).toBe(1);
+});
+
+test("a folder removed while the pass runs ends it well", async () => {
+  linked();
+
+  await Effect.runPromise(
+    ownFiles(`${root}/folder`, {
+      opening: at(1, () =>
+        rmSync(`${root}/folder/deep`, { recursive: true, force: true }),
+      ),
+    }),
+  );
+
+  expect(readdirSync(`${root}/folder`)).toEqual([]);
 });
 
 test("a copy swapped for a link to its file leaves no link", async () => {
