@@ -266,7 +266,8 @@ GitHub but not write to it, and nothing about that asks you:
 - Its shell and file tools write only in its own folder, its repository's git
   folder (not git's config or hooks), Upkeep's run cache, `/tmp` and `/var/tmp`,
   and see none of the places logins and keys are kept by name. A login kept
-  anywhere else, it can still read.
+  anywhere else, it can still read. Its shell sees none of the machine's
+  devices.
 - It can't read OpenCode's data, where your sign-ins and every conversation
   are kept: of `~/.local/share/opencode`, its shell and file tools see only
   `tool-output`, `shell`, `repos` and `worktree`.

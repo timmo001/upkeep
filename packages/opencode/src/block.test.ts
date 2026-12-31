@@ -198,12 +198,71 @@ test.skipIf(!canStart)(
 
     // The file tools only check, so nothing is made
     const written = await Promise.all(
-      ["/var/spool/mail/made", "/usr/made", "/tmp/made", "/var/tmp/made"].map(
-        (path) => tried(home, "write", path),
-      ),
+      [
+        "/var/spool/mail/made",
+        "/usr/made",
+        "/dev/shm/made",
+        "/dev/null",
+        "/tmp/made",
+        "/var/tmp/made",
+      ].map((path) => tried(home, "write", path)),
     );
 
-    expect(written).toEqual([writeRefusal, writeRefusal, "allowed", "allowed"]);
+    expect(written).toEqual([
+      writeRefusal,
+      writeRefusal,
+      writeRefusal,
+      writeRefusal,
+      "allowed",
+      "allowed",
+    ]);
+  },
+);
+
+test.skipIf(!canStart)("a run sees none of the machine's devices", () => {
+  const probe = `/dev/shm/upkeep-block-${process.pid}`;
+
+  const script = [
+    "for at in /dev/kvm /dev/fuse /dev/net/tun /dev/dri /dev/snd /dev/video0 /dev/mqueue; do",
+    '[ -e "$at" ] && echo "$at"',
+    "done",
+    "echo made > /dev/null && echo discarded",
+    `touch ${probe} && echo shared`,
+  ].join("\n");
+
+  try {
+    expect(run(script).split("\n")).toEqual(["discarded", "shared"]);
+    expect(existsSync(probe)).toBe(false);
+  } finally {
+    rmSync(probe, { force: true });
+  }
+});
+
+test.skipIf(!canStart)(
+  "a login that's a folder where a file is expected, or a file where a folder is, is hidden and stops nothing",
+  async () => {
+    const own = join(home, "mistaken");
+    // Read through each: a file in a folder's place, and a folder in a file's
+    const places = ["server-state", ".config/gh", ".claude.json.d/made"];
+
+    for (const file of places) {
+      mkdirSync(dirname(join(own, file)), { recursive: true });
+      writeFileSync(join(own, file), "made-up");
+    }
+
+    symlinkSync(join(own, ".claude.json.d"), join(own, ".claude.json.link"));
+
+    const from = { HOME: own, UPKEEP_STATE_DIR: join(own, "server-state") };
+    const read = [...places, ".claude.json.link/made"];
+    const script = `cd "$HOME"; for file in ${read.join(" ")}; do [ "$(cat $file 2>/dev/null)" = made-up ] && echo "$file"; done; echo looked`;
+
+    expect(run(script, undefined, from)).toBe("looked");
+
+    expect(
+      await Promise.all(
+        read.map((file) => tried(own, "read", join(own, file), from)),
+      ),
+    ).toEqual(read.map(() => readRefusal));
   },
 );
 

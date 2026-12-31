@@ -309,9 +309,8 @@ export const secrets = (env: Environment) => {
   const user = process.getuid?.();
   const data = openCodeData(env);
 
-  const folders = existing([
+  const listed = existing([
     ...linkedFolders(env),
-    ...data.linked.filter(isFolder),
     env["GH_CONFIG_DIR"],
     // Upkeep's database, with its push key and token hashes, and its backups.
     // The plugin and the worker use it from outside
@@ -333,6 +332,9 @@ export const secrets = (env: Environment) => {
       "cloudflare",
       // What was on the user's terminals
       "herdr/session-snapshots",
+      // A token may be in its variables. Whole, as its system-wide files set
+      // them again, noisily where that one file is shut
+      "fish",
       // Browsers, signed in to GitHub or not
       "chromium",
       "chromium-headless",
@@ -417,64 +419,45 @@ export const secrets = (env: Environment) => {
     // The session bus (keyring, systemd) and what else is running keeps there
     env["XDG_RUNTIME_DIR"],
     `/run/user/${user}`,
-  ]);
-
-  // Of podman, Herdr, pitchfork, tmux and `ssh-agent`: nothing in them to read.
-  // A run can write /tmp, and a file or link put there would stop bwrap starting
-  const sockets = existing(
-    [
-      ...under(states, ["pitchfork/sock"]),
-      `/tmp/tmux-${user}`,
-      `/tmp/opencode-pty-${user}`,
-      ...agentFolders(env, user),
-    ].filter(isFolder),
-  );
-
-  const files = [
-    ...existing([
-      `${home}/.git-credentials`,
-      `${home}/.netrc`,
-      `${home}/.npmrc`,
-      // Claude Code's settings, and the copies it leaves beside them
-      ...entriesOf(home)
-        .filter(
-          (entry) =>
-            !entry.isDirectory() && entry.name.startsWith(".claude.json"),
-        )
-        .map((entry) => `${home}/${entry.name}`),
-      `${home}/.claude/.credentials.json`,
-      `${home}/.cursor/mcp.json`,
-      `${home}/.pi/agent/auth.json`,
-      `${home}/.android/adbkey`,
-      `${home}/.emulator_console_auth_token`,
-      // Where a token may have been typed or pasted. A run's shell reads none
-      // of them, as it isn't interactive
-      `${home}/.zshrc-private`,
-      `${home}/.zshrc-private.zwc`,
-      `${home}/.zsh_history`,
-      `${home}/.bash_history`,
-      ...under(shares, [
-        "fish/fish_history",
-        "krdpserver/krdp.key",
-        "esphome/secrets.yaml",
-        "esphome/.device-builder-peer-link-key.bin",
-      ]),
-      ...under(states, ["kestrel/owner.token", "herdr/client/endpoints.json"]),
-      ...under(configs, [
-        "git/credentials",
-        "hub",
-        "opencode/service.json",
-        // What OpenCode's launcher loads for its MCP servers
-        "music-assistant/mcp.env",
-        "figma/mcp.env",
-        // In a hidden folder, but by name too, as it may be a link out of it
-        "triage/admin.env",
-        "files/cli.env",
-        "environment.d/70-upkeep-plugin.conf",
-        "pulse/cookie",
-        "kdeconnect/privateKey.pem",
-        "dot/brief/workers-ai.yml",
-      ]),
+    `${home}/.git-credentials`,
+    `${home}/.netrc`,
+    `${home}/.npmrc`,
+    // Claude Code's settings, and the copies it leaves beside them
+    ...entriesOf(home)
+      .filter((entry) => entry.name.startsWith(".claude.json"))
+      .map((entry) => `${home}/${entry.name}`),
+    `${home}/.claude/.credentials.json`,
+    `${home}/.cursor/mcp.json`,
+    `${home}/.pi/agent/auth.json`,
+    `${home}/.android/adbkey`,
+    `${home}/.emulator_console_auth_token`,
+    // Where a token may have been typed or pasted. A run's shell reads none
+    // of them, as it isn't interactive
+    `${home}/.zshrc-private`,
+    `${home}/.zshrc-private.zwc`,
+    `${home}/.zsh_history`,
+    `${home}/.bash_history`,
+    ...under(shares, [
+      "fish/fish_history",
+      "krdpserver/krdp.key",
+      "esphome/secrets.yaml",
+      "esphome/.device-builder-peer-link-key.bin",
+    ]),
+    ...under(states, ["kestrel/owner.token", "herdr/client/endpoints.json"]),
+    ...under(configs, [
+      "git/credentials",
+      "hub",
+      "opencode/service.json",
+      // What OpenCode's launcher loads for its MCP servers
+      "music-assistant/mcp.env",
+      "figma/mcp.env",
+      // In a hidden folder, but by name too, as it may be a link out of it
+      "triage/admin.env",
+      "files/cli.env",
+      "environment.d/70-upkeep-plugin.conf",
+      "pulse/cookie",
+      "kdeconnect/privateKey.pem",
+      "dot/brief/workers-ai.yml",
     ]),
     // A data folder that's a link to the home isn't covered, so by name too
     ...existing(
@@ -491,8 +474,27 @@ export const secrets = (env: Environment) => {
       (file) => basename(file) !== "mise",
     ),
     ...keyFiles(env),
-    ...data.linked.filter((path) => !isFolder(path)),
-  ].filter((file) => !within(file, folders));
+    ...data.linked,
+  ]);
+
+  // By what each is, whatever its name says: bwrap stops at a tmpfs over a
+  // file, and at /dev/null over a folder
+  const folders = listed.filter(isFolder);
+
+  const files = listed.filter(
+    (path) => !isFolder(path) && !within(path, folders),
+  );
+
+  // Of podman, Herdr, pitchfork, tmux and `ssh-agent`: nothing in them to read.
+  // A run can write /tmp, and a file or link put there would stop bwrap starting
+  const sockets = existing(
+    [
+      ...under(states, ["pitchfork/sock"]),
+      `/tmp/tmux-${user}`,
+      `/tmp/opencode-pty-${user}`,
+      ...agentFolders(env, user),
+    ].filter(isFolder),
+  );
 
   const hidden = [...folders, ...sockets, ...files];
 
@@ -960,20 +962,18 @@ const gitSettings = (env: Environment) => {
   ];
 };
 
-/**
- * Outside the home, what a run can still write: the devices, the processes, and
- * where tools make their scratch files.
- */
-export const scratch = ["/dev", "/proc", "/tmp", "/var/tmp"];
+/** Outside the home, where a run's file tools may still write. */
+export const scratch = ["/tmp", "/var/tmp"];
 
 /**
  * The real `/`, an entry at a time, so that the block's own `/` belongs to the
  * user. With `--dev-bind / /` it's nobody's, and `hutch` won't use a temporary
  * folder under that. An entry made after the options is simply missing inside.
  *
- * Read-only but for `scratch`: some places outside the home are the user's, and
- * root installs from one. `/run` is empty: sockets there are open to every user,
- * and a read-only mount stops no connection.
+ * Read-only but for `scratch` and the processes: some places outside the home
+ * are the user's, and root installs from one. `/dev` is bwrap's own, with none
+ * of the machine's devices, terminals or shared memory. `/run` is empty: sockets
+ * there are open to every user, and a read-only mount stops no connection.
  */
 const rootLayout = () => [
   ...readdirSync("/", { withFileTypes: true }).flatMap((entry) => {
@@ -981,10 +981,14 @@ const rootLayout = () => [
 
     if (path === "/run") return [["--tmpfs", path]];
 
+    if (path === "/dev") return [["--dev", path]];
+
     if (entry.isSymbolicLink())
       return [["--symlink", readlinkSync(path), path]];
 
-    const bind = within(path, scratch) ? "--dev-bind" : "--ro-bind";
+    const bind = within(path, ["/proc", ...scratch])
+      ? "--dev-bind"
+      : "--ro-bind";
 
     // Not a mount that no longer answers, which bwrap would stop at
     return existsSync(path) ? [[bind, path, path]] : [];
