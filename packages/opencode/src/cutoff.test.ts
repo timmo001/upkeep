@@ -198,6 +198,7 @@ test("the runs server marks the guard apart, by its registration's id", async ()
 
 test.each([
   ["has no id", { pid: process.pid }],
+  ["has an empty id", { pid: process.pid, id: "" }],
   ["can't be read", undefined],
 ])(
   "the runs server writes no mark, with a warning, when service.json %s",

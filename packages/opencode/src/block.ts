@@ -652,6 +652,13 @@ const bloodState = (env: Environment) => {
 };
 
 /**
+ * Whether a folder is under `/run`, so that binding it would bring back what's
+ * hidden there. Drives are mounted in `/run/media`, so a session can be in one.
+ */
+const underRun = (path: string) =>
+  within(path, ["/run"]) && !within(path, ["/run/media"]);
+
+/**
  * What `PATH` reaches outside the read-only folders that a run could write: a
  * folder of its own, or what a link in one of the home's folders points to.
  */
@@ -670,24 +677,19 @@ const reached = (env: Environment, roots: ReadonlyArray<string>) =>
     (path) =>
       !within(path, roots) &&
       !roots.some((root) => within(root, [path])) &&
+      !underRun(path) &&
       canWrite(path),
   );
-
-/**
- * Whether a folder is under `/run`, so that binding it would bring back what's
- * hidden there. Drives are mounted in `/run/media`, so a session can be in one.
- */
-const underRun = (path: string) =>
-  within(path, ["/run"]) && !within(path, ["/run/media"]);
 
 /** More worktrees than this and bwrap has too many options to start. */
 const mostWorktrees = 1000;
 
 /** Whether a sealed path that's a link leads somewhere bwrap can bind again. */
-const bindable = (path: string, roots: ReadonlyArray<string>) =>
+export const bindable = (path: string, roots: ReadonlyArray<string>) =>
   !roots.some((root) => within(root, [path])) &&
   path !== "/tmp" &&
-  !within(path, ["/dev", "/proc", "/sys", "/run"]);
+  !within(path, ["/dev", "/proc", "/sys"]) &&
+  !underRun(path);
 
 /**
  * Where a run whose session is in `directory` may write. The `roots`, the home

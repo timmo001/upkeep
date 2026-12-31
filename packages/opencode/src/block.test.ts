@@ -16,7 +16,7 @@ import {
 } from "node:fs";
 import { join, dirname } from "node:path";
 import { Effect } from "effect";
-import { bwrapOptions } from "./block";
+import { bindable, bwrapOptions } from "./block";
 import {
   make,
   readRefusal,
@@ -203,6 +203,17 @@ test.skipIf(!canStart)(
     }
   },
 );
+
+test("git's settings are sealed on a drive in /run/media, and nothing else in /run is bound", () => {
+  // The paths alone: a repository there would need a real drive
+  expect(bindable("/run/media/user/drive/repo/.git/config", [home])).toBe(true);
+  expect(bindable("/run/lock", [home])).toBe(false);
+
+  // A folder in /run a run could write, named in `PATH`
+  expect(
+    bwrapOptions(marker, { ...env, PATH: "/run/lock" }).join(" "),
+  ).not.toContain("bind /run/lock");
+});
 
 test("only TEMP is emptied: TMPDIR is /tmp unless it's set", () => {
   const options = (from: Record<string, string>) =>

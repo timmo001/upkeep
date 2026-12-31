@@ -33,7 +33,7 @@ type Kept = Option.Option.Value<ReturnType<typeof decodeKept>>;
 
 type Env = Readonly<Record<string, string | undefined>>;
 
-const decodeId = Schema.decodeUnknownOption(Schema.String);
+const decodeId = Schema.decodeUnknownOption(Schema.NonEmptyString);
 
 /** `upkeep` under `XDG_STATE_HOME` or `~/.local/state`, as the worker has it. */
 const folderOf = (env: Env) => {
