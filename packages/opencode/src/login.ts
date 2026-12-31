@@ -6,8 +6,9 @@
  * login is kept empty, so a script the command runs can't find it either.
  * Upkeep's and OpenCode's own logins go the same way, and so do the SSH keys
  * and agents: its commits aren't signed there, which Upkeep does as it pushes
- * them. The home is read-only in there but for where the run's work is, so it
- * can't leave something for the user's shell, services or git to run outside;
+ * them. Everything is read-only in there but for where the run's work is, /tmp
+ * and /var/tmp, so it can't leave something for the user's shell, services or
+ * git to run outside;
  * the file tools write by the same list. Reading GitHub goes through the `gh`
  * tools, which keep the login. A machine care run needs root and the user's
  * services, so it gets the token but no bwrap.
@@ -34,6 +35,7 @@ import {
   launcherToken,
   places,
   reach,
+  scratch,
   secrets,
   unlisted,
   within,
@@ -116,7 +118,7 @@ const landing = (path: string) => {
 export const readRefusal = "Refused: a run can't read where a login is kept.";
 
 export const writeRefusal =
-  "Refused: a run can't change where a login is kept, or anything in the home but its own folder, its repository's git folder (not git's config or hooks) and ~/.cache/upkeep/run-cache; /tmp is open.";
+  "Refused: a run can't change where a login is kept, or anything but its own folder, its repository's git folder (not git's config or hooks) and ~/.cache/upkeep/run-cache; /tmp and /var/tmp are open.";
 
 export const downloadRefusal =
   "Refused: a run can't change the folder that download would fill, or one around git's config or hooks; name a new folder, such as one in /tmp.";
@@ -196,7 +198,8 @@ const fileRefusal = (
       (crowded !== undefined &&
         within(target, [crowded]) &&
         !within(target, gitDir ? [gitDir] : [])) ||
-      (within(target, roots) && !within(target, writable)),
+      (!within(target, writable) &&
+        (within(target, roots) || !within(target, scratch))),
   );
 
   // A download puts files anywhere under its folder

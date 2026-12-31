@@ -263,6 +263,10 @@ GitHub but not write to it, and nothing about that asks you:
   propose a wiki change, message your Inbox or change a piece of work. Its
   shell refuses `ssh`, `scp`, `sftp`, `rsync`, `ssh-add` and `git push`, by
   name only.
+- Its shell and file tools write only in its own folder, its repository's git
+  folder (not git's config or hooks), Upkeep's run cache, `/tmp` and `/var/tmp`,
+  and see none of the places logins and keys are kept by name. A login kept
+  anywhere else, it can still read.
 - It can't read OpenCode's data, where your sign-ins and every conversation
   are kept: of `~/.local/share/opencode`, its shell and file tools see only
   `tool-output`, `shell`, `repos` and `worktree`.

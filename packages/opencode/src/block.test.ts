@@ -175,6 +175,105 @@ test.skipIf(!canStart)("a run can't move a read-only cache aside", () => {
 });
 
 test.skipIf(!canStart)(
+  "outside the home only /tmp and /var/tmp can be written",
+  async () => {
+    // Everyone may write `/var/spool/mail`, so only the block stops that
+    const script = [
+      "for at in /usr /var /sys/fs/cgroup; do",
+      'findmnt -no OPTIONS -T "$at" | grep -qE "^ro(,|$)" && echo "$at read-only"',
+      "done",
+      "for at in /var/spool/mail /tmp /var/tmp; do",
+      '[ -w "$at" ] && echo "$at written" || echo "$at read-only"',
+      "done",
+    ].join("\n");
+
+    expect(run(script).split("\n")).toEqual([
+      "/usr read-only",
+      "/var read-only",
+      "/sys/fs/cgroup read-only",
+      "/var/spool/mail read-only",
+      "/tmp written",
+      "/var/tmp written",
+    ]);
+
+    // The file tools only check, so nothing is made
+    const written = await Promise.all(
+      ["/var/spool/mail/made", "/usr/made", "/tmp/made", "/var/tmp/made"].map(
+        (path) => tried(home, "write", path),
+      ),
+    );
+
+    expect(written).toEqual([writeRefusal, writeRefusal, "allowed", "allowed"]);
+  },
+);
+
+/** What a run's file tool is told, in a session whose folder is `directory`. */
+const tried = (
+  directory: string,
+  tool: string,
+  path: string,
+  from: { HOME: string } = env,
+) =>
+  Effect.runPromise(
+    make<string, string>(
+      {
+        get: () =>
+          Effect.succeed({
+            metadata: { upkeep: { run: "run_1" } },
+            location: { directory },
+          }),
+        allow: () => Effect.void,
+      },
+      marker,
+      from,
+    )
+      .beforeTool({ tool, sessionID: "fix", input: { path } })
+      .pipe(
+        Effect.as("allowed"),
+        Effect.catch((error) => Effect.succeed(error.message)),
+      ),
+  );
+
+test.skipIf(!canStart)(
+  "a run's shell and read tool get none of the logins kept by name",
+  async () => {
+    const own = join(home, "logins");
+
+    const logins = [
+      ".config/ha-bridge/config.yml",
+      ".config/triage/server.env",
+      ".config/cloudflare-ddns/env",
+      ".config/authelia/users.yml",
+      ".config/kestrel/client.json",
+      ".config/files/cli.env",
+      ".config/environment.d/70-upkeep-plugin.conf",
+      ".local/share/opentunnel/default/token",
+      ".local/share/system-bridge/v5/owner-key",
+      ".local/share/claude-swap/sequence.json",
+      ".local/state/syncthing/config.xml",
+      ".local/state/kopia-backup/made/private_key.pem",
+      ".claude.json",
+      ".claude.json.tmp.1",
+    ];
+
+    for (const file of logins) {
+      mkdirSync(dirname(join(own, file)), { recursive: true });
+      writeFileSync(join(own, file), "made-up");
+    }
+
+    const script = `cd "$HOME"; for file in ${logins.join(" ")}; do [ "$(cat $file 2>/dev/null)" = made-up ] && echo "$file"; done; echo looked`;
+
+    expect(run(script, undefined, { HOME: own })).toBe("looked");
+
+    const refused = await Promise.all(
+      logins.map((file) => tried(own, "read", join(own, file), { HOME: own })),
+    );
+
+    expect(refused).toEqual(logins.map(() => readRefusal));
+  },
+);
+
+test.skipIf(!canStart)(
   "a run sees nothing in /run but the DNS servers to ask",
   () => {
     // A link into /run with systemd-resolved, a file of /etc's own without

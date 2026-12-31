@@ -1,7 +1,7 @@
 /**
  * The block: the options bubblewrap starts with, so that what runs inside can't
- * reach a login or a key, and the home is read-only but for where the work is.
- * The plugin runs a run's shell in it (`login.ts`).
+ * reach a login or a key, and can write only where the work is and in scratch
+ * folders. The plugin runs a run's shell in it (`login.ts`).
  *
  * It imports nothing but Node's, so the worker can depend on it too. Each has
  * its own copy, the plugin's from the checkout and the worker's in its binary,
@@ -319,6 +319,14 @@ export const secrets = (env: Environment) => {
       "github-copilot",
       "kopia",
       "1Password",
+      // Home Assistant's address and token
+      "ha-bridge",
+      // Services' own tokens, keys and passwords
+      "triage",
+      "cloudflare-ddns",
+      "authelia",
+      "kestrel",
+      "sunshine/credentials",
       // Browsers, signed in to GitHub or not
       "chromium",
       "chromium-headless",
@@ -350,6 +358,11 @@ export const secrets = (env: Environment) => {
       "plannotator",
       "plannotator-inbox",
       "browse",
+      // Its API key and the key it's known to other machines by
+      "syncthing",
+      // Copies of services' keys and databases, staged for a backup
+      "kopia-backup",
+      "robotgo",
     ]),
     ...under(
       [home],
@@ -364,6 +377,10 @@ export const secrets = (env: Environment) => {
         ".ssh",
         ".1password",
         ".gnupg/private-keys-v1.d",
+        ".pki",
+        ".claude/sessions",
+        // A Home Assistant run from a checkout keeps its users' tokens here
+        ".homeassistant/.storage",
       ],
     ),
     // `browse` has the relay's token, `klipper` what was on the clipboard
@@ -374,6 +391,16 @@ export const secrets = (env: Environment) => {
       "browse",
       "station-browser",
       "atuin",
+      "opentunnel",
+      "system-bridge",
+      "claude-swap",
+      "pki",
+      "devvm/secrets",
+      "devvm/logins",
+      // Services' data, their keys and users' logins with it
+      "authelia",
+      "forgejo",
+      "music-assistant",
     ]),
     // The session bus (keyring, systemd) and what else is running keeps there
     env["XDG_RUNTIME_DIR"],
@@ -396,17 +423,31 @@ export const secrets = (env: Environment) => {
       `${home}/.git-credentials`,
       `${home}/.netrc`,
       `${home}/.npmrc`,
-      `${home}/.claude.json`,
+      // Claude Code's settings, and the copies it leaves beside them
+      ...entriesOf(home)
+        .filter(
+          (entry) =>
+            !entry.isDirectory() && entry.name.startsWith(".claude.json"),
+        )
+        .map((entry) => `${home}/${entry.name}`),
       `${home}/.claude/.credentials.json`,
       `${home}/.cursor/mcp.json`,
       `${home}/.pi/agent/auth.json`,
+      `${home}/.android/adbkey`,
+      `${home}/.emulator_console_auth_token`,
       // Where a token may have been typed or pasted. A run's shell reads none
       // of them, as it isn't interactive
       `${home}/.zshrc-private`,
       `${home}/.zshrc-private.zwc`,
       `${home}/.zsh_history`,
       `${home}/.bash_history`,
-      ...under(shares, ["fish/fish_history"]),
+      ...under(shares, [
+        "fish/fish_history",
+        "krdpserver/krdp.key",
+        "esphome/secrets.yaml",
+        "esphome/.device-builder-peer-link-key.bin",
+      ]),
+      ...under(states, ["kestrel/owner.token"]),
       ...under(configs, [
         "git/credentials",
         "hub",
@@ -414,7 +455,12 @@ export const secrets = (env: Environment) => {
         // What OpenCode's launcher loads for its MCP servers
         "music-assistant/mcp.env",
         "figma/mcp.env",
+        // In a hidden folder, but by name too, as it may be a link out of it
         "triage/admin.env",
+        "files/cli.env",
+        "environment.d/70-upkeep-plugin.conf",
+        "pulse/cookie",
+        "kdeconnect/privateKey.pem",
       ]),
     ]),
     // A data folder that's a link to the home isn't covered, so by name too
@@ -902,15 +948,22 @@ const gitSettings = (env: Environment) => {
 };
 
 /**
+ * Outside the home, what a run can still write: the devices, the processes, and
+ * where tools make their scratch files.
+ */
+export const scratch = ["/dev", "/proc", "/tmp", "/var/tmp"];
+
+/**
  * The real `/`, an entry at a time, so that the block's own `/` belongs to the
  * user. With `--dev-bind / /` it's nobody's, and `hutch` won't use a temporary
  * folder under that. An entry made after the options is simply missing inside.
  *
- * `/run` is empty: sockets there are open to every user, and a read-only mount
- * stops no connection.
+ * Read-only but for `scratch`: some places outside the home are the user's, and
+ * root installs from one. `/run` is empty: sockets there are open to every user,
+ * and a read-only mount stops no connection.
  */
-const rootLayout = () =>
-  readdirSync("/", { withFileTypes: true }).flatMap((entry) => {
+const rootLayout = () => [
+  ...readdirSync("/", { withFileTypes: true }).flatMap((entry) => {
     const path = `/${entry.name}`;
 
     if (path === "/run") return [["--tmpfs", path]];
@@ -918,9 +971,14 @@ const rootLayout = () =>
     if (entry.isSymbolicLink())
       return [["--symlink", readlinkSync(path), path]];
 
+    const bind = within(path, scratch) ? "--dev-bind" : "--ro-bind";
+
     // Not a mount that no longer answers, which bwrap would stop at
-    return existsSync(path) ? [["--dev-bind", path, path]] : [];
-  });
+    return existsSync(path) ? [[bind, path, path]] : [];
+  }),
+  // Back over the read-only `/var`
+  ...existing(["/var/tmp"]).map((path) => ["--bind", path, path]),
+];
 
 /**
  * What goes back into `/run`: the DNS servers to ask, where `/etc/resolv.conf`
