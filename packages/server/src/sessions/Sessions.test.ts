@@ -3231,7 +3231,7 @@ test("a session running with no activity for 30 minutes wakes its coordinator on
   expect(result.again).toHaveLength(2);
 });
 
-test("a session waiting on a permission for 10 minutes wakes its coordinator once, a new wait wakes it again, and a coordinator's own session reports to General", async () => {
+test("a session waiting on a permission for 10 minutes wakes its coordinator once when it has no request in Upkeep and never when it has one, a new wait wakes it again, and a coordinator's own session reports to General", async () => {
   const result = await run(
     Effect.gen(function* () {
       yield* ready;
@@ -3240,6 +3240,7 @@ test("a session waiting on a permission for 10 minutes wakes its coordinator onc
       const own = yield* coordinatorOf(upkeep);
       const chief = yield* coordinatorOf(general);
       const worker = yield* begin({ work: (yield* newWork(upkeep)).id });
+      const asked = yield* begin({ work: (yield* newWork(upkeep)).id });
 
       const wait = (session: string) =>
         sessions.observe({
@@ -3248,7 +3249,10 @@ test("a session waiting on a permission for 10 minutes wakes its coordinator onc
           until: "permission: run ls",
         });
 
+      // Its request has its own card, unlike a subagent's
+      yield* permission(asked.id, "run ls");
       yield* wait(worker.id);
+      yield* wait(asked.id);
       yield* wait(own.id);
       yield* sessions.observe({ session: chief.id, state: "idle" });
       yield* minutes(9);
@@ -3270,6 +3274,7 @@ test("a session waiting on a permission for 10 minutes wakes its coordinator onc
 
       return {
         worker,
+        asked,
         early,
         first,
         later,
@@ -3286,6 +3291,7 @@ test("a session waiting on a permission for 10 minutes wakes its coordinator onc
   );
   expect(result.later).toHaveLength(1);
   expect(result.again).toHaveLength(2);
+  expect(result.again.join()).not.toContain(result.asked.id);
   expect(result.general).toHaveLength(1);
   expect(result.general[0]).toContain("Coordinator: upkeep");
 });

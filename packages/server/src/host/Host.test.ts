@@ -2656,6 +2656,11 @@ test("a request on the user's list takes no agent's answer by any route; a coord
       const lead = SessionId.make("ses_upkeep_lead");
       const worker = SessionId.make("ses_upkeep_worker");
 
+      // `box` is known but away, so the coordinator's wake is stored, not failed
+      yield* viaChannel(scoped.worker, (client) =>
+        client["machines.hello"](hello),
+      );
+
       yield* Effect.flatMap(SessionsService, (sessions) =>
         sessions
           .link({
@@ -2756,6 +2761,18 @@ test("a request on the user's list takes no agent's answer by any route; a coord
         ),
       };
 
+      // Off the list too, so nothing an agent's shell does shows as the user's
+      const shells = {
+        cli: yield* answer(other.id, { from: "cli" }, scoped.cli),
+        cliDeny: yield* answer(
+          other.id,
+          { from: "cli", choice: "deny" },
+          scoped.cli,
+        ),
+        worker: yield* answer(other.id, { from: "cli" }, scoped.worker),
+        plugin: yield* answer(other.id, { from: "session" }, scoped.plugin),
+      };
+
       const rest = {
         lasting: yield* answer(
           other.id,
@@ -2802,21 +2819,28 @@ test("a request on the user's list takes no agent's answer by any route; a coord
         scoped.dashboard,
       );
 
-      return { listed, other, agents, rest, passed, claimed };
+      return { listed, other, agents, shells, rest, passed, claimed };
     }),
   );
 
   const theirs = expect.stringContaining("only they answer it");
+  const elsewhere = expect.stringContaining("in the Inbox or in OpenCode");
 
+  expect(result.shells).toEqual({
+    cli: elsewhere,
+    cliDeny: elsewhere,
+    worker: elsewhere,
+    plugin: elsewhere,
+  });
   expect(result.listed.withCoordinator).toBeUndefined();
   expect(result.other.withCoordinator?.coordinator).toBe(
     CoordinatorId.make("upkeep"),
   );
   expect(result.agents).toEqual({
     coordinator: theirs,
-    cli: theirs,
-    cliDeny: theirs,
-    worker: theirs,
+    cli: elsewhere,
+    cliDeny: elsewhere,
+    worker: elsewhere,
     dashboard: expect.stringContaining("can't answer a request on your list"),
   });
   expect(result.rest).toEqual({
@@ -2827,11 +2851,43 @@ test("a request on the user's list takes no agent's answer by any route; a coord
     escalate: "ok",
   });
   expect(result.passed.withCoordinator).toBeUndefined();
-  // No worker is connected here, so the wake may pass it on first
-  expect(result.passed.passedOn?.reason).toMatch(
-    /^Upkeep lead passed it on: Not sure$|^No coordinator could be woken/,
+  // Its own reason, not a failed wake's
+  expect(result.passed.passedOn?.reason).toBe(
+    "Upkeep lead passed it on: Not sure",
   );
   expect(result.claimed).toBe("ok");
+});
+
+test("the third request of a kind a worker reports is sent to Machines, once", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const scoped = yield* tokens;
+      const machines = CoordinatorId.make("machines");
+
+      for (const request of ["per_1", "per_2", "per_3", "per_4"])
+        yield* outcomeValue(
+          Effect.flatMap(HeldService, (held) =>
+            held.asked({
+              session: SessionId.make("ses_elsewhere"),
+              machine: MachineId.make("box"),
+              request,
+              action: "shell",
+              resources: [`git push origin ${request}`],
+              save: ["git push *"],
+            }),
+          ),
+          scoped.worker,
+        );
+
+      return yield* Effect.flatMap(CoordinatorsService, (coordinators) =>
+        coordinators.messages({ coordinator: machines }),
+      );
+    }),
+  );
+
+  expect(result.map((message) => message.kind)).toEqual(["ask"]);
+  expect(result[0]?.body).toContain("`shell git push *`");
+  expect(result[0]?.body).toContain("git push origin per_3");
 });
 
 test("a session's answer to a permission is its own, applied once, and refused with no session; an answer it records is shown as recorded by it", async () => {
@@ -2991,7 +3047,7 @@ test("a session's answer to a permission is its own, applied once, and refused w
 
   expect(result.outcomes).toEqual({
     unnamed:
-      "Unauthorized: Name the session that answers: an agent's answer is shown as its own",
+      "Unauthorized: Answer this one on the dashboard, in the Inbox or in OpenCode. From a shell, only the coordinator session that has it can answer",
     allowOnce: "ok",
     again: expect.stringContaining("AlreadyAnswered"),
     unknownSession: "Unauthorized: No session ses_x is known",

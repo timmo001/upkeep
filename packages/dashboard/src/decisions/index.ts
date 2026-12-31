@@ -884,8 +884,12 @@ export class Decisions extends Sheet implements AnswerHost {
           : nothing
       }
       ${
-        item !== undefined && permission && whoHasIt(item) !== undefined
-          ? html`<div class="command">${whoHasIt(item)}</div>`
+        item !== undefined &&
+        permission &&
+        whoHasIt(item, this.roster.nameOf) !== undefined
+          ? html`<div class="command">
+              ${whoHasIt(item, this.roster.nameOf)}
+            </div>`
           : nothing
       }
       ${item === undefined ? nothing : this.quick(item, entry)}

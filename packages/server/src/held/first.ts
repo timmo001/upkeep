@@ -71,12 +71,19 @@ export const coordinatorOf = Effect.fnUntraced(function* (
   return by;
 });
 
-/** What a shell or an agent may answer a permission with: once or not at all, and never one on the user's list. */
+/** What a shell or an agent may answer a permission with: once or not at all, only from the session that answers, and never one on the user's list. */
 export const agentAnswer = Effect.fnUntraced(function* (
   sessions: Sessions,
   item: Held,
   input: AnswerHeld,
 ) {
+  // With no session it would show as the user's, and an agent's shell can leave it out
+  if (input.session === undefined)
+    return yield* new Unauthorized({
+      message:
+        "Answer this one on the dashboard, in the Inbox or in OpenCode. From a shell, only the coordinator session that has it can answer",
+    });
+
   if (item.permission?.required === true)
     return yield* new Unauthorized({
       message:
@@ -89,8 +96,6 @@ export const agentAnswer = Effect.fnUntraced(function* (
       message:
         "An agent answers a permission once at a time: allow-once or deny, or pass it on with held.escalate",
     });
-
-  if (input.session === undefined) return;
 
   yield* coordinatorOf(sessions, item, input.session);
 

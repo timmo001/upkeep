@@ -534,7 +534,14 @@ const settled = ServerRpcs.toLayerHandler(
           message: `Session ${session.id} isn't on this worker's machine`,
         });
 
-      yield* held.settled(input);
+      // Only the session says who ended it
+      const { sessionEnded: _given, ...told } = input;
+
+      yield* held.settled({
+        ...told,
+        ...(session?.state === "ended" &&
+          session.ended !== undefined && { sessionEnded: session.ended }),
+      });
     });
   }),
 );

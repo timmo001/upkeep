@@ -1145,7 +1145,7 @@ export const layerSql = Layer.effectContext(
 
       const card = rows[0] === undefined ? undefined : toHeld(rows[0]);
 
-      const ending = endingOf(input.reply, input.endedBy, card?.answer);
+      const ending = endingOf(input, card?.answer);
 
       yield* records.end(input.session, input.request, ending);
 

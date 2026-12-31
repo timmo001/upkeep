@@ -37,6 +37,7 @@ import type {
 import { css, html, LitElement, nothing } from "lit";
 import { ContextConsumer } from "@lit/context";
 import { generalCoordinator } from "@upkeep/api/coordinators/Schema";
+import type { CoordinatorId } from "@upkeep/api/ids";
 import { DateTime } from "effect";
 import { heldContext } from "../shell/held.ts";
 import { askerOf } from "../needs/groups.ts";
@@ -87,7 +88,10 @@ const answerFirst = [
 ];
 
 /** Who has a permission before the user and until when, or why it reached them. */
-export const whoHasIt = (item: Held) => {
+export const whoHasIt = (
+  item: Held,
+  nameOf: (coordinator: CoordinatorId) => string,
+) => {
   const { withCoordinator, passedOn } = item;
 
   if (withCoordinator !== undefined) {
@@ -95,12 +99,7 @@ export const whoHasIt = (item: Held) => {
       DateTime.toEpochMillis(withCoordinator.until),
     ).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
-    const who =
-      withCoordinator.coordinator === generalCoordinator
-        ? "General"
-        : `The ${withCoordinator.coordinator} coordinator`;
-
-    return `${who} has this until ${until}. You can answer it now.`;
+    return `${nameOf(withCoordinator.coordinator)} has this until ${until}. You can answer it now.`;
   }
 
   return passedOn?.reason;
@@ -853,7 +852,11 @@ export class HeldCard extends LitElement {
 
   /** Who has a permission, and what a request on the user's list needs, before they press. */
   private asked(item: Held) {
-    const who = whoHasIt(item);
+    // It's the item's own coordinator, or General
+    const who = whoHasIt(item, (id) =>
+      id === generalCoordinator ? "General" : this.name,
+    );
+
     const listed = item.permission?.required === true;
     const me = this.held.value?.signIn;
 

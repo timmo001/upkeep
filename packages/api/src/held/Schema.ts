@@ -18,7 +18,7 @@ import {
   WikiPath,
   WorkId,
 } from "../ids.ts";
-import { Role } from "../sessions/Schema.ts";
+import { Ended, Role } from "../sessions/Schema.ts";
 
 export const HeldKind = Schema.Literals([
   "decision",
@@ -898,6 +898,8 @@ export const SettledPermission = Schema.Struct({
   session: SessionId,
   reply: Schema.optionalKey(PermissionReply),
   endedBy: Schema.optionalKey(PermissionEnding),
+  /** Who ended its session and why, filled in by the server from the session. */
+  sessionEnded: Schema.optionalKey(Ended),
 });
 
 export interface SettledPermission extends Schema.Schema.Type<
@@ -932,6 +934,8 @@ export const PermissionRecord = Schema.Struct({
   answeredIn: Schema.optionalKey(SessionId),
   via: Schema.optionalKey(Schema.Literals(["upkeep", "opencode", "unknown"])),
   endedBy: Schema.optionalKey(PermissionEnding),
+  /** For one that ended with its session: who ended that and why. */
+  sessionEnded: Schema.optionalKey(Ended),
   note: Schema.optionalKey(PermissionNote),
   standing: Schema.optionalKey(Schema.NonEmptyString),
 });

@@ -12,6 +12,7 @@ import {
   type PermissionReply,
   type RecordedPermission,
   replyFor,
+  type SettledPermission,
 } from "@upkeep/api/held/Schema";
 import { permissionKind } from "@upkeep/api/held/permission-format";
 import { redactSecrets } from "@upkeep/api/held/redact";
@@ -55,6 +56,7 @@ export interface Ending {
   readonly answeredIn?: string;
   readonly via?: "upkeep" | "opencode";
   readonly endedBy?: PermissionEnding;
+  readonly sessionEnded?: SettledPermission["sessionEnded"];
   readonly note?: Answer["note"];
   readonly standing?: string;
 }
@@ -65,12 +67,25 @@ export interface Ending {
  * tell.
  */
 export const endingOf = (
-  reply: PermissionReply | undefined,
-  endedBy: PermissionEnding | undefined,
+  { reply, endedBy, sessionEnded }: SettledPermission,
   card: Answer | undefined,
 ): Ending => {
-  if (reply === undefined)
+  if (reply === undefined) {
+    // What Upkeep knows about the session beats the worker's guess, which
+    // sees only its turn stop; a restart or reload is what it saw
+    if (
+      sessionEnded !== undefined &&
+      endedBy !== "restarted" &&
+      endedBy !== "reloaded"
+    )
+      return {
+        event: "ended",
+        endedBy: "session-ended",
+        sessionEnded,
+      };
+
     return { event: "ended", endedBy: endedBy ?? "unknown" };
+  }
 
   if (
     card === undefined ||

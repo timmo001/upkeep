@@ -48,7 +48,9 @@ a permission or a wiki change the answer is the agent's own, shown everywhere as
 in chat, shown as `Answered in chat, recorded by <session>`. Neither ever shows
 as yours. A permission takes `allow-once` or `deny`, from the coordinator that
 has it, with a `note` on a lasting rule; `upkeep_held_escalate` passes it to you
-with a reason. One on your always-ask list is only yours. `upkeep_held_withdraw`
+with a reason. One on your always-ask list is only yours. From a shell with no
+session, `upkeep held answer` takes no permission at all: answer it on the
+dashboard, in the Inbox or in OpenCode. `upkeep_held_withdraw`
 pulls an item back, never
 answers it: it needs a `reason`, and the plugin stamps the session it was called
 from. A session may pull back only its own coordinator's items, and only a
@@ -147,8 +149,11 @@ decision.
 
 A session that's starting for 5 minutes, running for 30 with no new message or
 tool activity, or waiting on a permission for 10 is flagged to its coordinator.
-Where that coordinator is the session itself, as for General, you're told in
-Decisions instead, except for a permission, which has its own decision there. So are a command it never got and a turn it couldn't be told
+A permission that has its own request in Upkeep is only noted in the Log, as
+whoever answers it was already woken or told: the wake is for one that has none,
+such as a subagent's. Where that coordinator is the session itself, as for
+General, you're told in Decisions instead, except for a permission, which has its
+own decision there. So are a command it never got and a turn it couldn't be told
 to carry on with after OpenCode restarted.
 
 ## When a session ends

@@ -7129,6 +7129,16 @@ export const layerSql = Layer.effectContext(
 
       yield* note(text, row, "warn");
 
+      // Its open request already reached whoever answers it, so no second wake.
+      // One with none, such as a subagent's, is told as any stall is.
+      if (
+        stall.kind === "waiting" &&
+        (yield* held.list({ states: ["open"], area: "all" })).some(
+          (item) => item.kind === "permission" && item.about.session === row.id,
+        )
+      )
+        return;
+
       // A permission has its own card, so one that can't be told gets no other
       if (
         stall.kind === "waiting" &&
