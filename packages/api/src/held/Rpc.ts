@@ -26,6 +26,7 @@ import {
   PermissionRecordFilter,
   StandingAnswer,
   StandingAnswerRef,
+  StoreFailed,
   ReviewDetail,
   SettlePull,
   PullFills,
@@ -86,19 +87,30 @@ export class Rpcs extends RpcGroup.make(
     success: Held,
     error: HeldNotFound,
   }),
-  Rpc.make("held.asked", { payload: AskedPermission, success: AskedOutcome }),
+  Rpc.make("held.asked", {
+    payload: AskedPermission,
+    success: AskedOutcome,
+    error: StoreFailed,
+  }),
   Rpc.make("held.settled", { payload: SettledPermission }),
   Rpc.make("held.escalate", {
     payload: EscalateHeld,
     success: Held,
-    error: Schema.Union([HeldNotFound, InvalidAnswer]),
+    error: Schema.Union([HeldNotFound, InvalidAnswer, StoreFailed]),
   }),
   Rpc.make("held.records", {
     payload: PermissionRecordFilter,
     success: Schema.Array(PermissionRecord),
+    error: StoreFailed,
   }),
-  Rpc.make("held.standing", { success: Schema.Array(StandingAnswer) }),
-  Rpc.make("held.removeStanding", { payload: StandingAnswerRef }),
+  Rpc.make("held.standing", {
+    success: Schema.Array(StandingAnswer),
+    error: StoreFailed,
+  }),
+  Rpc.make("held.removeStanding", {
+    payload: StandingAnswerRef,
+    error: StoreFailed,
+  }),
   Rpc.make("held.changes", { success: Held, stream: true }),
 ) {}
 

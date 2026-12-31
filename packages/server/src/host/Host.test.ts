@@ -2764,6 +2764,124 @@ const card = (
   },
 });
 
+test("a database failure is a typed error on the calls a permission adds, so the page's connection stays open and Remove works after", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const scoped = yield* tokens;
+      const lead = SessionId.make("ses_upkeep_lead");
+      const worker = SessionId.make("ses_upkeep_worker");
+
+      yield* team(scoped, lead, worker);
+      yield* recorded(scoped.worker, worker, "per_1");
+
+      const held = yield* outcomeValue(
+        Effect.flatMap(HeldService, (service) =>
+          service.hold(card(worker, "per_1")),
+        ),
+        scoped.worker,
+      );
+
+      const sql = yield* SqlClient.SqlClient;
+
+      yield* sql`INSERT INTO standing_answers
+          (id, match, action, kinds, reach, label, source, created_at)
+        VALUES ('standing_1', 'kind', 'shell', '["shell git status"]',
+          'everywhere', 'Always allow git status everywhere', 'dashboard',
+          '2026-10-01T00:00:00.000Z')`;
+
+      // How a call ended: a defect would be a die, not an error with a tag
+      const ended = <A, E extends { readonly _tag: string }>(
+        call: (service: HeldService["Service"]) => Effect.Effect<A, E>,
+      ) =>
+        Effect.flatMap(HeldService, call).pipe(
+          Effect.match({
+            onSuccess: () => "ok",
+            onFailure: (error) => error._tag,
+          }),
+        );
+
+      yield* sql`CREATE TRIGGER refused BEFORE UPDATE ON standing_answers
+        BEGIN SELECT RAISE(ABORT, 'refused'); END`;
+
+      // As the page: one socket, with its stream of changes open on it
+      const page = yield* HttpServer.addressFormattedWith((server) =>
+        Effect.gen(function* () {
+          const changes = yield* Effect.flatMap(HeldService, (service) =>
+            Stream.runCount(service.changes()),
+          ).pipe(Effect.forkChild({ startImmediately: true }));
+
+          const remove = ended((service) =>
+            service.removeStanding({ standing: "standing_1" }),
+          );
+          const refused = yield* remove;
+
+          yield* Effect.sleep("200 millis");
+
+          const open = changes.pollUnsafe() === undefined;
+
+          yield* sql`DROP TRIGGER refused`;
+
+          const removed = yield* remove;
+          const left = yield* Effect.flatMap(HeldService, (service) =>
+            service.standing(),
+          );
+
+          yield* Fiber.interrupt(changes);
+
+          return { refused, open, removed, left: left.length };
+        }).pipe(Effect.provide(remote(server, scoped.dashboard, "socket"))),
+      );
+
+      yield* sql`ALTER TABLE standing_answers RENAME TO standing_away`;
+
+      const list = yield* outcomeValue(
+        ended((service) => service.standing()),
+        scoped.dashboard,
+      );
+
+      yield* sql`ALTER TABLE permission_records RENAME TO records_away`;
+      yield* sql`CREATE TRIGGER kept BEFORE UPDATE ON held
+        BEGIN SELECT RAISE(ABORT, 'refused'); END`;
+
+      const others = {
+        list,
+        asked: yield* outcomeValue(
+          ended((service) =>
+            service.asked({
+              session: worker,
+              request: "per_2",
+              machine: MachineId.make("box"),
+              action: "shell",
+              resources: ["git push"],
+            }),
+          ),
+          scoped.worker,
+        ),
+        records: yield* outcomeValue(
+          ended((service) => service.records({})),
+          scoped.dashboard,
+        ),
+        escalate: yield* escalate(held.id, lead, scoped.plugin),
+      };
+
+      return { page, others };
+    }),
+  );
+
+  expect(result.page).toEqual({
+    refused: "StoreFailed",
+    open: true,
+    removed: "ok",
+    left: 0,
+  });
+  expect(result.others).toEqual({
+    list: "StoreFailed",
+    asked: "StoreFailed",
+    records: "StoreFailed",
+    escalate: expect.stringContaining("StoreFailed"),
+  });
+});
+
 test("only a machine's own worker holds a permission, and only the user answers one its record can't vouch for", async () => {
   const result = await run(
     Effect.gen(function* () {

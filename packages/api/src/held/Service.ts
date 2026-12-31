@@ -16,6 +16,7 @@ import type {
   HeldRef,
   InboxPayload,
   InvalidAnswer,
+  StoreFailed,
   MarkSent,
   NewHeld,
   PermissionRecord,
@@ -69,7 +70,9 @@ export interface Interface {
   ) => Effect.Effect<InboxPayload, HeldNotFound>;
   readonly markSent: (input: MarkSent) => Effect.Effect<Held, HeldNotFound>;
   /** Writes down a permission request, in any session, for the audit; no card. */
-  readonly asked: (input: RecordedPermission) => Effect.Effect<AskedOutcome>;
+  readonly asked: (
+    input: RecordedPermission,
+  ) => Effect.Effect<AskedOutcome, StoreFailed>;
   /**
    * How a request ended. Its open card, if it has one, is answered with
    * OpenCode's reply, or withdrawn without one.
@@ -78,11 +81,16 @@ export interface Interface {
   /** The records, one line per event, oldest request first. */
   readonly records: (
     input: PermissionRecordFilter,
-  ) => Effect.Effect<ReadonlyArray<PermissionRecord>>;
+  ) => Effect.Effect<ReadonlyArray<PermissionRecord>, StoreFailed>;
   /** The lasting answers in force, newest first. */
-  readonly standing: () => Effect.Effect<ReadonlyArray<StandingAnswer>>;
+  readonly standing: () => Effect.Effect<
+    ReadonlyArray<StandingAnswer>,
+    StoreFailed
+  >;
   /** Takes one back; one already gone is left as it is. */
-  readonly removeStanding: (input: StandingAnswerRef) => Effect.Effect<void>;
+  readonly removeStanding: (
+    input: StandingAnswerRef,
+  ) => Effect.Effect<void, StoreFailed>;
   /** Every change, for the dashboard's Decisions and the Inbox's withdraws. */
   readonly changes: () => Stream.Stream<Held>;
 }

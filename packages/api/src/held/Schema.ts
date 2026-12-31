@@ -1226,3 +1226,9 @@ export class InvalidAnswer extends Schema.TaggedError<InvalidAnswer>()(
   "InvalidAnswer",
   { held: HeldId, message: Schema.String },
 ) {}
+
+/** The database refused a call. An error the caller gets, where a defect would drop its connection with every other call on it. */
+export class StoreFailed extends Schema.TaggedError<StoreFailed>()(
+  "StoreFailed",
+  { message: Schema.String },
+) {}

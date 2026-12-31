@@ -23,6 +23,7 @@ import {
   InvalidAnswer,
   isLasting,
   type NewHeld,
+  StoreFailed,
 } from "@upkeep/api/held/Schema";
 import { Service as Coordinators } from "@upkeep/api/coordinators/Service";
 import { Service } from "@upkeep/api/held/Service";
@@ -33,6 +34,7 @@ import * as Infra from "@upkeep/api/infra/Service";
 import { ServerRpcs } from "@upkeep/api/server";
 import { Service as Sessions } from "@upkeep/api/sessions/Service";
 import { Effect, Layer, Struct } from "effect";
+import { SqlError } from "effect/sql";
 import { live, speaker } from "../sessions/speaker.ts";
 import { requireMachine, requireScope } from "../tokens/scope.ts";
 import { Asking } from "./Asking.ts";
@@ -58,6 +60,25 @@ const answerSource = {
   light: undefined,
   "home-assistant": undefined,
 } as const;
+
+/** A database failure as a typed error: as a defect it would drop the caller's connection, with every other call on it. */
+const stored = <A, E, R>(call: Effect.Effect<A, E, R>) =>
+  call.pipe(
+    Effect.catchDefect((defect) =>
+      SqlError.isSqlError(defect)
+        ? Effect.logError("The database refused a call", defect).pipe(
+            Effect.andThen(
+              Effect.fail(
+                new StoreFailed({
+                  message:
+                    "Upkeep's database refused that. The server's log says why",
+                }),
+              ),
+            ),
+          )
+        : Effect.die(defect),
+    ),
+  );
 
 const sessionOf = (sessions: Sessions["Service"], session: SessionId) =>
   sessions
@@ -581,7 +602,7 @@ const asked = ServerRpcs.toLayerHandler(
         );
 
       return kept;
-    });
+    }, stored);
   }),
 );
 
@@ -593,6 +614,7 @@ const standing = ServerRpcs.toLayerHandler(
     return () =>
       requireScope("dashboard", "plugin", "cli").pipe(
         Effect.andThen(held.standing()),
+        stored,
       );
   }),
 );
@@ -605,6 +627,7 @@ const removeStanding = ServerRpcs.toLayerHandler(
     return (input) =>
       requireScope("dashboard").pipe(
         Effect.andThen(held.removeStanding(input)),
+        stored,
       );
   }),
 );
@@ -659,7 +682,7 @@ const escalate = ServerRpcs.toLayerHandler(
           by,
         )) ?? (yield* held.get({ held: item.id }))
       );
-    });
+    }, stored);
   }),
 );
 
@@ -703,6 +726,7 @@ const records = ServerRpcs.toLayerHandler(
     return (input) =>
       requireScope("dashboard", ...writers).pipe(
         Effect.andThen(held.records(input)),
+        stored,
       );
   }),
 );
