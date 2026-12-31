@@ -28,7 +28,7 @@ export interface Area {
   readonly folded?: boolean;
   /** A sheet that is more than a list: about three quarters of the window up to a cap, still over the page (`data-wide` on its `gw-sheet`; the width is one setting in the shell). */
   readonly wide?: boolean;
-  /** A bottom sheet that opens at its largest (`data-tall` on its `gw-sheet`). */
+  /** A bottom sheet that opens at its largest (`open-at` on its `gw-sheet`). */
   readonly tall?: boolean;
   readonly load: () => Promise<object>;
 }
