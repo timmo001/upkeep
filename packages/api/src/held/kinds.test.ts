@@ -73,7 +73,7 @@ const allowed = [
   'git commit -am "Fix it"',
   "git push origin main",
   "git fetch origin",
-  "git pull --ff-only",
+  "git pull --ff-only origin",
   'dot git commit -m "Fix it"',
   "bun test src/a.test.ts",
   "bun run check",
@@ -368,6 +368,31 @@ test("a push is a kind only when it names origin", () => {
   const none = ["git push", "git push -u upstream main", "git push upstream"];
 
   expect(none.filter((each) => lastingKinds(shell(each)))).toEqual([]);
+});
+
+test("a pull is a kind only when it names origin, as a push is, and a fetch from anywhere", () => {
+  const none = [
+    "git pull",
+    "git pull --ff-only",
+    "git pull upstream main",
+    "git pull --rebase upstream",
+  ];
+
+  expect(none.filter((each) => lastingKinds(shell(each)))).toEqual([]);
+  expect(lastingKinds(shell("git pull origin main"))).toEqual([
+    "shell git pull",
+  ]);
+  expect(lastingKinds(shell("git fetch upstream"))).toEqual([
+    "shell git fetch",
+  ]);
+  expect(
+    [undefined, { branch: "main" }, { remote: "upstream" }].filter((input) =>
+      lastingKinds(tool("git.pull", undefined, input)),
+    ),
+  ).toEqual([]);
+  expect(
+    lastingKinds(tool("git.pull", undefined, { remote: "origin" })),
+  ).toEqual(["git.pull"]);
 });
 
 test("an entity's settings are one kind, whichever entity", () => {

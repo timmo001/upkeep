@@ -783,7 +783,9 @@ const lastingShell = new Map<string, Usage>(
     "git pull": {
       flags: "--ff-only --ff --no-ff --rebase --no-rebase -q --autostash",
       marks: force,
-      operands: "remote",
+      // What it brings in is run or merged here, and the label names the
+      // project: `origin`, not a fork's `upstream`
+      operands: "origin",
     },
     "dot git commit": {
       flags: "--dry-run",
@@ -1268,7 +1270,12 @@ const sameAsNamed = (
 
   if (input === undefined) return false;
 
-  if (pushes.test(name) && input["remote"] !== "origin") return false;
+  // A pull brings in what's then run here, so it's from `origin` as a push is
+  if (
+    (pushes.test(name) || name === "git.pull") &&
+    input["remote"] !== "origin"
+  )
+    return false;
 
   const project = placeOf(request)?.project;
 

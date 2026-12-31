@@ -471,7 +471,8 @@ deploy`, `make down`), or a word that stops something beside one for Home
 Assistant, in the request, its folder or its repository. That refuses some
 harmless ones too, which only means being asked again. Nor for a push, unless
 every address `origin` pushes to is the repository the answer names and Git's
-config picks neither what's pushed nor another remote. Only you can give one,
+config picks neither what's pushed nor another remote. A pull has a kind only
+when it names `origin`. Only you can give one,
 from the dashboard (a sign-in you've said is yours) or the Inbox: a
 coordinator's answer is always for once. An **everywhere** answer also goes to
 the Machines coordinator, to put in the global rules. `held.standing` lists the
