@@ -851,9 +851,60 @@ export const layerSql = Layer.effectContext(
       Effect.map((rows) => new Set(rows.map((row) => row.session))),
     );
 
+    /**
+     * Why each of these that takes no messages doesn't, by id: a run's own
+     * agent, or an OpenCode subagent.
+     */
+    const refusals = Effect.fnUntraced(function* (
+      sessions: ReadonlyArray<Session>,
+    ) {
+      const found = new Map<string, Pick<TakesNoMessages, "run" | "parent">>();
+      const subagents = new Map<string, SessionId>();
+
+      for (const { id, owner } of sessions) {
+        const { run, parent } = owner;
+
+        if (run !== undefined) found.set(id, { run });
+        // A subagent has a parent and no start of Upkeep's, which a waiting
+        // start's row has none of either
+        else if (parent !== undefined && !waitingStart(id))
+          subagents.set(id, parent);
+      }
+
+      if (subagents.size === 0) return found;
+
+      const started = yield* sql<{
+        readonly session: string;
+      }>`SELECT session FROM session_starts WHERE ${sql.in("session", [...subagents.keys()])}`.pipe(
+        Effect.orDie,
+      );
+
+      for (const { session } of started) subagents.delete(session);
+
+      for (const [id, parent] of subagents) found.set(id, { parent });
+
+      return found;
+    });
+
+    /** The rows as sessions, each saying whether it takes messages. */
+    const described = Effect.fnUntraced(function* (rows: ReadonlyArray<Row>) {
+      const sessions = rows.map(toSession);
+      const refused = yield* refusals(sessions);
+
+      return sessions.map((session): Session => {
+        const why = refused.get(session.id);
+
+        return why === undefined
+          ? session
+          : Object.assign({}, session, {
+              noMessages: why.run === undefined ? "subagent" : "run",
+            });
+      });
+    });
+
     /** The rows as sessions: each with its copy and, for an idle one with a copy, whether something is kept for it. */
     const attach = Effect.fnUntraced(function* (rows: ReadonlyArray<Row>) {
-      const sessions = yield* copies.attach(rows.map(toSession));
+      const sessions = yield* copies.attach(yield* described(rows));
 
       const idle = (session: Session) =>
         session.state === "idle" && session.snapshot !== undefined;
@@ -3644,7 +3695,7 @@ export const layerSql = Layer.effectContext(
               WHERE sessions_search MATCH ${match} AND s.owner_coordinator = ${input.coordinator}
               ORDER BY s.started_at DESC, s.id DESC LIMIT ${limit}`;
 
-      return rows.map(toSession);
+      return yield* described(rows);
     }, Effect.orDie);
 
     // ---- compaction and the end -----------------------------------------
@@ -5998,23 +6049,13 @@ export const layerSql = Layer.effectContext(
 
     /** A run's own agent and an OpenCode subagent take no messages. */
     const takesMessages = Effect.fnUntraced(function* (row: Row) {
-      const session = decodeSessionId(row.id);
-      const { run, parent } = toOwner(row);
+      const why = (yield* refusals([toSession(row)])).get(row.id);
 
-      if (run !== undefined)
-        return yield* new TakesNoMessages({ session, run });
-
-      // A subagent has a parent and no start of Upkeep's, which a waiting
-      // start's row has none of either
-      if (parent === undefined || waitingStart(row.id)) return;
-
-      const started =
-        yield* sql`SELECT 1 FROM session_starts WHERE session = ${row.id}`.pipe(
-          Effect.orDie,
-        );
-
-      if (started.length === 0)
-        return yield* new TakesNoMessages({ session, parent });
+      if (why !== undefined)
+        return yield* new TakesNoMessages({
+          session: decodeSessionId(row.id),
+          ...why,
+        });
     });
 
     /** Keeps what the user wrote to an agent, for its coordinator to be told. */

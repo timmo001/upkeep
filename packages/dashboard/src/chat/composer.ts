@@ -299,6 +299,7 @@ export class Composer extends LitElement {
     scope: {},
     starts: { type: Boolean },
     blocked: {},
+    note: {},
     sessionState: {},
     working: { type: Boolean },
     stopping: { type: Boolean },
@@ -702,6 +703,8 @@ export class Composer extends LitElement {
   declare starts: boolean;
   /** Why nothing can be sent, when that's so. */
   declare blocked: string | undefined;
+  /** Where Send goes instead, and why, said before anything is sent. */
+  declare note: string | undefined;
   /** The session's state in words, said to assistive technology as it changes. */
   declare sessionState: string;
   /** The session is at work, so there is a turn to stop, and Send has a menu. */
@@ -807,6 +810,7 @@ export class Composer extends LitElement {
     this.scope = "";
     this.starts = false;
     this.blocked = undefined;
+    this.note = undefined;
     this.sessionState = "";
     this.working = false;
     this.stopping = false;
@@ -2152,15 +2156,24 @@ export class Composer extends LitElement {
         ${this.blocked}
       </p>`;
 
-    if (!this.starts) return nothing;
+    if (this.note === undefined && !this.starts) return nothing;
 
-    return html`<p class="note" data-no-session ${ref(this.noteRef)}>
+    const starts = `${this.name} isn't running right now. Send starts a new session with your message.`;
+
+    return html`<p
+      class="note"
+      id="instead"
+      ?data-instead=${this.note !== undefined}
+      ?data-no-session=${this.starts}
+      ${ref(this.noteRef)}
+    >
       <svg viewBox="0 0 24 24" aria-hidden="true">
         <path d=${phInfo}></path>
       </svg>
       <span
-        >${this.name} isn't running right now. Send starts a new session with
-        your message.</span
+        >${[this.note, this.starts ? starts : undefined]
+          .filter((part) => part !== undefined)
+          .join(" ")}</span
       >
     </p>`;
   }
@@ -2598,7 +2611,7 @@ export class Composer extends LitElement {
                   maxlength=${this.plain ? plainLength : nothing}
                   enterkeyhint=${touch ? "enter" : "send"}
                   aria-label=${this.plain ? "Your message" : `Message ${this.who}`}
-                  aria-describedby="how"
+                  aria-describedby=${this.note === undefined ? "how" : "instead how"}
                   placeholder=${this.plain ? this.prompt : hint}
                   ?disabled=${this.blocked !== undefined}
                   .value=${live(this.text)}

@@ -1,17 +1,19 @@
 /**
- * Each coordinator's catalogue: what its chat's box can offer. It's read when
- * first wanted, then again when its session changes or goes from idle to
- * running.
+ * The catalogue of each coordinator, and of each agent written to: what its
+ * chat's box can offer. It's read when first wanted, then again when its
+ * session changes or goes from idle to running.
  */
-import type { CoordinatorId, SessionId } from "@upkeep/api/ids";
-import type { Catalog } from "@upkeep/api/sessions/Schema";
+import type { SessionId } from "@upkeep/api/ids";
+import type { Catalog, CatalogSource } from "@upkeep/api/sessions/Schema";
 import * as SessionsService from "@upkeep/api/sessions/Service";
 import { Cause, Effect, Match, Option, Predicate } from "effect";
 import type { Remote } from "../shell/remote.ts";
 
 export interface Source {
   readonly remote: Remote;
-  readonly coordinator: CoordinatorId;
+  readonly of: CatalogSource;
+  /** Which listing it is: a coordinator's id, or an agent's session. */
+  readonly key: string;
   readonly name: string;
   readonly session: SessionId | undefined;
   /** Its session is at work, as far as the page can see. */
@@ -30,7 +32,7 @@ export interface Listing {
 const unread = "Couldn't read the commands and skills.";
 
 export class Catalogs {
-  private readonly listings = new Map<CoordinatorId, Listing>();
+  private readonly listings = new Map<string, Listing>();
   private readonly changed: () => void;
   private reads = 0;
 
@@ -38,13 +40,13 @@ export class Catalogs {
     this.changed = changed;
   }
 
-  of(coordinator: CoordinatorId) {
-    return this.listings.get(coordinator);
+  of(key: string) {
+    return this.listings.get(key);
   }
 
   /** The box or a menu wants it: reads one not read yet, or that failed. */
   want(source: Source) {
-    const known = this.listings.get(source.coordinator);
+    const known = this.listings.get(source.key);
 
     if (known === undefined || known.failure !== undefined) this.read(source);
     else this.follow(source);
@@ -52,7 +54,7 @@ export class Catalogs {
 
   /** Reads one already wanted again, if what it was read for has changed. */
   follow(source: Source) {
-    const known = this.listings.get(source.coordinator);
+    const known = this.listings.get(source.key);
 
     if (known === undefined) return;
 
@@ -63,12 +65,12 @@ export class Catalogs {
     )
       this.read(source);
     else if (known.source.running !== source.running)
-      this.listings.set(source.coordinator, { ...known, source });
+      this.listings.set(source.key, { ...known, source });
   }
 
   private read(source: Source) {
-    const { coordinator, name, remote } = source;
-    const known = this.listings.get(coordinator);
+    const { key, name, remote } = source;
+    const known = this.listings.get(key);
 
     // One read for another session's folder and actions says nothing here
     const catalog =
@@ -78,20 +80,20 @@ export class Catalogs {
 
     const read = this.reads;
 
-    this.listings.set(coordinator, { source, read, catalog });
+    this.listings.set(key, { source, read, catalog });
 
     const settle = (answer: Pick<Listing, "catalog" | "failure">) => {
-      const now = this.listings.get(coordinator);
+      const now = this.listings.get(key);
 
       if (now?.read !== read) return;
 
-      this.listings.set(coordinator, { source: now.source, read, ...answer });
+      this.listings.set(key, { source: now.source, read, ...answer });
       this.changed();
     };
 
     void remote.runFork(
       SessionsService.Service.use((sessions) =>
-        sessions.catalog({ coordinator }),
+        sessions.catalog(source.of),
       ).pipe(
         Effect.timeout("30 seconds"),
         Effect.matchCause({

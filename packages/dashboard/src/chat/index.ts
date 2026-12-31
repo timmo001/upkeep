@@ -1,9 +1,10 @@
 /**
  * The chat, `<upkeep-chat>`: the page. It shows the selected coordinator's
  * current session, or, when a worker is picked in the left column, that
- * worker's transcript read-only, and the composer under it always addresses
- * the coordinator. It mounts once and stays: picking another coordinator,
- * opening a sheet or resizing only changes what it shows.
+ * worker's transcript, and the composer under it writes to the chat on show:
+ * the coordinator, or the agent, unless it can't be written to. It mounts once
+ * and stays: picking another coordinator, opening a sheet or resizing only
+ * changes what it shows.
  *
  * A session's newest page is read with `sessions.transcript`, then
  * `sessions.follow` brings what the runner writes; a message written again
@@ -61,11 +62,7 @@ import type {
 } from "@upkeep/api/coordinators/Schema";
 import * as Coordinators from "@upkeep/api/coordinators/Service";
 import { pictureTypes, type RequestFile, videoTypes } from "@upkeep/api/files";
-import {
-  type CoordinatorId,
-  type SessionId,
-  type WorkId,
-} from "@upkeep/api/ids";
+import { type CoordinatorId, SessionId, type WorkId } from "@upkeep/api/ids";
 import type { Machine } from "@upkeep/api/machines/Schema";
 import type { MoveId } from "@upkeep/api/moves/Schema";
 import { unauthorized } from "@upkeep/api/remote";
@@ -73,6 +70,7 @@ import type { Repository } from "@upkeep/api/repositories";
 import type { NotDelivered } from "@upkeep/api/requests/Schema";
 import {
   type FilePart,
+  type Catalog,
   type CommandFailed,
   type ImagePart,
   type LinkFailed,
@@ -227,15 +225,18 @@ import {
   mark,
   messageId,
   next as nextEntry,
-  pending as pendingOf,
   remove,
   retried,
   sendTimeout,
   sentGrace,
+  sentText,
   settle,
   shareOutbox,
+  typedIn,
+  pending as pendingOf,
 } from "./outbox.ts";
 import { Catalogs, type Source } from "./catalogs.ts";
+import { insteadNote, type NoWay, noWayTo } from "./recipient.ts";
 import { FromUpkeep } from "./from-upkeep.ts";
 import { withoutItems } from "./items.ts";
 import { exportSession } from "./export.ts";
@@ -453,8 +454,8 @@ const refusal = (name: string, error: SendError | undefined) =>
               CommandFailed: (failed) => failed.message,
               TakesNoMessages: (refused) =>
                 refused.run === undefined
-                  ? `${name}'s subagent takes no messages.`
-                  : `${name}'s run takes no messages.`,
+                  ? `${name} is a subagent, so it takes no messages.`
+                  : `${name} is a run's own agent, so it takes no messages.`,
             }),
             Match.exhaustive,
           ),
@@ -470,6 +471,37 @@ const usersOf = (transcript: Transcript) =>
       ? [message.text.replace(attachedLine, "").trim()]
       : [],
   );
+
+/**
+ * Who the composer writes to. `agent` is the one whose chat is on show; with a
+ * `noWay` it can't be written to, and what's typed there goes to `coordinator`.
+ */
+interface Box {
+  readonly coordinator: Coordinator;
+  readonly agent:
+    | {
+        readonly id: SessionId;
+        readonly name: string;
+        readonly session: Session | undefined;
+        readonly noWay: NoWay | undefined;
+      }
+    | undefined;
+  /** The scope of the box's draft and history, which is its chat's. */
+  readonly scope: string;
+  /** The scope Send's messages wait under: who they go to. */
+  readonly to: string;
+  readonly name: string;
+  readonly session: SessionId | undefined;
+}
+
+/** What the box offers of an agent it isn't writing to: nothing, so a `/` is only words. */
+const noCatalog: Catalog = {
+  commands: [],
+  skills: [],
+  agents: [],
+  references: [],
+  actions: [],
+};
 
 /** A header action that asks first: the popover's wording and what a confirm runs. */
 interface Asking {
@@ -716,6 +748,8 @@ export class Chat extends LitElement {
   private sessionFiber: Fiber.Fiber<void> | undefined;
   /** The session being followed: the selected worker, or the coordinator's own. */
   private following: SessionId | undefined;
+  /** The session asked for, as the chat left behind knew it, to name it while it loads. */
+  private seen: Session | undefined;
   private readonly kept = new Map<SessionId, Kept>();
   private readonly rendered = new Map<string, Rendered>();
   private items: ReadonlyArray<Item> = [];
@@ -1319,6 +1353,8 @@ export class Chat extends LitElement {
       void Effect.runFork(Fiber.interrupt(this.sessionFiber));
 
     this.sessionFiber = undefined;
+    this.seen =
+      wanted === undefined ? undefined : this.view.family?.get(wanted);
     this.following = wanted;
     this.loadingOlder = false;
     this.knownAgents = undefined;
@@ -1935,18 +1971,74 @@ export class Chat extends LitElement {
     );
   }
 
-  private catalogSource(): Source | undefined {
-    const { coordinator, remote } = this;
+  /** Who the composer writes to, for the chat on show. */
+  private box(): Box | undefined {
+    const { coordinator } = this;
 
-    if (coordinator === undefined || remote === undefined) return undefined;
+    if (coordinator === undefined) return undefined;
+
+    const own: Box = {
+      coordinator,
+      agent: undefined,
+      scope: coordinator.id,
+      to: coordinator.id,
+      name: coordinator.name,
+      session: coordinator.session,
+    };
+
+    const id = this.selectedConsumer.value?.session;
+
+    if (id === undefined || id === coordinator.session) return own;
+
+    const session = [this.view.session, this.seen].find(
+      (each) => each?.id === id,
+    );
+
+    // A coordinator's earlier session is still the coordinator's chat
+    if (session?.role === "coordinator") return own;
+
+    const name =
+      session === undefined ? "the agent" : capitalised(session.title);
+
+    const noWay = noWayTo(
+      session,
+      this.following === id && this.view.status === "missing",
+      this.sessionMachine().machine?.connected === false && !this.inMove(),
+    );
+
+    const agent = { id, name, session, noWay };
+
+    return noWay === undefined
+      ? { coordinator, agent, scope: id, to: id, name, session: id }
+      : { ...own, agent, scope: id };
+  }
+
+  /** The agent the composer writes to, when the chat on show is one that can be. */
+  private written(box: Box) {
+    return box.agent?.noWay === undefined ? box.agent : undefined;
+  }
+
+  private catalogSource(): Source | undefined {
+    const box = this.box();
+    const { remote } = this;
+
+    if (box === undefined || remote === undefined) return undefined;
+
+    const agent = this.written(box);
+
+    if (box.agent !== undefined && agent === undefined) return undefined;
 
     return {
       remote,
-      coordinator: coordinator.id,
-      name: coordinator.name,
-      session: coordinator.session,
+      of:
+        agent === undefined
+          ? { coordinator: box.coordinator.id }
+          : { session: agent.id },
+      key: box.to,
+      name: box.name,
+      session: box.session,
       running:
-        this.view.session?.id === coordinator.session &&
+        this.view.session?.id === box.session &&
         this.view.session?.state === "running",
     };
   }
@@ -1978,7 +2070,8 @@ export class Chat extends LitElement {
 
     const coordinator = this.coordinator;
 
-    if (coordinator === undefined) return;
+    // Upkeep's actions are the coordinator's, and an agent's box lists none
+    if (coordinator === undefined || this.box()?.agent !== undefined) return;
 
     const { action, title }: ComposerUpkeep = event.detail;
     const anchor = this.composer.value ?? null;
@@ -2051,12 +2144,17 @@ export class Chat extends LitElement {
   private readonly onSend = (event: Event) => {
     if (!(event instanceof CustomEvent)) return;
 
-    const coordinator = this.coordinator;
+    const box = this.box();
 
-    if (coordinator === undefined) return;
+    if (box === undefined) return;
 
     const detail: ComposerSend = event.detail;
-    const mine = this.view.session?.id === coordinator.session;
+    const agent = this.written(box);
+
+    // Whether the chat on show is the one it goes to
+    const mine =
+      (box.agent === undefined || agent !== undefined) &&
+      this.view.session?.id === box.session;
 
     // The composer has already emptied its box: cancelling the event gives the text back
     try {
@@ -2069,7 +2167,11 @@ export class Chat extends LitElement {
       this.setOutbox(
         enqueue(this.outbox, {
           key,
-          scope: coordinator.id,
+          scope: box.to,
+          agent: box.agent && {
+            session: box.agent.id,
+            name: box.agent.name,
+          },
           text: detail.text,
           at: Date.now(),
           users: mine ? usersOf(this.view.transcript) : [],
@@ -2090,18 +2192,17 @@ export class Chat extends LitElement {
       return;
     }
 
-    this.say(
-      detail.steer
-        ? `Steering ${coordinator.name}`
-        : `Sending to ${coordinator.name}`,
-    );
-    this.pump(coordinator.id);
+    this.say(detail.steer ? `Steering ${box.name}` : `Sending to ${box.name}`);
+    this.pump(box.to);
   };
 
-  /** Stops the turn the open coordinator's session is on, leaving it open and idle. */
+  /** Stops the turn that the session written to is on, leaving it open and idle. */
   private readonly onStop = () => {
     const { remote } = this;
-    const session = this.coordinator?.session;
+    const box = this.box();
+
+    const session =
+      box?.agent === undefined ? box?.session : this.written(box)?.id;
 
     if (
       remote === undefined ||
@@ -2112,7 +2213,7 @@ export class Chat extends LitElement {
 
     this.stopping = session;
 
-    const name = this.coordinator?.name ?? "The session";
+    const name = box?.name ?? "The session";
 
     void remote.runFork(
       Effect.gen(function* () {
@@ -2144,18 +2245,23 @@ export class Chat extends LitElement {
       }
   }
 
-  /** Sends the oldest message waiting for a coordinator, then the next once it has gone. */
+  /** Sends the oldest message waiting for a recipient, then the next once it has gone. */
   private pump(scope: string) {
     const { remote } = this;
     const entry = nextEntry(this.outbox, scope);
 
-    const coordinator = this.coordinators
-      .values()
-      .find((each) => each.id === scope);
-
     if (entry === undefined) return;
 
-    if (remote === undefined || coordinator === undefined) {
+    const agent = entry.agent?.session === scope ? entry.agent : undefined;
+
+    const coordinator =
+      agent === undefined
+        ? this.coordinators.values().find((each) => each.id === scope)
+        : undefined;
+
+    const name = agent?.name ?? coordinator?.name;
+
+    if (remote === undefined || name === undefined) {
       this.setOutbox(
         mark(this.outbox, entry.key, "failed", "Not connected to the server."),
       );
@@ -2165,14 +2271,14 @@ export class Chat extends LitElement {
 
     this.setOutbox(mark(this.outbox, entry.key, "sending"));
 
-    const { key, text, command } = entry;
+    const { key, command } = entry;
+    const text = sentText(entry);
     const skills = entry.skills?.map((each) => each.id);
     // A command or a skill is checked against a session, so it can't start one
     const needsSession = command !== undefined || skills !== undefined;
     const steer = entry.steer === true;
     const files = this.attached.get(key) ?? [];
     const server = serverOf(this.serverConsumer.value);
-    const session = coordinator.session;
     const { running, typed } = this;
 
     // The messages a session on show has, to tell which a command then makes
@@ -2244,21 +2350,24 @@ export class Chat extends LitElement {
       if (this.remote === remote) this.adopt(now);
     };
 
-    // A message starts a session by being its first words; a command or a
-    // message with skills starts one, then is put to it
-    const start = (attached: { readonly files?: ReadonlyArray<string> }) =>
+    // A started session shows the message as its first; only a coordinator
+    // is ever started one
+    const start = (
+      to: Coordinator,
+      attached: { readonly files?: ReadonlyArray<string> },
+    ) =>
       Effect.gen(function* () {
         const coordinators = yield* Coordinators.Service;
 
         const fresh = yield* coordinators.freshSession({
-          coordinator: coordinator.id,
+          coordinator: to.id,
           ...(!needsSession && text !== "" && { handover: text }),
           reason: "by-hand",
           ...(!needsSession && attached),
         });
 
         const now = yield* Effect.option(
-          coordinators.get({ coordinator: coordinator.id }),
+          coordinators.get({ coordinator: to.id }),
         );
 
         if (Option.isSome(now)) taken(now.value);
@@ -2268,8 +2377,15 @@ export class Chat extends LitElement {
         return yield* put(fresh.id, attached);
       });
 
+    // What's for an agent goes to its session or fails: it never goes elsewhere
     const deliver = (attached: { readonly files?: ReadonlyArray<string> }) =>
-      sayOrStart(session, (to) => put(to, attached), start(attached));
+      coordinator === undefined
+        ? put(SessionId.make(scope), attached)
+        : sayOrStart(
+            coordinator.session,
+            (to) => put(to, attached),
+            start(coordinator, attached),
+          );
 
     const sent = uploading.pipe(
       // The files have their own limit on standing still; this one is for the answer
@@ -2286,10 +2402,10 @@ export class Chat extends LitElement {
                 this.outbox,
                 key,
                 "failed",
-                `${coordinator.name} didn't answer in time.`,
+                `${name} didn't answer in time.`,
               ),
             );
-            this.say(`The message to ${coordinator.name} did not send`);
+            this.say(`The message to ${name} did not send`);
 
             return;
           }
@@ -2304,7 +2420,7 @@ export class Chat extends LitElement {
               }),
             ),
           );
-          this.say(`Sent to ${coordinator.name}`);
+          this.say(`Sent to ${name}`);
 
           window.setTimeout(() => this.requestUpdate(), sentGrace + 100);
         },
@@ -2317,12 +2433,12 @@ export class Chat extends LitElement {
               key,
               "failed",
               refusal(
-                coordinator.name,
+                name,
                 Option.getOrUndefined(Cause.findErrorOption(cause)),
               ),
             ),
           );
-          this.say(`The message to ${coordinator.name} did not send`);
+          this.say(`The message to ${name} did not send`);
         },
       }),
       Effect.ensuring(
@@ -2363,11 +2479,12 @@ export class Chat extends LitElement {
 
     if (entry === undefined) return;
 
-    const known = readDraft(entry.scope);
+    const chat = typedIn(entry);
+    const known = readDraft(chat);
     const files = this.attached.get(key) ?? [];
 
     writeDraft(
-      entry.scope,
+      chat,
       [withoutItems(entry.text, entry.items ?? []), known]
         .filter((part) => part !== "")
         .join("\n\n"),
@@ -2436,9 +2553,9 @@ export class Chat extends LitElement {
     });
   }
 
-  /** The coordinator whose messages show as pending bubbles: the selected one, in its own chat and in a worker's shown beside it. */
-  private get bubbles(): CoordinatorId | undefined {
-    return this.selectedConsumer.value?.coordinator;
+  /** The scope of the chat whose pending bubbles show: the box's. */
+  private get bubbles(): string | undefined {
+    return this.box()?.scope;
   }
 
   /** The coordinator's own session as the one that adopts its un-parented workers: only in its own chat. */
@@ -2462,11 +2579,14 @@ export class Chat extends LitElement {
         : session?.replaces;
 
     const scope = this.bubbles;
+    const box = this.box();
+    const agentChat = box?.agent !== undefined;
 
+    // The scope whose sent messages this transcript can show
     const own =
-      scope !== undefined &&
-      session?.id === this.coordinators.get(scope)?.session
-        ? scope
+      box !== undefined &&
+      session?.id === (box.agent?.id ?? box.coordinator.session)
+        ? box.scope
         : undefined;
 
     // Messages the transcript now shows no longer need a bubble of their own
@@ -2569,13 +2689,15 @@ export class Chat extends LitElement {
                 ...agentsRow(after),
               ]);
         }),
-        // Beside a worker's chat only what hasn't gone is shown: what was sent lands in the coordinator's own transcript
+        // A coordinator's sent ones show only over its own transcript; an
+        // agent's chat also keeps what went to the coordinator instead
         ...(scope === undefined
           ? []
-          : pendingOf(this.outbox, scope).filter(
+          : this.outbox.filter(
               (entry) =>
+                typedIn(entry) === scope &&
                 !ahead.has(entry.key) &&
-                (own !== undefined || entry.status !== "sent"),
+                (agentChat || own !== undefined || entry.status !== "sent"),
             )
         ).map((entry) => ({ key: `pending:${entry.key}`, pending: entry })),
       ];
@@ -3217,7 +3339,10 @@ export class Chat extends LitElement {
 
   /** A message he sent that the transcript doesn't show yet, with where it is on its way. */
   private pendingBubble(entry: Entry) {
-    const to = this.coordinators
+    const agent =
+      entry.agent?.session === entry.scope ? entry.agent : undefined;
+
+    const coordinator = this.coordinators
       .values()
       .find((each) => each.id === entry.scope);
 
@@ -3230,9 +3355,9 @@ export class Chat extends LitElement {
     >
       ${pendingMessage({
         author:
-          this.view.session?.id === to?.session
+          this.view.session?.id === (agent?.session ?? coordinator?.session)
             ? "You"
-            : `You to ${to?.name ?? "the coordinator"}`,
+            : `You to ${agent?.name ?? coordinator?.name ?? "the coordinator"}`,
         status: entry.status,
         text: entry.text,
         files: [
@@ -3508,7 +3633,6 @@ export class Chat extends LitElement {
           ? nothing
           : html` · <span data-work>${work.title}</span>`
       }
-      · read only, write to ${coordinator.name} below
     </p>`;
   }
 
@@ -3632,8 +3756,11 @@ export class Chat extends LitElement {
 
     const { coordinator } = session.owner;
 
-    // A retired coordinator can't be written to, so what's half written to it goes along
-    if (
+    // An agent's box follows it to the session it became. A retired
+    // coordinator can't be written to, so what's half written to it goes along
+    if (selected.session !== undefined && this.box()?.agent !== undefined)
+      this.composer.value?.carry(session.id);
+    else if (
       coordinator !== selected.coordinator &&
       this.coordinators.get(selected.coordinator)?.state === "retired"
     )
@@ -3828,17 +3955,26 @@ export class Chat extends LitElement {
     </div>`;
   }
 
-  private form(coordinator: Coordinator | undefined) {
-    if (coordinator === undefined) return nothing;
+  private form() {
+    const box = this.box();
 
+    if (box === undefined) return nothing;
+
+    const { coordinator, agent } = box;
+    const written = this.written(box);
+    // An agent that can't be written to leaves the box writing to the coordinator
+    const instead = agent !== undefined && written === undefined;
     const { session, status } = this.view;
 
-    // Stop is for the coordinator's own session, not a worker's shown beside it
-    const own = session?.id === coordinator.session && status === "live";
+    // Stop is for the session written to, not one shown beside it
+    const own = !instead && session?.id === box.session && status === "live";
 
     const starts =
-      coordinator.session === undefined ||
-      (session?.id === coordinator.session && status === "ended");
+      written === undefined &&
+      (coordinator.session === undefined ||
+        (session?.id === coordinator.session && status === "ended") ||
+        (instead &&
+          this.view.family?.get(coordinator.session)?.state === "ended"));
 
     // The card shows only Stop, so assistive technology is told the rest
     const sessionState =
@@ -3849,31 +3985,46 @@ export class Chat extends LitElement {
           : "";
 
     const model =
-      starts || coordinator.session === undefined
+      instead || starts || box.session === undefined
         ? undefined
-        : (this.view.family?.get(coordinator.session) ??
-          (session?.id === coordinator.session ? session : undefined));
+        : (this.view.family?.get(box.session) ??
+          (session?.id === box.session ? session : undefined));
+
+    const { machine, names } = this.sessionMachine();
+    const catalog = this.catalogs.of(box.to);
+
+    const blocked =
+      written === undefined && coordinator.state === "retired"
+        ? `${coordinator.name} has been retired, so it can't be written to.`
+        : undefined;
 
     return html`<upkeep-composer
-      .name=${coordinator.name}
-      .scope=${coordinator.id}
+      .name=${box.name}
+      .scope=${box.scope}
       ?starts=${starts}
-      .blocked=${
-        coordinator.state === "retired"
-          ? `${coordinator.name} has been retired, so it can't be written to.`
+      .blocked=${blocked}
+      .note=${
+        blocked === undefined && agent?.noWay !== undefined
+          ? insteadNote(
+              agent.noWay,
+              coordinator.name,
+              machine === undefined
+                ? "Its computer"
+                : machineLabel(names, machine.id),
+            )
           : undefined
       }
       .sessionState=${sessionState}
       .working=${own && session?.state === "running"}
-      .stopping=${this.stopping !== undefined && this.stopping === coordinator.session}
+      .stopping=${this.stopping !== undefined && this.stopping === box.session}
       .queued=${
-        pendingOf(this.outbox, coordinator.id).filter(
+        pendingOf(this.outbox, box.to).filter(
           (each) => each.status === "queued",
         ).length
       }
       .announce=${this.announce}
-      .catalog=${this.catalogs.of(coordinator.id)?.catalog}
-      .catalogFailure=${this.catalogs.of(coordinator.id)?.failure}
+      .catalog=${instead ? noCatalog : catalog?.catalog}
+      .catalogFailure=${instead ? undefined : catalog?.failure}
       .upkeep=${this.fromUpkeep.listing}
       @composer-catalog=${this.onCatalog}
       @composer-items=${this.onItems}
@@ -3915,7 +4066,7 @@ export class Chat extends LitElement {
         .names=${this.names(this.coordinators)}
         .within=${within}
       ></upkeep-permissions>
-      ${this.line(within)} ${this.form(coordinator)} ${this.confirmView()}
+      ${this.line(within)} ${this.form()} ${this.confirmView()}
       <upkeep-rename-dialog ${ref(this.renamer)}></upkeep-rename-dialog>
       <upkeep-session-model menu ${ref(this.switcher)}></upkeep-session-model>
       <upkeep-move-dialog ${ref(this.mover)}></upkeep-move-dialog>

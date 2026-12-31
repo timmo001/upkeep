@@ -71,13 +71,25 @@ export const PendingItem = Schema.Struct({
 
 export interface PendingItem extends Schema.Schema.Type<typeof PendingItem> {}
 
+/** The agent in whose chat a message was typed: its session and its name. */
+export const PendingAgent = Schema.Struct({
+  session: Schema.String,
+  name: Schema.String,
+});
+
 export const Entry = Schema.Struct({
   /** The say key: sending the same entry again sends it once. */
   key: Schema.String,
   /** The id of the transcript message a command made, when it isn't the key. */
   message: Schema.optional(Schema.String),
-  /** The coordinator it is addressed to. */
+  /** Who it is addressed to: a coordinator, or an agent's session. */
   scope: Schema.String,
+  /**
+   * The agent in whose chat it was typed. It goes to the agent when `scope` is
+   * its session, and otherwise to the coordinator, saying which agent it was
+   * typed to.
+   */
+  agent: Schema.optional(PendingAgent),
   text: Schema.String,
   at: Schema.Number,
   /** How many user messages with this text the transcript had, counting the entries ahead of it, when it was written. */
@@ -119,9 +131,23 @@ export const messageId = (at: number, random: string) =>
 const count = (users: ReadonlyArray<string>, text: string) =>
   users.filter((each) => each === text).length;
 
+/** The chat a message was typed in, by the scope of that chat's draft. */
+export const typedIn = (entry: Entry) => entry.agent?.session ?? entry.scope;
+
+/** What is sent for it: one typed to an agent but sent to its coordinator says so in front. */
+export const sentText = (entry: Pick<Entry, "scope" | "text" | "agent">) => {
+  const { agent, scope, text } = entry;
+
+  if (agent === undefined || agent.session === scope) return text;
+
+  const to = `Typed to the agent "${agent.name}" (${agent.session})`;
+
+  return text === "" ? to : `${to}:\n\n${text}`;
+};
+
 /**
  * A message just written, queued behind the ones already waiting for this
- * coordinator, or, when it steers, ahead of them: it goes next, before any
+ * recipient, or, when it steers, ahead of them: it goes next, before any
  * message still waiting or failed, though not before one already on its way.
  */
 export const enqueue = (
@@ -129,6 +155,7 @@ export const enqueue = (
   add: {
     readonly key: string;
     readonly scope: string;
+    readonly agent?: typeof PendingAgent.Type | undefined;
     readonly text: string;
     readonly at: number;
     /** The transcript's user messages, trimmed. */
@@ -141,17 +168,19 @@ export const enqueue = (
   },
 ): ReadonlyArray<Entry> => {
   const text = add.text.trim();
+  const sent = sentText({ scope: add.scope, text, agent: add.agent });
 
   const ahead = entries.filter(
-    (each) => each.scope === add.scope && each.text === text,
+    (each) => each.scope === add.scope && sentText(each) === sent,
   ).length;
 
   const entry: Entry = {
     key: add.key,
     scope: add.scope,
+    ...(add.agent !== undefined && { agent: add.agent }),
     text,
     at: add.at,
-    seen: count(add.users, text) + ahead,
+    seen: count(add.users, sent) + ahead,
     status: "queued",
     ...(add.files !== undefined &&
       add.files.length > 0 && { files: add.files }),
@@ -177,7 +206,7 @@ export const enqueue = (
     : [...entries.slice(0, before), entry, ...entries.slice(before)];
 };
 
-/** The next entry to send for a coordinator: the oldest queued one, unless one is on its way. A failed one is passed over, keeping its Retry. */
+/** The next entry to send to a recipient: the oldest queued one, unless one is on its way. A failed one is passed over, keeping its Retry. */
 export const next = (entries: ReadonlyArray<Entry>, scope: string) =>
   entries.some((each) => each.scope === scope && each.status === "sending")
     ? undefined
@@ -191,6 +220,7 @@ const withStatus = (
 ): Entry => ({
   key: each.key,
   scope: each.scope,
+  ...(each.agent !== undefined && { agent: each.agent }),
   text: each.text,
   at: each.at,
   seen: each.seen,
@@ -260,7 +290,7 @@ export const abandoned = (
  * done with. One is shown when the transcript has its message's id: the key
  * it was sent with, or what a command made of it. A worker or a session start
  * that gives the message another id still shows its words. Only the
- * coordinator whose transcript is open can show them, so the others' wait out
+ * recipient whose transcript is open can show them, so the others' wait out
  * the time.
  */
 export const settle = (
@@ -276,7 +306,7 @@ export const settle = (
       (now - each.at < sentGrace &&
         (each.scope !== scope ||
           (!ids.includes(each.message ?? each.key) &&
-            count(users, each.text) <= each.seen))),
+            count(users, sentText(each)) <= each.seen))),
   );
 
 export const pending = (entries: ReadonlyArray<Entry>, scope: string) =>
@@ -296,6 +326,7 @@ export const encode = (entries: ReadonlyArray<Entry>) =>
           {
             key: each.key,
             scope: each.scope,
+            ...(each.agent !== undefined && { agent: each.agent }),
             text: each.text,
             at: each.at,
             seen: each.seen,
@@ -311,6 +342,7 @@ export const encode = (entries: ReadonlyArray<Entry>) =>
 const unconfirmed = (each: Entry): Entry => ({
   key: each.key,
   scope: each.scope,
+  ...(each.agent !== undefined && { agent: each.agent }),
   text: each.text,
   at: each.at,
   seen: each.seen,

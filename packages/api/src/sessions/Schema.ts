@@ -158,6 +158,11 @@ export const Session = Schema.Struct({
   endedAt: Schema.optionalKey(Instant),
   /** Absent on one that ended before this was kept. */
   ended: Schema.optionalKey(Ended),
+  /**
+   * Set when it takes no messages, as `TakesNoMessages` says: a run's own
+   * agent, or an OpenCode subagent. An older server leaves it out.
+   */
+  noMessages: Schema.optionalKey(Schema.Literals(["run", "subagent"])),
   /** The session this one replaced, after a fresh-session handover. */
   replaces: Schema.optionalKey(SessionId),
   /** The tool or step it's on now, from what the worker observed (release-17: 3b). */

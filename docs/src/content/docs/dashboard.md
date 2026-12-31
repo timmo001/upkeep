@@ -21,7 +21,7 @@ token gets only [Just ask](#just-ask) instead of this page.
 | Place        | Area         | Shows                                                                                                                                                                                                                                                           |
 | ------------ | ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Left column  | Coordinators | General and the coordinator Settings picks for Just ask and the speakers, a divider, then the rest by name, each with the state of its session and its unread messages. The agents each started nest under it on dotted tree lines, with a chip for their state |
-| Main         | Chat         | The selected coordinator's current session. Pick an agent in the left column and its transcript shows read-only. The composer always addresses the coordinator                                                                                                  |
+| Main         | Chat         | The selected coordinator's current session. Pick an agent in the left column and its transcript shows. The composer writes to the chat on show ([the composer](#the-composer))                                                                                    |
 | Right column | Needs you    | Everything waiting on you: permission prompts at the top with their answers on them, then held items and handovers                                                                                                                                              |
 | Sheet        | Activity     | Runs and checks, GitHub and the Log, as tabs                                                                                                                                                                                                                    |
 
@@ -77,16 +77,31 @@ or is a drawer, every one is pinned at the top of the chat with its command and
 
 ## The composer
 
-The card under the chat is one line tall when empty, with **Send** beside it
+The card under the chat writes to the chat on show: the coordinator, or, with an
+agent open, that agent. The hint, **Send**, **Stop**, the queue, commands,
+skills, files and the model are then the agent's, and a message you send shows in
+its chat. Its coordinator is told what you wrote without being woken for it.
+
+Some agents can't be written to: one that has ended or hasn't started yet, one
+whose computer is away, an automation's own, and a subagent another agent
+started. The card says so in a note above the box before anything is sent, and
+**Send** then goes to the coordinator, with the agent's name in front of your
+words. A draft already in the box stays there, also when the agent ends while you
+type. Nothing you sent is ever moved to someone else: one that didn't go stays as
+a bubble in the chat you typed it in, and **Retry** sends it to the same place.
+
+It is one line tall when empty, with **Send** beside it
 (outlined while there is nothing to send, filled once there is text), and grows
 with what you type and then scrolls. **Enter** sends and **Shift+Enter** writes a
 new line, with a reminder on the card's bottom edge while the box has the focus;
 on a touch screen Enter writes a line and **Ctrl or Cmd+Enter** (or the button)
 sends. **ArrowUp** at the start of the box and **ArrowDown** at its end walk back
-and forward through what you sent to that coordinator, and **Esc** clears the
+and forward through what you sent in that chat, and **Esc** clears the
 box, then leaves it. Clearing never loses the draft: **Ctrl+Z** puts it back, and
 **ArrowUp** finds it in the history. The draft and that history are kept per
-coordinator in the browser, so they outlast a reload and a switch of chat.
+chat, a coordinator's or an agent's, in the browser, so they outlast a reload and
+a switch of chat. Archiving an agent you have open goes back to the coordinator;
+what was in its box waits in its chat.
 
 While there is text, a file or a chip, the bar has **Clear** (an ✕ alone on a
 narrow screen), which empties all of them at once and sets the text aside in the
@@ -108,17 +123,18 @@ transcript shows it. One waiting behind another has **Edit** (which puts it back
 in the box) and **Cancel**. One that didn't go stays as a bubble with **Retry**
 and **Edit**; taking it back lets the ones behind it carry on. What was still
 pending when the page closed comes back as not sent, since the server can't say
-whether it went. While the coordinator's session is at work, the card has
+whether it went. While the session you're writing to is at work, the card has
 **Stop** beside **Send**. Right-click or hold **Send** then, with something to
 send, to pick **Queue**, which sends it in turn after anything already waiting,
 or **Steer**, which interrupts the turn and sends it now.
 
-The card doesn't name the coordinator: the header's jump button does, and on a
-phone, where that button is an icon, the box's hint does while it's empty.
+The card doesn't name who it writes to: the header does, and on a
+phone the box's hint does while it's empty.
 
 When the coordinator has no session, or the server says its session has ended or
 isn't there, **Send** starts a new session with your message as its first. The
-card says so beforehand, in a note above the box.
+card says so beforehand, in a note above the box. An agent is never started a
+session this way.
 
 The foot of the left column lists the sheets: **Decisions**, with the count of
 what's waiting, **Issues and PRs** and **Automations**, then **Show more**, which
