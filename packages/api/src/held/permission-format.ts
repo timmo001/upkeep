@@ -1096,6 +1096,8 @@ export interface Card {
   /** The choices' own lines, without their boxes. */
   readonly choices: ReadonlyArray<string>;
   readonly recommended?: string | undefined;
+  /** What the choices put at risk, said above them. */
+  readonly stakes?: string | undefined;
 }
 
 /** The Inbox card: all of it inside the question, since a card is often shown alone. */
@@ -1229,6 +1231,7 @@ export const permissionCard = (context: PermissionContext, card: Card) => {
     ]),
     ...(context.truncated === undefined ? [] : [context.truncated, ""]),
     `Stopped: ${literal(context.sessionTitle)} is waiting on this permission`,
+    ...(card.stakes === undefined ? [] : [`Stakes: ${card.stakes}`]),
     "",
     ...details,
     ...card.choices.map((choice) => `- [ ] ${choice}`),

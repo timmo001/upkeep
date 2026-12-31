@@ -29,6 +29,7 @@ import {
   type SettledPermission,
   type Recorder,
   isLasting,
+  lastingScope,
   type LastingChoice,
   type RecordedPermission,
 } from "@upkeep/api/held/Schema";
@@ -253,10 +254,18 @@ const inboxBody = (held: Held, reviewNotes?: string, heldBecause?: string) => {
       ? undefined
       : labelOf(held.recommendation);
 
+  // The Inbox's form has no line under the choices, so it goes above them
+  const stakes =
+    held.kind === "permission" &&
+    held.choices.some((choice) => isLasting(choice.id))
+      ? lastingScope
+      : undefined;
+
   if (held.kind === "permission" && held.permission !== undefined) {
     const card = permissionCard(held.permission, {
       choices: offered,
       recommended,
+      stakes,
     });
 
     return held.passedOn === undefined
@@ -288,6 +297,7 @@ const inboxBody = (held: Held, reviewNotes?: string, heldBecause?: string) => {
     held.choices.length === 0 ? ":::question-text" : ":::question",
     held.title,
     "",
+    ...(stakes === undefined ? [] : [`Stakes: ${stakes}`, ""]),
     ...offered.map((choice) => `- [ ] ${choice}`),
     ...(held.choices.length === 0 ? [] : [""]),
     ...(recommended === undefined ? [] : [`Recommended: ${recommended}`]),

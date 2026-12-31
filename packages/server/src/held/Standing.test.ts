@@ -3,7 +3,11 @@
  * limits, one test each, and what a saved answer covers.
  */
 import { expect, test } from "bun:test";
-import { type NewHeld, InvalidAnswer } from "@upkeep/api/held/Schema";
+import {
+  type NewHeld,
+  InvalidAnswer,
+  lastingScope,
+} from "@upkeep/api/held/Schema";
 import { calledWith } from "@upkeep/api/held/permission-format";
 import { Service } from "@upkeep/api/held/Service";
 import { CoordinatorId, MachineId, RepoSlug, SessionId } from "@upkeep/api/ids";
@@ -222,6 +226,45 @@ test("limit 3: always is that kind in the project, only is the exact command, wi
       `${also} Also asks Machines to put it in every agent's rules.`,
     ],
   ]);
+
+  // The Inbox's card says once how far a lasting answer goes, and only when it has one
+  const inbox = (asked: Asked, extra: Partial<NewHeld> = {}) =>
+    run(
+      Effect.gen(function* () {
+        const { card } = yield* ask(asked, extra);
+        const held = yield* Service;
+
+        return (yield* held.inboxPayload({ held: card.id })).body;
+      }),
+    );
+
+  const permission = {
+    id: "per_card",
+    sentence: "Run `git push`",
+    tool: "shell",
+    code: "git push origin main",
+    language: "bash",
+    sessionTitle: "Worker",
+    machine: "desk",
+  };
+
+  const said = `Stakes: ${lastingScope}\n`;
+  const outside = () => Struct.omit(shell("make all"), ["repository", "root"]);
+
+  expect(await inbox(shell("git push origin main"), { permission })).toContain(
+    `Stopped: Worker is waiting on this permission\n${said}\n- [ ] Allow once\n`,
+  );
+  // A request the worker read no context for
+  expect(await inbox(shell("git push origin main"))).toContain(
+    `${said}\n- [ ] Allow once\n`,
+  );
+
+  for (const extra of [{ permission }, {}]) {
+    const once = await inbox(outside(), extra);
+
+    expect(once).toContain("- [ ] Allow once\n- [ ] Deny\n");
+    expect(once).not.toContain("Stakes:");
+  }
 });
 
 test("limit 4: each saved answer says what it covers, when it was given and last used, and removed it answers no longer", async () => {
