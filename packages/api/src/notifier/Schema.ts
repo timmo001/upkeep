@@ -50,6 +50,8 @@ export const Notification = Schema.Struct({
   expires: Schema.optionalKey(Instant),
   /** Buttons that answer in place (3k). */
   actions: Schema.optionalKey(Schema.Array(NotificationAction)),
+  /** Its buttons only to a device whose sign-in counts as the user's: a request on their list. */
+  signedInOnly: Schema.optionalKey(Schema.Boolean),
   /** Take back the notification with this key instead of showing one (3k). */
   close: Schema.optionalKey(Schema.Boolean),
 });

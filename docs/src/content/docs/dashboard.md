@@ -423,7 +423,9 @@ woken, it comes to you, saying why. General's own requests come straight to you.
 A request on your always-ask list (one OpenCode marks as required) comes
 straight to you, offers only **Allow once** and **Deny**, and no agent can
 answer it. From the dashboard it takes a sign-in you've said is yours, as
-approving a pull request does. In the Inbox you answer it as usual.
+approving a pull request does. In the Inbox you answer it as usual. A push for
+it has those two buttons only on a device whose sign-in can answer it; on any
+other, tap it to open the card, which says why.
 
 A coordinator's answer comes with a note for the weekly audit: whether a lasting
 rule makes sense, which one and why. The third request of a kind in 7 days also

@@ -295,6 +295,8 @@ const heldNotification = (item: HeldItem, now: DateTime.Utc): Notification => {
     category,
     expires: DateTime.addDuration(now, worthShowingFor(category)),
     ...(actions.length > 0 && { actions }),
+    // The server takes an answer to the user's list only from their own sign-in
+    ...(item.permission?.required === true && { signedInOnly: true }),
   };
 };
 
@@ -596,6 +598,24 @@ export const layerSql = Layer.effectContext(
         return [row, entry] as const;
       });
 
+    /** A request on the user's list has buttons only where the sign-in can answer it; elsewhere a tap opens the card, which says why. */
+    const shownTo = Effect.fnUntraced(function* (
+      row: SubscriptionRow,
+      show: Notification,
+    ) {
+      if (show.signedInOnly !== true) return show;
+
+      const token = (yield* infra.tokens()).find(
+        (each) => each.id === row.token,
+      );
+
+      if (token?.approves === true) return show;
+
+      const { actions: _actions, ...plain } = show;
+
+      return plain;
+    });
+
     /** Keeps a take-back from landing between a try's answer and what it records. */
     const ledger = yield* Semaphore.make(1);
 
@@ -643,7 +663,12 @@ export const layerSql = Layer.effectContext(
 
       const pushed = yield* show === undefined
         ? push(row, closePayload(key), closeDelivery, keys)
-        : push(row, payloadOf(show), showDelivery(show, now), keys);
+        : push(
+            row,
+            payloadOf(yield* shownTo(row, show)),
+            showDelivery(show, now),
+            keys,
+          );
 
       return yield* ledger.withPermits(1)(
         Effect.gen(function* () {

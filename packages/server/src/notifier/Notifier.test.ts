@@ -1096,6 +1096,78 @@ test("a device gets only its categories, one that never chose gets all but live,
   });
 });
 
+test("a request on the user's list has buttons only on a device whose sign-in can answer it", async () => {
+  const sent: Array<Sent> = [];
+
+  await run(
+    sent,
+    Effect.gen(function* () {
+      const notifier = yield* Notifier;
+      const infra = yield* Infra;
+      const asking = yield* Asking;
+
+      const signIn = Effect.fnUntraced(function* (name: string) {
+        const { token } = yield* infra.issueToken({
+          name,
+          scope: "dashboard",
+        });
+
+        return { token: token.id, scope: token.scope };
+      });
+
+      const mine = yield* signIn("Phone");
+      const other = yield* signIn("Unclaimed");
+
+      yield* infra
+        .claimTokens({ ids: [mine.token] })
+        .pipe(Effect.provideService(CurrentCaller, mine));
+
+      for (const [caller, device] of [
+        [mine, "mine"],
+        [other, "other"],
+      ] as const)
+        yield* notifier
+          .subscribe(phone(`https://push.example/${device}`))
+          .pipe(Effect.provideService(CurrentCaller, caller));
+
+      yield* notifier.subscribe(phone("https://push.example/untokened"));
+
+      yield* asking.hold(
+        {
+          kind: "permission",
+          coordinator: CoordinatorId.make("general"),
+          title: "Push",
+          summary: "It asks to push",
+          choices: [],
+          about: {},
+          urgent: true,
+          permission: {
+            id: "per_1",
+            sentence: "Run `git push --force`",
+            tool: "shell",
+            code: "git push --force",
+            language: "bash",
+            sessionTitle: "Build",
+            machine: "Station",
+            required: true,
+          },
+        },
+        undefined,
+      );
+      yield* ticks;
+    }),
+  );
+
+  expect(
+    Object.fromEntries(
+      sent.map((each) => [
+        each.destination.endpoint.split("/").at(-1),
+        JSON.parse(each.payload).actions?.length ?? 0,
+      ]),
+    ),
+  ).toEqual({ mine: 2, other: 0, untokened: 0 });
+});
+
 test("the list says what each device is sent: every alert, a light token's only its replies and a revoked token's nothing, and alerts go to the full ones", async () => {
   const sent: Array<Sent> = [];
 
