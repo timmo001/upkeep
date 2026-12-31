@@ -112,6 +112,71 @@ const held = Effect.flatMap(HeldService, (service) =>
   }),
 );
 
+/** The relay over a Held whose `asked` answers as given. */
+const hearing = (
+  asked: (real: HeldService["Service"]) => HeldService["Service"]["asked"] = (
+    real,
+  ) => real.asked,
+) => {
+  const recording = newRecording();
+  const base = ManagedRuntime.make(layer(fake, root, recording));
+
+  const relay = Effect.gen(function* () {
+    const real = yield* HeldService;
+
+    return yield* make.pipe(
+      Effect.provideService(
+        HeldService,
+        HeldService.of({ ...real, asked: asked(real) }),
+      ),
+    );
+  });
+
+  const session = fake.seed({
+    title: "t",
+    directory: "/d",
+    metadata: { upkeep: { key: "k", title: "t" } },
+  });
+
+  recording.known.add(session.id);
+
+  return { base, relay, session };
+};
+
+test("a request a lasting answer covers is allowed once, with no card", async () => {
+  const { base, relay, session } = hearing(
+    () => () => Effect.succeed({ standing: "standing_1" }),
+  );
+
+  const { pass } = await base.runPromise(relay);
+
+  fake.ask(session.id, "Run ls");
+  await base.runPromise(pass);
+
+  expect(fake.count(replyRoute)).toBe(1);
+  expect(await base.runPromise(held)).toEqual([]);
+
+  await base.dispose();
+});
+
+test("limit 6: when Upkeep can't be asked, the prompt asks", async () => {
+  const { base, relay, session } = hearing(
+    () => () => Effect.die("Held is unreachable"),
+  );
+
+  const { pass } = await base.runPromise(relay);
+
+  fake.ask(session.id, "Run ls");
+  await base.runPromise(pass);
+
+  expect(fake.count(replyRoute)).toBe(0);
+  expect((await base.runPromise(held)).map((item) => item.state)).toEqual([
+    "open",
+  ]);
+
+  await base.dispose();
+});
+
 test("a permission whose ending couldn't be told stays open and is told on a later pass", async () => {
   const { base, relay, session } = open(1);
   const { pass } = await base.runPromise(relay);

@@ -68,7 +68,7 @@ import { archiveHere, whoseOf } from "../../cutoff/whose.ts";
 import * as Git from "../../checkouts/Git.ts";
 import { repoOfRemote } from "../../moves/remote.ts";
 import { Identity } from "../../runtime/Hello.ts";
-import { make as makePermissions } from "./Permissions.ts";
+import { make as makePermissions, spokenFor } from "./Permissions.ts";
 import { markingOfSession } from "./meta.ts";
 import { failureOf } from "./failure.ts";
 import { look, type Scripts } from "./script.ts";
@@ -468,26 +468,9 @@ export const make = Effect.gen(function* () {
     sessionTitle: string,
     directory: string,
   ) {
-    const newest = yield* oc
-      .messages(session, { order: "desc", limit: 6 })
-      .pipe(
-        Effect.map((page) => page.messages),
-        Effect.orElseSucceed((): ReadonlyArray<Wire.MessageInfo> => []),
-      );
-
-    const wanted = request.source?.messageID;
-
-    const older =
-      wanted === undefined || newest.some((message) => message.id === wanted)
-        ? []
-        : yield* oc.message(session, wanted).pipe(
-            Effect.map((message) => [message]),
-            Effect.orElseSucceed((): ReadonlyArray<Wire.MessageInfo> => []),
-          );
-
     return permissionContext({
       request,
-      messages: [...newest, ...older],
+      messages: yield* spokenFor(oc, session, request.source?.messageID),
       sessionTitle,
       // The server puts the machine's name here, which only it knows
       machine: identity.machine,
@@ -692,12 +675,17 @@ export const make = Effect.gen(function* () {
         .pipe(Effect.ignore);
 
     for (const permission of decision.hold) {
-      // A subagent's request is on record and gets no card
+      // A subagent's request is on record and gets no card, and one a lasting
+      // answer has allowed needs none
       if (permissions.ofSubagent(permission.id)) continue;
+
+      if (permissions.allowed(permission.id)) continue;
 
       const owner = yield* sessions
         .ownerOf({ session: decodeSession(session) })
         .pipe(Effect.option);
+
+      if (Option.isNone(owner)) permissions.cardless(permission.id);
 
       const title = seen.wanted ?? (seen.title || "A session");
 

@@ -14,6 +14,7 @@ import type {
   PermissionRecord,
   PermissionReply,
 } from "@upkeep/api/held/Schema";
+import { calledWith } from "@upkeep/api/held/permission-format";
 import type * as Held from "@upkeep/api/held/Service";
 import { type MachineId, RepoSlug, SessionId } from "@upkeep/api/ids";
 import { Clock, Duration, Effect, Option, Schema, Struct } from "effect";
@@ -29,6 +30,9 @@ interface Followed {
   parent?: string | undefined;
   /** Set once the server has the request. */
   told: boolean;
+  /** Set once a lasting answer allowed it. */
+  allowed?: boolean | undefined;
+  cardless?: boolean | undefined;
   facts?: AskedPermission | undefined;
   reply?: PermissionReply | undefined;
   endedBy?: PermissionEnding | undefined;
@@ -51,6 +55,28 @@ const decodeReplied = Schema.decodeUnknownOption(Replied);
 const decodeOfSession = Schema.decodeUnknownOption(
   Schema.Struct({ sessionID: Schema.String }),
 );
+
+/** A session's newest messages, and the one a request names when it's older. */
+export const spokenFor = Effect.fnUntraced(function* (
+  oc: OpenCode["Service"],
+  session: string,
+  wanted: string | undefined,
+) {
+  const newest = yield* oc.messages(session, { order: "desc", limit: 6 }).pipe(
+    Effect.map((page) => page.messages),
+    Effect.orElseSucceed((): ReadonlyArray<Wire.MessageInfo> => []),
+  );
+
+  const older =
+    wanted === undefined || newest.some((message) => message.id === wanted)
+      ? []
+      : yield* oc.message(session, wanted).pipe(
+          Effect.map((message) => [message]),
+          Effect.orElseSucceed((): ReadonlyArray<Wire.MessageInfo> => []),
+        );
+
+  return [...newest, ...older];
+});
 
 export const make = (options: {
   readonly oc: OpenCode["Service"];
@@ -85,7 +111,16 @@ export const make = (options: {
 
     if (Option.isNone(session)) return undefined;
 
+    const called = calledWith(
+      request,
+      yield* spokenFor(oc, request.sessionID, request.source?.messageID),
+      directory ?? "",
+    );
+
     return {
+      ...(called.command !== undefined && { command: called.command }),
+      ...(called.input !== undefined && { input: called.input }),
+      ...(called.workdir !== "" && { workdir: called.workdir }),
       request: request.id,
       session: session.value,
       ...(Option.isSome(parent) && { parent: parent.value }),
@@ -100,12 +135,30 @@ export const make = (options: {
     } satisfies AskedPermission;
   });
 
+  /** A lasting answer covers it: OpenCode is told once, and there's no card. */
+  const allow = (entry: Followed) =>
+    oc.replyPermission(entry.session, entry.request, "once").pipe(
+      Effect.tap(() =>
+        Effect.sync(() => {
+          entry.allowed = true;
+          entry.reply ??= "once";
+        }),
+      ),
+      Effect.catchTags({
+        SessionGone: () => Effect.void,
+        OpenCodeRejected: () => Effect.void,
+      }),
+    );
+
   const tell = (entry: Followed) =>
     entry.told || entry.facts === undefined
       ? Effect.void
       : held
           .asked(Struct.assign(entry.facts, { machine: options.machine }))
           .pipe(
+            Effect.tap((outcome) =>
+              outcome.standing === undefined ? Effect.void : allow(entry),
+            ),
             Effect.tap(() => Effect.sync(() => (entry.told = true))),
             Effect.catchCause((cause) =>
               Effect.logWarning(
@@ -167,6 +220,16 @@ export const make = (options: {
   /** A subagent's request is recorded and gets no card. */
   const ofSubagent = (request: string) =>
     followed.get(request)?.parent !== undefined;
+
+  /** One a lasting answer has already allowed. */
+  const allowed = (request: string) => followed.get(request)?.allowed === true;
+
+  /** One with no card, so a lasting answer saved since is only heard by asking. */
+  const cardless = (request: string) => {
+    const entry = followed.get(request);
+
+    if (entry !== undefined) entry.cardless = true;
+  };
 
   /** The GitHub repository a followed request's folder is of. */
   const repositoryFor = (request: string) =>
@@ -282,6 +345,13 @@ export const make = (options: {
       if (read === undefined) continue;
 
       for (const entry of entries) {
+        if (
+          (entry.parent !== undefined || entry.cardless === true) &&
+          entry.allowed !== true &&
+          read.pending.has(entry.request)
+        )
+          entry.told = false;
+
         yield* tell(entry);
 
         if (read.pending.has(entry.request)) continue;
@@ -335,5 +405,15 @@ export const make = (options: {
     }
   });
 
-  return { see, resume, sent, ofSubagent, repositoryFor, note, settle };
+  return {
+    see,
+    resume,
+    sent,
+    ofSubagent,
+    allowed,
+    cardless,
+    repositoryFor,
+    note,
+    settle,
+  };
 };
