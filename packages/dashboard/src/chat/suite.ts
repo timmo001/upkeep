@@ -189,6 +189,8 @@ const ChatView = Schema.Struct({
   backFirst: Schema.Boolean,
   divider: Schema.NullOr(Schema.String),
   noSession: Schema.Boolean,
+  /** The words the list says where messages would be, when it has any. */
+  emptyNote: Schema.NullOr(Schema.String),
   note: Schema.NullOr(Schema.String),
   /** The pending bubbles' statuses, oldest first: queued, sending, sent or failed. */
   pending: Schema.Array(Schema.String),
@@ -2197,6 +2199,8 @@ const extra = (page: Page) =>
           "data-divider",
         ),
         noSession: composerRoot?.querySelector("[data-no-session]") != null,
+        emptyNote:
+          chatRoot?.querySelector("[data-empty] p")?.textContent.trim() ?? null,
         note:
           chatRoot?.querySelector("[data-note]") == null
             ? null

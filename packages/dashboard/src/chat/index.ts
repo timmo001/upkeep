@@ -66,6 +66,7 @@ import {
   type SessionId,
   type WorkId,
 } from "@upkeep/api/ids";
+import type { Machine } from "@upkeep/api/machines/Schema";
 import type { MoveId } from "@upkeep/api/moves/Schema";
 import { unauthorized } from "@upkeep/api/remote";
 import type { Repository } from "@upkeep/api/repositories";
@@ -132,6 +133,7 @@ import {
   holding,
   latest,
   machineLabel,
+  type Names,
   namesOf,
   unreachableNote,
 } from "../sessions/moves.ts";
@@ -395,13 +397,18 @@ const clock = new Intl.DateTimeFormat(undefined, {
   second: "2-digit",
 });
 
-/** What the empty list says, by whether the session was read: an unreachable one wasn't, so it isn't shown as empty. */
-const emptyNote = (status: Status) =>
+/** What the list says where messages would be, by whether the session was read: an unreachable one wasn't, so it isn't shown as empty, and it names the machine that's away. */
+const emptyNote = (
+  status: Status,
+  machine: Machine | undefined,
+  names: Names,
+) =>
   Match.value(status).pipe(
     Match.when("none", () => "Nothing to show yet."),
-    Match.when(
-      "unreachable",
-      () => "This session couldn't be read before its machine went away.",
+    Match.when("unreachable", () =>
+      machine?.connected === true
+        ? "Its messages couldn't be loaded. Trying again."
+        : `Its messages can't be loaded while ${machine === undefined ? "its computer" : machineLabel(names, machine.id)} is away. They show here by themselves once it's back.`,
     ),
     Match.orElse(() => "No messages yet."),
   );
@@ -3702,13 +3709,24 @@ export class Chat extends LitElement {
     );
   }
 
+  private sessionMachine() {
+    const { session } = this.view;
+    const machines = this.movingConsumer.value?.machines ?? [];
+
+    return {
+      machine: machines.find((each) => each.id === session?.machine),
+      names: namesOf(machines),
+    };
+  }
+
   private unreachableLine() {
     const { session } = this.view;
     const moving = this.movingConsumer.value;
+    const { machine, names } = this.sessionMachine();
 
     return unreachableNote(
-      moving?.machines.find((each) => each.id === session?.machine),
-      namesOf(moving?.machines ?? []),
+      machine,
+      names,
       (at) => clock.format(at),
       session === undefined || session.queued === true
         ? undefined
@@ -3749,6 +3767,14 @@ export class Chat extends LitElement {
       this.connection !== "refused" &&
       this.connection !== "unpaired";
 
+    // An unreachable session that loaded nothing says so under whatever rows there are
+    const empty =
+      status === "unreachable"
+        ? this.view.transcript.messages.length === 0
+        : status !== "loading" && this.items.length === 0;
+
+    const { machine, names } = this.sessionMachine();
+
     return html`<div class="frame">
       <div
         class="scroll"
@@ -3760,11 +3786,6 @@ export class Chat extends LitElement {
         @pointerdown=${this.releaseHold}
         @keydown=${this.releaseHold}
       >
-        ${
-          this.items.length === 0 && status !== "loading"
-            ? emptyView({ line: emptyNote(status) })
-            : nothing
-        }
         ${loadingFirst ? loadingView("Loading messages") : nothing}
         <div class="sizer" style="height: ${virtualizer.getTotalSize()}px">
           ${repeat(
@@ -3790,6 +3811,7 @@ export class Chat extends LitElement {
             },
           )}
         </div>
+        ${empty ? emptyView({ line: emptyNote(status, machine, names) }) : nothing}
       </div>
       ${
         this.away && this.items.length > 0

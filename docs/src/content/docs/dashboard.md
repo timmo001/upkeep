@@ -25,6 +25,10 @@ token gets only [Just ask](#just-ask) instead of this page.
 | Right column | Needs you    | Everything waiting on you: permission prompts at the top with their answers on them, then held items and handovers                                                                                                                                              |
 | Sheet        | Activity     | Runs and checks, GitHub and the Log, as tabs                                                                                                                                                                                                                    |
 
+While the computer a chat runs on is away, a chat already open keeps its
+messages. One opened or reloaded then says they can't be loaded, and they show
+by themselves once it's back.
+
 Both columns stay docked beside the chat down to 55rem (about 880px), narrower
 at the low end (the left about 15rem, the right about 20rem) with names and rows
 wrapping, and each can be collapsed and resized. A sidebar button at the start of

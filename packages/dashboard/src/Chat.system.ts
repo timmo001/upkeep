@@ -118,6 +118,7 @@ const known = [
   "ses_gen",
   "ses_up",
   "ses_up_old",
+  "ses_ke_old",
   "ses_gw",
   "ses_w1",
   "ses_sub1",
@@ -205,6 +206,19 @@ export const seed = Effect.gen(function* () {
   yield* link("ses_ke", "Kestrel", "coordinator", { coordinator: "kestrel" });
   yield* attach("kestrel", "ses_ke");
 
+  // Kestrel's chat continues from an ended session, so it has a row and no messages
+  yield* link("ses_ke_old", "Kestrel (before)", "coordinator", {
+    coordinator: "kestrel",
+  });
+  yield* Effect.flatMap(
+    SqlClient.SqlClient,
+    (sql) =>
+      sql`UPDATE sessions SET replaces = 'ses_ke_old' WHERE id = 'ses_ke'`,
+  );
+  yield* Effect.flatMap(SessionsService.Service, (sessions) =>
+    sessions.end({ session: session("ses_ke_old") }),
+  );
+
   yield* link("ses_w1", "Build the chat", "builder", { work: work.id });
 
   // Two subagents of the Upkeep session, one inside the other, and a worker
@@ -264,6 +278,7 @@ export const seed = Effect.gen(function* () {
       ),
     ],
     [session("ses_up_old"), lines("o", 3)],
+    [session("ses_ke_old"), lines("z", 2)],
     [session("ses_gw"), []],
     [session("ses_sub1"), lines("s", 2)],
     [session("ses_sub2"), lines("t", 2)],
@@ -1330,6 +1345,11 @@ export default areaTest<Server>({
         chat.messages.length,
         "unreachable-session-draws-no-messages",
       ).toEqual(0);
+      // Even under the row saying which session it continues from
+      expect(
+        chat.emptyNote?.startsWith("Its messages"),
+        "unreachable-session-says-why-it-is-empty",
+      ).toEqual(true);
     } else {
       const order = server.map((each) => each.id);
       const drawn = chat.messages.map((each) => each.id);
@@ -1414,7 +1434,10 @@ export default areaTest<Server>({
     // (the divider is the transcript's first row, so it's drawn only at the top of it)
     if (chat.divider !== null)
       expect(chat.divider, "divider-links-the-session-it-replaces").toEqual(
-        chat.session === "ses_up" ? "ses_up_old" : "",
+        new Map([
+          ["ses_up", "ses_up_old"],
+          ["ses_ke", "ses_ke_old"],
+        ]).get(chat.session) ?? "",
       );
 
     if (
