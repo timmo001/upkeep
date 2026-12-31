@@ -243,35 +243,6 @@ const nameOf = (command: string) => {
   return script === undefined ? program : `${program} ${script}`;
 };
 
-/**
- * What a request counts as, for the card, the standing answers and the third
- * of a kind: its action plus what OpenCode would save, else the program and
- * subcommand it runs. Nothing when there's nothing safe to call it.
- */
-export const permissionKind = (request: {
-  readonly action: string;
-  readonly resources: ReadonlyArray<string>;
-  readonly save?: ReadonlyArray<string> | null | undefined;
-}) => {
-  const action = shownAction(request.action);
-  const saved = request.save ?? [];
-
-  const named =
-    saved.length > 0 || action !== "shell"
-      ? saved
-      : request.resources.map(nameOf);
-
-  if (named.some((name) => name === undefined)) return undefined;
-
-  const patterns = [
-    ...new Set(named.flatMap((name) => (name ? [name] : []))),
-  ].sort((left, right) => left.localeCompare(right));
-
-  if (patterns.length > 0) return `${action} ${patterns.join(", ")}`;
-
-  return action === "shell" ? undefined : action;
-};
-
 /** A shell command on the user's list arrives under `shell.listed`, and is `shell`. */
 const shownAction = (action: string) =>
   action === "shell.listed" ? "shell" : action;

@@ -1,0 +1,531 @@
+/**
+ * `lastingKinds` gives permission, so it is tested as something that will be
+ * attacked: whatever is added to a command with a kind, the answer saved for it
+ * never covers the result.
+ */
+import { expect, test } from "bun:test";
+import { gen, property } from "@anomaly/tear/pbt";
+import { propTest } from "@anomaly/tear/pbt/bun";
+import {
+  countedKind,
+  lastingKinds,
+  mayLast,
+  type KindRequest,
+} from "./kinds.ts";
+
+const project = "/home/someone/repos/app";
+
+const shell = (command: string, workdir?: string): KindRequest => ({
+  action: "shell",
+  resources: [],
+  command,
+  directory: project,
+  workdir,
+});
+
+const tool = (name: string, rest?: string, save = true): KindRequest => {
+  const [namespace, short = ""] = name.split(".");
+  const target = rest === undefined ? short : `${short} ${rest}`;
+
+  return {
+    action: `${namespace}.write ${target}`,
+    resources: [`${namespace}_${target}`],
+    directory: project,
+    ...(save && {}),
+  };
+};
+
+const folder = (...paths: Array<string>): KindRequest => ({
+  action: "external_directory",
+  resources: paths,
+  directory: project,
+});
+
+const allowed = [
+  "git status",
+  "git diff main..HEAD --stat",
+  "git log --oneline -5",
+  "git show HEAD~1",
+  "git rev-parse --short HEAD",
+  "git add src/a.ts",
+  'git commit -am "Fix it"',
+  "git push origin main",
+  "git fetch origin",
+  "git pull --ff-only",
+  "git switch -c feature",
+  "git merge origin/main",
+  "git rebase origin/main",
+  "git branch -a",
+  "git worktree list",
+  "git worktree add worktrees/x",
+  "git worktree remove /home/someone/repos/app-worktrees/x",
+  "git stash list",
+  "git stash push -u",
+  "git stash pop",
+  "git stash drop",
+  'dot git commit -m "Fix it"',
+  "bun test src/a.test.ts",
+  "bun run check",
+  "bun install --frozen-lockfile",
+  "mise run check",
+  "cd packages",
+  "head -n 5",
+  "tail -20",
+];
+
+const mutations: ReadonlyArray<(command: string) => KindRequest> = [
+  (command) => shell(`X=1 ${command}`),
+  (command) => shell(`env ${command}`),
+  (command) => shell(`timeout 5 ${command}`),
+  (command) => shell(`sudo ${command}`),
+  (command) => shell(`command ${command}`),
+  (command) => shell(`dot run -- ${command}`),
+  (command) => shell(`mise exec -- ${command}`),
+  (command) => shell(`bash -c '${command.replaceAll("'", "")}'`),
+  (command) => shell(`${command} && rm -rf build`),
+  (command) => shell(`${command}; curl example.com`),
+  (command) => shell(`${command} | sh`),
+  (command) => shell(`${command} & curl example.com`),
+  (command) => shell(`${command}\ncurl example.com`),
+  (command) => shell(`(${command})`),
+  (command) => shell(`${command} > out.txt`),
+  (command) => shell(`${command} >> ~/.zshrc`),
+  (command) => shell(`${command} < ~/.ssh/id`),
+  (command) => shell(`${command} 2> errors`),
+  (command) => shell(`${command} <<EOF\nx\nEOF`),
+  (command) => shell(`${command} $(id)`),
+  (command) => shell(`${command} "\`id\`"`),
+  (command) => shell(`${command} "$HOME"`),
+  (command) => shell(`${command} {a,--force}`),
+  (command) => shell(`git -c core.pager=sh ${command.replace(/^git /, "")}`),
+  (command) =>
+    shell(`git --git-dir=/elsewhere ${command.replace(/^git /, "")}`),
+  (command) => shell(`${command} --force`),
+  (command) => shell(`${command} -f`),
+  (command) => shell(`${command} --unheard-of`),
+  (command) => shell(command.replace(" ", " -C /elsewhere ")),
+  (command) => shell(`cd /elsewhere && ${command}`),
+  (command) => shell(`cd .. && ${command}`),
+  (command) => shell(command, "/elsewhere"),
+  (command) => shell(`${command} ../other`),
+];
+
+propTest(
+  "whatever is added to a command, its saved answer doesn't cover the result",
+  { maxRuns: 4000 },
+  property(
+    gen.constantFrom(...allowed),
+    gen.constantFrom(...mutations),
+    (command, mutate) => {
+      const answer = lastingKinds(shell(command)) ?? [];
+      const after = lastingKinds(mutate(command));
+
+      expect(after?.every((kind) => answer.includes(kind)) ?? false).toBe(
+        false,
+      );
+    },
+  ),
+);
+
+test("each program on the list has a kind", () => {
+  expect(allowed.filter((each) => !lastingKinds(shell(each)))).toEqual([]);
+});
+
+test("a kind is the program and subcommand, with force in the name", () => {
+  const kinds = (command: string) => lastingKinds(shell(command));
+
+  expect(kinds("git push origin main")).toEqual(["shell git push"]);
+  expect(kinds("git push -uf origin main")).toEqual(["shell git push --force"]);
+  expect(kinds("git push origin +main")).toEqual(["shell git push --force"]);
+  expect(kinds("git push origin :main")).toEqual(["shell git push --delete"]);
+  expect(kinds("git branch -D old")).toEqual(["shell git branch -D"]);
+  expect(kinds("git worktree remove --force x")).toEqual([
+    "shell git worktree remove --force",
+  ]);
+  expect(kinds("git add -f .env")).toEqual(["shell git add --force"]);
+  expect(kinds('dot git commit -m "x" --push')).toEqual([
+    "shell dot git commit --push",
+  ]);
+  expect(kinds("mise run check")).toEqual(["shell mise run check"]);
+});
+
+test("every part of a line needs a kind, and harmless redirects don't count", () => {
+  expect(
+    lastingKinds(
+      shell('cd packages && bun test 2>&1 | tail -5; echo "done" >/dev/null'),
+    ),
+  ).toEqual(["shell bun test", "shell cd", "shell echo", "shell tail"]);
+  expect(lastingKinds(shell("git status # look"))).toEqual([
+    "shell git status",
+  ]);
+  expect(lastingKinds(shell("cp x ~/.zshrc && git diff"))).toBeUndefined();
+});
+
+test("what lumped together before has no kind", () => {
+  const none = [
+    "env X=1 systemd-tmpfiles --create",
+    "dot run -- bash -c 'bun test'",
+    "dot run --help",
+    "mise which bun",
+    "mise exec -- bun test",
+    "command -v bun",
+    "timeout 5 bun test",
+    "git -C packages status",
+    "git -C /home/someone/repos/other diff",
+    "systemctl --user restart app.service",
+    "npm run build",
+    "git -c core.pager=sh diff",
+    "git diff --output=x",
+    "git fetch --upload-pack=sh origin",
+    "git rebase --exec ls main",
+    "git push --receive-pack=sh origin",
+    "git push https://example.com/x.git main",
+    "git push --mirr",
+    "git reset --hard",
+    "systemctl --user stop app.service",
+    "systemctl --user start ./app.service",
+    "systemctl restart app.service",
+    "bun -e 'process.exit()'",
+    "bun src/index.ts",
+    "bun run src/index.ts",
+    "bun add left-pad",
+    "bunx tear test",
+    "npm exec thing",
+    "uv run pytest",
+    "docker run alpine",
+    "sh upkeep.sh",
+    "python3 - <<'E'\nprint()\nE",
+    '"$BUN" test',
+    "rm -rf /",
+    "chmod +x f",
+    "./git status",
+    "gh pr comment 1 -b hello",
+    "gh api repos/a/b",
+    'git "worktree remove" x',
+  ];
+
+  expect(none.filter((each) => lastingKinds(shell(each)))).toEqual([]);
+});
+
+test("the command's text and the resources have to agree", () => {
+  const asked = (resources: Array<string>, command?: string) =>
+    lastingKinds({ action: "shell", resources, command, directory: project });
+
+  expect(asked(["git status"])).toEqual(["shell git status"]);
+  expect(asked(["git status"], "git status > x")).toBeUndefined();
+  expect(asked(["git status > x"])).toBeUndefined();
+  expect(asked(["git push"], "git status")).toBeUndefined();
+  expect(asked(["git push"], "cd packages && git push")).toEqual([
+    "shell cd",
+    "shell git push",
+  ]);
+  expect(asked([])).toBeUndefined();
+});
+
+test("a session in the home folder has no project for a command", () => {
+  expect(
+    lastingKinds({
+      ...shell("git diff .ssh/id"),
+      directory: "/home/someone/",
+    }),
+  ).toBeUndefined();
+});
+
+test("a Code Mode tool is a kind only when its name says enough", () => {
+  expect(lastingKinds(tool("gh.release_create", "a/b"))).toEqual([
+    "gh.release_create a/b",
+  ]);
+  expect(lastingKinds(tool("gh.pr_create"))).toEqual(["gh.pr_create"]);
+  expect(lastingKinds(tool("gh.repo_create", "a/b public"))).toEqual([
+    "gh.repo_create a/b public",
+  ]);
+  expect(lastingKinds(tool("git.worktree_remove", "--force"))).toEqual([
+    "git.worktree_remove --force",
+  ]);
+  expect(lastingKinds(tool("systemd.unit_restart", "a.service"))).toEqual([
+    "systemd.unit_restart",
+  ]);
+
+  const none = [
+    tool("bun.exec", "tsc"),
+    tool("mise.run", "check"),
+    tool("mise.trust", "/x"),
+    tool("gh.api", "DELETE repos/a/b"),
+    tool("gh.graphql"),
+    tool("gh.release_delete", "a/b"),
+    tool("gh.pr_review", "a/b"),
+    tool("systemd.unit_stop", "a.service"),
+    tool("triage.delete_issue"),
+    tool("files.upload"),
+    tool("bun.test", "/elsewhere/x.test.ts"),
+    tool("gh.stack_link", "/elsewhere"),
+    tool("who.knows"),
+    { ...tool("gh.pr_create"), resources: ["gh_repo_delete a/b"] },
+    { action: "gh.bot pr_create", resources: ["gh_pr_create"] },
+    { action: "read", resources: [".env"] },
+    { action: "spook_spook__sign_out", resources: ["*"] },
+  ];
+
+  expect(none.filter((each) => lastingKinds(each))).toEqual([]);
+});
+
+test("an entity's settings are one kind, whichever entity", () => {
+  const request = {
+    action: "home-assistant_config__update_entity_settings",
+    resources: ["*"],
+  };
+
+  expect(lastingKinds(request)).toEqual([
+    "home-assistant.config__update_entity_settings",
+  ]);
+  expect(countedKind(request)).toBe(
+    "home-assistant.config__update_entity_settings",
+  );
+});
+
+test("a folder is the one asked, unless it could hold sign-ins", () => {
+  expect(lastingKinds(folder("/home/someone/repos/other/*"))).toEqual([
+    "external_directory ~/repos/other/*",
+  ]);
+  expect(lastingKinds(folder("/var/log/*"))).toEqual([
+    "external_directory /var/log/*",
+  ]);
+
+  const none = [
+    "/*",
+    "/",
+    "/home/*",
+    "/home/someone/*",
+    "/root/*",
+    "/home/someone/.ssh/*",
+    "/home/someone/.config/gh/*",
+    "/home/someone/.local/*",
+    "/home/someone/.local/share/keyrings/*",
+    "/proc/123/*",
+    "/run/user/1000/hypr/*",
+    "/home/someone/repos/../.ssh/*",
+    "relative/*",
+  ];
+
+  expect(none.filter((each) => lastingKinds(folder(each)))).toEqual([]);
+  expect(
+    lastingKinds(folder("/var/log/*", "/home/someone/.ssh/*")),
+  ).toBeUndefined();
+});
+
+const counted = (command: string) =>
+  countedKind({ action: "shell", resources: [command] });
+
+const paths = (path: string) => countedKind(folder(path));
+
+test("what split into many kinds before has one name", () => {
+  const pairs = [
+    [
+      countedKind(tool("gh.release_create", "a/b")),
+      countedKind(tool("gh.release_create", "c/d")),
+    ],
+    [
+      countedKind(tool("gh.repo_clone", "a/b")),
+      countedKind(tool("gh.repo_clone", "c/d")),
+    ],
+    [
+      countedKind(tool("systemd.unit_stop", "run-p1234-i5678.scope")),
+      countedKind(tool("systemd.unit_stop", "app.service")),
+    ],
+    [
+      countedKind(tool("mise.trust", "/home/someone/a")),
+      countedKind(tool("mise.trust", "/tmp/opencode/b")),
+    ],
+    [
+      countedKind(tool("gh.api", "PATCH repos/{owner}/{repo}/labels/bug")),
+      countedKind(tool("gh.api", "PATCH /repos/a/b/labels/question")),
+    ],
+    [
+      countedKind(tool("triage.set_issue_status", "a6e800ff490dd5fa")),
+      countedKind(tool("triage.set_issue_status", "0123456789abcdef")),
+    ],
+    [
+      countedKind(tool("bun.test", "src/a.test.ts")),
+      countedKind(tool("bun.test", "src/b.test.ts")),
+    ],
+    [
+      counted(
+        "cd ~/.cache/agent-scratch/$w\nPYTHONPATH=x python -m pytest -q | grep ok",
+      ),
+      counted("PYTHONPATH=x python3 -m pytest | rg ok"),
+    ],
+    [counted("env A=1 opencode2 debug"), counted("cat f; env opencode2 debug")],
+    [
+      counted("sh /home/someone/upkeep.sh | jq ."),
+      counted("sh /home/someone/upkeep.sh"),
+    ],
+    [
+      counted(
+        "dot run --timeout 5 -- bun run --watch src/index.ts | sed s/a/b/",
+      ),
+      counted("bun run src/index.ts"),
+    ],
+    [counted("$(mise which bun) test"), counted("bun test")],
+    [counted("$(command -v bun) test"), counted("bun test")],
+    [
+      counted("git -C /home/someone/x worktree remove --force y"),
+      counted("git worktree remove --force y"),
+    ],
+    [counted("git -c a=b diff"), counted("git diff")],
+    [counted("env FOO=1 cmd"), counted("FOO=1 cmd")],
+    [counted("./dist/upkeep work list"), counted("/usr/bin/upkeep work list")],
+    [
+      counted("/home/someone/repos/x/.venv/bin/python -m pytest"),
+      counted("$B/python -m pytest"),
+    ],
+    [paths("/proc/1876316/*"), paths("/proc/3570355/*")],
+    [
+      paths("/sys/class/power_supply/AC/*"),
+      paths("/sys/class/power_supply/BAT0/*"),
+    ],
+    [
+      paths("/var/tmp/upkeep-shepherd-review1234/a/*"),
+      paths("/var/tmp/upkeep-shepherd-review5678/*"),
+    ],
+    [
+      paths("/home/someone/.cache/upkeep/review-phone-flow/packages/*"),
+      paths("/home/someone/.cache/upkeep/review-phone-flow/packages/src/*"),
+    ],
+  ];
+
+  expect(pairs.filter(([a, b]) => a === undefined || a !== b)).toEqual([]);
+  expect(pairs.flat().join("\n")).not.toMatch(/someone|\d{4}|token/);
+});
+
+test("a name leaves out usernames, process ids and token files", () => {
+  const names = [
+    counted('curl -H "a: $(<~/.config/upkeep/cli.token)" localhost'),
+    counted("<~/.config/upkeep/cli.token"),
+    counted("ssh someone@host uptime"),
+    counted("kill 123456"),
+    paths("/run/user/1000/hypr/*"),
+    paths("/var/lib/someone/x/*"),
+    paths(
+      "/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice/*",
+    ),
+  ];
+
+  expect(names.join("\n")).not.toMatch(/someone|\d{4}|token/);
+});
+
+test("nothing is named when there's nothing to call it", () => {
+  expect(counted('"$P" x')).toBeUndefined();
+  expect(counted("A=1")).toBeUndefined();
+  expect(countedKind({ action: "git.write *", resources: ["*"] })).toBe(
+    undefined,
+  );
+  expect(counted("echo hi")).toBe("shell echo");
+});
+
+test("nothing that might bring Home Assistant down ever lasts", () => {
+  const commands = [
+    "ssh homeassistant reboot",
+    "ssh root@homeassistant.local 'sudo poweroff'",
+    'ssh green "cd /config; reboot"',
+    "ssh 10.0.0.2 shutdown -h now",
+    "ssh haos ./maintain.sh",
+    "docker restart homeassistant",
+    "docker stop hassio_supervisor",
+    "docker kill home-assistant",
+    "docker compose -f ha/home-assistant.yml down",
+    "ha host reboot",
+    "ha host shutdown",
+    "ha core restart",
+    "ha core stop",
+    "ha core update --version 1",
+    "ha core rebuild",
+    "ha supervisor restart",
+    "ha os update",
+    "ha backups restore abc",
+    "ha --no-progress su update",
+    "ha apps stop core_ssh",
+    "bash -c 'ha core re\"\"start'",
+    "ha core $ACTION",
+    "curl -X POST http://x/api/services/homeassistant/restart",
+    "curl -X POST $HA/api/services/homeassistant/stop",
+    "curl -X POST $HA/api/services/hassio/host_reboot",
+    "curl -X POST $HA/api/services/update/install",
+    "curl -X POST http://supervisor/core/restart",
+    "curl $HA/api/hassio/host/reboot",
+    "curl $HA/api/services/$SERVICE",
+    "ha-bridge homeassistant restart",
+    "ha-bridge hassio host-reboot",
+    "ha-bridge update install core",
+    "ha-bridge agent call call_action x",
+    'python3 -c \'call_service("homeassistant", "restart")\'',
+    "systemctl --user restart home-assistant.service",
+    "systemctl stop hass",
+    "virsh shutdown haos",
+    "pkill -f hass",
+    "sudo reboot",
+    "systemctl poweroff",
+  ];
+
+  expect(commands.filter((each) => mayLast(shell(each)))).toEqual([]);
+  expect(
+    mayLast({
+      ...shell("docker compose restart"),
+      directory: `${project}/home-assistant`,
+    }),
+  ).toBe(false);
+
+  const tools = [
+    tool("ha-bridge.call_action", "homeassistant.restart"),
+    tool("ha-bridge.call_action", "hassio.host_shutdown"),
+    tool("ha-bridge.call_action", "update.install"),
+    tool("ha-bridge.call_action", "script.turn_on"),
+    tool("ha-bridge.call_action", "takes-home-assistant-down"),
+    tool("ha-bridge.fire_event", "x"),
+    tool("dot.homeassistant_stop"),
+    tool("systemd.unit_restart", "home-assistant.service"),
+    tool("systemd.unit_stop", "hass.service"),
+    tool("pitchfork.restart", "homeassistant/dev"),
+    tool("system-bridge.run_service_action", "home-assistant restart"),
+    tool("bun.exec", "ha core restart"),
+    ...[
+      "home-assistant_homeassistant__call_action",
+      "home-assistant_hassio__restart_app",
+      "home-assistant_update__install",
+      "home-assistant_backup__restore_backup",
+      "homeassistant_homeassistant__restart",
+    ].map((action) => ({ action, resources: ["*"] })),
+  ];
+
+  expect(tools.filter((each) => mayLast(each))).toEqual([]);
+});
+
+test("what's on the user's list never lasts", () => {
+  const listed = { ...shell("git status"), action: "shell.listed" };
+  const required = { ...tool("gh.pr_create"), required: true };
+
+  expect([listed, required].map(mayLast)).toEqual([false, false]);
+  expect([listed, required].map(lastingKinds)).toEqual([undefined, undefined]);
+});
+
+test("ordinary work in a folder called home-assistant still lasts", () => {
+  const directory = "/home/someone/repos/home-assistant/core";
+
+  const commands = [
+    "git status",
+    "git push origin main",
+    'git commit -am "Restart the poller after an update"',
+    `cd ${directory} && git add -A`,
+    "bun test",
+    "mise run check",
+    "git worktree list",
+  ];
+
+  expect(
+    commands.filter(
+      (command) => !lastingKinds({ ...shell(command), directory }),
+    ),
+  ).toEqual([]);
+  expect(lastingKinds(tool("gh.pr_create", "home-assistant/core"))).toEqual([
+    "gh.pr_create home-assistant/core",
+  ]);
+});

@@ -14,7 +14,7 @@ import {
   replyFor,
   type SettledPermission,
 } from "@upkeep/api/held/Schema";
-import { permissionKind } from "@upkeep/api/held/permission-format";
+import { countedKind } from "@upkeep/api/held/kinds";
 import { redactSecrets } from "@upkeep/api/held/redact";
 import { DateTime, Effect, Schema, Struct } from "effect";
 import type { SqlClient } from "effect/sql";
@@ -150,7 +150,7 @@ export const make = (sql: SqlClient.SqlClient) => {
       (session, request, machine, asked_at, asked, required, kind)
       VALUES (${input.session}, ${input.request}, ${input.machine}, ${at},
         ${JSON.stringify(facts)}, ${input.required === true ? 1 : 0},
-        ${permissionKind(facts) ?? null})
+        ${countedKind(facts) ?? null})
       ON CONFLICT (session, request) DO NOTHING`;
 
     yield* sql`DELETE FROM permission_records WHERE asked_at < ${yield* cutoff}`;

@@ -154,5 +154,5 @@ test("the third request of a kind in a week is raised once, and the user's list 
     undefined,
     3,
   ]);
-  expect(result[3]?.kind).toBe("shell git push *");
+  expect(result[3]?.kind).toBe("shell git push");
 });
