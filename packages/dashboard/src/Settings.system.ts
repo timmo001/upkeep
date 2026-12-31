@@ -237,7 +237,18 @@ const seed = Effect.gen(function* () {
   yield* connect([]);
 }).pipe(Effect.orDie);
 
-type Act = never;
+/** Whether the database refuses to take a saved answer back. */
+type Act = { readonly refuseRemove: boolean };
+
+const act = ({ refuseRemove }: Act) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+
+    if (refuseRemove)
+      yield* sql`CREATE TRIGGER refuse_remove BEFORE UPDATE ON standing_answers
+        BEGIN SELECT RAISE(ABORT, 'refused'); END`;
+    else yield* sql`DROP TRIGGER refuse_remove`;
+  }).pipe(Effect.orDie);
 
 const ServerView = Schema.Struct({
   settings: Settings,
@@ -250,13 +261,18 @@ const ServerView = Schema.Struct({
   computers: Schema.Array(Computer),
   /** The saved answers not removed. */
   standing: Schema.Array(Schema.String),
+  refusingRemove: Schema.Boolean,
 });
 
 const observe = Effect.gen(function* () {
   const infra = yield* Infra.Service;
   const held = yield* Held.Service;
+  const sql = yield* SqlClient.SqlClient;
+  const refusal = yield* sql`SELECT name FROM sqlite_master
+    WHERE type = 'trigger' AND name = 'refuse_remove'`;
 
   return {
+    refusingRemove: refusal.length > 0,
     standing: (yield* held.standing()).map((answer) => answer.id),
     settings: Schema.encodeSync(Settings)(yield* infra.settings()),
     profiles: Schema.encodeSync(Profiles)(yield* infra.profiles()),
@@ -297,8 +313,8 @@ const ViewSchema = Schema.Struct({
       headings: Schema.Array(Schema.String),
       rows: Schema.Array(Schema.String),
       failed: Schema.String,
-      /** The answer whose Remove was last confirmed, "" before one. */
-      removed: Schema.String,
+      /** How many Removes have been confirmed. */
+      tries: Schema.Number,
     }),
   ),
   settings: Schema.NullOr(Form),
@@ -1071,9 +1087,10 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
   id: "settings",
   // The harness holds frames while an action runs, so a page change can't run as a View Transition there: it changes straight away, as it does with none
   initScript: `${initScript}\n  document.startViewTransition = undefined;\n`,
-  maxSteps: 17,
+  maxSteps: 20,
   sheet: "settings",
   seed,
+  act,
   observe,
   view: ViewSchema,
   look: (page) =>
@@ -1184,7 +1201,7 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
             rows: rows.map((each) => each.getAttribute("data-standing") ?? ""),
             failed:
               list.querySelector("[role=alert]")?.textContent?.trim() ?? "",
-            removed: document.body.dataset["removed"] ?? "",
+            tries: Number(document.body.dataset["tries"] ?? "0"),
           };
         })(),
         settings: formOf("times", "settings"),
@@ -1653,7 +1670,9 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
               `[data-standing="${id}"] [data-remove]`,
             );
 
-          document.body.dataset["removed"] = id;
+          document.body.dataset["tries"] = String(
+            Number(document.body.dataset["tries"] ?? "0") + 1,
+          );
 
           if (remove instanceof HTMLElement) remove.click();
         }, action.id);
@@ -1733,17 +1752,27 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
     }
   },
   choices: (w, _snap, view) => {
-    // Saved answers first, in every run: one is removed
-    if (serverView(w, ServerView).standing.includes("standing_demo"))
+    // Saved answers first, in every run: a Remove the database refuses, then one it takes
+    const { standing, refusingRemove } = serverView(w, ServerView);
+
+    if (standing.includes("standing_demo")) {
+      if (view.answers === null)
+        return [step(drive<DriveAct, Act>({ kind: "answers" }))];
+
+      // The refusal goes on before the first try, and off once it has been said
       return [
-        step(
-          drive<DriveAct, Act>(
-            view.answers === null
-              ? { kind: "answers" }
-              : { kind: "removeAnswer", id: "standing_demo" },
-          ),
-        ),
+        refusingRemove === (view.answers.failed !== "")
+          ? step<DriveAct, Act>({
+              server: { refuseRemove: !refusingRemove },
+            })
+          : step(
+              drive<DriveAct, Act>({
+                kind: "removeAnswer",
+                id: "standing_demo",
+              }),
+            ),
       ];
+    }
 
     const out: Array<ReturnType<typeof step<DriveAct, Act>>> = [
       step({ page: { kind: "resize", to: "wide" } }),
@@ -1896,11 +1925,18 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
         listed.map(([, id]) => id),
       ]);
 
-      if (view.answers.removed !== "")
+      // The first Remove is refused: it says so in plain words and keeps the answer. The second takes it
+      if (view.answers.tries === 1)
         expect(
-          standing.includes(view.answers.removed),
+          [view.answers.failed, standing.includes("standing_demo")],
+          "a-refused-remove-says-so",
+        ).toEqual(["Couldn't remove this answer. Try again.", true]);
+
+      if (view.answers.tries === 2)
+        expect(
+          [view.answers.failed, standing.includes("standing_demo")],
           "a-removed-answer-is-gone",
-        ).toEqual(false);
+        ).toEqual(["", false]);
     }
 
     if (!view.present) return;
