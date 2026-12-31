@@ -14,7 +14,9 @@
  * that picking and jumping to an item picks it (one history entry on a
  * narrow screen, none on a wide one) and the chevron returns to the list with
  * its row focused, that a permission offers the server's answers in its
- * order with Deny set apart, that a chip says what an item is, that the
+ * order with Deny set apart, and that a card an older server left still shows
+ * and takes Allow always and Allow for (both pressed first in every run),
+ * that a chip says what an item is, that the
  * card lists exactly the server's choices as radios with the recommended one
  * marked and the Answer button, that only a decision that asks gets a text
  * box (a GitHub ask, a failure or an output with no choices gets Open and
@@ -53,6 +55,7 @@ import {
 import { isSkillsSubject, pushNowSubject } from "@upkeep/api/runs/heal";
 import * as Sessions from "@upkeep/api/sessions/Service";
 import { Effect, Match, Schema } from "effect";
+import { SqlClient } from "effect/sql";
 import {
   choicesOf,
   closedLine,
@@ -95,6 +98,20 @@ const item = (
     extra,
   );
 
+/** What an older server put on a permission card. */
+const oldChoices = [
+  { id: "allow-once", label: "Allow once" },
+  { id: "allow-always", label: "Allow always" },
+  { id: "allow-for", label: "Allow for\u2026" },
+  { id: "deny", label: "Deny" },
+];
+
+/** A card from before for each of its old answers, pressed first in every run. */
+const oldAnswers = [
+  { title: "Old card, always", choice: "allow-always" },
+  { title: "Old card, for", choice: "allow-for", scope: "all-repos" },
+] as const;
+
 const seed = Effect.gen(function* () {
   const held = yield* Held.Service;
   const sessions = yield* Sessions.Service;
@@ -113,6 +130,16 @@ const seed = Effect.gen(function* () {
   yield* held.hold(
     item("permission", "permission", "Run the migration", { area: "work" }),
   );
+
+  // Cards an older server left, with answers nothing offers now
+  const sql = yield* SqlClient.SqlClient;
+
+  for (const { title } of oldAnswers) {
+    const card = yield* held.hold(item(title, "permission", title));
+
+    yield* sql`UPDATE held SET choices = ${JSON.stringify(oldChoices)} WHERE id = ${card.id}`;
+  }
+
   yield* held.hold(
     item("review", "review", "Review the plan", {
       area: "work",
@@ -266,17 +293,21 @@ const act = (action: Act) =>
 
 const ServerView = Schema.Struct({
   held: Schema.Array(HeldSchema),
+  answered: Schema.Array(HeldSchema),
   sessions: Schema.Array(
     Schema.Struct({ id: Schema.String, coordinator: Schema.String }),
   ),
 });
 
 const observe = Effect.gen(function* () {
-  const held = yield* (yield* Held.Service).list({});
+  const service = yield* Held.Service;
+  const held = yield* service.list({});
+  const answered = yield* service.list({ states: ["answered"] });
   const sessions = yield* (yield* Sessions.Service).list({});
 
   return {
     held: Schema.encodeSync(Schema.Array(HeldSchema))(held),
+    answered: Schema.encodeSync(Schema.Array(HeldSchema))(answered),
     sessions: sessions.map((session) => ({
       id: session.id,
       coordinator: session.owner.coordinator,
@@ -373,6 +404,10 @@ const ViewSchema = Schema.Struct({
       pageBefore: Schema.NullOr(Schema.String),
       added: Schema.Number,
     }),
+  ),
+  /** What the last press of an old card's answer found: the card, and whether its button or menu was there; null before one. */
+  oldPress: Schema.NullOr(
+    Schema.Struct({ id: Schema.String, found: Schema.Boolean }),
   ),
   /** What the last press of a row's own answer found: the row, what was picked and the page before and after; null before one. */
   quickPress: Schema.NullOr(
@@ -481,6 +516,12 @@ type DriveAct =
   | { readonly kind: "pick"; readonly held: string; readonly choice: string }
   | { readonly kind: "answer"; readonly held: string; readonly answer: string }
   | { readonly kind: "scope"; readonly held: string; readonly scope: string }
+  | {
+      readonly kind: "old";
+      readonly held: string;
+      readonly answer: string;
+      readonly scope?: string;
+    }
   | { readonly kind: "text"; readonly held: string }
   | { readonly kind: "dismiss"; readonly held: string }
   | {
@@ -530,7 +571,7 @@ const chips = new Map([
 
 export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
   id: "decisions",
-  maxSteps: 12,
+  maxSteps: 16,
   sheet: "decisions",
   seed,
   act,
@@ -786,6 +827,10 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
                 pageBefore: pending.pageBefore,
                 added: history.length - pending.historyBefore,
               }
+            : null,
+        oldPress:
+          pending?.kind === "old"
+            ? { id: pending.id, found: pending.found }
             : null,
         quickPress:
           pending?.kind === "quick"
@@ -1267,6 +1312,38 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
         return press(`[data-answer="${action.answer}"]`, action.held);
       case "scope":
         return choose('[data-answer="allow-for"]', action.held, action.scope);
+      case "old": {
+        const selector = `[data-answer="${action.answer}"]`;
+
+        const found = await page.evaluate(
+          ({ held, selector }) => {
+            const card = document
+              .querySelector("upkeep-app")
+              ?.shadowRoot?.querySelector("upkeep-decisions")
+              ?.shadowRoot?.querySelector(
+                `[data-detail] upkeep-held-card[data-held="${held}"]`,
+              )?.shadowRoot;
+
+            const target = card?.querySelector(selector);
+            const found = target != null && !target.hasAttribute("disabled");
+
+            document.body.dataset["pending"] = JSON.stringify({
+              kind: "old",
+              id: held,
+              found,
+            });
+
+            return found;
+          },
+          { held: action.held, selector },
+        );
+
+        if (!found) return;
+
+        return action.scope === undefined
+          ? press(selector, action.held)
+          : choose(selector, action.held, action.scope);
+      }
       case "text":
         await page.evaluate((held) => {
           const field = document
@@ -1356,6 +1433,26 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
   },
   choices: (w, _snap, view) => {
     const server = serverView(w, ServerView);
+
+    // The old cards are answered before anything else, so every run does it.
+    // At the width the page opened at: a jump on a phone opens the card as a page
+    for (const { title, choice, ...rest } of oldAnswers) {
+      const card = server.held.find(
+        (held) => held.title === title && held.state === "open",
+      );
+
+      if (card === undefined) continue;
+
+      return [
+        step(
+          drive<DriveAct, Act>(
+            view.detail?.id === card.id
+              ? { kind: "old", held: card.id, answer: choice, ...rest }
+              : { kind: "jump", held: card.id },
+          ),
+        ),
+      ];
+    }
 
     // Once the page can be a phone, a run's next step presses a fold in the Needs-you drawer, which only a phone has
     if (view.railPress === null)
@@ -1608,6 +1705,28 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
             ? ["do-it"]
             : [],
       );
+    }
+
+    // An old card's answer still answers it, with what it said
+    if (view.oldPress !== null) {
+      const { id, found } = view.oldPress;
+      const answered = server.answered.find((held) => held.id === id);
+
+      const old = oldAnswers.find((each) => each.title === answered?.title);
+
+      expect(found, "an-old-card-can-be-pressed").toEqual(true);
+      expect(
+        [
+          answered?.state,
+          answered?.answer?.choice,
+          answered?.answer?.scope ?? null,
+        ],
+        "an-old-answer-still-answers",
+      ).toEqual([
+        "answered",
+        old?.choice,
+        old !== undefined && "scope" in old ? old.scope : null,
+      ]);
     }
 
     // Pressing a row's own answer answers it without opening the row: what was picked and the page are as they were
