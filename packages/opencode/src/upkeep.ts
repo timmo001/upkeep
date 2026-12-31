@@ -135,41 +135,58 @@ export const call = (service: string, op: string, input: object | null) =>
 /** A reply's fields that only add to it, so it can go without them. Never `files`: a reply without its picture isn't the one meant. */
 const extras: ReadonlySet<string> = new Set(["suggestions", "spoken"]);
 
+/** What `sessions.end` can go without: the server records an end from the plugin's token that has no `by` as an agent's, unnamed. No other tool's `by` is ever left out. */
+const endExtras: ReadonlySet<string> = new Set(["by", "reason"]);
+
 /**
  * A tool call. An installed binary older than a reply's `suggestions` or
- * `spoken` refuses the whole reply, and the plugin's checkout can be ahead of
- * it, so it's sent again without them.
+ * `spoken`, or than the `by` and `reason` of `sessions.end`, refuses the whole
+ * call, and the plugin's checkout can be ahead of it, so it's sent again
+ * without them.
  */
 export const callTool = (
   service: string,
   op: string,
   input: object | null,
   send = call,
+  token = pluginToken,
 ) =>
   send(service, op, input).pipe(
-    Effect.catch((error) => {
-      // The binary's refusal names every field it doesn't know
-      const refused = /takes no fields? (.*?) here/.exec(error.message)?.[1];
+    Effect.catch((error) =>
+      Effect.gen(function* () {
+        // The binary's refusal names every field it doesn't know
+        const refused = /takes no fields? (.*?) here/.exec(error.message)?.[1];
 
-      const names = [...(refused ?? "").matchAll(/(\w+)/g)].map(
-        ([name]) => name,
-      );
+        const names = [...(refused ?? "").matchAll(/(\w+)/g)].map(
+          ([name]) => name,
+        );
 
-      if (
-        input === null ||
-        names.length === 0 ||
-        !names.every((name) => extras.has(name) && name in input)
-      )
-        return Effect.fail(error);
+        const spare =
+          service === "sessions" && op === "end" ? endExtras : extras;
 
-      return send(
-        service,
-        op,
-        Object.fromEntries(
-          Object.entries(input).filter(([name]) => !names.includes(name)),
-        ),
-      );
-    }),
+        if (
+          input === null ||
+          names.length === 0 ||
+          !names.every((name) => spare.has(name) && name in input)
+        )
+          return yield* Effect.fail(error);
+
+        // Without the plugin's token the call is the machine's own pairing's, and with no `by` that can be recorded as the user's
+        if (
+          names.includes("by") &&
+          (yield* Effect.promise(() => token())) === undefined
+        )
+          return yield* Effect.fail(error);
+
+        return yield* send(
+          service,
+          op,
+          Object.fromEntries(
+            Object.entries(input).filter(([name]) => !names.includes(name)),
+          ),
+        );
+      }),
+    ),
   );
 
 const decodeManifest = Schema.decodeUnknownEffect(

@@ -73,6 +73,46 @@ test("a binary that doesn't know a reply's suggestions still sends the reply, wi
   expect(gone.message).toBe("RequestNotFound");
 });
 
+test("a binary that doesn't know the end of a session's by and reason still ends it, without them; another tool's by is never left out", async () => {
+  const sent: Array<object | null> = [];
+
+  const older: typeof call = (_service, _op, input) =>
+    Effect.suspend(() => {
+      sent.push(input);
+
+      return input !== null && "by" in input
+        ? Effect.fail(
+            new Tool.Error({
+              message:
+                'sessions.end takes no fields "by", "reason" here, so nothing was sent',
+            }),
+          )
+        : Effect.succeed("sent");
+    });
+
+  const input = { session: "ses_other", by: "ses_mine", reason: "Done" };
+  const token = async () => "upk_plugin";
+
+  expect(
+    await Effect.runPromise(callTool("sessions", "end", input, older, token)),
+  ).toBe("sent");
+  expect(sent).toEqual([input, { session: "ses_other" }]);
+
+  for (const [service, op, plugin] of [
+    ["held", "withdraw", token],
+    ["work", "update", token],
+    // the machine's own pairing, which could be recorded as the user
+    ["sessions", "end", async () => undefined],
+  ] as const) {
+    sent.length = 0;
+
+    await Effect.runPromise(
+      callTool(service, op, input, older, plugin).pipe(Effect.flip),
+    );
+    expect(sent).toEqual([input]);
+  }
+});
+
 const send = { tag: "coordinators.send", empty: false, fixed: {} };
 
 test("a pull-back of a held item is stamped with the calling session and by system, over the agent's own", () => {
