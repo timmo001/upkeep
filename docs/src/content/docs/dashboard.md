@@ -80,13 +80,18 @@ or is a drawer, every one is pinned at the top of the chat with its command and
 The card under the chat writes to the chat on show: the coordinator, or, with an
 agent open, that agent. The hint, **Send**, **Stop**, the queue, commands,
 skills, files and the model are then the agent's, and a message you send shows in
-its chat. Its coordinator is told what you wrote without being woken for it.
+its chat. Its coordinator is told what you wrote without being woken for it:
+your words go in front of the next message it's sent. When that's a message of
+yours, your bubble shows what you typed, with **What you wrote to an agent** (or
+**to 2 agents**) folded under it, each entry linking to the agent's chat. **Copy
+message** gives only what you typed.
 
 Some agents can't be written to: one that has ended or hasn't started yet, one
 whose computer is away, an automation's own, and a subagent another agent
 started. The card says so in a note above the box before anything is sent, and
 **Send** then goes to the coordinator, with the agent's name in front of your
-words. A draft already in the box stays there, also when the agent ends while you
+words. For one that has ended, the chat already says why at its top, so the note
+only says where **Send** goes. A draft already in the box stays there, also when the agent ends while you
 type. Nothing you sent is ever moved to someone else: one that didn't go stays as
 a bubble in the chat you typed it in, and **Retry** sends it to the same place.
 
@@ -545,9 +550,9 @@ in a toast.
 The jump button's menu asks the wiki, the work, the sessions and the log at
 once, each group showing as its answer arrives, and matches coordinators by
 name. A result opens where it lives: a wiki page in its own sheet, work in
-Work, a session in the chat, a log row in the Log. Ended agents show once you
-type, marked **ended** and below the live ones. Pages also open from links
-and the knowledge lists. **Machines** opens its section of Settings.
+Work, a session in the chat, a log row in the Log. Ended agents show once you've
+typed two characters, marked **ended** and below the live ones. Pages also open
+from links and the knowledge lists. **Machines** opens its section of Settings.
 
 ### Sharing to the dashboard
 

@@ -8087,6 +8087,59 @@ test("what the user writes to an agent goes to its coordinator once, in front of
   });
 });
 
+test("a coordinator's transcript gives the user's words a message carried apart from what was typed, also after a restart, and one that no longer matches stays whole", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const sessions = yield* Service;
+      const own = yield* coordinatorOf(upkeep);
+      const worker = yield* begin({ work: (yield* newWork(upkeep)).id });
+
+      yield* sessions.say(
+        { key: "msg_agent", session: worker.id, text: "Keep it\nshort" },
+        true,
+      );
+      yield* sessions.say(
+        { key: "msg_next", session: own.id, text: "Next\n\n---" },
+        true,
+      );
+      yield* settle;
+
+      const sent =
+        (yield* fixture.delivered).find((each) => each.key === "msg_next")
+          ?.message ?? "";
+      const at = yield* DateTime.now;
+
+      const read = Effect.fnUntraced(function* (text: string) {
+        yield* Ref.set(fixture.transcript, [
+          { id: "msg_next", role: "user", text, at },
+        ]);
+
+        return (yield* Service.use((each) =>
+          each.transcript({ session: own.id, limit: 40 }),
+        )).messages[0];
+      });
+
+      return {
+        sent,
+        worker: worker.id,
+        split: yield* read(sent),
+        changed: yield* read(sent.replace("short", "long")),
+        restarted: yield* afterRestart(read(sent)),
+      };
+    }),
+  );
+
+  expect(result.sent).toStartWith("The user wrote to your agents directly.");
+  expect(result.split?.text).toBe("Next\n\n---");
+  expect(result.split?.told).toEqual([
+    { session: result.worker, title: "Worker", text: "Keep it\nshort" },
+  ]);
+  expect(result.restarted).toEqual(result.split);
+  expect(result.changed?.text).toContain("> long");
+  expect(result.changed?.told).toBeUndefined();
+});
+
 test("an agent says who ended it: the user, or nobody when it's gone from OpenCode, and a run's own takes no messages", async () => {
   const result = await run(
     Effect.gen(function* () {

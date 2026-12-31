@@ -3,7 +3,8 @@
  * told in front of the next message Upkeep sends it, without being woken for
  * it, and until the agent has answered no other agent ends it.
  */
-import type { CoordinatorId } from "@upkeep/api/ids";
+import { type CoordinatorId, SessionId } from "@upkeep/api/ids";
+import type { TranscriptMessage } from "@upkeep/api/sessions/Schema";
 import { DateTime, Effect, Semaphore } from "effect";
 import type { SqlClient } from "effect/sql";
 
@@ -34,6 +35,17 @@ const inFrontOf = (words: ReadonlyArray<Words>, message: string) =>
   ]
     .filter((part) => part !== "")
     .join("\n\n");
+
+/** What was typed, when `sent` really starts with these words put in front of it. */
+const typedIn = (words: ReadonlyArray<Words>, sent: string) => {
+  const front = inFrontOf(words, "");
+
+  if (sent === front) return "";
+
+  return sent.startsWith(`${front}\n\n`)
+    ? sent.slice(front.length + 2)
+    : undefined;
+};
 
 export const userWords = Effect.fnUntraced(function* (
   sql: SqlClient.SqlClient,
@@ -155,6 +167,44 @@ export const userWords = Effect.fnUntraced(function* (
         Effect.ensuring(Effect.sync(() => sending.delete(key))),
       );
 
+  /**
+   * These messages, with what each of the user's carried of their words split
+   * off as `told`. One that no longer matches its rows is left whole.
+   */
+  const splitFrom = Effect.fnUntraced(function* (
+    messages: ReadonlyArray<TranscriptMessage>,
+  ) {
+    const ids = messages.flatMap((message) =>
+      message.role === "user" ? [message.id] : [],
+    );
+
+    if (ids.length === 0) return messages;
+
+    // The order they were put in front in
+    const rows =
+      yield* sql<Words>`SELECT * FROM session_user_words WHERE ${sql.in("sent", ids)}
+        ORDER BY at, rowid`.pipe(Effect.orDie);
+
+    if (rows.length === 0) return messages;
+
+    return messages.map((message) => {
+      const words = rows.filter((said) => said.sent === message.id);
+      const text =
+        words.length === 0 ? undefined : typedIn(words, message.text);
+
+      return text === undefined
+        ? message
+        : Object.assign({}, message, {
+            text,
+            told: words.map((said) => ({
+              session: SessionId.make(said.session),
+              title: said.title,
+              text: said.text,
+            })),
+          });
+    });
+  });
+
   /** Drops what its coordinator was told before `cutoff`. */
   const prune = (cutoff: string) =>
     sql`DELETE FROM session_user_words WHERE told_at IS NOT NULL AND at < ${cutoff}`.pipe(
@@ -169,6 +219,7 @@ export const userWords = Effect.fnUntraced(function* (
     unanswered,
     lastAt,
     inFront,
+    splitFrom,
     prune,
   };
 });

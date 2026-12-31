@@ -481,6 +481,15 @@ export const RecordMedia = Schema.Struct({
 
 export interface RecordMedia extends Schema.Schema.Type<typeof RecordMedia> {}
 
+/** What the user wrote to an agent, as a message carried it to the agent's coordinator. */
+export const ToldWords = Schema.Struct({
+  session: SessionId,
+  title: Schema.String,
+  text: Schema.String,
+});
+
+export interface ToldWords extends Schema.Schema.Type<typeof ToldWords> {}
+
 /** One message in a session's transcript, as OpenCode keeps it. */
 export const TranscriptMessage = Schema.Struct({
   id: Schema.NonEmptyString,
@@ -505,6 +514,11 @@ export const TranscriptMessage = Schema.Struct({
    * what it expanded to.
    */
   command: Schema.optionalKey(TypedCommand),
+  /**
+   * What the user wrote to agents that this message of theirs carried in front,
+   * filled in by the server: `text` is then only what was typed.
+   */
+  told: Schema.optionalKey(Schema.Array(ToldWords)),
   /**
    * The pictures and videos a reply points at on its machine, filled in by
    * the server once the worker has sent them.

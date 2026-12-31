@@ -474,6 +474,8 @@ const startWaits = 15;
 /** A machine away longer than this is taken to be off, and a start fails at once. */
 const awayBriefly = Duration.minutes(1);
 const keptFor = Duration.days(7);
+/** The user's words stay longer, as transcripts are split by them. */
+const toldKeptFor = Duration.days(90);
 
 /** How long a reviewer's or researcher's report has been out before the sweep ends it: a newer one is the idle event's, which tells the coordinator first. */
 const reportedFor = Duration.minutes(10);
@@ -680,7 +682,7 @@ export const layerSql = Layer.effectContext(
       return media;
     });
 
-    /** These messages with what only the server knows of them: the command typed, the media kept. */
+    /** These messages with what only the server knows of them: the command typed, the media kept, the user's words carried. */
     const withAdded = Effect.fnUntraced(function* (
       session: string,
       messages: ReadonlyArray<TranscriptMessage>,
@@ -688,7 +690,7 @@ export const layerSql = Layer.effectContext(
       const typed = yield* commandsOf(session, messages);
       const kept = yield* mediaOf(session, messages);
 
-      return messages.map((message) => {
+      return (yield* words.splitFrom(messages)).map((message) => {
         const command =
           message.role === "user" ? typed.get(message.id) : undefined;
 
@@ -1048,7 +1050,11 @@ export const layerSql = Layer.effectContext(
       yield* sql`DELETE FROM session_says WHERE at < ${cutoff} AND message IS NOT ${waiting}`.pipe(
         Effect.orDie,
       );
-      yield* words.prune(cutoff);
+      yield* words.prune(
+        DateTime.formatIso(
+          DateTime.subtractDuration(yield* DateTime.now, toldKeptFor),
+        ),
+      );
     });
 
     /** Records a dedupe key; true when it wasn't there. */
@@ -1712,16 +1718,21 @@ export const layerSql = Layer.effectContext(
 
       return yield* (
         command === undefined
-          ? telling(row, opencode, wake.message, (message: string) =>
-              viaWorker(row.machine, (worker) =>
-                worker["worker.message"]({
-                  key: opencode,
-                  session,
-                  message,
-                  ...(extra.skills !== undefined && { skills: extra.skills }),
-                  ...files,
-                }),
-              ),
+          ? // Only the user's own message is filed under its id, so only it is shown split
+            telling(
+              row,
+              wake.reason === "said" ? opencode : `wake:${opencode}`,
+              wake.message,
+              (message: string) =>
+                viaWorker(row.machine, (worker) =>
+                  worker["worker.message"]({
+                    key: opencode,
+                    session,
+                    message,
+                    ...(extra.skills !== undefined && { skills: extra.skills }),
+                    ...files,
+                  }),
+                ),
             ).pipe(Effect.as(undefined))
           : client["worker.command"]({
               key: command.key,
@@ -2590,7 +2601,7 @@ export const layerSql = Layer.effectContext(
 
           const attempt = yield* (
             spec.role === "coordinator" && spec.prompt !== ""
-              ? words.inFront(coordinator, key, spec.prompt, send)
+              ? words.inFront(coordinator, `start:${key}`, spec.prompt, send)
               : send(spec.prompt)
           ).pipe(Effect.result);
 

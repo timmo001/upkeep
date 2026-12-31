@@ -265,6 +265,7 @@ import {
   spoken,
   type Turn,
 } from "./turns.ts";
+import { toldFold, toldStyles } from "./told.ts";
 import {
   allOpen,
   foldKeys,
@@ -687,6 +688,7 @@ export class Chat extends LitElement {
       ${pictureViewerStyles}
 
     ${workStyles}
+    ${toldStyles}
 
     ${agentStyles}
     ${lineStyles}
@@ -2959,93 +2961,94 @@ export class Chat extends LitElement {
     const skills = message.skills ?? [];
 
     return html`<div
-      class="said"
-      data-said=${message.id}
-      ?data-clamped=${folded}
-    >
-      ${
-        saidText(message) === "" && skills.length > 0
-          ? nothing
-          : html`<div
-              class="body"
-              data-message=${message.id}
-              data-renders=${renders}
-              @toggle=${(event: Event) =>
-                foldToggled(event, message.id, (key, open, fallback) =>
-                  this.remember(key, open, fallback),
-                )}
-              @click=${(event: Event) => this.openLinked(event, images)}
-            >
-              ${messageHtml(body, message.id, this.agentsView.open)}
-            </div>`
-      }
-      ${
-        videos.length === 0
-          ? nothing
-          : videoList({
-              videos,
-              address: this.videoAddress,
-              loaded: this.redraw,
-            })
-      }
-      ${
-        images.length === 0 &&
-        files.length === videos.length &&
-        skills.length === 0
-          ? nothing
-          : this.strip(
-              [
-                ...images.map((image, index) => ({
-                  name: image.name,
-                  picture: sourceOf(image),
-                  image: index,
-                })),
-                ...files
-                  .filter((file) => !videoTypes.has(file.mime))
-                  .map((file) => this.sentFile(file)),
-              ],
-              "Attached",
-              skills,
-            )
-      }
-      ${
-        long
-          ? html`<gw-button
-              class="more"
-              size="small"
-              appearance="outlined"
-              variant="neutral"
-              icon=${folded ? phCaretDown : phCaretUp}
-              data-more
-              @click=${() => {
-                if (folded) this.unfolded.add(message.id);
-                else this.unfolded.delete(message.id);
+        class="said"
+        data-said=${message.id}
+        ?data-clamped=${folded}
+      >
+        ${
+          saidText(message) === "" && skills.length > 0
+            ? nothing
+            : html`<div
+                class="body"
+                data-message=${message.id}
+                data-renders=${renders}
+                @toggle=${(event: Event) =>
+                  foldToggled(event, message.id, (key, open, fallback) =>
+                    this.remember(key, open, fallback),
+                  )}
+                @click=${(event: Event) => this.openLinked(event, images)}
+              >
+                ${messageHtml(body, message.id, this.agentsView.open)}
+              </div>`
+        }
+        ${
+          videos.length === 0
+            ? nothing
+            : videoList({
+                videos,
+                address: this.videoAddress,
+                loaded: this.redraw,
+              })
+        }
+        ${
+          images.length === 0 &&
+          files.length === videos.length &&
+          skills.length === 0
+            ? nothing
+            : this.strip(
+                [
+                  ...images.map((image, index) => ({
+                    name: image.name,
+                    picture: sourceOf(image),
+                    image: index,
+                  })),
+                  ...files
+                    .filter((file) => !videoTypes.has(file.mime))
+                    .map((file) => this.sentFile(file)),
+                ],
+                "Attached",
+                skills,
+              )
+        }
+        ${
+          long
+            ? html`<gw-button
+                class="more"
+                size="small"
+                appearance="outlined"
+                variant="neutral"
+                icon=${folded ? phCaretDown : phCaretUp}
+                data-more
+                @click=${() => {
+                  if (folded) this.unfolded.add(message.id);
+                  else this.unfolded.delete(message.id);
 
-                this.requestUpdate();
-              }}
-              >${folded ? "Show more" : "Show less"}</gw-button
-            >`
-          : nothing
-      }
-      ${
-        message.command === undefined
-          ? nothing
-          : sentRow(message.id, message.text, this.workView(false))
-      }
-      ${
-        held === undefined
-          ? nothing
-          : html`<gw-button
-              size="small"
-              appearance="outlined"
-              variant="neutral"
-              data-held=${held}
-              @click=${() =>
-                open?.open({ area: "decisions", params: { held } })}
-              >Open in Decisions</gw-button
-            >`
-      }
-    </div>`;
+                  this.requestUpdate();
+                }}
+                >${folded ? "Show more" : "Show less"}</gw-button
+              >`
+            : nothing
+        }
+        ${
+          message.command === undefined
+            ? nothing
+            : sentRow(message.id, message.text, this.workView(false))
+        }
+        ${
+          held === undefined
+            ? nothing
+            : html`<gw-button
+                size="small"
+                appearance="outlined"
+                variant="neutral"
+                data-held=${held}
+                @click=${() =>
+                  open?.open({ area: "decisions", params: { held } })}
+                >Open in Decisions</gw-button
+              >`
+        }
+      </div>
+      ${toldFold(message, this.agentsView)}`;
   }
 
   /**
