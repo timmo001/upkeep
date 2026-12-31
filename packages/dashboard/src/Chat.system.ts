@@ -1181,6 +1181,13 @@ export default areaTest<Server>({
         "a-chat-is-followed-live-exactly-when-the-setting-is-on",
       ).toEqual(chat.streaming);
 
+    // The suite ends agents as the dashboard does, so the banner names him
+    if (chat.banner === "ended" && view.ended.includes(chat.session))
+      expect(
+        /^You archived this (agent|session) at \d{1,2}:\d{2}/.test(chat.ending),
+        "the-banner-says-who-ended-the-session-and-when",
+      ).toEqual(true);
+
     const own =
       (!asking || written) && server !== undefined && chat.status === "live";
 

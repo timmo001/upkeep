@@ -120,6 +120,7 @@ import {
 } from "@upkeep/api/sessions/Schema";
 import { Service } from "@upkeep/api/sessions/Service";
 import { chatOf, forChat, skillsRefusal } from "@upkeep/api/sessions/catalog";
+import { whoEnded } from "@upkeep/api/sessions/ended";
 import { pictureTypes, type RequestFile, videoTypes } from "@upkeep/api/files";
 import { userThread } from "../requests/thread.ts";
 import { movedText, whenText } from "@upkeep/api/sessions/moved";
@@ -393,16 +394,10 @@ const toOwner = (row: Row): Owner => toSession(row).owner;
 const gone: Ended = { by: "gone" };
 
 /** How the Log says who ended a session and why. */
-const endedWords = ({ by, name, reason }: Ended) =>
+const endedWords = (ended: Ended) =>
   [
-    Match.value(by).pipe(
-      Match.when("user", () => "you archived it"),
-      Match.when("agent", () => `${name ?? "an agent"} ended it`),
-      Match.when("upkeep", () => "Upkeep ended it"),
-      Match.when("gone", () => "it was gone from OpenCode"),
-      Match.exhaustive,
-    ),
-    ...(reason === undefined ? [] : [reason]),
+    whoEnded(ended, "it"),
+    ...(ended.reason === undefined ? [] : [ended.reason]),
   ].join(", ");
 
 /** An answer's session ends as whoever answered it. */

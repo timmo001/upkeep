@@ -182,6 +182,8 @@ const ChatView = Schema.Struct({
   workerOf: Schema.String,
   work: Schema.String,
   banner: Schema.NullOr(Schema.String),
+  /** What the banner of a session that ended or isn't there says. */
+  ending: Schema.String,
   successor: Schema.NullOr(Schema.String),
   /** How many buttons take him back to the coordinator: the worker header's chevron, and nothing else. */
   backs: Schema.Number,
@@ -2202,6 +2204,7 @@ const extra = (page: Page) =>
         workerOf: text(chatRoot?.querySelector(".subtitle [data-coordinator]")),
         work: text(chatRoot?.querySelector(".subtitle [data-work]")),
         banner: attr(chatRoot?.querySelector("[data-banner]"), "data-banner"),
+        ending: text(chatRoot?.querySelector("[data-banner=ended]")),
         successor: attr(
           chatRoot?.querySelector("[data-successor]"),
           "data-successor",

@@ -27,10 +27,11 @@ export const noWayTo = (
   return session.noMessages ?? (away ? "away" : undefined);
 };
 
+/** Why, unless the banner at the top of the chat already says it. */
 const why = (noWay: NoWay, machine: string) =>
   ({
-    missing: "This agent isn't there any more.",
-    ended: "This agent has ended.",
+    missing: undefined,
+    ended: undefined,
     queued: "This agent hasn't started yet.",
     away: `${machine} is away, so this agent can't be written to.`,
     run: "This is a run's own agent, which takes no messages.",
@@ -42,5 +43,9 @@ export const insteadNote = (
   noWay: NoWay,
   coordinator: string,
   machine: string,
-) =>
-  `${why(noWay, machine)} Send goes to ${coordinator}, saying it was typed to this agent.`;
+) => {
+  const send = `Send goes to ${coordinator}, saying it was typed to this agent.`;
+  const because = why(noWay, machine);
+
+  return because === undefined ? send : `${because} ${send}`;
+};

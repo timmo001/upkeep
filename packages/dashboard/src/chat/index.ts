@@ -236,6 +236,7 @@ import {
   pending as pendingOf,
 } from "./outbox.ts";
 import { Catalogs, type Source } from "./catalogs.ts";
+import { endedLine } from "./ended.ts";
 import { insteadNote, type NoWay, noWayTo } from "./recipient.ts";
 import { FromUpkeep } from "./from-upkeep.ts";
 import { withoutItems } from "./items.ts";
@@ -1632,11 +1633,15 @@ export class Chat extends LitElement {
         status: session.state === "ended" ? "ended" : "live",
       }));
 
+    /** An unreachable one stays so: its messages weren't read, so it isn't empty. */
     const changed = (session: Session) =>
       this.revise(id, (view) => ({
         ...view,
         session,
-        status: session.state === "ended" ? "ended" : view.status,
+        status:
+          session.state === "ended" && view.status !== "unreachable"
+            ? "ended"
+            : view.status,
       }));
 
     const successor = (found: Session | undefined) =>
@@ -3786,9 +3791,18 @@ export class Chat extends LitElement {
         ${noteFor(this.connection)}
       </p>`;
 
-    if (status === "ended" || status === "missing")
+    if (
+      status === "ended" ||
+      status === "missing" ||
+      // One that ended while its computer is away reads as unreachable
+      this.view.session?.state === "ended"
+    )
       return html`<p class="banner" role="status" data-banner="ended">
-        ${status === "missing" ? "This session isn't there any more." : "This session has ended."}
+        ${
+          status === "missing"
+            ? "This session isn't there any more."
+            : endedLine(this.view.session, new Date())
+        }
         ${
           successor === undefined
             ? nothing
@@ -3976,7 +3990,7 @@ export class Chat extends LitElement {
     const starts =
       written === undefined &&
       (coordinator.session === undefined ||
-        (session?.id === coordinator.session && status === "ended") ||
+        (session?.id === coordinator.session && session?.state === "ended") ||
         (instead &&
           this.view.family?.get(coordinator.session)?.state === "ended"));
 
