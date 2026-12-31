@@ -201,6 +201,10 @@ const ChatView = Schema.Struct({
   clear: Schema.NullOr(Schema.String),
   /** Whether a message was sent to the selected coordinator from this page, as far as the suite saw. */
   sent: Schema.Boolean,
+  /** The composer says it writes to the coordinator, not the agent on show. */
+  instead: Schema.Boolean,
+  /** What Send is called, which names who it writes to. */
+  sendsTo: Schema.String,
   /** Whether the composer has the page's focus. */
   focused: Schema.Boolean,
   /** The composer card: the box's height and line height, its hint and whether it has a toolbar and Send. */
@@ -1042,10 +1046,12 @@ const doChat = async (page: Page, action: ChatAction) => {
         .querySelector("upkeep-app")
         ?.shadowRoot?.querySelector("upkeep-chat");
 
-      const coordinator = chat?.getAttribute("data-coordinator");
+      const chatKey =
+        chat?.getAttribute("data-worker") ||
+        chat?.getAttribute("data-coordinator");
 
-      if (chat != null && coordinator != null)
-        chat.setAttribute(`data-tear-typed-${coordinator}`, text);
+      if (chat != null && chatKey != null)
+        chat.setAttribute(`data-tear-typed-${chatKey}`, text);
     }, action.text);
   }
 
@@ -1062,10 +1068,12 @@ const doChat = async (page: Page, action: ChatAction) => {
           .querySelector("upkeep-app")
           ?.shadowRoot?.querySelector("upkeep-chat");
 
-        const coordinator = chat?.getAttribute("data-coordinator");
+        const chatKey =
+          chat?.getAttribute("data-worker") ||
+          chat?.getAttribute("data-coordinator");
 
-        if (chat != null && coordinator != null)
-          chat.setAttribute(`data-tear-typed-${coordinator}`, expected ?? "");
+        if (chat != null && chatKey != null)
+          chat.setAttribute(`data-tear-typed-${chatKey}`, expected ?? "");
       },
       [action.kind === "newline" ? `${before}\n` : ""],
     );
@@ -1082,7 +1090,10 @@ const doChat = async (page: Page, action: ChatAction) => {
 
       const button = root?.querySelector("gw-button[data-clear]");
       const box = root?.querySelector("textarea[data-composer]");
-      const coordinator = chat?.getAttribute("data-coordinator");
+
+      const coordinator =
+        chat?.getAttribute("data-worker") ||
+        chat?.getAttribute("data-coordinator");
 
       if (
         chat == null ||
@@ -1120,7 +1131,9 @@ const doChat = async (page: Page, action: ChatAction) => {
         ?.querySelector("upkeep-composer")
         ?.shadowRoot?.querySelector("form.composer");
 
-      const coordinator = chat?.getAttribute("data-coordinator");
+      const coordinator =
+        chat?.getAttribute("data-worker") ||
+        chat?.getAttribute("data-coordinator");
 
       // Whether the text stays depends on whether it went, which only the server knows;
       // that it was sent stays true whatever he types after, since a failed send keeps its bubble
@@ -1702,7 +1715,10 @@ const doChat = async (page: Page, action: ChatAction) => {
         .querySelector("upkeep-app")
         ?.shadowRoot?.querySelector("upkeep-chat");
 
-      const coordinator = chat?.getAttribute("data-coordinator");
+      const coordinator =
+        chat?.getAttribute("data-worker") ||
+        chat?.getAttribute("data-coordinator");
+
       const send = root?.querySelector("[data-send]");
       const menu = root?.querySelector("gw-context-menu");
 
@@ -2081,7 +2097,9 @@ const extra = (page: Page) =>
             .filter((each) => each instanceof HTMLElement)
             .find((row) => row.dataset["key"] === was.key);
 
-    const typed = chat?.getAttribute(`data-tear-typed-${coordinator}`) ?? null;
+    // Drafts and what was sent are each chat's own
+    const chatKey = chat?.getAttribute("data-worker") || coordinator;
+    const typed = chat?.getAttribute(`data-tear-typed-${chatKey}`) ?? null;
     const selected = document.documentElement.dataset["tearSelected"] === "1";
     const tripJson = document.documentElement.dataset["tearTrip"];
     const linkTripJson = document.documentElement.dataset["tearLinkTrip"];
@@ -2214,7 +2232,11 @@ const extra = (page: Page) =>
           composerRoot
             ?.querySelector("gw-button[data-clear]")
             ?.getAttribute("label") ?? null,
-        sent: chat?.hasAttribute(`data-tear-sent-${coordinator}`) === true,
+        sent: chat?.hasAttribute(`data-tear-sent-${chatKey}`) === true,
+        instead: composerRoot?.querySelector("[data-instead]") != null,
+        sendsTo:
+          composerRoot?.querySelector("[data-send]")?.getAttribute("label") ??
+          "",
         focused: composer != null && composerRoot?.activeElement === composer,
         card: {
           box: composer instanceof HTMLElement ? composer.offsetHeight : 0,
@@ -2577,7 +2599,10 @@ const chatPage = browser<void, PageAction | ChatAction, Full>({
           chat?.shadowRoot?.querySelector("upkeep-composer")?.shadowRoot;
 
         const box = root?.querySelector("textarea[data-composer]");
-        const coordinator = chat?.getAttribute("data-coordinator");
+
+        const coordinator =
+          chat?.getAttribute("data-worker") ||
+          chat?.getAttribute("data-coordinator");
 
         if (
           chat != null &&

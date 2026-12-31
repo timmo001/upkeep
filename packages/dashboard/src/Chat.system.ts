@@ -682,7 +682,7 @@ export default areaTest<Server>({
     const { chat } = snap;
     const sections = snap.column.coordinators;
     const mine = sections.find((section) => section.id === chat.coordinator);
-    const typing = `draft for ${chat.coordinator}`;
+    const typing = `draft for ${chat.worker || chat.coordinator}`;
     const quiet = snap.inputs === 0;
     const here = known.includes(chat.session);
 
@@ -1081,11 +1081,29 @@ export default areaTest<Server>({
       );
     }
 
-    // The composer is always the coordinator's: always there, saying what Send does when it has no session
+    // The composer writes to the chat on show, unless that's an agent that
+    // takes no messages: the Upkeep session's subagents, or an ended one
+    const written =
+      asking &&
+      !["ses_sub1", "ses_sub2"].includes(chat.worker) &&
+      chat.status !== "ended" &&
+      chat.status !== "missing";
+
+    // Always there, saying what Send does when there's no session
     expect(chat.draft !== null, "the-composer-is-always-there").toEqual(true);
     expect(chat.noSession, "no-session-notice-when-it-has-none").toEqual(
-      owned?.session === null,
+      !written && owned?.session === null,
     );
+
+    expect(
+      chat.instead,
+      "an-agent-that-takes-none-says-where-send-goes",
+    ).toEqual(asking && !written);
+
+    expect(
+      chat.sendsTo.includes(` ${mine?.name ?? ""}`),
+      "send-names-who-it-writes-to",
+    ).toEqual(!written);
 
     // The composer is a card, never a bar: a box of two lines at least, a toolbar under it, and Send
     expect(
@@ -1124,7 +1142,7 @@ export default areaTest<Server>({
       // What he sent leaves the box at once, wherever it ends up
       expect(chat.draft, "a-sent-message-leaves-the-composer").toEqual("");
 
-      if (known.includes(owned?.session ?? "")) {
+      if (known.includes((written ? chat.worker : owned?.session) ?? "")) {
         expect(chat.note, "a-sent-message-has-no-note").toEqual(null);
         expect(
           chat.pending.includes("failed"),
@@ -1162,7 +1180,10 @@ export default areaTest<Server>({
         lastFollow.live,
         "a-chat-is-followed-live-exactly-when-the-setting-is-on",
       ).toEqual(chat.streaming);
-    const own = !asking && server !== undefined && chat.status === "live";
+
+    const own =
+      (!asking || written) && server !== undefined && chat.status === "live";
+
     const state = view.states[chat.session];
 
     if (!own) {
