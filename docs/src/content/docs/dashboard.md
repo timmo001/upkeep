@@ -249,6 +249,13 @@ while it runs, only the line says what it's doing. On a phone with the keyboard
 up, the line hides while a permission card shows. When there isn't room, the
 permission cards at the foot of the chat scroll, so the message box stays whole.
 
+An ended agent's chat says who ended it, when and why, such as "General ended
+this agent at 18:45: its work is done", with the day too when it wasn't today.
+While its computer is away it still says so, and its messages show once the
+computer is back. You can open it again from its card in the chat, from
+[the command menu](#the-command-menu) or with **Open the session** on a Log row
+about it.
+
 ### Coordinators
 
 The left column loads once, then each change touches one row. A session nothing
@@ -538,7 +545,8 @@ in a toast.
 The jump button's menu asks the wiki, the work, the sessions and the log at
 once, each group showing as its answer arrives, and matches coordinators by
 name. A result opens where it lives: a wiki page in its own sheet, work in
-Work, a session in the chat, a log row in the Log. Pages also open from links
+Work, a session in the chat, a log row in the Log. Ended agents show once you
+type, marked **ended** and below the live ones. Pages also open from links
 and the knowledge lists. **Machines** opens its section of Settings.
 
 ### Sharing to the dashboard
