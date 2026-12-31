@@ -676,6 +676,10 @@ test("a push to a fork's upstream is never covered by a push to origin", async (
   expect(ids(result.card)).toEqual(["allow-once", "allow-exact", "deny"]);
 });
 
+/** A request as a worker tells it when Git says a push could go elsewhere. */
+const unread = (asked: Asked): Asked =>
+  Struct.omit(asked, ["pushRepository"]);
+
 test("a push lasts only when origin can push nowhere but the repository the label names", async () => {
   const result = await run(
     Effect.gen(function* () {
@@ -685,24 +689,17 @@ test("a push lasts only when origin can push nowhere but the repository the labe
 
       const elsewhere = yield* Effect.forEach(
         [
-          shell("git push origin main", { pushRepository: undefined }),
+          unread(shell("git push origin main")),
           shell("git push origin main", { pushRepository: lib }),
-          shell("git status && git push", { pushRepository: undefined }),
+          unread(shell("git status && git push")),
           shell("git -C ../other push origin main"),
           shell("cd ../other && git push origin main"),
-          tool(
-            "git.push_with_lease",
-            "",
-            { remote: "origin" },
-            { pushRepository: undefined },
-          ),
+          unread(tool("git.push_with_lease", "", { remote: "origin" })),
         ],
         (asked) => ask(asked),
       );
 
-      const other = yield* ask(
-        shell("mise run check", { pushRepository: undefined }),
-      );
+      const other = yield* ask(unread(shell("mise run check")));
 
       return { same, elsewhere, other };
     }),
