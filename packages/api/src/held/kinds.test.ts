@@ -408,8 +408,9 @@ test("an entity's settings are one kind, whichever entity", () => {
       input: { entity_id: "light.porch", disabled_by: "user" },
     }),
   ).toBeUndefined();
-  // "update" near Home Assistant is a stopping word, so this tool is asked each time
-  expect(lastingKinds(request)).toBeUndefined();
+  expect(lastingKinds(request)).toEqual([
+    "home-assistant.config__update_entity_settings",
+  ]);
   expect(countedKind(request)).toBe(
     "home-assistant.config__update_entity_settings",
   );
@@ -698,6 +699,145 @@ test("bash is judged and offered as shell is", () => {
   expect(lastingKinds(bash("git status"))).toEqual(["shell git status"]);
 });
 
+test("a card or a tool with ha in its name isn't Home Assistant's, and its config and its own code are", () => {
+  const stops = ["docker compose down", "rm dist/card.js"];
+
+  const at = (directory: string, repository: string) => (command: string) =>
+    mayLast({ ...shell(command), directory, workdir: directory, repository });
+
+  for (const name of ["ha-card-tile-popup", "ha-bridge", "home-assistant-apps"])
+    expect(
+      stops.filter(
+        (each) =>
+          !at(
+            `/home/someone/repos/home-assistant/${name}`,
+            `someone/${name}`,
+          )(each),
+      ),
+    ).toEqual([]);
+
+  for (const [directory, repository] of [
+    ["/home/someone/repos/home-assistant/core", "someone/ha-core"],
+    ["/home/someone/repos/home-assistant/workspace-config", "someone/app"],
+    ["/home/someone/repos/home-assistant", "someone/app"],
+    ["/home/someone/repos/web", "home-assistant/frontend"],
+    ["/home/someone/repos/web", "someone/home-assistant-config"],
+    ["/home/someone/ha-config/packages", "someone/app"],
+    ["/home/someone/.homeassistant", "someone/app"],
+    ["/config", "someone/app"],
+  ] as const)
+    expect(stops.filter(at(directory, repository))).toEqual([]);
+
+  // Going into one from somewhere else counts too
+  expect(
+    [
+      "cd ../core && docker compose down",
+      "cd /home/someone/repos/home-assistant/core && docker compose down",
+    ].filter(
+      at(
+        "/home/someone/repos/home-assistant/ha-bridge",
+        "someone/ha-bridge",
+      ),
+    ),
+  ).toEqual([]);
+});
+
+test("what a message or a title says isn't a command", () => {
+  const directory = "/home/someone/repos/home-assistant/core";
+
+  const inCore = (command: string) => ({
+    ...shell(command),
+    directory,
+    workdir: directory,
+  });
+
+  expect(lastingKinds(inCore('git commit -m "Update the ha card"'))).toEqual([
+    "shell git commit",
+  ]);
+  expect(lastingKinds(inCore("git add src/update.ts"))).toEqual([
+    "shell git add",
+  ]);
+  expect(
+    [
+      "gh pr create --title 'Restart ha' --body 'Reload and remove it'",
+      "gh issue create -t 'ha restart' -b 'poweroff'",
+    ].filter((each) => !mayLast(shell(each))),
+  ).toEqual([]);
+  expect(
+    [
+      tool("dot.git_commit", undefined, { message: "Update the ha card" }),
+      tool("gh.issue_create", undefined, { title: "Stop ha", body: "reboot" }),
+    ].filter((each) => !mayLast(each)),
+  ).toEqual([]);
+
+  // What runs beside a message, inside one or in place of one is still read
+  expect(
+    [
+      'git commit -m "$(ha core stop)"',
+      "git commit -m 'ok' && ha core stop",
+      "git commit -m `ha core stop`",
+      "git fetch --upload-pack='ha core stop' origin",
+      "git -c core.pager='ha core stop' log",
+      "gh alias set x '!ha core stop'",
+      "gh pr create --title ok | ha core stop",
+      "bash -c 'git commit -m x; ha core stop'",
+    ].filter((each) => mayLast(shell(each))),
+  ).toEqual([]);
+});
+
+test("upgrading or removing a tool or a package isn't a task", () => {
+  expect(
+    [
+      "mise upgrade claude",
+      "mise uninstall node@20",
+      "pnpm update",
+      "bun remove left-pad",
+      "npm uninstall left-pad",
+    ].filter((each) => !mayLast(shell(each))),
+  ).toEqual([]);
+  expect(mayLast(tool("mise.upgrade", "claude"))).toBe(true);
+  expect(
+    ["bun run remove", "mise run upgrade", "bun restart", "make down"].filter(
+      (each) => mayLast(shell(each)),
+    ),
+  ).toEqual([]);
+});
+
+test("Home Assistant's own tools go by what the tool does", () => {
+  const mcp = (name: string, input: KindRequest["input"] = {}) => ({
+    ...origin,
+    action: `home-assistant_${name}`,
+    resources: ["*"],
+    input,
+  });
+
+  expect(
+    [
+      mcp("config__update_entity_settings", { name: "Restart" }),
+      mcp("config__update_area_settings", { name: "Update" }),
+      mcp("config__update_label_settings"),
+      mcp("config__delete_label"),
+      mcp("automation__update_automation", { alias: "Restart the pump" }),
+    ].filter((each) => !mayLast(each)),
+  ).toEqual([]);
+
+  expect(
+    [
+      "update__install_update",
+      "hassio__restart_app",
+      "hassio__uninstall_app",
+      "backup__restore_backup",
+      "homeassistant__restart",
+      "homeassistant__call_action",
+      "config__reload_config_entry",
+      "config__set_config_entry_enabled",
+      "config__delete_config_entry",
+      "config__remove_config_entry",
+      "repairs__configure_fix_flow",
+    ].filter((each) => mayLast(mcp(each))),
+  ).toEqual([]);
+});
+
 test("a task that may stop something doesn't last in Home Assistant", () => {
   const directory = "/home/someone/repos/home-assistant/core";
 
@@ -740,7 +880,7 @@ test("ordinary work in a folder called home-assistant still lasts", () => {
   const commands = [
     "git status",
     "git push origin main",
-    'git commit -am "Keep the poller going"',
+    'git commit -am "Restart the poller after an update"',
     `cd ${directory} && git add -A`,
     "bun test",
     "mise run check",

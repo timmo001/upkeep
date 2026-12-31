@@ -363,6 +363,58 @@ const namesHomeAssistant = (text: string) =>
       (word === "home" && words[at + 1] === "assistant"),
   );
 
+// A repository or folder is judged by its whole name, not by its words: a card
+// or a tool with `ha` in its name is neither Home Assistant's config nor its code
+const homeAssistantName =
+  /^(?:\.?home[-_]?assistant|(?:ha|hass|home[-_]?assistant)[-_](?:core|config|configuration|dev|workspace|supervisor|operating[-_]system))$/i;
+
+/** What's under a `home-assistant` folder that's its own, as the folder may only hold checkouts. */
+const ownCheckouts = /^(?:core|supervisor|operating-system|workspace-config)$/;
+
+const isHomeAssistantRepository = (repository: string) => {
+  const [owner = "", name = ""] = repository.split("/").slice(-2);
+
+  return (
+    owner.toLowerCase() === "home-assistant" || homeAssistantName.test(name)
+  );
+};
+
+const isHomeAssistantFolder = (folder: string) =>
+  // Where Home Assistant keeps its config on its own machine
+  /^\/(?:config|homeassistant)(?:\/|$)/.test(folder) ||
+  folder
+    .split("/")
+    .filter((part) => part !== "")
+    .some(
+      (part, at, parts) =>
+        homeAssistantName.test(part) &&
+        (part !== "home-assistant" ||
+          at === parts.length - 1 ||
+          ownCheckouts.test(parts[at + 1] ?? "")),
+    );
+
+/** Where each `cd` of a line ends up, from the folder the line starts in. */
+const goesTo = (text: string, from: string) => {
+  let at = from;
+
+  return [...text.matchAll(/(?<![\w-])(?:cd|pushd) +([^\s;&|]+)/g)].map(
+    ([, target = ""]) => {
+      const parts: Array<string> = [];
+
+      for (const part of (/^[~/]/.test(target)
+        ? target
+        : `${at}/${target}`
+      ).split("/"))
+        if (part === "..") parts.pop();
+        else if (part !== "" && part !== ".") parts.push(part);
+
+      at = `/${parts.join("/")}`;
+
+      return at;
+    },
+  );
+};
+
 /**
  * What stops Home Assistant without saying so: an action run by name, a verb
  * that isn't written out, or an install.
@@ -385,6 +437,11 @@ const runners = wordSet("mise bun npm pnpm yarn aube make just");
 /** Those given several targets at once. */
 const manyTargets = wordSet("make just");
 
+/** A runner's own commands for tools and packages, which run no task. */
+const managing = wordSet(
+  "add install uninstall unuse use upgrade up update remove rm un prune",
+);
+
 /** The words naming each task or script a text runs. */
 const tasksIn = (text: string) =>
   text.split(/[;&|()`\n]/).flatMap((segment) => {
@@ -406,6 +463,9 @@ const tasksIn = (text: string) =>
 
       const run = args.findIndex((arg) => /^(?:run|run-script|r)$/.test(arg));
 
+      if (run < 0 && !manyTargets.has(runner) && managing.has(args[0] ?? ""))
+        return [];
+
       const named =
         run >= 0
           ? args.slice(run + 1)
@@ -415,9 +475,15 @@ const tasksIn = (text: string) =>
     });
   });
 
-/** An MCP tool's name that stops, installs or restores, or runs what's given. */
+/** An MCP tool's name that stops, installs or restores, or runs what's given: for Home Assistant's, also one that updates, restarts, removes or disables Core, the OS, the supervisor, an app or an integration. */
 const mcpBringsDown =
-  /^(?:hassio|update|backup|supervisor|host)__|restart|stop|reboot|shutdown|restore|rebuild|install|call_|trigger|execute|run|fire/i;
+  /^(?:hassio|update|backup|supervisor|host)__|restart|reload|stop|reboot|shutdown|restore|rebuild|install|fix_flow|(?:set|delete|remove|disable)_config_entr|call_|trigger|execute|run|fire/i;
+
+/** Home Assistant's own MCP servers, whose tools are judged by what they do: an entity's or a label's settings take any words. */
+const homeAssistantServers = /^(?:home-assistant|homeassistant|ha)$/;
+
+/** Input that's something to say, not something to run. */
+const sayings = new Set(["message", "title", "body"]);
 
 /** A call's input by name; nothing when it isn't an object. */
 const InputFields = Schema.Record(Schema.String, Schema.Json);
@@ -499,6 +565,47 @@ const runTool = (
 };
 
 /**
+ * A command without what only says something: a git command the list knows,
+ * which stops nothing whatever its words, and the title and body `gh` is given
+ * to write. Only a plain command is cut: anything else is read whole.
+ */
+const withoutSayings = (text: string, project: string) => {
+  const commands = plainCommands(text);
+
+  if (commands === undefined) return text;
+
+  return commands
+    .flatMap((words) => {
+      const [program, first = "", second = ""] = words;
+
+      if (
+        (program === "git" || (program === "dot" && first === "git")) &&
+        lastingCommand(words, { project, cwd: project }) !== undefined
+      )
+        return [];
+
+      const writes =
+        program === "gh" &&
+        /^(?:pr|issue|release)$/.test(first) &&
+        /^(?:create|edit|comment|review|merge|close)$/.test(second);
+
+      if (!writes) return [words.join(" ")];
+
+      return [
+        words
+          .filter(
+            (word, at) =>
+              !/^(?:-t|-b|-m|--title|--body|--message)$/.test(
+                words[at - 1] ?? "",
+              ) && !/^--(?:title|body|message)=/.test(word),
+          )
+          .join(" "),
+      ];
+    })
+    .join("\n");
+};
+
+/**
  * Whether a command or a tool might turn a machine off, stop something of Home
  * Assistant's, or run a task named for stopping something. It reads the text
  * with the quoting taken off, so what's inside a wrapper or a string is read too.
@@ -506,17 +613,29 @@ const runTool = (
 const bringsDown = (request: KindRequest) => {
   const { action, resources, input, directory, workdir, repository } = request;
   const [, namespace, , tool, rest = ""] = toolAction.exec(action) ?? [];
+  const fields = fieldsOf(input);
+
+  const given =
+    fields === undefined
+      ? (input ?? "")
+      : Object.fromEntries(
+          Object.entries(fields).filter(([name]) => !sayings.has(name)),
+        );
 
   const texts =
     namespace === undefined
-      ? [request.command ?? "", ...resources]
-      : [`${action}\n${resources.join("\n")}\n${spoken(input ?? "")}`];
+      ? [request.command ?? "", ...resources].map((text) =>
+          withoutSayings(text, directory ?? ""),
+        )
+      : [`${action}\n${resources.join("\n")}\n${spoken(given)}`];
 
   const folders = [directory, workdir].flatMap((folder) =>
     folder?.startsWith("/") && folder.length > 1 ? folder : [],
   );
 
-  const there = namesHomeAssistant([...folders, repository ?? ""].join(" "));
+  const there =
+    folders.some(isHomeAssistantFolder) ||
+    (repository !== undefined && isHomeAssistantRepository(repository));
 
   return (
     tasksIn(runTool(namespace, tool, rest, input)).some((word) =>
@@ -535,7 +654,12 @@ const bringsDown = (request: KindRequest) => {
         );
 
       const words = wordsIn(said);
-      const ours = there || namesHomeAssistant(flat);
+
+      const ours =
+        there ||
+        goesTo(flat, workdir ?? directory ?? "").some(isHomeAssistantFolder) ||
+        namesHomeAssistant(said);
+
       const stops = hasStopWord(words) || unsaid.test(said);
 
       return (
@@ -569,6 +693,8 @@ export const mayLast = (request: KindRequest) => {
   const [, server, mcp = ""] = mcpAction.exec(action) ?? [];
 
   if (server !== undefined) {
+    if (homeAssistantServers.test(server)) return !mcpBringsDown.test(mcp);
+
     const said = `${mcp} ${spoken(request.input ?? "")}`;
 
     return !(

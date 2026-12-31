@@ -468,8 +468,13 @@ can't be reached the prompt asks. It reads a command, a task, a unit, a URL or a
 tool's input as words, and offers none for a word for the machine's power, a
 task or script named for stopping something (`mise run restart`, `bun run
 deploy`, `make down`), or a word that stops something beside one for Home
-Assistant, in the request, its folder or its repository. That refuses some
-harmless ones too, which only means being asked again. Nor for a push, unless
+Assistant, in the request, its folder or its repository. A repository or folder
+is Home Assistant's when it's in the `home-assistant` organisation or is its
+config or code, not for `ha` in a card's or a tool's name. A plain Git command,
+a commit's message and a pull request's title and body aren't read for these,
+and Home Assistant's own tools go by what they do: changing an entity's, area's
+or label's settings is fine. That refuses some harmless ones too, which only
+means being asked again. Nor for a push, unless
 every address `origin` pushes to is the repository the answer names and Git's
 config picks neither what's pushed nor another remote. A pull has a kind only
 when it names `origin`. Only you can give one,
