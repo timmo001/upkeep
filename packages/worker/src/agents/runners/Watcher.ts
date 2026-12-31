@@ -347,15 +347,36 @@ export const make = Effect.gen(function* () {
       );
   });
 
-  // What was open before this worker started: the records, for every session,
-  // and the cards
-  const rebuild = Effect.all({
-    records: held.records({ open: true, machine: identity.machine }),
-    items: held.list({ kinds: ["permission"], states: ["open"] }),
-  }).pipe(
-    Effect.map(({ records, items }) => {
-      for (const record of records) permissions.resume(record);
+  let resumed = false;
+  let unresumed = false;
 
+  // The requests still open from before this worker started. Apart from the
+  // cards, and nothing waits on it: a server older than the worker has no
+  // records, and its prompts still need their cards and their answers
+  const resume = held
+    .records({ open: true, machine: identity.machine })
+    .pipe(
+      Effect.map((records) => {
+        for (const record of records) permissions.resume(record);
+
+        resumed = true;
+      }),
+      Effect.catchCause((cause) => {
+        // Said once, as it's tried again on every pass
+        if (unresumed) return Effect.void;
+
+        unresumed = true;
+
+        return Effect.logWarning(
+          "Couldn't read the open permission requests",
+          cause,
+        );
+      }),
+    );
+
+  // What was open before this worker started: the cards
+  const rebuild = held.list({ kinds: ["permission"], states: ["open"] }).pipe(
+    Effect.map((items) => {
       for (const item of items) {
         const session = item.about.session;
 
@@ -894,6 +915,8 @@ export const make = Effect.gen(function* () {
       // Nothing is nudged or observed until the sessions here have been
       // checked since the link came back
       if (!(yield* guard.isSettled)) return;
+
+      if (!resumed) yield* resume;
 
       if (!rebuilt) yield* rebuild;
 

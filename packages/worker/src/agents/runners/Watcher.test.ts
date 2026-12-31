@@ -781,6 +781,59 @@ test("a restarted worker knows which prompt an open item is for, from the item o
   await base.dispose();
 });
 
+test("a worker newer than its server still cards each request and relays its answer, after a restart too", async () => {
+  const { base, session, recording } = hearing();
+
+  // A server from before the records knows none of their operations
+  const unknown = (tag: string) => Effect.die(`Unknown request tag: ${tag}`);
+
+  const relay = Effect.gen(function* () {
+    const real = yield* HeldService;
+
+    return yield* make.pipe(
+      Effect.provideService(
+        HeldService,
+        HeldService.of({
+          ...real,
+          asked: () => unknown("held.asked"),
+          records: () => unknown("held.records"),
+          settled: () => unknown("held.settled"),
+        }),
+      ),
+    );
+  });
+
+  recording.known.add(session.id);
+
+  const before = await base.runPromise(relay);
+
+  fake.ask(session.id, "Run ls");
+  await base.runPromise(before.pass);
+
+  const [item] = await base.runPromise(held);
+
+  if (item === undefined) throw new Error("The permission wasn't held");
+
+  await base.runPromise(
+    Effect.flatMap(HeldService, (service) =>
+      service.answer({
+        held: item.id,
+        choice: "allow-once",
+        from: "dashboard",
+      }),
+    ),
+  );
+
+  // Restarted, so it knows the prompt only from the card
+  const after = await base.runPromise(relay);
+
+  await base.runPromise(after.pass);
+
+  expect(fake.replies).toHaveLength(1);
+
+  await base.dispose();
+});
+
 test("an answer two passes see at once is replied to OpenCode once", async () => {
   const { base, relay, session } = open(0);
   const { pass } = await base.runPromise(relay);
