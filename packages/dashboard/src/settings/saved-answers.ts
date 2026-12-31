@@ -266,8 +266,8 @@ export class SavedAnswers extends Sheet {
       ${
         this.answers.length === 0
           ? html`<p class="muted" data-none>
-              None yet. An “Always allow” answer to a permission request is saved
-              here.
+              None yet. An “Always allow” answer to a permission request is
+              saved here.
             </p>`
           : nothing
       }`;

@@ -1649,7 +1649,9 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
             .querySelector("upkeep-app")
             ?.shadowRoot?.querySelector("upkeep-settings")
             ?.shadowRoot?.querySelector("upkeep-saved-answers")
-            ?.shadowRoot?.querySelector(`[data-standing="${id}"] [data-remove]`);
+            ?.shadowRoot?.querySelector(
+              `[data-standing="${id}"] [data-remove]`,
+            );
 
           document.body.dataset["removed"] = id;
 

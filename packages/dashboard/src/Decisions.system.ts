@@ -1081,7 +1081,10 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
 
           const target = card?.querySelector(selector);
 
-          if (target instanceof HTMLElement && !target.hasAttribute("disabled")) {
+          if (
+            target instanceof HTMLElement &&
+            !target.hasAttribute("disabled")
+          ) {
             // A person's press leaves the focus on the button
             target.focus();
 
