@@ -107,18 +107,51 @@ const linksIn = (folder: string, deeper: boolean): Array<string> =>
     return deeper && entry.isDirectory() ? linksIn(path, deeper) : [];
   });
 
-/** Where a link says it goes, with a config folder written as it really is. */
-const pointsAt = (link: string, env: Environment) =>
-  places(env).configs.reduce<string>(
-    (path, folder) => {
-      const [real] = existing([folder]);
+/** A config folder's path that's a link, with where it really is. */
+const linkedConfigs = (env: Environment) =>
+  places(env).configs.flatMap((folder) => {
+    const [real] = existing([folder]);
 
-      return folder && real && within(path, [folder])
-        ? `${real}${path.slice(folder.length)}`
-        : path;
-    },
+    return folder && real && real !== folder ? [[folder, real] as const] : [];
+  });
+
+/** Where a link says it goes, with a config folder written as it really is. */
+const pointsAt = (
+  link: string,
+  spelled: ReadonlyArray<readonly [string, string]>,
+) =>
+  spelled.reduce<string>(
+    (path, [folder, real]) =>
+      within(path, [folder]) ? `${real}${path.slice(folder.length)}` : path,
     resolve(dirname(link), readlinkSync(link)),
   );
+
+/**
+ * A folder of nothing but files that are given back is given whole: it's one
+ * mount, and `bwrap` takes a while over each.
+ */
+const together = (
+  files: ReadonlyArray<string>,
+  configs: ReadonlyArray<string>,
+) => {
+  const given = new Set(files);
+
+  return [...Map.groupBy(given, (path) => dirname(path))].flatMap(
+    ([folder, inside]) => {
+      const entries =
+        inside.length > 1 && !configs.some((config) => within(config, [folder]))
+          ? entriesOf(folder)
+          : [];
+
+      return entries.length === inside.length &&
+        entries.every(
+          (entry) => entry.isFile() && given.has(`${folder}/${entry.name}`),
+        )
+        ? [folder]
+        : inside;
+    },
+  );
+};
 
 /**
  * What a run still reads of the config folders, from where it really is: the
@@ -132,6 +165,7 @@ export const givenBack = (
 ) => {
   const { home } = places(env);
   const configs = configFolders(env);
+  const spelled = linkedConfigs(env);
 
   const named = configs.flatMap((folder) =>
     namedConfigs.flatMap((name) => {
@@ -155,19 +189,22 @@ export const givenBack = (
   ];
 
   const linked = links.flatMap((link) => {
-    if (within(dirname(link), writable)) return [];
+    const written = pointsAt(link, spelled);
+
+    if (within(dirname(link), writable) || !within(written, configs)) return [];
 
     const [target] = existing([link]);
 
-    return target !== undefined &&
-      target === pointsAt(link, env) &&
-      within(target, configs) &&
+    return target === written &&
       !configs.some((folder) => within(folder, [target]))
-      ? [{ source: target, at: target }]
+      ? [target]
       : [];
   });
 
-  return [...named, ...linked];
+  return [
+    ...named,
+    ...together(linked, configs).map((path) => ({ source: path, at: path })),
+  ];
 };
 
 /** What of `~/.ssh` a run still reads: no private key is among these. */
@@ -1005,11 +1042,16 @@ const gitSettings = (env: Environment) => {
   ];
 };
 
-/** `nix.conf` can hold tokens, so a run gets what its tasks need of it instead. */
-const nixSettings = (configs: ReadonlyArray<string>) =>
-  configs.some((folder) => existsSync(`${folder}/nix/nix.conf`))
+/**
+ * What tasks need in place of files they don't get. `nix.conf` can hold tokens,
+ * and Astro stops where it can't make a folder to say it was run.
+ */
+const configSettings = (configs: ReadonlyArray<string>) => [
+  ["ASTRO_TELEMETRY_DISABLED", "1"],
+  ...(configs.some((folder) => existsSync(`${folder}/nix/nix.conf`))
     ? [["NIX_CONFIG", "experimental-features = nix-command flakes"]]
-    : [];
+    : []),
+];
 
 /** Outside the home, where a run's file tools may still write. */
 export const scratch = ["/tmp", "/var/tmp"];
@@ -1214,7 +1256,7 @@ export const bwrapOptions = (
     ...[...masked].map((file) => ["--ro-bind", "/dev/null", file]),
     ...sshRestored(env),
     ...[...new Set(unset)].map((name) => ["--unsetenv", name]),
-    ...[...caches, ...gitSettings(env), ...nixSettings(configs)].map(
+    ...[...caches, ...gitSettings(env), ...configSettings(configs)].map(
       ([name = "", value = ""]) => ["--setenv", name, value],
     ),
     more,

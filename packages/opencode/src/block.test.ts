@@ -785,6 +785,14 @@ test.skipIf(!canStart)(
       `${config}/mise/config.toml`,
     );
     link("../../.config/dotfiles/bin/tool", `${bin}/tool`);
+
+    // Beside a script that's linked, and one that isn't
+    for (const name of ["one", "two"]) {
+      put(`${config}/dotfiles/more/${name}`, name);
+      link(`../../.config/dotfiles/more/${name}`, `${bin}/${name}`);
+    }
+
+    put(`${config}/dotfiles/more/login`, "made-up-login");
     link("../../.config", `${bin}/all`);
     link("../../../.config/dotfiles/skill.md", `${skill}/SKILL.md`);
     put(
