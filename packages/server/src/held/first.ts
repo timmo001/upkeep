@@ -16,9 +16,11 @@ import {
 } from "@upkeep/api/held/Schema";
 import type { SessionId } from "@upkeep/api/ids";
 import { type TokenScope, Unauthorized } from "@upkeep/api/infra/Schema";
+import { toolCallHeader } from "@upkeep/api/protocol";
 import type { Session } from "@upkeep/api/sessions/Schema";
 import type { Interface as Sessions } from "@upkeep/api/sessions/Service";
 import { Effect, Option } from "effect";
+import { Headers } from "effect/http";
 import { speaker } from "../sessions/speaker.ts";
 import { Asking } from "./Asking.ts";
 
@@ -71,9 +73,14 @@ export const isCurrent = Effect.fnUntraced(function* (
   return Option.isSome(current) && current.value.id === session.id;
 });
 
-/** The plugin stamps the session a tool was called from, and a shell can name any it likes, so only the plugin's token speaks for a permission. */
-export const byTool = (scope: TokenScope) =>
-  scope === "plugin"
+/**
+ * The plugin stamps the session a tool was called from, and a shell can name
+ * any it likes, so only those tools speak for a permission: the plugin's token
+ * with their mark, as every agent's shell may hold the token. The mark stops a
+ * shortcut, not an agent that forges it; a token for each session would.
+ */
+export const byTool = (scope: TokenScope, headers: Headers.Headers) =>
+  scope === "plugin" && Option.isSome(Headers.get(headers, toolCallHeader))
     ? Effect.void
     : Effect.fail(
         new Unauthorized({
@@ -118,6 +125,7 @@ export const agentAnswer = Effect.fnUntraced(function* (
   item: Held,
   input: AnswerHeld,
   scope: TokenScope,
+  headers: Headers.Headers,
 ) {
   const asking = yield* Asking;
 
@@ -127,7 +135,7 @@ export const agentAnswer = Effect.fnUntraced(function* (
         "This is on the user's list, or its record can't vouch for its card, so only they answer it, on the dashboard or in the Inbox",
     });
 
-  yield* byTool(scope);
+  yield* byTool(scope, headers);
 
   // With no session it would show as the user's
   if (input.session === undefined)

@@ -6,7 +6,7 @@
  * so a dropped link never applies a change twice; nothing else is retried.
  */
 /* oxlint-disable anti-slop/no-unknown-parameters, anti-slop/no-unknown-returns, anti-slop-effect/no-manual-tag-comparison -- the client calls any operation by its tag, so payloads and replies are generic until the op's schema decodes them */
-import { rpcPath } from "@upkeep/api/protocol";
+import { rpcPath, toolCallHeader } from "@upkeep/api/protocol";
 import { ServerRpcs } from "@upkeep/api/server";
 import {
   Clock,
@@ -54,6 +54,8 @@ export interface Connection {
   /** The server's base URL, such as `https://upkeep.example`. */
   readonly server: string;
   readonly token: Redacted.Redacted;
+  /** Set by the OpenCode plugin on the calls its tools make, as `toolCallHeader` says. */
+  readonly tool?: boolean;
   /** The HTTP client the calls go through, `fetch` unless a test drops a link. */
   readonly http?: Layer.Layer<HttpClient.HttpClient>;
 }
@@ -168,6 +170,11 @@ const build = (connection: Connection, url: string) =>
           http.pipe(
             HttpClient.mapRequest(
               HttpClientRequest.bearerToken(Redacted.value(connection.token)),
+            ),
+            HttpClient.mapRequest((request) =>
+              connection.tool === true
+                ? HttpClientRequest.setHeader(request, toolCallHeader, "1")
+                : request,
             ),
             HttpClient.transform((response) =>
               Effect.provideService(

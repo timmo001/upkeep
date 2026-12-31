@@ -68,6 +68,24 @@ test("UPKEEP_PLUGIN_TOKEN is the token when UPKEEP_TOKEN isn't set, and loses to
   expect(Redacted.value(both.token)).toBe("upk_env");
 });
 
+test("a call says it's from one of the plugin's tools only when the plugin set it so, not for having its token", async () => {
+  const loaded = (env: Record<string, string>) =>
+    Effect.runPromise(
+      withEnv(
+        {
+          UPKEEP_SERVER: "https://upkeep.example",
+          UPKEEP_PLUGIN_TOKEN: "upk_plugin",
+          ...env,
+        },
+        load,
+      ),
+    ).then((connection) => connection.tool);
+
+  expect(await loaded({})).toBeUndefined();
+  expect(await loaded({ UPKEEP_TOOL_CALL: "" })).toBeUndefined();
+  expect(await loaded({ UPKEEP_TOOL_CALL: "1" })).toBe(true);
+});
+
 test("an empty server or token in the environment counts as unset", async () => {
   const exit = await Effect.runPromise(
     withEnv(

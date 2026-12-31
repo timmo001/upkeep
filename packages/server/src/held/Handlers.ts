@@ -199,7 +199,7 @@ const answer = ServerRpcs.toLayerHandler(
     const coordinators = yield* Coordinators;
     const infra = yield* Infra.Service;
 
-    return Effect.fn("Held.handlers.answer")(function* (input) {
+    return Effect.fn("Held.handlers.answer")(function* (input, { headers }) {
       const caller = yield* requireScope(
         "dashboard",
         "cli",
@@ -279,6 +279,7 @@ const answer = ServerRpcs.toLayerHandler(
           asked,
           input,
           caller.scope,
+          headers,
         ).pipe(Effect.provideService(Asking, asking));
 
       // A shell that names a session is an agent's. The plugin's answer to a
@@ -616,7 +617,7 @@ const escalate = ServerRpcs.toLayerHandler(
     const sessions = yield* Sessions;
     const coordinators = yield* Coordinators;
 
-    return Effect.fn("Held.handlers.escalate")(function* (input) {
+    return Effect.fn("Held.handlers.escalate")(function* (input, { headers }) {
       const caller = yield* requireScope(...writers);
 
       if (input.session === undefined)
@@ -632,7 +633,7 @@ const escalate = ServerRpcs.toLayerHandler(
           message: "Only a permission is passed on",
         });
 
-      yield* byTool(caller.scope);
+      yield* byTool(caller.scope, headers);
 
       const by = yield* coordinatorOf(
         sessions,

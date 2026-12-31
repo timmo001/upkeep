@@ -7,6 +7,7 @@
  */
 import { MachineId } from "@upkeep/api/ids";
 import { TokenScope } from "@upkeep/api/infra/Schema";
+import { toolCallEnv } from "@upkeep/api/protocol";
 import {
   Config,
   Effect,
@@ -116,9 +117,20 @@ export const load = Effect.gen(function* () {
     ? given
     : yield* tokenFrom("UPKEEP_PLUGIN_TOKEN");
 
+  const marked = Option.exists(
+    yield* Config.option(Config.String(toolCallEnv)),
+    (value) => value !== "",
+  );
+
+  const mark = marked ? { tool: true } : undefined;
+
   // Both given: there's no file to read, and no HOME needed to find it
   if (Option.isSome(server) && Option.isSome(token))
-    return { server: server.value, token: token.value } satisfies Connection;
+    return {
+      server: server.value,
+      token: token.value,
+      ...mark,
+    } satisfies Connection;
 
   const saved = yield* loadFile;
 
@@ -136,5 +148,9 @@ export const load = Effect.gen(function* () {
         "This machine isn't paired: run `upkeep pair <code> --server <url>`, or set UPKEEP_SERVER and UPKEEP_TOKEN",
     });
 
-  return { server: chosenServer, token: chosenToken } satisfies Connection;
+  return {
+    server: chosenServer,
+    token: chosenToken,
+    ...mark,
+  } satisfies Connection;
 }).pipe(Effect.catchTag("ConfigError", Effect.die));

@@ -49,6 +49,16 @@ export const clientVersionHeader = "x-upkeep-version";
 export const serverVersionHeader = "x-upkeep-server-version";
 
 /**
+ * Says a plugin token's call comes from one of the OpenCode plugin's tools,
+ * which stamp the calling session themselves, and not from a shell that found
+ * the token. The plugin has the CLI send it by setting `toolCallEnv` on the one
+ * process it starts. It stops a shortcut, not an agent that forges it.
+ */
+export const toolCallHeader = "x-upkeep-tool-call";
+
+export const toolCallEnv = "UPKEEP_TOOL_CALL";
+
+/**
  * `ServerRpcs` for the dashboard, CLI and plugin: Effect RPC over HTTP POST
  * with the NDJSON serialization. Streams arrive as a chunked response.
  */

@@ -75,6 +75,7 @@ import {
   rpcSocketPath,
   rpcSocketProtocol,
   serverVersionHeader,
+  toolCallHeader,
 } from "@upkeep/api/protocol";
 import { openLink } from "@upkeep/api/mux";
 import { unauthorized } from "@upkeep/api/remote";
@@ -155,11 +156,14 @@ const server = (stateDir: string) =>
     Layer.provideMerge(BunHttpServer.layerTest),
   );
 
-/** What a call over HTTP adds to the dashboard's own: the build version it names, when it names one, and where the statuses answered are recorded. */
+/** What a call over HTTP adds to the dashboard's own: the build version it names, when it names one, whether it says it's from one of the plugin's tools, and where the statuses answered are recorded. */
 interface HttpCall {
   readonly version?: string;
+  readonly tool?: boolean;
   readonly statuses?: Array<number>;
 }
+
+const fromTool: HttpCall = { tool: true };
 
 /** Every landed service's `layerRemote`, calling the server at `server` with `token`, over HTTP or the dashboard's socket. */
 const remote = (
@@ -218,6 +222,9 @@ const remote = (
                           clientVersionHeader,
                           call.version,
                         ),
+                    call.tool === true
+                      ? HttpClientRequest.setHeader(toolCallHeader, "1")
+                      : (each) => each,
                   ),
                 ),
                 HttpClient.tap((response) =>
@@ -267,8 +274,13 @@ const outcomeValue = <A, E>(
     effect.pipe(Effect.provide(remote(server, token, "http"))),
   );
 
-/** `held.escalate`, which only agents call, so no dashboard service carries it. */
-const escalate = (held: HeldId, session: SessionId, token: string) =>
+/** `held.escalate`, which only agents call, so no dashboard service carries it; as the plugin's tool unless told otherwise. */
+const escalate = (
+  held: HeldId,
+  session: SessionId,
+  token: string,
+  call: HttpCall = fromTool,
+) =>
   HttpServer.addressFormattedWith((server) =>
     RpcClient.make(ServerRpcs).pipe(
       Effect.flatMap((client) =>
@@ -278,8 +290,13 @@ const escalate = (held: HeldId, session: SessionId, token: string) =>
       Effect.provide(
         RpcClient.layerProtocolHttp({
           url: new URL(rpcPath, server).href,
-          transformClient: HttpClient.mapRequest(
-            HttpClientRequest.bearerToken(token),
+          transformClient: HttpClient.mapRequest((request) =>
+            request.pipe(
+              HttpClientRequest.bearerToken(token),
+              call.tool === true
+                ? HttpClientRequest.setHeader(toolCallHeader, "1")
+                : (each) => each,
+            ),
           ),
         }).pipe(
           Layer.provide(RpcSerialization.layerNdjson),
@@ -3064,6 +3081,8 @@ test("a request on the user's list takes no agent's answer by any route; a coord
             service.answer({ held, choice: "allow-once", ...input }),
           ),
           token,
+          "http",
+          fromTool,
         );
 
       const agents = {
@@ -3245,6 +3264,7 @@ test("an agent speaks for a permission only with the plugin's token, and only fr
         from: "cli" | "session",
         session: SessionId,
         token: string,
+        call: HttpCall = fromTool,
       ) =>
         outcome(
           Effect.flatMap(HeldService, (held) =>
@@ -3257,6 +3277,8 @@ test("an agent speaks for a permission only with the plugin's token, and only fr
             }),
           ),
           token,
+          "http",
+          call,
         );
 
       const withdraw = (session: SessionId) =>
@@ -3277,6 +3299,9 @@ test("an agent speaks for a permission only with the plugin's token, and only fr
         worker: yield* answer("cli", lead, scoped.worker),
         cliPasses: yield* escalate(request.id, lead, scoped.cli),
         workerPasses: yield* escalate(request.id, lead, scoped.worker),
+        // `upkeep held answer` in a shell that has the plugin's token
+        shell: yield* answer("session", lead, scoped.plugin, {}),
+        shellPasses: yield* escalate(request.id, lead, scoped.plugin, {}),
       };
 
       const rows = {
@@ -3304,6 +3329,8 @@ test("an agent speaks for a permission only with the plugin's token, and only fr
     worker: tool,
     cliPasses: tool,
     workerPasses: tool,
+    shell: tool,
+    shellPasses: tool,
   });
   expect(result.rows).toEqual({
     made: only,
@@ -3440,6 +3467,8 @@ test("a session's answer to a permission is its own, applied once, and refused w
             held.answer({ ...input, from: "session" }),
           ),
           scoped.plugin,
+          "http",
+          fromTool,
         );
 
       const outcomes = {

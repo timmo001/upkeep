@@ -60,6 +60,9 @@ export const execute = (args: ReadonlyArray<string>, stdin?: string) =>
         stdin: stdin === undefined ? "ignore" : Buffer.from(stdin),
         env: {
           ...process.env,
+          // `toolCallEnv` in Upkeep's protocol: set on this one process, so the
+          // server can tell a tool's call from a shell's with the same token
+          UPKEEP_TOOL_CALL: "1",
           ...(token === undefined ? {} : { UPKEEP_TOKEN: token }),
         },
       });

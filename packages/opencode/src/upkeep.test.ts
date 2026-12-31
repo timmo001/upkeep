@@ -41,6 +41,19 @@ test("a 300 KB input reaches the binary on standard input, where as an argument 
   );
 });
 
+test("only the binary the plugin runs for a call is told it's a tool's, not the shells beside it", async () => {
+  const folder = mkdtempSync(join(tmpdir(), "upkeep-call-"));
+  const file = join(folder, "upkeep");
+
+  folders.push(folder);
+  writeFileSync(file, '#!/bin/sh\nprintf \'"%s"\' "$UPKEEP_TOOL_CALL"\n');
+  chmodSync(file, 0o755);
+  process.env.UPKEEP_BIN = file;
+
+  expect(await Effect.runPromise(call("held", "answer", null))).toBe("1");
+  expect(process.env.UPKEEP_TOOL_CALL).toBeUndefined();
+});
+
 test("a binary that doesn't know a reply's suggestions still sends the reply, without them; another refusal stands", async () => {
   const sent: Array<object | null> = [];
 

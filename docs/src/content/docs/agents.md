@@ -51,7 +51,11 @@ has it, with a `note` on a lasting rule; `upkeep_held_escalate` passes it to you
 with a reason. One on your always-ask list is only yours. Only the current
 session of that coordinator, or of General, speaks for one, and only with those
 tools: a `cli` or `worker` token takes no permission at all, as a shell can name
-any session. Answer one yourself on the dashboard, in the Inbox or in OpenCode.
+any session. A session's shell has the plugin's token too, so the plugin marks
+the calls its tools make and a call without the mark is refused the same way.
+That stops a shortcut, not an agent that forges the mark; only a token for each
+session would. Answer one yourself on the dashboard, in the Inbox or in
+OpenCode.
 `upkeep_held_withdraw` pulls an item back, never answers it: it needs a
 `reason`, and the plugin stamps the session it was called from. A session may
 pull back only its own coordinator's items, and only the coordinator's current

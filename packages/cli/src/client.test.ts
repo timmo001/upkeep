@@ -4,6 +4,7 @@
  * layer is made. And a server that never answers fails a call, as a dropped
  * link does, after that operation's limit.
  */
+import { toolCallHeader } from "@upkeep/api/protocol";
 import { expect, test } from "bun:test";
 import { Effect, Exit, Fiber, Layer, Option, Redacted } from "effect";
 import { HttpClient } from "effect/http";
@@ -32,6 +33,40 @@ test("an address that isn't a URL fails as ConnectionInvalid, not a throw", asyn
 
 test("a server address builds", async () => {
   expect(Exit.isSuccess(await build("https://upkeep.example"))).toBe(true);
+});
+
+test("the mark of a plugin tool's call goes to the server only from a connection that has it", async () => {
+  const marks: Array<string | undefined> = [];
+
+  const http = Layer.succeed(
+    HttpClient.HttpClient,
+    HttpClient.make((request) => {
+      marks.push(request.headers[toolCallHeader]);
+
+      return Effect.die("seen");
+    }),
+  );
+
+  const op = operations.find((each) => each.tag === "machines.list");
+
+  if (op === undefined) throw new Error("no machines.list");
+
+  for (const tool of [undefined, true])
+    await Effect.runPromise(
+      run(op, null, { retries: 0 }).pipe(
+        Effect.provide(
+          layer({
+            server: "https://upkeep.example",
+            token: Redacted.make("upk_x"),
+            ...(tool && { tool }),
+            http,
+          }),
+        ),
+        Effect.exit,
+      ),
+    );
+
+  expect(marks).toEqual([undefined, "1"]);
 });
 
 test("a silent link fails a quick call after a minute, retried, and a start after fifteen, sent once", async () => {
