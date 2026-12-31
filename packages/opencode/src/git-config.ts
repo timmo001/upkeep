@@ -21,9 +21,6 @@ import { dirname, resolve } from "node:path";
 const copied =
   /^(?:user\.(?:name|email)|init\.defaultbranch|merge\.conflictstyle|pull\.rebase|fetch\.prune|diff\.algorithm|core\.fsmonitor|(?:dot|hook)\..+)$/;
 
-/** A URL with a user part, where a token goes. */
-const userInUrl = /:\/\/[^/\s?#]*@/;
-
 /** What a file is now, to tell when the made one is out of date. */
 const mark = (path: string) => {
   try {
@@ -47,7 +44,9 @@ const written = (key: string, value: string | undefined) => {
   const [section = "", ...rest] = key.split(".");
   const name = rest.pop() ?? "";
   const sub = rest.join(".").replace(/[\\"]/g, "\\$&");
-  const header = sub ? `[${section} "${sub}"]` : `[${section}]`;
+
+  // An empty subsection is one too, as in `[hook ""]`
+  const header = rest.length > 0 ? `[${section} "${sub}"]` : `[${section}]`;
 
   return `${header}\n\t${name}${value === undefined ? "" : ` = "${quoted(value)}"`}\n`;
 };
@@ -136,7 +135,8 @@ export const madeGitConfig = (
       if (!read.has(included)) read.set(included, mark(included));
     }
 
-    if (copied.test(key) && !userInUrl.test(entry))
+    // A URL can hold a token in more places than can be told apart
+    if (copied.test(key) && !entry.includes("://"))
       settings.push(written(key, value));
   }
 

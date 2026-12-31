@@ -275,7 +275,9 @@ GitHub but not write to it, and nothing about that asks you:
   devices.
 - `~/.config` is empty to it but for its own folder there, mise's and aube's
   settings, what a link in `~/.local/bin` or a skill leads to, and a git config
-  made from a few keys of yours.
+  made from a few keys of yours. What a link in it, or in one of its folders,
+  leads to elsewhere in your home is hidden too. A run can't write in
+  `~/.agents`.
 - It can't read OpenCode's data, where your sign-ins and every conversation
   are kept: of `~/.local/share/opencode`, its shell and file tools see only
   `tool-output`, `shell`, `repos` and `worktree`.

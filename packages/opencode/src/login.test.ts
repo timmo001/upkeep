@@ -229,6 +229,12 @@ test("a run writes only its folder and git's, not what git reads to run a progra
   // Nor does a session in a folder that holds more than its work
   for (const broad of [home, join(home, ".config"), "/"])
     expect(options(broad)).not.toContain(`--bind ${broad} ${broad} `);
+
+  // Nor one among the skills, where a link it left is given to a later run
+  const skill = join(home, ".agents", "skills", "mine");
+
+  mkdirSync(skill, { recursive: true });
+  expect(options(skill)).not.toContain(`--bind ${skill} ${skill} `);
 });
 
 test("a run, and its subagents, use only what's listed", async () => {
@@ -266,6 +272,10 @@ test("a run, and its subagents, use only what's listed", async () => {
   expect(
     await tried("fix", "gh_pr_create", { bodyFile: "~/.config/gh/hosts.yml" }),
   ).toStartWith("Refused: a run can't use `gh_pr_create`;");
+
+  // `dot` in the shell has no list of repositories to read
+  for (const tool of ["dot.repo_list", "dot_repo_search"])
+    expect(await tried("fix", tool)).toEndWith("`gh`'s reads.");
 
   for (const sessionID of ["fix", "subagent", "gone"])
     expect(await tried(sessionID, "made_up_thing")).toStartWith("Refused");
@@ -827,6 +837,24 @@ test("a run's file tools reach in ~/.config only what its shell does", async () 
     await tried("fix", "read", { path: "~/.agents/skills/made/SKILL.md" }),
   ).toBe("ran");
   expect(await tried("mine", "read", { path: fresh })).toBe("ran");
+
+  // A link out: what it leads to is hidden, and one deeper than that is still
+  // refused by the path as it's written
+  const out = join(home, "out-of-config");
+  const near = join(home, ".config", "newthing", "out");
+  const deep = join(home, ".config", "newthing", "deeper", "still", "out");
+
+  writeFileSync(out, "");
+  mkdirSync(dirname(deep), { recursive: true });
+
+  for (const link of [near, deep]) rmSync(link, { force: true });
+
+  symlinkSync(out, deep);
+  expect(await tried("fix", "read", { path: out })).toBe("ran");
+  expect(await tried("fix", "read", { path: deep })).toBe(configRefusal);
+  symlinkSync(out, near);
+  expect(await tried("fix", "read", { path: out })).toBe(readRefusal);
+  rmSync(near);
 });
 
 test("only a run's session has its shell lock lifted", async () => {

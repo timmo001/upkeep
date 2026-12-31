@@ -32,11 +32,13 @@ import { allowsAction, allowsTool, refusal as offList } from "./allowed";
 import {
   bwrapOptions,
   inOpenCodeData,
+  inRealConfigs,
   type Environment,
   launcherToken,
   givenBack,
   places,
   reach,
+  runsOwn,
   scratch,
   secrets,
   unlisted,
@@ -165,7 +167,14 @@ const fileRefusal = (
 
   if (named.length === 0) return undefined;
 
-  const { configs, folders, files, data } = secrets(env);
+  const { roots, writable, sealed, crowded, gitDir } = reach(env, directory);
+  const given = givenBack(env, writable);
+
+  const { configs, folders, files, data } = secrets(
+    env,
+    runsOwn(directory, writable, given),
+  );
+
   const kept = [...folders, ...files];
 
   // What a tool given a folder above would reach into
@@ -192,21 +201,27 @@ const fileRefusal = (
   if (!writes) {
     if (targets.some(hidden)) return readRefusal;
 
-    // Of the config folders, only what the shell sees. It has a git config of
-    // its own, so the user's isn't among that
-    const configured = targets.filter((target) => within(target, configs));
+    // Of the config folders, only what the shell sees, by where a path leads
+    // and as it's written, as a link there that leads out isn't there for the
+    // shell. It has a git config of its own, so the user's isn't among that
+    const from = landing(directory);
+
+    const asWritten = named.map((path) =>
+      inRealConfigs(resolve(from, path.replace(/^~(?=\/|$)/, home)), env),
+    );
+
+    const configured = [...targets, ...asWritten].filter((path) =>
+      within(path, configs),
+    );
 
     if (configured.length > 0) {
-      const { writable, sealed } = reach(env, directory);
-
       const shown = [
         ...writable,
         ...sealed,
-        ...givenBack(env, writable).map(({ source }) => source),
+        ...given.flatMap(({ source, at }) => [source, at]),
       ];
 
-      if (configured.some((target) => !within(target, shown)))
-        return configRefusal;
+      if (configured.some((path) => !within(path, shown))) return configRefusal;
     }
 
     // `grep` prints what's anywhere under its folder. Names alone, as `glob`
@@ -215,8 +230,6 @@ const fileRefusal = (
       ? searchRefusal
       : undefined;
   }
-
-  const { roots, writable, sealed, crowded, gitDir } = reach(env, directory);
 
   const written = named.map((path) => resolve(directory, path));
 

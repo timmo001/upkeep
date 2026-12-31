@@ -122,6 +122,11 @@ const instead: ReadonlyArray<readonly [RegExp, string]> = [
   [/^pitchfork_/, "use `pitchfork` in the shell"],
   [/^jobs_/, "run it in the shell"],
   [/^pacman_/, "use `pacman` in the shell"],
+  // It can't read what `dot` lists them from, so it says they're not there
+  [
+    /^dot_repo_(?:list|search)$/,
+    "work without it, as your own repository is in your folder and others can be read from GitHub with `gh`'s reads",
+  ],
   // The shell reaches no user services, so `dot services status` fails there
   [/^dot_(?!services_status$)/, "use `dot` in the shell"],
   [/^systemd_verify$/, "use `systemd-analyze --user verify` in the shell"],

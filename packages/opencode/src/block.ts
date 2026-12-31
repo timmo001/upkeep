@@ -84,7 +84,9 @@ const entriesOf = (folder: string): Array<Dirent> => {
 
 /**
  * The config folders, where they really are. A run sees each empty but for what
- * `givenBack` names. Not one that holds the home, which would hide its work.
+ * `givenBack` names. Not one that holds the home, which would hide its work, so
+ * where `~/.config` links to the home itself nothing in it is hidden for being
+ * there.
  */
 export const configFolders = (env: Environment) => {
   const { home, configs } = places(env);
@@ -98,13 +100,14 @@ export const configFolders = (env: Environment) => {
 /** What's in them that's given by name. */
 const namedConfigs = ["mise/config.toml", "mise/mise.lock", "aube/config.toml"];
 
-const linksIn = (folder: string, deeper: boolean): Array<string> =>
+/** The links in a folder, and in folders up to `deeper` levels inside it. */
+const linksIn = (folder: string, deeper: number): Array<string> =>
   entriesOf(folder).flatMap((entry) => {
     const path = `${folder}/${entry.name}`;
 
     if (entry.isSymbolicLink()) return [path];
 
-    return deeper && entry.isDirectory() ? linksIn(path, deeper) : [];
+    return deeper > 0 && entry.isDirectory() ? linksIn(path, deeper - 1) : [];
   });
 
 /** A config folder's path that's a link, with where it really is. */
@@ -115,15 +118,12 @@ const linkedConfigs = (env: Environment) =>
     return folder && real && real !== folder ? [[folder, real] as const] : [];
   });
 
-/** Where a link says it goes, with a config folder written as it really is. */
-const pointsAt = (
-  link: string,
-  spelled: ReadonlyArray<readonly [string, string]>,
-) =>
-  spelled.reduce<string>(
-    (path, [folder, real]) =>
-      within(path, [folder]) ? `${real}${path.slice(folder.length)}` : path,
-    resolve(dirname(link), readlinkSync(link)),
+/** A path with a config folder written as it really is. */
+export const inRealConfigs = (path: string, env: Environment) =>
+  linkedConfigs(env).reduce<string>(
+    (at, [folder, real]) =>
+      within(at, [folder]) ? `${real}${at.slice(folder.length)}` : at,
+    path,
   );
 
 /**
@@ -165,7 +165,6 @@ export const givenBack = (
 ) => {
   const { home } = places(env);
   const configs = configFolders(env);
-  const spelled = linkedConfigs(env);
 
   const named = configs.flatMap((folder) =>
     namedConfigs.flatMap((name) => {
@@ -179,17 +178,18 @@ export const givenBack = (
   );
 
   const links = [
-    ...existing([`${home}/.local/bin`]).flatMap((folder) =>
-      linksIn(folder, false),
-    ),
+    ...existing([`${home}/.local/bin`]).flatMap((folder) => linksIn(folder, 0)),
     // Each skill is a folder, and what's linked is in it
     ...existing([`${home}/.agents/skills`]).flatMap((folder) =>
-      linksIn(folder, true),
+      linksIn(folder, Infinity),
     ),
   ];
 
   const linked = links.flatMap((link) => {
-    const written = pointsAt(link, spelled);
+    const written = inRealConfigs(
+      resolve(dirname(link), readlinkSync(link)),
+      env,
+    );
 
     if (within(dirname(link), writable) || !within(written, configs)) return [];
 
@@ -259,6 +259,38 @@ const linkedFolders = (env: Environment) => {
       .map((entry) => `${home}/.ssh/${entry.name}`),
   ).filter((path) => isFolder(path) && !within(own, [path]));
 };
+
+/**
+ * What a link in a config folder, or in a folder right inside one, leads to
+ * elsewhere in the home: folders and files, hidden as `linkedFolders` are. Not
+ * one that holds any of `kept`, which would take the run's work with it.
+ */
+const linkedOut = (
+  env: Environment,
+  configs: ReadonlyArray<string>,
+  kept: ReadonlyArray<string>,
+) => {
+  const { home } = places(env);
+  const [own = home] = existing([home]);
+
+  return existing(configs.flatMap((folder) => linksIn(folder, 1))).filter(
+    (path) =>
+      within(path, [own]) &&
+      !overlaps(path, configs) &&
+      !kept.some((place) => within(place, [path])),
+  );
+};
+
+/** What a run has: its folder, where it writes and what it's given back. */
+export const runsOwn = (
+  directory: string | undefined,
+  writable: ReadonlyArray<string>,
+  given: ReturnType<typeof givenBack>,
+) => [
+  ...existing([directory]),
+  ...writable,
+  ...given.flatMap(({ source, at }) => [source, at]),
+];
 
 /** What of OpenCode's data folder a run's commands may need. */
 const openCodeShared = ["tool-output", "shell", "repos", "worktree"];
@@ -426,9 +458,10 @@ const programs = ["plannotator", "browse"];
 /**
  * Where a login is kept, for a run to see none of it, the folders of the
  * sockets that start a process outside, and the programs it can't run.
- * OpenCode's data is apart, in `data`, as some of it is shared.
+ * OpenCode's data is apart, in `data`, as some of it is shared. `kept` is what
+ * the run has, from `runsOwn`.
  */
-export const secrets = (env: Environment) => {
+export const secrets = (env: Environment, kept: ReadonlyArray<string>) => {
   const { home } = places(env);
   const configs = configFolders(env);
   const shares = [env["XDG_DATA_HOME"], `${home}/.local/share`];
@@ -443,6 +476,7 @@ export const secrets = (env: Environment) => {
 
   const listed = existing([
     ...linkedFolders(env),
+    ...linkedOut(env, configs, [...kept, ...data.shared.map(({ at }) => at)]),
     env["GH_CONFIG_DIR"],
     // Upkeep's database, with its push key and token hashes, and its backups.
     // The plugin and the worker use it from outside
@@ -864,6 +898,9 @@ export const reach = (env: Environment, directory: string | undefined) => {
     ...data.folders,
   ];
 
+  // Nor one among the skills, where a link it left would be given to a later run
+  const skills = existing([`${home}/.agents`, `${home}/.agents/skills`]);
+
   // A link from somewhere like /tmp into the home is one a run could have made
   const homes = [
     ...roots,
@@ -875,6 +912,7 @@ export const reach = (env: Environment, directory: string | undefined) => {
   const [own] = existing([directory]).filter(
     (folder) =>
       !broad.some((path) => within(path, [folder])) &&
+      !within(folder, skills) &&
       // Binding it would put it back over what's hidden
       !inOpenCodeData(folder, data) &&
       !underRun(folder) &&
@@ -1129,11 +1167,16 @@ export const bwrapOptions = (
   mkdirSync(cache, { recursive: true });
   mkdirSync(runState(env), { recursive: true });
 
-  const { configs, folders, sockets, files, data } = secrets(env);
-
   const { roots, writable, sealed, crowded, gitDir, keptBy } = reach(
     env,
     directory,
+  );
+
+  const given = givenBack(env, writable);
+
+  const { configs, folders, sockets, files, data } = secrets(
+    env,
+    runsOwn(directory, writable, given),
   );
 
   const state = keptFolder(env, keptBy);
@@ -1225,11 +1268,7 @@ export const bwrapOptions = (
     // Empty but for what's named, ahead of the run's own folder in one, and of
     // what's hidden, so nothing given back shows that
     ...configs.map((folder) => ["--tmpfs", folder]),
-    ...givenBack(env, writable).map(({ source, at }) => [
-      "--ro-bind",
-      source,
-      at,
-    ]),
+    ...given.map(({ source, at }) => ["--ro-bind", source, at]),
     ...gitConfigs(env),
     ...writable.map((path) => ["--bind", path, path]),
     // All of them at once, but the session's own

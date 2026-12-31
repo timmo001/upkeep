@@ -795,6 +795,14 @@ test.skipIf(!canStart)(
     put(`${config}/dotfiles/more/login`, "made-up-login");
     link("../../.config", `${bin}/all`);
     link("../../../.config/dotfiles/skill.md", `${skill}/SKILL.md`);
+
+    // Links out of the folder, one of them around the run's own
+    put(`${own}/vault/key`, "made-up-login");
+    put(`${own}/vault/app/login`, "made-up-login");
+    put(`${own}/repos/project/work`, "work");
+    link("../vault/key", `${config}/key`);
+    link("../../vault/app", `${config}/newthing/vault`);
+    link("../../repos", `${config}/newthing/repos`);
     put(
       `${config}/git/config`,
       [
@@ -803,6 +811,8 @@ test.skipIf(!canStart)(
         '[hook "hk-pre-commit"]',
         "command = true",
         "event = pre-commit",
+        '[hook ""]',
+        "command = true",
         '[http "https://example.com"]',
         "extraHeader = Authorization: made-up-login",
         "[credential]",
@@ -811,6 +821,7 @@ test.skipIf(!canStart)(
         "insteadOf = example:",
         "[dot]",
         "fork = https://made-up-login@example.com/fork",
+        "upstream = https://example.com/fork?token=made-up-login",
         "",
       ].join("\n"),
     );
@@ -820,6 +831,7 @@ test.skipIf(!canStart)(
       run(
         [
           'cat "$HOME/.config/newthing/login" "$HOME/.local/bin/all/newthing/login"',
+          'cat "$HOME/vault/key" "$HOME/vault/app/login"',
           'grep -R made-up-login "$HOME/.config" "$HOME/.local" "$HOME/.agents"',
           "for file in .local/bin/tool .agents/skills/made/SKILL.md .config/mise/config.toml .config/mise/mise.lock .config/aube/config.toml .config/git/config; do",
           '  echo x 2>/dev/null >>"$HOME/$file" && echo "written $file"',
@@ -842,7 +854,14 @@ test.skipIf(!canStart)(
       'user.name=Made "Up"',
       "hook.hk-pre-commit.command=true",
       "hook.hk-pre-commit.event=pre-commit",
+      "hook..command=true",
     ]);
+
+    expect(
+      run('cat "$HOME/repos/project/work"', `${own}/repos/project`, {
+        HOME: own,
+      }),
+    ).toBe("work");
 
     // Made again only once what it's made from has changed
     const made = () =>
