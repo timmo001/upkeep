@@ -7,13 +7,12 @@ import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-divider.ts";
 import "@timmo001/groundwork-ui/define/gw-menu-button.ts";
 import type { MenuItem } from "@timmo001/groundwork-ui/gw-menu-button.ts";
-import { codeSpans } from "@upkeep/api/held/code-spans";
 import { type Choice, type Held, isLasting } from "@upkeep/api/held/Schema";
 import type { Whoami } from "@upkeep/api/infra/Schema";
 import { html, nothing, type TemplateResult } from "lit";
 import { spans } from "../permission/details.ts";
 import type { CardAnswer } from "./card.ts";
-import { scopes } from "./view.ts";
+import { plainLabel, scopes } from "./view.ts";
 
 export interface PermissionHost {
   readonly busy: boolean;
@@ -105,9 +104,6 @@ const lasting = (item: Held, choice: Choice, host: PermissionHost) =>
         : html`<span class="choice-detail">${spans(choice.detail)}</span>`
     }</gw-button
   >`;
-
-/** A label as a menu shows it, which has no code type. */
-export const plainLabel = (text: string) => text.replace(codeSpans, "$2");
 
 /** Why a lasting answer can't be pressed, said over it in a menu. */
 const lastingBarred = "This sign-in can't give a lasting answer.";

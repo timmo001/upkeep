@@ -19,6 +19,7 @@ import type {
   WikiPath,
   WorkId,
 } from "@upkeep/api/ids";
+import { codeSpans } from "@upkeep/api/held/code-spans";
 import type { Scope } from "@upkeep/api/pull-requests";
 import { Data, DateTime } from "effect";
 
@@ -44,6 +45,9 @@ export const scopes: ReadonlyArray<{
   { id: "globally", label: "Everywhere" },
 ];
 
+/** A label where there's no code type, such as a menu or a toast. */
+export const plainLabel = (text: string) => text.replace(codeSpans, "$2");
+
 /** How an item that is no longer open was settled, as its read-only page says it: never an agent's pull-back or recorded answer as his own. */
 export const closedLine = (item: Held) => {
   const pulled = pulledBackLine(item);
@@ -62,11 +66,20 @@ export const closedLine = (item: Held) => {
 
       if (recorded !== undefined) return recorded;
 
+      // `picked` is what was pressed, where `choice` is what OpenCode was told
+      const pick = item.answer?.picked;
+
+      if (pick === undefined && item.answer?.standing !== undefined)
+        return "Allowed by your lasting answer";
+
       const choice = item.choices.find(
-        (each) => each.id === item.answer?.choice,
+        (each) => each.id === (pick ?? item.answer?.choice),
       );
 
-      const said = choice?.label ?? item.answer?.text?.trim();
+      const said =
+        choice === undefined
+          ? item.answer?.text?.trim()
+          : plainLabel(choice.label);
 
       return said === undefined || said === ""
         ? "You answered"

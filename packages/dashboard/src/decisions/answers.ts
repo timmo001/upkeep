@@ -16,6 +16,7 @@ import {
   type Held,
   type InboxPayload,
   type PermissionScope,
+  isLasting,
   recordedLine,
 } from "@upkeep/api/held/Schema";
 import * as HeldService from "@upkeep/api/held/Service";
@@ -26,6 +27,7 @@ import { toast } from "@timmo001/groundwork-ui/gw-toast.ts";
 import { Effect, Match, Option, Predicate } from "effect";
 import type { ReactiveControllerHost } from "lit";
 import type { Services } from "../search/sheet.ts";
+import { plainLabel } from "./view.ts";
 
 /** The Send to Inbox panel of one item. */
 export type Sending =
@@ -168,8 +170,12 @@ export class HeldAnswers {
       ).pipe(
         Effect.matchEffect({
           onSuccess: () => {
+            const label = labelOf(item, given.choice);
+
             said(
-              `${labelOf(item, given.choice) ?? given.text ?? "Answered"}: ${item.title}`,
+              isLasting(given.choice) && label !== undefined
+                ? `Saved: ${plainLabel(label)}. ${item.title}`
+                : `${label ?? given.text ?? "Answered"}: ${item.title}`,
               "success",
             );
 
@@ -180,7 +186,10 @@ export class HeldAnswers {
               Match.tagsExhaustive({
                 AlreadyAnswered: (standing) => {
                   const chosen =
-                    labelOf(item, standing.answer.choice) ??
+                    labelOf(
+                      item,
+                      standing.answer.picked ?? standing.answer.choice,
+                    ) ??
                     standing.answer.text ??
                     "an answer";
 
