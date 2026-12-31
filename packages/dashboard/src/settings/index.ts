@@ -98,6 +98,7 @@ import { repeat } from "lit/directives/repeat.js";
 import { ifDefined } from "lit/directives/if-defined.js";
 import { createRef, ref } from "lit/directives/ref.js";
 import "./chat.ts";
+import "./saved-answers.ts";
 import "./sign-ins.ts";
 import "@timmo001/groundwork-ui/define/gw-alert.ts";
 import "@timmo001/groundwork-ui/define/gw-button.ts";
@@ -4358,6 +4359,15 @@ export class SettingsSheet extends Sheet implements Guard {
         return html`<upkeep-chat-settings></upkeep-chat-settings>`;
       case "coordinators":
         return this.coordinatorsSection();
+      case "answers":
+        return html`<section data-section="answers">
+          <div class="group" data-find="saved-answers">
+            <upkeep-saved-answers
+              .confirm=${(event: Event, asking: Asking) =>
+                this.confirm(event, asking)}
+            ></upkeep-saved-answers>
+          </div>
+        </section>`;
       case "access":
         return this.accessSection();
       case "machines":

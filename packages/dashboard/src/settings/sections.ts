@@ -13,6 +13,7 @@ import {
   phCpu,
   phLink,
   phRobot,
+  phCheck,
 } from "../icons.ts";
 import { roles } from "./form.ts";
 
@@ -21,6 +22,7 @@ export const sectionIds = [
   "models",
   "chat",
   "coordinators",
+  "answers",
   "access",
   "machines",
   "backups",
@@ -59,6 +61,11 @@ export const sections: Readonly<Record<SectionId, Section>> = {
     title: "Coordinators",
     hint: "Name, description and remit of each",
     icon: phRobot,
+  },
+  answers: {
+    title: "Saved answers",
+    hint: "Lasting answers to permission requests, with Remove",
+    icon: phCheck,
   },
   access: {
     title: "Tokens and pairing",
@@ -291,6 +298,12 @@ export const settingsOf = (
     "Coordinator remit",
     "The repositories, owner globs, paths, machines and topics a coordinator handles.",
     "coordinators",
+  ),
+  entry(
+    "saved-answers",
+    "Remove a saved answer",
+    "A lasting answer that lets an agent's permission request through.",
+    "answers",
   ),
   entry(
     "token-name",

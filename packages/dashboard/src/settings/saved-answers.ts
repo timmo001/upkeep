@@ -1,0 +1,209 @@
+/**
+ * `<upkeep-saved-answers>`, in Settings: the lasting answers to permission
+ * requests the user has given, each with Remove. It reads for itself, so it's
+ * right after one is saved, used or removed anywhere.
+ */
+import "@timmo001/groundwork-ui/define/gw-button.ts";
+import type { StandingAnswer } from "@upkeep/api/held/Schema";
+import * as HeldService from "@upkeep/api/held/Service";
+import { Cause, DateTime, Effect, Predicate, Schedule } from "effect";
+import { css, html, nothing } from "lit";
+import { spans } from "../permission/details.ts";
+import { Sheet } from "../search/sheet.ts";
+import type { Remote } from "../shell/remote.ts";
+
+/** What the page asks before doing it, in the dialog Revoke uses. */
+export type Confirm = (
+  event: Event,
+  asking: {
+    readonly heading: string;
+    readonly text: string;
+    readonly label: string;
+    readonly run: () => void;
+  },
+) => void;
+
+const when = (at: DateTime.Utc) =>
+  new Date(DateTime.toEpochMillis(at)).toLocaleString([], {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+
+const reaches = { repos: 0, owner: 1, everywhere: 2 } as const;
+
+/** By repository, then those for an owner, then everywhere. */
+const ordered = (answers: ReadonlyArray<StandingAnswer>) =>
+  answers.toSorted(
+    (one, other) =>
+      reaches[one.reach] - reaches[other.reach] ||
+      (one.repos?.join() ?? one.owner ?? "").localeCompare(
+        other.repos?.join() ?? other.owner ?? "",
+      ) ||
+      one.label.localeCompare(other.label),
+  );
+
+export class SavedAnswers extends Sheet {
+  static override readonly properties = {
+    confirm: { attribute: false },
+    answers: { state: true },
+    removing: { state: true },
+    failure: { state: true },
+  };
+
+  static override readonly styles = css`
+    :host {
+      display: flex;
+      flex-direction: column;
+      gap: var(--gw-space-2);
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
+    p {
+      margin: 0;
+    }
+    ul {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: flex;
+      flex-direction: column;
+      gap: var(--gw-space-3);
+    }
+    li {
+      display: flex;
+      align-items: center;
+      gap: var(--gw-space-2);
+    }
+    .what {
+      flex: 1;
+      min-width: 0;
+    }
+    code {
+      font-family: var(--gw-font-mono, monospace);
+    }
+    .muted {
+      color: var(--gw-color-text-secondary);
+      font-size: var(--gw-font-size-s);
+    }
+    .failed {
+      color: var(--gw-color-danger);
+    }
+  `;
+
+  declare confirm: Confirm | undefined;
+  declare private answers: ReadonlyArray<StandingAnswer> | undefined;
+  declare private removing: string | undefined;
+  declare private failure: string | undefined;
+
+  protected override opened(remote: Remote) {
+    this.calls.run(
+      remote,
+      this.load().pipe(
+        // A failed call is a defect here, which mustn't end the repeats
+        Effect.ignoreCause,
+        Effect.repeat(Schedule.spaced("10 seconds")),
+      ),
+    );
+  }
+
+  private load() {
+    return Effect.gen({ self: this }, function* () {
+      const held = yield* HeldService.Service;
+
+      this.answers = yield* held.standing();
+    });
+  }
+
+  private drop(answer: StandingAnswer) {
+    const remote = this.remote.value;
+
+    if (remote === undefined || this.removing !== undefined) return;
+
+    this.removing = answer.id;
+    this.failure = undefined;
+    this.calls.run(
+      remote,
+      Effect.flatMap(HeldService.Service, (held) =>
+        held.removeStanding({ standing: answer.id }),
+      ).pipe(
+        Effect.andThen(this.load()),
+        Effect.catchCause((cause) =>
+          Effect.sync(() => {
+            const error = Cause.squash(cause);
+
+            this.failure =
+              Predicate.hasProperty(error, "message") &&
+              Predicate.isString(error.message)
+                ? error.message
+                : "It didn't go through. Try again.";
+          }),
+        ),
+        Effect.ensuring(Effect.sync(() => (this.removing = undefined))),
+      ),
+    );
+  }
+
+  private row(answer: StandingAnswer) {
+    return html`<li data-standing=${answer.id}>
+      <div class="what">
+        <p>${spans(answer.label)}</p>
+        <p class="muted">
+          Given ${when(answer.at)},
+          ${
+            answer.used === undefined
+              ? "not used yet"
+              : `last used ${when(answer.used)}`
+          }
+        </p>
+      </div>
+      <gw-button
+        size="xs"
+        appearance="outlined"
+        variant="danger"
+        data-remove
+        ?loading=${this.removing === answer.id}
+        ?disabled=${this.removing !== undefined && this.removing !== answer.id}
+        @click=${(event: Event) =>
+          this.confirm?.(event, {
+            heading: "Remove this saved answer?",
+            text: "Agents will ask again.",
+            label: "Remove",
+            run: () => this.drop(answer),
+          })}
+        >Remove</gw-button
+      >
+    </li>`;
+  }
+
+  override render() {
+    if (this.answers === undefined) return nothing;
+
+    return html`${
+      this.failure === undefined
+        ? nothing
+        : html`<p class="failed" role="alert">${this.failure}</p>`
+    }
+    ${
+      this.answers.length === 0
+        ? html`<p class="muted" data-none>
+            None yet. An “Always allow” answer to a permission request is saved
+            here.
+          </p>`
+        : html`<ul>
+            ${ordered(this.answers).map((answer) => this.row(answer))}
+          </ul>`
+    }`;
+  }
+}
+
+if (customElements.get("upkeep-saved-answers") === undefined)
+  customElements.define("upkeep-saved-answers", SavedAnswers);
+
+declare global {
+  interface HTMLElementTagNameMap {
+    "upkeep-saved-answers": SavedAnswers;
+  }
+}
