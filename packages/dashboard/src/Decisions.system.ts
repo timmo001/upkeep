@@ -13,8 +13,8 @@
  * wide screen and the list alone, then a page of its own, on a narrow one,
  * that picking and jumping to an item picks it (one history entry on a
  * narrow screen, none on a wide one) and the chevron returns to the list with
- * its row focused, that a permission offers its three allows with Deny set
- * apart and its three scopes, that a chip says what an item is, that the
+ * its row focused, that a permission offers the server's answers in its
+ * order with Deny set apart, that a chip says what an item is, that the
  * card lists exactly the server's choices as radios with the recommended one
  * marked and the Answer button, that only a decision that asks gets a text
  * box (a GitHub ask, a failure or an output with no choices gets Open and
@@ -37,7 +37,11 @@
 import { expect } from "@anomaly/tear/mbt";
 import * as Held from "@upkeep/api/held/Service";
 import * as Infra from "@upkeep/api/infra/Service";
-import { Held as HeldSchema, type NewHeld } from "@upkeep/api/held/Schema";
+import {
+  Held as HeldSchema,
+  isLasting,
+  type NewHeld,
+} from "@upkeep/api/held/Schema";
 import {
   CoordinatorId,
   InboxMessageId,
@@ -487,7 +491,23 @@ type DriveAct =
 
 type Step = ReturnType<typeof drive<DriveAct, Act>>;
 
-const permissionAnswers = ["allow-always", "allow-for", "allow-once", "deny"];
+/** A card draws its one row, then the lasting answers, each in the server's order. */
+const onCard = ({ choices }: typeof HeldSchema.Type) => {
+  const ids = choices.map((choice) => choice.id);
+
+  return [...ids.filter((id) => !isLasting(id)), ...ids.filter(isLasting)];
+};
+
+/** A list row draws one menu for the lasting answers, before Deny. */
+const onRow = ({ choices }: typeof HeldSchema.Type) => {
+  const lasting = choices.some((choice) => isLasting(choice.id));
+
+  return choices
+    .map((choice) => choice.id)
+    .filter((id) => !isLasting(id))
+    .flatMap((id) => (id === "deny" && lasting ? ["always", id] : [id]));
+};
+
 const scopes = ["all-repos", "globally", "these-repos"];
 const splits: ReadonlyArray<typeof Split.Type> = ["personal", "work", "all"];
 
@@ -568,9 +588,9 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
 
           return {
             id: li.getAttribute("data-held") ?? "",
-            answers: [...(card?.querySelectorAll("[data-answer]") ?? [])]
-              .map((each) => each.getAttribute("data-answer") ?? "")
-              .toSorted(),
+            answers: [...(card?.querySelectorAll("[data-answer]") ?? [])].map(
+              (each) => each.getAttribute("data-answer") ?? "",
+            ),
             scopeMenu:
               card?.querySelector("gw-menu-button[data-answer=allow-for]") !=
               null,
@@ -637,9 +657,9 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
           id: host.getAttribute("data-held") ?? "",
           title: text(card.querySelector("[data-title]")) ?? "",
           chip: text(card.querySelector(".kind")) ?? "",
-          answers: [...card.querySelectorAll("[data-answer]")]
-            .map((each) => each.getAttribute("data-answer") ?? "")
-            .toSorted(),
+          answers: [...card.querySelectorAll("[data-answer]")].map(
+            (each) => each.getAttribute("data-answer") ?? "",
+          ),
           doIt: card.querySelector("[data-do-it]") != null,
           radios: radios.map((each) => each.getAttribute("data-choice") ?? ""),
           selected:
@@ -716,13 +736,11 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
           current: li.getAttribute("aria-current") === "true",
           quick: [
             ...li.querySelectorAll(".quick [data-answer], .quick [data-do-it]"),
-          ]
-            .map((each) =>
-              each.hasAttribute("data-do-it")
-                ? "do-it"
-                : (each.getAttribute("data-answer") ?? ""),
-            )
-            .toSorted(),
+          ].map((each) =>
+            each.hasAttribute("data-do-it")
+              ? "do-it"
+              : (each.getAttribute("data-answer") ?? ""),
+          ),
         })),
         detail,
         closed: (() => {
@@ -1375,7 +1393,7 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
     for (const row of view.rows)
       out.push(
         ...row.quick
-          .filter((answer) => answer !== "allow-for")
+          .filter((answer) => answer !== "allow-for" && answer !== "always")
           .flatMap((answer) =>
             ([undefined, "right", "key", "hold"] as const).map((via) => {
               const quick = { kind: "quick", held: row.id, answer } as const;
@@ -1416,7 +1434,7 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
               drive<DriveAct, Act>({ kind: "needs", held: card.id, answer }),
             ),
           ),
-        ...scopes.map((scope) =>
+        ...(card.scopeMenu ? scopes : []).map((scope) =>
           step(
             drive<DriveAct, Act>({
               kind: "needs-scope",
@@ -1464,12 +1482,11 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
         ),
       );
 
-      if (row.kind === "permission")
-        out.push(
-          ...scopes.map((scope) =>
-            step(drive<DriveAct, Act>({ kind: "scope", held: row.id, scope })),
-          ),
-        );
+      out.push(
+        ...row.scopes.map((scope) =>
+          step(drive<DriveAct, Act>({ kind: "scope", held: row.id, scope })),
+        ),
+      );
 
       if (row.textField)
         out.push(step(drive<DriveAct, Act>({ kind: "text", held: row.id })));
@@ -1542,17 +1559,20 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
 
     // The Needs-you column holds every open permission, with its answers on it
     for (const card of [...view.needs.permissions, ...view.pinned]) {
-      expect(
-        card.answers,
-        "needs-permission-offers-three-allows-and-deny",
-      ).toEqual(permissionAnswers);
-      expect(card.scopeMenu, "needs-allow-for-is-a-menu-of-scopes").toEqual(
-        true,
+      const found = stateOf.get(card.id);
+
+      expect(found?.state, "needs-never-shows-a-closed-permission").toEqual(
+        "open",
       );
-      expect(
-        stateOf.get(card.id)?.state,
-        "needs-never-shows-a-closed-permission",
-      ).toEqual("open");
+
+      if (found === undefined) continue;
+
+      expect(card.answers, "needs-offers-the-server's-answers").toEqual(
+        onCard(found),
+      );
+      expect(card.scopeMenu, "needs-allow-for-is-a-menu-of-scopes").toEqual(
+        card.answers.includes("allow-for"),
+      );
     }
 
     for (const row of view.rows)
@@ -1583,7 +1603,7 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
         "a-row-offers-a-permission's-answers-or-the-recommended-choice",
       ).toEqual(
         found.kind === "permission"
-          ? permissionAnswers
+          ? onRow(found)
           : recommended
             ? ["do-it"]
             : [],
@@ -1620,17 +1640,17 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
           : (chips.get(row.kind) ?? row.chip),
       );
 
-      if (row.kind === "permission") {
-        expect(row.answers, "permission-offers-three-allows-and-deny").toEqual(
-          permissionAnswers,
+      const server = stateOf.get(row.id);
+
+      if (row.kind === "permission" && server !== undefined) {
+        expect(row.answers, "permission-offers-the-server's-answers").toEqual(
+          onCard(server),
         );
         expect(row.denyApart, "deny-set-apart").toEqual(true);
       }
 
       if (row.scopes.length > 0)
         expect(row.scopes, "allow-for-offers-three-scopes").toEqual(scopes);
-
-      const server = stateOf.get(row.id);
 
       if (server !== undefined && row.kind !== "permission") {
         expect(
