@@ -68,6 +68,8 @@ const secretName = /passw|secret|token|api_?key|authorization|cookie/i;
 
 const shownLength = 80;
 
+const exactOnly = "Only these exact words, from the same folder.";
+
 const unique = (names: ReadonlyArray<string>) => [...new Set(names)];
 
 /**
@@ -240,11 +242,25 @@ const named = (kinds: ReadonlyArray<string>) => {
 };
 
 const shortened = (text: string) => {
-  const line = text.replace(/\s+/g, " ").trim();
+  // A line break ends a command, so it shows rather than running two together
+  const line = text
+    .trim()
+    .replace(/\s*\n\s*/g, " \u21b5 ")
+    .replace(/\s+/g, " ");
 
   return line.length <= shownLength
     ? line
     : `${line.slice(0, shownLength - 1)}\u2026`;
+};
+
+/** What an answer covers beyond its label, on the card and in Settings alike. */
+const detailOf = (match: string, action: string, also: string | undefined) => {
+  if (match === "exact") return plain.get(action) ?? exactOnly;
+
+  // For a folder the exact answer and its kind are the same thing
+  return action === "external_directory"
+    ? "Access to that folder and all in it, whatever is run there."
+    : also;
 };
 
 const workOf = ({ repository, workRepos }: Lasting) => {
@@ -267,11 +283,7 @@ export const choicesFor = (lasting: Lasting | undefined) => {
   const { repository, kinds, exact } = lasting;
   const names = kinds && named(kinds);
   const what = names?.label;
-  const folder = lasting.action === "external_directory";
-
-  const also = folder
-    ? "Access to that folder and all in it, whatever is run there."
-    : names?.also;
+  const also = detailOf("kind", lasting.action, names?.also);
 
   // Only what the label doesn't say
   const offer = (
@@ -284,14 +296,16 @@ export const choicesFor = (lasting: Lasting | undefined) => {
   if (what !== undefined && repository !== undefined)
     offer(before, "allow-project", `Always allow ${what} in ${repository}`);
 
-  // For a folder the exact answer and its kind are the same thing
-  if (exact !== undefined && repository !== undefined && !folder)
+  if (
+    exact !== undefined &&
+    repository !== undefined &&
+    lasting.action !== "external_directory"
+  )
     offer(
       before,
       "allow-exact",
       `Always allow only ${code(shortened(exact.shown))} in ${repository}`,
-      plain.get(lasting.action) ??
-        "Only these exact words, from the same folder.",
+      detailOf("exact", lasting.action, names?.also),
     );
 
   if (what === undefined) return { before, after };
@@ -344,12 +358,15 @@ interface Row {
 
 const decode = Schema.decodeUnknownSync(StandingAnswer);
 
-const toStanding = (row: Row): StandingAnswer =>
-  decode({
+const toStanding = (row: Row): StandingAnswer => {
+  const kinds: ReadonlyArray<string> = JSON.parse(row.kinds);
+  const detail = detailOf(row.match, row.action, named(kinds).also);
+
+  return decode({
     id: row.id,
     match: row.match,
     action: row.action,
-    kinds: JSON.parse(row.kinds),
+    kinds,
     ...(row.shown !== null && { shown: row.shown }),
     ...(row.resources !== null && { resources: JSON.parse(row.resources) }),
     ...(row.folder !== null && { folder: row.folder }),
@@ -357,11 +374,13 @@ const toStanding = (row: Row): StandingAnswer =>
     ...(row.repos !== null && { repos: JSON.parse(row.repos) }),
     ...(row.owner !== null && { owner: row.owner }),
     label: row.label,
+    ...(detail !== undefined && { detail }),
     from: row.source,
     ...(row.held !== null && { held: row.held }),
     at: row.created_at,
     ...(row.used_at !== null && { used: row.used_at }),
   });
+};
 
 /** A saved answer that could be read, beside its row for what the answer leaves out. */
 interface Saved {

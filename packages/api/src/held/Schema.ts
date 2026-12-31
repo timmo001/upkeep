@@ -1033,6 +1033,8 @@ export const StandingAnswer = Schema.Struct({
   owner: Schema.optionalKey(Schema.NonEmptyString),
   /** The words of the choice that made it. */
   label: Schema.NonEmptyString,
+  /** What the label leaves out, in the card's words. */
+  detail: Schema.optionalKey(Schema.NonEmptyString),
   from: Schema.Literals(["dashboard", "inbox"]),
   at: Instant,
   /** When it last let a request through. */

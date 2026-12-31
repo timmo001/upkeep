@@ -351,6 +351,28 @@ test("a card for a request that was never recorded offers nothing lasting", asyn
   expect(ids(card)).toEqual(["allow-once", "deny"]);
 });
 
+test("a saved answer says what its label leaves out, in the card's words, and a command of several lines shows its breaks", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      return {
+        beside: yield* save(shell("git status && echo done"), "allow-project"),
+        alone: yield* save(shell("git diff"), "allow-project"),
+        lines: yield* save(shell('echo "a"\n\necho "b"'), "allow-exact"),
+      };
+    }),
+  );
+
+  expect(result.beside?.detail).toBe("Also covers `echo` beside it.");
+  expect(result.alone?.detail).toBeUndefined();
+  expect(result.lines?.detail).toBe(
+    "Only these exact words, from the same folder.",
+  );
+  expect(result.lines?.label).toBe(
+    'Always allow only `echo "a" \u21b5 echo "b"` in timmo001/app',
+  );
+  expect(result.lines?.shown).toBe('echo "a"\n\necho "b"');
+});
+
 test("an exact answer covers that command from that folder, and nothing longer or wider", async () => {
   const result = await run(
     Effect.gen(function* () {

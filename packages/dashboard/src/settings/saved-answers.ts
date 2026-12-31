@@ -4,6 +4,7 @@
  * right after one is saved, used or removed anywhere.
  */
 import "@timmo001/groundwork-ui/define/gw-button.ts";
+import "@timmo001/groundwork-ui/define/gw-expansion.ts";
 import type { StandingAnswer } from "@upkeep/api/held/Schema";
 import * as HeldService from "@upkeep/api/held/Service";
 import { Cause, DateTime, Effect, Predicate, Schedule } from "effect";
@@ -34,15 +35,27 @@ const when = (at: DateTime.Utc) =>
 
 const reaches = { repos: 0, owner: 1, everywhere: 2 } as const;
 
+const names = new Intl.ListFormat("en-GB");
+
+/** What an answer is listed under: its repositories, its owner or everywhere. */
+const under = (answer: StandingAnswer) => {
+  if (answer.reach === "everywhere") return "Everywhere";
+
+  return answer.reach === "owner"
+    ? `All ${answer.owner} repositories`
+    : names.format(answer.repos ?? []);
+};
+
 /** By repository, then those for an owner, then everywhere. */
-const ordered = (answers: ReadonlyArray<StandingAnswer>) =>
-  answers.toSorted(
-    (one, other) =>
-      reaches[one.reach] - reaches[other.reach] ||
-      (one.repos?.join() ?? one.owner ?? "").localeCompare(
-        other.repos?.join() ?? other.owner ?? "",
-      ) ||
-      one.label.localeCompare(other.label),
+const grouped = (answers: ReadonlyArray<StandingAnswer>) =>
+  Map.groupBy(
+    answers.toSorted(
+      (one, other) =>
+        reaches[one.reach] - reaches[other.reach] ||
+        under(one).localeCompare(under(other)) ||
+        one.label.localeCompare(other.label),
+    ),
+    under,
   );
 
 export class SavedAnswers extends Sheet {
@@ -72,9 +85,13 @@ export class SavedAnswers extends Sheet {
       flex-direction: column;
       gap: var(--gw-space-3);
     }
+    h3 {
+      margin: var(--gw-space-2) 0 0;
+      font-size: var(--gw-font-size-s);
+    }
     li {
       display: flex;
-      align-items: center;
+      align-items: flex-start;
       gap: var(--gw-space-2);
     }
     .what {
@@ -83,6 +100,11 @@ export class SavedAnswers extends Sheet {
     }
     code {
       font-family: var(--gw-font-mono, monospace);
+    }
+    pre {
+      margin: 0;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
     }
     .muted {
       color: var(--gw-color-text-secondary);
@@ -147,9 +169,18 @@ export class SavedAnswers extends Sheet {
   }
 
   private row(answer: StandingAnswer) {
+    // An exact answer's label cuts a long one and marks its line breaks
+    const cut =
+      answer.shown !== undefined && !answer.label.includes(answer.shown);
+
     return html`<li data-standing=${answer.id}>
       <div class="what">
         <p>${spans(answer.label)}</p>
+        ${
+          answer.detail === undefined
+            ? nothing
+            : html`<p class="muted" data-detail>${spans(answer.detail)}</p>`
+        }
         <p class="muted">
           Given ${when(answer.at)},
           ${
@@ -158,6 +189,13 @@ export class SavedAnswers extends Sheet {
               : `last used ${when(answer.used)}`
           }
         </p>
+        ${
+          cut
+            ? html`<gw-expansion heading="Show it whole">
+                <pre><code>${answer.shown}</code></pre>
+              </gw-expansion>`
+            : nothing
+        }
       </div>
       <gw-button
         size="xs"
@@ -181,6 +219,8 @@ export class SavedAnswers extends Sheet {
   override render() {
     if (this.answers === undefined) return nothing;
 
+    const groups = [...grouped(this.answers)];
+
     return html`${
       this.failure === undefined
         ? nothing
@@ -192,9 +232,14 @@ export class SavedAnswers extends Sheet {
             None yet. An “Always allow” answer to a permission request is saved
             here.
           </p>`
-        : html`<ul>
-            ${ordered(this.answers).map((answer) => this.row(answer))}
-          </ul>`
+        : groups.map(
+            ([heading, answers]) =>
+              // One group needs no heading: its labels say what it covers
+              html`${groups.length > 1 ? html`<h3>${heading}</h3>` : nothing}
+                <ul>
+                  ${answers.map((answer) => this.row(answer))}
+                </ul>`,
+          )
     }`;
   }
 }

@@ -457,7 +457,9 @@ which stays at the foot while it would be out of view; the lasting answers
 follow, the two widest last. A row in **Decisions** and the menus keep them in
 **Always allow…**. A sign-in that isn't yours can't press a lasting answer, and
 the card says why. **Settings**, then **Saved answers**, lists what you've
-saved, when each was given and last used, with **Remove**.
+saved by what it covers (repositories, then an owner, then everywhere), with
+what each label leaves out, the whole command or call of an exact answer, when
+each was given and last used, and **Remove**.
 
 Upkeep keeps these answers itself and allows a covered request at once, on
 every machine, with no card. The permission log records each time one did. It
