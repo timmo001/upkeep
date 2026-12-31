@@ -491,6 +491,11 @@ const startedFresh: Ended = {
   reason: "the coordinator started fresh",
 };
 
+const itselfStartedFresh: Ended = {
+  by: "upkeep",
+  reason: "it was started fresh",
+};
+
 /** How long a reviewer or researcher idles, with its worker out of reach, before the sweep ends it without reading its report. */
 const unreadableFor = Duration.hours(1);
 
@@ -3407,7 +3412,10 @@ export const layerSql = Layer.effectContext(
             Effect.gen(function* () {
               const at = yield* nowIso;
 
-              yield* sql`UPDATE sessions SET state = 'ended', ended_at = ${at}, state_at = ${at}, ended = ${encodeJson(startedFresh)} WHERE id = ${old.id} AND state != 'ended'`;
+              const ended =
+                old.role === "coordinator" ? startedFresh : itselfStartedFresh;
+
+              yield* sql`UPDATE sessions SET state = 'ended', ended_at = ${at}, state_at = ${at}, ended = ${encodeJson(ended)} WHERE id = ${old.id} AND state != 'ended'`;
               yield* moveWakes(old.id, successor.id);
             }),
           )
@@ -3445,7 +3453,7 @@ export const layerSql = Layer.effectContext(
      * answers with then archives the coordinator's idle sessions: workers
      * whose work is done or that have none, and idle subagents. An idle worker
      * on work still open keeps its context, and a session with something
-     * running below it stays. The old session was ended when the new one
+     * running below it, or that the user is talking to, stays. The old session was ended when the new one
      * began; it's archived in OpenCode too, unless a subagent is still running
      * under it.
      */
@@ -3521,7 +3529,8 @@ export const layerSql = Layer.effectContext(
         // one with a message it hasn't taken yet still reads as idle
         if (
           (yield* rowOf(row.id))?.state !== "idle" ||
-          (yield* wakesOf(row.id)).length > 0
+          (yield* wakesOf(row.id)).length > 0 ||
+          (yield* talkingWith(row.id))
         )
           continue;
 
@@ -3777,6 +3786,13 @@ export const layerSql = Layer.effectContext(
     const talkingSince = Effect.map(DateTime.now, (now) =>
       DateTime.formatIso(DateTime.subtractDuration(now, talkingFor)),
     );
+
+    /** Whether the user is talking to it, so Upkeep leaves it alone for now. */
+    const talkingWith = Effect.fnUntraced(function* (id: string) {
+      const last = yield* words.lastAt(id);
+
+      return last !== undefined && last > (yield* talkingSince);
+    });
 
     // A session's subagents go with it, deepest first, as archiving it always did
     const endTree = Effect.fnUntraced(function* (id: SessionId, ended: Ended) {
@@ -5582,18 +5598,18 @@ export const layerSql = Layer.effectContext(
 
     const wasRead = (id: string, idleAt: string) => hasKey(readKey(id, idleAt));
 
-    /** Ends a session nothing needs any more, saying why in the Log (not notable: the end itself is). */
-    /** Ends it for Upkeep's own reason, unless the user is talking to it: the sweep comes back. Whether it did. */
+    /**
+     * Ends a session nothing needs any more, saying why in the Log (not notable:
+     * the end itself is), unless the user is talking to it: the sweep comes
+     * back. Whether it did.
+     */
     const endFinished = Effect.fnUntraced(function* (row: Row, why: string) {
       const live = yield* rowOf(row.id);
 
       // Another path got there first, from the row it read earlier
       if (live === undefined || live.state === "ended") return false;
 
-      const last = yield* words.lastAt(live.id);
-
-      // Upkeep leaves an agent the user is talking to alone
-      if (last !== undefined && last > (yield* talkingSince)) return false;
+      if (yield* talkingWith(live.id)) return false;
 
       yield* note(
         `Ending ${row.role} ${row.title}: ${why}`,
@@ -6013,6 +6029,25 @@ export const layerSql = Layer.effectContext(
           })
         : Effect.void;
 
+    /**
+     * `send`, with what the user wrote kept for the coordinator first, as the
+     * agent's turn can end before the send does, and taken back when it fails.
+     */
+    const hearing = <A, E, R>(
+      row: Row,
+      key: string,
+      text: string,
+      fromUser: boolean,
+      send: Effect.Effect<A, E, R>,
+    ) =>
+      words.onItsWay(
+        key,
+        heard(row, key, text, fromUser).pipe(
+          Effect.andThen(send),
+          Effect.tapError(() => words.forget(key)),
+        ),
+      );
+
     const say = Effect.fn("Sessions.say")(function* (
       input: Say,
       fromUser = false,
@@ -6057,10 +6092,7 @@ export const layerSql = Layer.effectContext(
 
       yield* goBack(input.session);
 
-      // Before it's sent, as its turn can end before the send does
-      yield* heard(row, input.key, input.text, fromUser);
-
-      yield* telling(row, input.key, input.text, (message: string) =>
+      const send = telling(row, input.key, input.text, (message: string) =>
         viaWorker(row.machine, (worker) =>
           worker["worker.message"]({
             key: input.key,
@@ -6090,8 +6122,9 @@ export const layerSql = Layer.effectContext(
           RpcClientError: () => Effect.fail(noRunner(row)),
           MachineGone: () => Effect.fail(noRunner(row)),
         }),
-        Effect.tapError(() => words.forget(input.key)),
       );
+
+      yield* hearing(row, input.key, input.text, fromUser, send);
 
       yield* claimKey(input.key, row.id);
       yield* pruneKeys;
@@ -6251,12 +6284,9 @@ export const layerSql = Layer.effectContext(
       const files = yield* attached(ids);
 
       yield* goBack(input.session);
-      yield* heard(row, key, typed, fromUser);
 
-      const done = yield* viaNewerWorker(
-        row.machine,
-        "run commands",
-        (worker) => worker["worker.command"]({ ...command, ...files }),
+      const send = viaNewerWorker(row.machine, "run commands", (worker) =>
+        worker["worker.command"]({ ...command, ...files }),
       ).pipe(
         Effect.timeoutOption(limitFor(ids)),
         Effect.flatMap(
@@ -6270,12 +6300,13 @@ export const layerSql = Layer.effectContext(
             onSome: Effect.succeed,
           }),
         ),
+      );
+
+      const done = yield* hearing(row, key, typed, fromUser, send).pipe(
         Effect.result,
       );
 
       if (Result.isFailure(done)) {
-        yield* words.forget(key);
-
         if (
           Predicate.isTagged(done.failure, "WorkerOutdated") ||
           Predicate.isTagged(done.failure, "CommandFailed")

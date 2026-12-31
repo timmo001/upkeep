@@ -24,7 +24,7 @@ const quoted = (text: string) =>
 
 const inFrontOf = (words: ReadonlyArray<Words>, message: string) =>
   [
-    "The user wrote to your agents directly. These are the user's own words, which each agent already has:",
+    "The user wrote to your agents directly. These are the user's own words, which the agents get themselves, so there's nothing to pass on:",
     ...words.map(
       (said) =>
         `To ${said.title} (session ${said.session}):\n${quoted(said.text)}`,
@@ -41,6 +41,8 @@ export const userWords = Effect.fnUntraced(function* (
   const claiming = yield* Semaphore.make(1);
   // The messages on their way now, so two at once don't carry the same words
   const sending = new Set<string>();
+  // The words still on their way to their agent, by key: a send can yet fail
+  const onTheirWay = new Set<string>();
   const nowIso = Effect.map(DateTime.now, DateTime.formatIso);
 
   const record = Effect.fnUntraced(function* (input: {
@@ -55,10 +57,18 @@ export const userWords = Effect.fnUntraced(function* (
       ON CONFLICT (key) DO NOTHING`.pipe(Effect.orDie);
   });
 
+  /** Runs `send`, holding the words under `key` back from their coordinator until it ends. */
+  const onItsWay = <A, E, R>(key: string, send: Effect.Effect<A, E, R>) =>
+    Effect.suspend(() => {
+      onTheirWay.add(key);
+
+      return send;
+    }).pipe(Effect.ensuring(Effect.sync(() => onTheirWay.delete(key))));
+
   /** Takes back a message that didn't go. */
   const forget = (key: string) =>
-    sql`DELETE FROM session_user_words WHERE key = ${key} AND told_at IS NULL`.pipe(
-      Effect.orDie,
+    claiming.withPermits(1)(
+      sql`DELETE FROM session_user_words WHERE key = ${key}`.pipe(Effect.orDie),
     );
 
   /** A turn of its ended: it has answered all it was sent, bar what still waits for its machine. */
@@ -98,7 +108,9 @@ export const userWords = Effect.fnUntraced(function* (
     if (again.length > 0) return again;
 
     const fresh = untold.filter(
-      (said) => said.sent === null || !sending.has(said.sent),
+      (said) =>
+        !onTheirWay.has(said.key) &&
+        (said.sent === null || !sending.has(said.sent)),
     );
 
     for (const said of fresh)
@@ -149,5 +161,14 @@ export const userWords = Effect.fnUntraced(function* (
       Effect.orDie,
     );
 
-  return { record, forget, answered, unanswered, lastAt, inFront, prune };
+  return {
+    record,
+    onItsWay,
+    forget,
+    answered,
+    unanswered,
+    lastAt,
+    inFront,
+    prune,
+  };
 });

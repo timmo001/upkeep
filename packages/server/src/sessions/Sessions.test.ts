@@ -8173,6 +8173,78 @@ test("an OpenCode subagent takes no messages, one Upkeep started under another d
   expect(result.state).toBe("ended");
 });
 
+test("a coordinator isn't told what's still on its way to an agent, and a send that fails leaves nothing to tell or to wait for", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const sessions = yield* Service;
+      const own = yield* coordinatorOf(upkeep);
+      const worker = yield* begin({ work: (yield* newWork(upkeep)).id });
+
+      yield* Ref.set(fixture.hang, "lost");
+
+      const failing = yield* sessions
+        .say({ key: "from-user", session: worker.id, text: "Stop there" }, true)
+        .pipe(Effect.flip, Effect.forkChild);
+
+      yield* settle;
+      yield* sessions.say({ key: "meanwhile", session: own.id, text: "Next" });
+      yield* TestClock.adjust("90 seconds");
+
+      const failed = yield* Fiber.join(failing);
+
+      yield* sessions.say({ key: "after", session: own.id, text: "Later" });
+      yield* sessions.end({ session: worker.id }, byAgent(own.id));
+
+      return {
+        failed,
+        told: (yield* fixture.delivered)
+          .filter((each) => each.session === own.id)
+          .map((each) => each.message),
+        state: (yield* sessions.get({ session: worker.id })).state,
+      };
+    }),
+  );
+
+  expect(result.failed._tag).toBe("NoRunner");
+  expect(result.told).toEqual(["Next", "Later"]);
+  expect(result.state).toBe("ended");
+});
+
+test("a coordinator's fresh start leaves an agent the user wrote to within the hour, and it's ended after", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      yield* ready;
+      const sessions = yield* Service;
+      const work = yield* Work.Service;
+      const own = yield* startFresh("one");
+      const item = yield* newWork(upkeep);
+      const worker = yield* begin({ work: item.id, parent: own.id });
+
+      yield* sessions.say(
+        { key: "from-user", session: worker.id, text: "One more thing" },
+        true,
+      );
+      yield* sessions.observe({ session: worker.id, state: "idle" });
+      yield* work.update({ work: item.id, patch: { state: "done" } });
+      yield* settle;
+      yield* startFresh("two");
+
+      const within = (yield* sessions.get({ session: worker.id })).state;
+
+      yield* TestClock.adjust("62 minutes");
+      yield* settle;
+
+      return {
+        within,
+        after: (yield* sessions.get({ session: worker.id })).state,
+      };
+    }),
+  );
+
+  expect(result).toEqual({ within: "idle", after: "ended" });
+});
+
 test("Upkeep leaves a reviewer the user is talking to for an hour after the last message, then ends it", async () => {
   const result = await run(
     Effect.gen(function* () {
