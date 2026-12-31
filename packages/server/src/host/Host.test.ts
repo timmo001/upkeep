@@ -2861,6 +2861,16 @@ test("a database failure is a typed error on the calls a permission adds, so the
           ended((service) => service.records({})),
           scoped.dashboard,
         ),
+        settled: yield* outcomeValue(
+          ended((service) =>
+            service.settled({
+              session: worker,
+              request: "per_1",
+              reply: "once",
+            }),
+          ),
+          scoped.worker,
+        ),
         escalate: yield* escalate(held.id, lead, scoped.plugin),
       };
 
@@ -2878,6 +2888,7 @@ test("a database failure is a typed error on the calls a permission adds, so the
     list: "StoreFailed",
     asked: "StoreFailed",
     records: "StoreFailed",
+    settled: "StoreFailed",
     escalate: expect.stringContaining("StoreFailed"),
   });
 });

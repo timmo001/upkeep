@@ -77,7 +77,9 @@ export interface Interface {
    * How a request ended. Its open card, if it has one, is answered with
    * OpenCode's reply, or withdrawn without one.
    */
-  readonly settled: (input: SettledPermission) => Effect.Effect<void>;
+  readonly settled: (
+    input: SettledPermission,
+  ) => Effect.Effect<void, StoreFailed>;
   /** The records, one line per event, oldest request first. */
   readonly records: (
     input: PermissionRecordFilter,

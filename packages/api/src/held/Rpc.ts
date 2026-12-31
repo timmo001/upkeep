@@ -92,7 +92,10 @@ export class Rpcs extends RpcGroup.make(
     success: AskedOutcome,
     error: StoreFailed,
   }),
-  Rpc.make("held.settled", { payload: SettledPermission }),
+  Rpc.make("held.settled", {
+    payload: SettledPermission,
+    error: StoreFailed,
+  }),
   Rpc.make("held.escalate", {
     payload: EscalateHeld,
     success: Held,

@@ -714,7 +714,7 @@ const settled = ServerRpcs.toLayerHandler(
         ...(session?.state === "ended" &&
           session.ended !== undefined && { sessionEnded: session.ended }),
       });
-    });
+    }, stored);
   }),
 );
 
