@@ -677,8 +677,7 @@ test("a push to a fork's upstream is never covered by a push to origin", async (
 });
 
 /** A request as a worker tells it when Git says a push could go elsewhere. */
-const unread = (asked: Asked): Asked =>
-  Struct.omit(asked, ["pushRepository"]);
+const unread = (asked: Asked): Asked => Struct.omit(asked, ["pushRepository"]);
 
 test("a push lasts only when origin can push nowhere but the repository the label names", async () => {
   const result = await run(
@@ -713,6 +712,47 @@ test("a push lasts only when origin can push nowhere but the repository the labe
     result.elsewhere.map(() => ["allow-once", "deny"]),
   );
   expect(ids(result.other.card)).toContain("allow-exact");
+});
+
+/** A reach outside the project folder. */
+const reach = (folder: string): Asked => ({
+  ...Struct.omit(shell(""), ["command"]),
+  action: "external_directory",
+  resources: [folder],
+});
+
+test("a folder no kind may cover gets no lasting answer at all, and any other says it's access to the folder", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const refused = yield* Effect.forEach(
+        [
+          "/home/someone/.ssh/*",
+          "/home/someone/.config/app/*",
+          "/home/someone/*",
+          "/*",
+          "/etc/*",
+          "/etc/ssh/keys/*",
+          "/proc/1/*",
+          "/run/user/1000/*",
+        ],
+        (folder) => ask(reach(folder)),
+      );
+
+      const other = yield* ask(reach("/srv/data/*"));
+
+      return { refused, other };
+    }),
+  );
+
+  expect(result.refused.map((each) => ids(each.card))).toEqual(
+    result.refused.map(() => ["allow-once", "deny"]),
+  );
+  expect(ids(result.other.card)).toContain("allow-project");
+  expect(ids(result.other.card)).not.toContain("allow-exact");
+  expect(
+    result.other.card.choices.find((each) => each.id === "allow-project")
+      ?.detail,
+  ).toBe("Access to that folder and all in it, whatever is run there.");
 });
 
 test("no secret is written to the database or shown on a label", async () => {

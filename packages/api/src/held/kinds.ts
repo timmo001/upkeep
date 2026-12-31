@@ -471,6 +471,10 @@ export const mayLast = (request: KindRequest) => {
 
   if (pushesElsewhere(request)) return false;
 
+  // A folder's answer is for whatever reaches into it, so no kind, no answer
+  if (action === "external_directory")
+    return resources.every((path) => lastingFolder(path) !== undefined);
+
   const [, server, mcp = ""] = mcpAction.exec(action) ?? [];
 
   if (server !== undefined)
@@ -938,9 +942,7 @@ const lastingFolder = (path: string) => {
     return undefined;
 
   // Anything holding every home, and what gives away a process's secrets
-  if (
-    /^\/(?:home|Users|proc|run|etc)(?:\/[^/]+)?$|^\/(?:proc|run)\//.test(folder)
-  )
+  if (/^\/(?:home|Users)(?:\/[^/]+)?$|^\/(?:proc|run|etc)(?:\/|$)/.test(folder))
     return undefined;
 
   const home = homePath.exec(folder)?.[0];

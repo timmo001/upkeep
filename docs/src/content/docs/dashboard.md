@@ -459,8 +459,9 @@ saved, when each was given and last used, with **Remove**.
 Upkeep keeps these answers itself and allows a covered request at once, on
 every machine, with no card. The permission log records each time one did. It
 never offers one for a request on your list, one that would bring down Home
-Assistant, or a call it can't read whole, and if Upkeep can't be reached the
-prompt asks. Nor for a push, unless every address `origin` pushes to is the
+Assistant, one reaching into a folder that holds sign-ins, a whole home folder,
+`/`, `/etc`, `/proc` or `/run`, or a call it can't read whole, and if Upkeep
+can't be reached the prompt asks. Nor for a push, unless every address `origin` pushes to is the
 repository the answer names and Git's config picks neither what's pushed nor
 another remote. Only you can give one, from the dashboard (a sign-in you've said
 is yours) or the Inbox: a coordinator's answer is always for once. An

@@ -253,28 +253,30 @@ export const choicesFor = (lasting: Lasting | undefined) => {
   const { repository, kinds, exact } = lasting;
   const names = kinds && named(kinds);
   const what = names?.label;
+  const folder = lasting.action === "external_directory";
+  const also = folder
+    ? "Access to that folder and all in it, whatever is run there."
+    : names?.also;
 
   // Only what the label doesn't say
   const offer = (
     to: Array<Choice>,
     id: LastingChoice,
     label: string,
-    detail = names?.also,
+    detail = also,
   ) => to.push({ id, label, ...(detail !== undefined && { detail }) });
 
   if (what !== undefined && repository !== undefined)
     offer(before, "allow-project", `Always allow ${what} in ${repository}`);
 
-  if (exact !== undefined && repository !== undefined) {
-    // For a folder the exact answer and its kind are the same thing
-    if (lasting.action !== "external_directory" || what === undefined)
-      offer(
-        before,
-        "allow-exact",
-        `Always allow only ${code(shortened(exact.shown))} in ${repository}`,
-        "Only these exact words, from the same folder.",
-      );
-  }
+  // For a folder the exact answer and its kind are the same thing
+  if (exact !== undefined && repository !== undefined && !folder)
+    offer(
+      before,
+      "allow-exact",
+      `Always allow only ${code(shortened(exact.shown))} in ${repository}`,
+      "Only these exact words, from the same folder.",
+    );
 
   if (what === undefined) return { before, after };
 
@@ -299,7 +301,7 @@ export const choicesFor = (lasting: Lasting | undefined) => {
     after,
     "allow-everywhere",
     `Always allow ${what} everywhere`,
-    names?.also === undefined ? machines : `${names.also} ${machines}`,
+    also === undefined ? machines : `${also} ${machines}`,
   );
 
   return { before, after };
