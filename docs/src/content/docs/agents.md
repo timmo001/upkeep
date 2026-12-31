@@ -274,6 +274,9 @@ GitHub but not write to it, and nothing about that asks you:
   signed there: Upkeep signs them as it pushes them, where the machine's git
   signs commits. A machine care run, and a machine that sets
   `UPKEEP_NO_BWRAP`, keep the keys.
+- Its shell finds `/run` empty, so it can't reach the system's services there.
+  It gets back only the DNS settings, where `/etc/resolv.conf` links there, and
+  a session's folder on a drive in `/run/media`.
 
 The session is made with no shell at all, and the plugin lifts that once it has
 it in hand. So a machine whose plugin is older than the worker starts no run's

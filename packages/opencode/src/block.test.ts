@@ -9,6 +9,7 @@ import {
   existsSync,
   mkdirSync,
   openSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -172,6 +173,36 @@ test.skipIf(!canStart)("a run can't move a read-only cache aside", () => {
 
   expect(out.split("\n")).toEqual(["stays", "stays", "stays", "stays"]);
 });
+
+test.skipIf(!canStart)(
+  "a run sees nothing in /run but the DNS servers to ask",
+  () => {
+    // A link into /run with systemd-resolved, a file of /etc's own without
+    const resolver = realpathSync("/etc/resolv.conf");
+
+    // Listing only: what's there is the machine's own, and none of it is opened
+    const out = run(
+      "find /run ! -type d; touch /run/made 2>/dev/null || echo read-only",
+    );
+
+    expect(out.split("\n")).toEqual([
+      ...(resolver.startsWith("/run/") ? [resolver] : []),
+      "read-only",
+    ]);
+  },
+);
+
+test.skipIf(!canStart)(
+  "a session folder in /run isn't bound, and its command still starts",
+  () => {
+    for (const directory of ["/run", "/run/lock"]) {
+      expect(bwrapOptions(marker, env, directory).join(" ")).not.toMatch(
+        /--(dev-)?bind \/run[ /]/,
+      );
+      expect(run("echo started", directory)).toBe("started");
+    }
+  },
+);
 
 test("only TEMP is emptied: TMPDIR is /tmp unless it's set", () => {
   const options = (from: Record<string, string>) =>

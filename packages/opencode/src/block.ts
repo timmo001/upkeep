@@ -673,6 +673,13 @@ const reached = (env: Environment, roots: ReadonlyArray<string>) =>
       canWrite(path),
   );
 
+/**
+ * Whether a folder is under `/run`, so that binding it would bring back what's
+ * hidden there. Drives are mounted in `/run/media`, so a session can be in one.
+ */
+const underRun = (path: string) =>
+  within(path, ["/run"]) && !within(path, ["/run/media"]);
+
 /** More worktrees than this and bwrap has too many options to start. */
 const mostWorktrees = 1000;
 
@@ -727,13 +734,17 @@ export const reach = (env: Environment, directory: string | undefined) => {
       !broad.some((path) => within(path, [folder])) &&
       // Binding it would put it back over what's hidden
       !inOpenCodeData(folder, data) &&
+      !underRun(folder) &&
       (within(resolve(directory ?? "/"), homes) || !within(folder, roots)),
   );
 
   const found = own === undefined ? undefined : repository(own, home);
 
   // Nor is a hidden git folder bound, for the same reason
-  const git = found && !inOpenCodeData(found.common, data) ? found : undefined;
+  const git =
+    found && !inOpenCodeData(found.common, data) && !underRun(found.common)
+      ? found
+      : undefined;
 
   const stuck = new Set<string>();
 
@@ -892,10 +903,15 @@ const gitSettings = (env: Environment) => {
  * The real `/`, an entry at a time, so that the block's own `/` belongs to the
  * user. With `--dev-bind / /` it's nobody's, and `hutch` won't use a temporary
  * folder under that. An entry made after the options is simply missing inside.
+ *
+ * `/run` is empty: sockets there are open to every user, and a read-only mount
+ * stops no connection.
  */
 const rootLayout = () =>
   readdirSync("/", { withFileTypes: true }).flatMap((entry) => {
     const path = `/${entry.name}`;
+
+    if (path === "/run") return [["--tmpfs", path]];
 
     if (entry.isSymbolicLink())
       return [["--symlink", readlinkSync(path), path]];
@@ -903,6 +919,16 @@ const rootLayout = () =>
     // Not a mount that no longer answers, which bwrap would stop at
     return existsSync(path) ? [["--dev-bind", path, path]] : [];
   });
+
+/**
+ * What goes back into `/run`: the DNS servers to ask, where `/etc/resolv.conf`
+ * links to a file there. Without systemd-resolved's socket, names are looked up
+ * through the servers that file gives.
+ */
+const resolverFile = () =>
+  existing(["/etc/resolv.conf"])
+    .filter((file) => within(file, ["/run"]))
+    .map((file) => ["--ro-bind-try", file, file]);
 
 /** What `hutch` unpacks into, which every folder above must be the user's for. */
 const hutchTemp = "/hutch-tmp";
@@ -1001,6 +1027,7 @@ export const bwrapOptions = (
 
   return [
     ...rootLayout(),
+    ...resolverFile(),
     ["--perms", "0700", "--tmpfs", hutchTemp],
     // Ahead of the hidden places, some of which are inside these
     ...roots.map((path) => ["--ro-bind", path, path]),
@@ -1038,7 +1065,9 @@ export const bwrapOptions = (
       name,
       value,
     ]),
-    // Read-only, as the real one is to the user. Last, after what's made in it
+    // Read-only, as the real ones are to the user. Last, after what's made in
+    // them
+    ["--remount-ro", "/run"],
     ["--remount-ro", "/"],
   ].flat();
 };
