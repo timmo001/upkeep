@@ -2947,6 +2947,82 @@ test("only a machine's own worker holds a permission, and only the user answers 
   expect(result.kept.state).toBe("open");
 });
 
+test("an older worker's request is the user's alone: it puts nothing on record, so no coordinator is asked and no agent answers it", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const scoped = yield* tokens;
+      const lead = SessionId.make("ses_upkeep_lead");
+      const worker = SessionId.make("ses_upkeep_worker");
+
+      yield* team(scoped, lead, worker);
+
+      // What a worker before protocol 33 holds: no `held.asked` first, a card
+      // without the action, the resources or whether it's listed, or none
+      const older = card(worker, "per_old");
+
+      const held = yield* Effect.forEach(
+        [
+          {
+            ...older,
+            permission: Struct.omit(older.permission, ["action", "resources"]),
+          },
+          Struct.omit(card(worker, "per_unread"), ["permission"]),
+        ],
+        (input) =>
+          outcomeValue(
+            Effect.flatMap(HeldService, (service) => service.hold(input)),
+            scoped.worker,
+          ),
+      );
+
+      const answers = yield* Effect.forEach(held, (item) =>
+        Effect.all({
+          coordinator: outcome(
+            Effect.flatMap(HeldService, (service) =>
+              service.answer({
+                held: item.id,
+                choice: "allow-once",
+                from: "session",
+                session: lead,
+                note: { verdict: "none", why: "Just this once" },
+              }),
+            ),
+            scoped.plugin,
+          ),
+          unclaimed: outcome(
+            Effect.flatMap(HeldService, (service) =>
+              service.answer({
+                held: item.id,
+                choice: "allow-once",
+                from: "dashboard",
+              }),
+            ),
+            scoped.dashboard,
+          ),
+        }),
+      );
+
+      return { held, answers };
+    }),
+  );
+
+  expect(result.held).toHaveLength(2);
+
+  for (const item of result.held) {
+    expect(item.withCoordinator).toBeUndefined();
+    expect(item.choices.map((choice) => choice.id)).toEqual([
+      "allow-once",
+      "deny",
+    ]);
+  }
+
+  for (const said of result.answers)
+    expect(said).toEqual({
+      coordinator: expect.stringContaining("only they answer it"),
+      unclaimed: expect.stringContaining("can't answer a request on your list"),
+    });
+});
+
 test("a request on the user's list takes no agent's answer by any route; a coordinator answers the rest once, with a note, or passes it on", async () => {
   const result = await run(
     Effect.gen(function* () {
