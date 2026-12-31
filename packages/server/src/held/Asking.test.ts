@@ -104,14 +104,21 @@ test("a request on the user's list is theirs at once and offers only once and de
   ]);
 });
 
-test("the third request of a kind in a week is raised once, and the user's list doesn't count", async () => {
+test("the third request of a kind in a week is raised once, and neither the user's list nor the audit's counts", async () => {
   const result = await run(
     server(
       Effect.gen(function* () {
         const held = yield* Service;
         const asking = yield* Asking;
 
-        const ask = (request: string, required = false) =>
+        const ask = (
+          request: string,
+          extra: {
+            readonly required?: boolean;
+            readonly parent?: SessionId;
+          } = {},
+          role: "builder" | null = "builder",
+        ) =>
           held
             .asked({
               session,
@@ -120,13 +127,17 @@ test("the third request of a kind in a week is raised once, and the user's list 
               action: "shell",
               resources: ["git push origin main"],
               save: ["git push *"],
-              ...(required && { required: true }),
+              ...(role !== null && { role }),
+              ...extra,
             })
             .pipe(Effect.andThen(asking.often(session, request)));
 
         const week = [
           yield* ask("per_1"),
-          yield* ask("per_listed", true),
+          yield* ask("per_listed", { required: true }),
+          // A session Upkeep doesn't own, and a subagent's
+          yield* ask("per_unowned", {}, null),
+          yield* ask("per_child", { parent: SessionId.make("ses_parent") }),
           yield* ask("per_2"),
           yield* ask("per_3"),
           yield* ask("per_4"),
@@ -148,11 +159,13 @@ test("the third request of a kind in a week is raised once, and the user's list 
     undefined,
     undefined,
     undefined,
+    undefined,
+    undefined,
     3,
     undefined,
     undefined,
     undefined,
     3,
   ]);
-  expect(result[3]?.kind).toBe("shell git push");
+  expect(result[5]?.kind).toBe("shell git push");
 });

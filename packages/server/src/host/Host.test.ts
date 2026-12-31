@@ -2861,12 +2861,22 @@ test("the third request of a kind a worker reports is sent to Machines, once", a
     Effect.gen(function* () {
       const scoped = yield* tokens;
       const machines = CoordinatorId.make("machines");
+      const owned = SessionId.make("ses_owned");
 
-      for (const request of ["per_1", "per_2", "per_3", "per_4"])
-        yield* outcomeValue(
+      yield* Effect.flatMap(SessionsService, (sessions) =>
+        sessions.link({
+          session: owned,
+          machine: MachineId.make("box"),
+          runner: "headless",
+          directory: "/work",
+        }),
+      );
+
+      const ask = (session: SessionId, request: string) =>
+        outcomeValue(
           Effect.flatMap(HeldService, (held) =>
             held.asked({
-              session: SessionId.make("ses_elsewhere"),
+              session,
               machine: MachineId.make("box"),
               request,
               action: "shell",
@@ -2877,6 +2887,13 @@ test("the third request of a kind a worker reports is sent to Machines, once", a
           scoped.worker,
         );
 
+      // A session Upkeep doesn't own is on record for the audit alone
+      for (const request of ["per_a", "per_b", "per_c"])
+        yield* ask(SessionId.make("ses_elsewhere"), request);
+
+      for (const request of ["per_1", "per_2", "per_3", "per_4"])
+        yield* ask(owned, request);
+
       return yield* Effect.flatMap(CoordinatorsService, (coordinators) =>
         coordinators.messages({ coordinator: machines }),
       );
@@ -2886,6 +2903,7 @@ test("the third request of a kind a worker reports is sent to Machines, once", a
   expect(result.map((message) => message.kind)).toEqual(["ask"]);
   expect(result[0]?.body).toContain("`shell git push`");
   expect(result[0]?.body).toContain("git push origin per_3");
+  expect(result[0]?.body).not.toContain("git push origin per_a");
 });
 
 test("a session's answer to a permission is its own, applied once, and refused with no session; an answer it records is shown as recorded by it", async () => {

@@ -283,20 +283,26 @@ export const make = (sql: SqlClient.SqlClient) => {
 
   /**
    * The third request of a kind in a week, taken once for that kind and week,
-   * with every one of them. Requests on the user's list don't count.
+   * with every one of them. Requests on the user's list don't count, and nor
+   * do those on record for the audit only: a subagent's, and those of a
+   * session Upkeep doesn't own, which has no role here.
    */
   const often = Effect.fnUntraced(function* (session: string, request: string) {
     const now = yield* DateTime.now;
     const week = DateTime.formatIso(DateTime.subtract(now, { days: 7 }));
 
+    const counted = sql`required = 0
+      AND json_extract(asked, '$.role') IS NOT NULL
+      AND json_extract(asked, '$.parent') IS NULL`;
+
     const [this_] = yield* sql<{ readonly kind: string }>`SELECT kind
       FROM permission_records WHERE session = ${session}
-      AND request = ${request} AND required = 0 AND kind IS NOT NULL`;
+      AND request = ${request} AND ${counted} AND kind IS NOT NULL`;
 
     if (this_ === undefined) return undefined;
 
     const same = yield* sql<Row>`SELECT asked_at, asked, ended
-      FROM permission_records WHERE kind = ${this_.kind} AND required = 0
+      FROM permission_records WHERE kind = ${this_.kind} AND ${counted}
       AND asked_at >= ${week} ORDER BY asked_at`;
 
     if (same.length < 3) return undefined;
