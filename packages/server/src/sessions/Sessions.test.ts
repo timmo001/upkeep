@@ -8161,6 +8161,10 @@ test("an OpenCode subagent takes no messages, one Upkeep started under another d
         refused,
         parent: worker.id,
         state: (yield* sessions.get({ session: worker.id })).state,
+        marked: [
+          (yield* sessions.get({ session: sub.id })).noMessages,
+          (yield* sessions.get({ session: worker.id })).noMessages,
+        ],
       };
     }),
   );
@@ -8171,6 +8175,7 @@ test("an OpenCode subagent takes no messages, one Upkeep started under another d
   });
   expect(result.refused._tag).toBe("UserUnanswered");
   expect(result.state).toBe("ended");
+  expect(result.marked).toEqual(["subagent", undefined]);
 });
 
 test("a coordinator isn't told what's still on its way to an agent, and a send that fails leaves nothing to tell or to wait for", async () => {

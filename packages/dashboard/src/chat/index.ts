@@ -2000,10 +2000,14 @@ export class Chat extends LitElement {
     const name =
       session === undefined ? "the agent" : capitalised(session.title);
 
+    const { machine } = this.sessionMachine();
+
     const noWay = noWayTo(
       session,
       this.following === id && this.view.status === "missing",
-      this.sessionMachine().machine?.connected === false && !this.inMove(),
+      (machine === undefined
+        ? this.view.status === "unreachable"
+        : !machine.connected) && !this.inMove(),
     );
 
     const agent = { id, name, session, noWay };
