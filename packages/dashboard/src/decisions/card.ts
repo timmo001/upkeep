@@ -803,6 +803,7 @@ export class HeldCard extends LitElement {
     this.actions = heldActions(item, {
       name: this.name,
       sent: this.sent ?? item?.sent,
+      me: this.held.value?.signIn,
       answer: (answer) => this.answer(answer),
       open: (link) => this.say("open-link", link),
       openChat: () => this.say("open-chat"),

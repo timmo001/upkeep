@@ -70,7 +70,7 @@ import { type AnswerHost, HeldAnswers } from "./answers.ts";
 import { type CardAnswer, commandOf, HeldCard, whoHasIt } from "./card.ts";
 import "./card.ts";
 import { type HeldAction, heldActions } from "./menu.ts";
-import { permissionAnswers } from "./actions.ts";
+import { rowAnswers } from "./actions.ts";
 import { openMenu, owns, presses } from "./cards.ts";
 import { leave } from "./leave.ts";
 import { followLink } from "./links.ts";
@@ -727,10 +727,17 @@ export class Decisions extends Sheet implements AnswerHost {
     return true;
   }
 
+  /** Each row's answer last pressed, which shows it's working. */
+  private readonly pressed = new Map<HeldId, string>();
+
   private answer(entry: Entry, answer: CardAnswer) {
     const item = heldOf(entry);
 
-    if (item !== undefined) this.answers.answer(item, answer);
+    if (item === undefined || this.answers.busy.has(item.id)) return;
+
+    if (answer.choice !== undefined) this.pressed.set(item.id, answer.choice);
+
+    this.answers.answer(item, answer);
   }
 
   private follow(link: Link, entry: Entry) {
@@ -933,6 +940,7 @@ export class Decisions extends Sheet implements AnswerHost {
     this.rowChoices = heldActions(item, {
       name: this.roster.nameOf(coordinatorOf(entry)),
       sent: item && (this.answers.sent.get(item.id) ?? item.sent),
+      me: this.needing?.signIn,
       answer: (answer) => this.answer(entry, answer),
       open: (link) => this.follow(link, entry),
       openChat: () => this.openChat(entry),
@@ -970,8 +978,9 @@ export class Decisions extends Sheet implements AnswerHost {
         data-quick="permission"
         @click=${stop}
       >
-        ${permissionAnswers(item, {
+        ${rowAnswers(item, {
           busy,
+          pressed: this.pressed.get(item.id),
           me: this.needing?.signIn,
           answer: (answer) => this.answer(entry, answer),
         })}

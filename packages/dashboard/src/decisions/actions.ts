@@ -6,12 +6,14 @@
 import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-divider.ts";
 import "@timmo001/groundwork-ui/define/gw-menu-button.ts";
+import type { MenuItem } from "@timmo001/groundwork-ui/gw-menu-button.ts";
+import { codeSpans } from "@upkeep/api/held/code-spans";
 import { type Choice, type Held, isLasting } from "@upkeep/api/held/Schema";
 import type { Whoami } from "@upkeep/api/infra/Schema";
-import { html, nothing } from "lit";
+import { html, nothing, type TemplateResult } from "lit";
 import { spans } from "../permission/details.ts";
 import type { CardAnswer } from "./card.ts";
-import { permissionGroups, scopes } from "./view.ts";
+import { scopes } from "./view.ts";
 
 export interface PermissionHost {
   readonly busy: boolean;
@@ -104,37 +106,89 @@ const lasting = (item: Held, choice: Choice, host: PermissionHost) =>
     }</gw-button
   >`;
 
-/** The answers that sit on one row: every one but the lasting ones. */
-export const permissionAnswers = (item: Held, host: PermissionHost) => {
-  const groups = permissionGroups(
-    item.choices.filter((choice) => !isLasting(choice.id)),
-  );
+/** A label as a menu shows it, which has no code type. */
+export const plainLabel = (text: string) => text.replace(codeSpans, "$2");
 
-  return html`${groups.allow.map((choice) =>
-    choice.id === "allow-for"
+/** Why a lasting answer can't be pressed, said over it in a menu. */
+const lastingBarred = "This sign-in can't give a lasting answer.";
+
+/** The lasting answers as menu items: the server's order and words, the widest apart. */
+export const lastingItems = (
+  item: Held,
+  me: Whoami | undefined,
+): ReadonlyArray<MenuItem> => {
+  const { near, wide } = lastingGroups(item);
+
+  return [...near, ...wide].map((choice) => {
+    const barred = barredFrom(item, me, choice);
+
+    return {
+      value: choice.id,
+      label: plainLabel(choice.label),
+      ...(choice.detail !== undefined && {
+        description: plainLabel(choice.detail),
+      }),
+      ...(barred && { disabled: true, group: lastingBarred }),
+      ...(choice === wide[0] && { separator: true }),
+    };
+  });
+};
+
+const scoped = (item: Held, choice: Choice, host: PermissionHost) =>
+  html`<gw-menu-button
+    size="small"
+    data-answer="allow-for"
+    label=${choice.label.endsWith("…") ? choice.label : `${choice.label}…`}
+    heading="Allow for"
+    ?loading=${loading(choice, host)}
+    ?disabled=${disabled(item, choice, host)}
+    .items=${scopes.map((scope) => ({ value: scope.id, label: scope.label }))}
+    @select=${(event: CustomEvent<{ value: string }>) => {
+      const scope = scopes.find((each) => each.id === event.detail.value);
+
+      if (scope !== undefined)
+        host.answer({ choice: choice.id, scope: scope.id });
+    }}
+  ></gw-menu-button>`;
+
+/**
+ * The answers that sit on one row: every one but the lasting ones, in the
+ * server's order. `before` goes before Deny.
+ */
+export const permissionAnswers = (
+  item: Held,
+  host: PermissionHost,
+  before: TemplateResult | typeof nothing = nothing,
+) =>
+  item.choices
+    .filter((choice) => !isLasting(choice.id))
+    .map((choice) => {
+      if (choice.id === "deny")
+        return html`${before} ${deny(item, choice, host)}`;
+
+      return choice.id === "allow-for"
+        ? scoped(item, choice, host)
+        : button(item, choice, host);
+    });
+
+/** A row has no room for the lasting answers' words, so one menu holds them. */
+export const rowAnswers = (item: Held, host: PermissionHost) =>
+  permissionAnswers(
+    item,
+    host,
+    hasLasting(item)
       ? html`<gw-menu-button
           size="small"
-          data-answer="allow-for"
-          label=${choice.label.endsWith("…") ? choice.label : `${choice.label}…`}
-          heading="Allow for"
-          ?loading=${loading(choice, host)}
-          ?disabled=${disabled(item, choice, host)}
-          .items=${scopes.map((scope) => ({
-            value: scope.id,
-            label: scope.label,
-          }))}
-          @select=${(event: CustomEvent<{ value: string }>) => {
-            const scope = scopes.find((each) => each.id === event.detail.value);
-
-            if (scope !== undefined)
-              host.answer({ choice: choice.id, scope: scope.id });
-          }}
+          data-answer="always"
+          label="Always allow…"
+          ?loading=${host.busy && isLasting(host.pressed)}
+          ?disabled=${host.busy && !isLasting(host.pressed)}
+          .items=${lastingItems(item, host.me)}
+          @select=${(event: CustomEvent<{ value: string }>) =>
+            host.answer({ choice: event.detail.value })}
         ></gw-menu-button>`
-      : button(item, choice, host),
-  )}
-  ${groups.other.map((choice) => button(item, choice, host))}
-  ${groups.deny.map((choice) => deny(item, choice, host))}`;
-};
+      : nothing,
+  );
 
 /**
  * A card's lasting answers, each on its own line: those for this project and

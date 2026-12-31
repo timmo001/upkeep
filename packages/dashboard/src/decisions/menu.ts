@@ -7,13 +7,14 @@
  */
 import type { MenuItem } from "@timmo001/groundwork-ui/gw-menu-button.ts";
 import type { Choice, Held } from "@upkeep/api/held/Schema";
+import type { Whoami } from "@upkeep/api/infra/Schema";
+import { barredFrom, lastingItems } from "./actions.ts";
 import type { CardAnswer } from "./card.ts";
 import {
   asksQuestion,
   choicesOf,
   type Link,
   linksOf,
-  permissionGroups,
   reviewOf,
   scopes,
 } from "./view.ts";
@@ -24,6 +25,8 @@ export interface HeldMenuHost {
   /** The coordinator's name, for a handover's chat. */
   readonly name: string;
   readonly sent: Held["sent"];
+  /** Who is signed in, when known. */
+  readonly me: Whoami | undefined;
   readonly answer: (answer: CardAnswer) => void;
   readonly open: (link: Link) => void;
   readonly openChat: () => void;
@@ -48,30 +51,40 @@ const answersOf = (
 
   if (item.kind !== "permission") return choicesOf(item).map(choose);
 
-  const groups = permissionGroups(item.choices);
+  const lasting = new Map(
+    lastingItems(item, host.me).map((each) => [each.value, each]),
+  );
 
-  // A group ends with a line of its own, so Deny right after one asks for none
-  const afterGroup =
-    groups.other.length === 0 && groups.allow.at(-1)?.id === "allow-for";
+  // The server's order, with a line before Deny
+  return item.choices.flatMap((choice, index): ReadonlyArray<HeldAction> => {
+    if (choice.id === "allow-for")
+      return scopes.map((scope) => ({
+        value: `allow-for:${scope.id}`,
+        label: scope.label,
+        group: choice.label,
+        run: () => host.answer({ choice: choice.id, scope: scope.id }),
+      }));
 
-  return [
-    ...groups.allow.flatMap((choice): ReadonlyArray<HeldAction> =>
-      choice.id === "allow-for"
-        ? scopes.map((scope) => ({
-            value: `allow-for:${scope.id}`,
-            label: scope.label,
-            group: choice.label,
-            run: () => host.answer({ choice: choice.id, scope: scope.id }),
-          }))
-        : [choose(choice)],
-    ),
-    ...groups.other.map(choose),
-    ...groups.deny.map((choice) => ({
-      ...choose(choice),
-      separator: !afterGroup,
-      danger: true,
-    })),
-  ];
+    const action = choose(choice);
+    const widened = lasting.get(choice.id);
+
+    if (widened !== undefined)
+      return [{ ...action, ...widened, value: action.value }];
+
+    const barred = barredFrom(item, host.me, choice) && { disabled: true };
+
+    return choice.id === "deny"
+      ? [
+          {
+            ...action,
+            ...barred,
+            // A group ends with a line of its own, so Deny right after one asks for none
+            separator: item.choices[index - 1]?.id !== "allow-for",
+            danger: true,
+          },
+        ]
+      : [{ ...action, ...barred }];
+  });
 };
 
 /** The menu of a held item, or with none of a handover, which only opens its chat. */

@@ -8,12 +8,7 @@
 import { heldOrder } from "@upkeep/api/held/order";
 import { pulledBackLine, recordedLine } from "@upkeep/api/held/Schema";
 import { isSkillsSubject } from "@upkeep/api/runs/heal";
-import type {
-  Choice,
-  Held,
-  HeldKind,
-  PermissionScope,
-} from "@upkeep/api/held/Schema";
+import type { Held, HeldKind, PermissionScope } from "@upkeep/api/held/Schema";
 import type { Message } from "@upkeep/api/coordinators/Schema";
 import type {
   CoordinatorId,
@@ -48,15 +43,6 @@ export const scopes: ReadonlyArray<{
   { id: "all-repos", label: "All repositories" },
   { id: "globally", label: "Everywhere" },
 ];
-
-/** A permission's answers, as the decision settles them: three allows, and Deny set apart. */
-export const permissionGroups = (choices: ReadonlyArray<Choice>) => ({
-  allow: choices.filter((choice) => choice.id.startsWith("allow-")),
-  deny: choices.filter((choice) => choice.id === "deny"),
-  other: choices.filter(
-    (choice) => !choice.id.startsWith("allow-") && choice.id !== "deny",
-  ),
-});
 
 /** How an item that is no longer open was settled, as its read-only page says it: never an agent's pull-back or recorded answer as his own. */
 export const closedLine = (item: Held) => {
