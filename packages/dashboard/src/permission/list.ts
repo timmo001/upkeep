@@ -83,7 +83,7 @@ export class Permissions extends Sheet implements AnswerHost {
       /* Room for a prompt's command above its answers, on a phone too */
       max-block-size: 50dvh;
       overflow-y: auto;
-      /* A card's answers sit at the band's very foot, over its padding */
+      /* A card's stuck answers sit at the band's very foot, over its padding */
       --upkeep-held-sticky-end: calc(-1 * var(--gw-space-2, 0.5rem));
       padding: var(--gw-space-2, 0.5rem) var(--gw-space-3, 0.75rem);
       border-block-start: 1px solid var(--gw-color-border-quiet, GrayText);

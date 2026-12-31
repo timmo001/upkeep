@@ -70,7 +70,7 @@ import { type AnswerHost, HeldAnswers } from "./answers.ts";
 import { type CardAnswer, commandOf, HeldCard, whoHasIt } from "./card.ts";
 import "./card.ts";
 import { type HeldAction, heldActions } from "./menu.ts";
-import { barredFrom, permissionAnswers } from "./actions.ts";
+import { permissionAnswers } from "./actions.ts";
 import { openMenu, owns, presses } from "./cards.ts";
 import { leave } from "./leave.ts";
 import { followLink } from "./links.ts";
@@ -393,7 +393,7 @@ export class Decisions extends Sheet implements AnswerHost {
         border-color: var(--gw-color-border-danger);
       }
 
-      /* A permission's answers sit at the pane's very foot, over its padding */
+      /* A permission's stuck answers sit at the pane's very foot, over its padding */
       [data-detail] upkeep-held-card {
         --upkeep-held-sticky-end: calc(-1 * var(--gw-space-6));
       }
@@ -972,7 +972,7 @@ export class Decisions extends Sheet implements AnswerHost {
       >
         ${permissionAnswers(item, {
           busy,
-          barred: barredFrom(item, this.needing?.signIn),
+          me: this.needing?.signIn,
           answer: (answer) => this.answer(entry, answer),
         })}
       </div>`;

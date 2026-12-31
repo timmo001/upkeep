@@ -81,11 +81,9 @@ export class PermissionDetails extends LitElement {
   };
 
   static override readonly styles = css`
-    /* Kept to itself, so a code view's own layers never cover the answers stuck under it */
     :host {
       display: block;
       min-width: 0;
-      isolation: isolate;
       color: var(--gw-color-text-primary);
       font-size: var(--gw-font-size-s, 0.875rem);
       overflow-wrap: anywhere;
@@ -122,6 +120,12 @@ export class PermissionDetails extends LitElement {
 
     gw-code {
       display: flex;
+    }
+
+    /* A code view's own layers never cover the row stuck over it */
+    gw-code,
+    gw-expansion {
+      isolation: isolate;
     }
 
     gw-expansion::part(summary) {
@@ -360,45 +364,50 @@ export class PermissionDetails extends LitElement {
     const recent = context.recent ?? [];
 
     return html`${
-      context.detail === undefined
-        ? nothing
-        : html`<p class="detail" data-detail-line>${spans(context.detail)}</p>`
-    }
-    ${
-      context.hidden === true
-        ? html`<gw-alert tone="info" data-hidden
-            >A secret in this command is hidden.</gw-alert
-          >`
-        : nothing
-    }
-    ${
-      context.truncated === undefined
-        ? nothing
-        : html`<gw-alert tone="warning" data-truncated
-            >${context.truncated}</gw-alert
-          >`
-    }
-    ${this.blocks(context)} ${this.facts(context)}
-    ${
-      context.said === undefined
-        ? nothing
-        : html`<div data-said>
-            <p class="label">Last said</p>
-            <p>${spans(context.said)}</p>
-          </div>`
-    }
-    ${
-      recent.length === 0
-        ? nothing
-        : html`<gw-expansion
-            heading="What just happened"
-            description=${counted(recent.length, "step")}
-            data-recent
-            ><ol>
-              ${recent.map((step) => html`<li>${spans(step)}</li>`)}
-            </ol></gw-expansion
-          >`
-    }`;
+        context.detail === undefined
+          ? nothing
+          : html`<p class="detail" data-detail-line>
+              ${spans(context.detail)}
+            </p>`
+      }
+      ${
+        context.hidden === true
+          ? html`<gw-alert tone="info" data-hidden
+              >A secret in this command is hidden.</gw-alert
+            >`
+          : nothing
+      }
+      ${
+        context.truncated === undefined
+          ? nothing
+          : html`<gw-alert tone="warning" data-truncated
+              >${context.truncated}</gw-alert
+            >`
+      }
+      ${this.blocks(context)}
+      <!-- What the card puts right after the code, such as its answers -->
+      <slot></slot>
+      ${this.facts(context)}
+      ${
+        context.said === undefined
+          ? nothing
+          : html`<div data-said>
+              <p class="label">Last said</p>
+              <p>${spans(context.said)}</p>
+            </div>`
+      }
+      ${
+        recent.length === 0
+          ? nothing
+          : html`<gw-expansion
+              heading="What just happened"
+              description=${counted(recent.length, "step")}
+              data-recent
+              ><ol>
+                ${recent.map((step) => html`<li>${spans(step)}</li>`)}
+              </ol></gw-expansion
+            >`
+      }`;
   }
 }
 

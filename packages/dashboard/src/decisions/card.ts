@@ -29,10 +29,11 @@ import "../permission/details.ts";
 import { spans } from "../permission/details.ts";
 import { GwContextMenu } from "@timmo001/groundwork-ui/gw-context-menu.ts";
 import { animateHeight } from "@timmo001/groundwork-ui/motion.ts";
-import type {
-  Held,
-  InboxPayload,
-  PermissionScope,
+import {
+  type Held,
+  type InboxPayload,
+  lastingScope,
+  type PermissionScope,
 } from "@upkeep/api/held/Schema";
 import { css, html, LitElement, nothing } from "lit";
 import { ContextConsumer } from "@lit/context";
@@ -42,7 +43,7 @@ import { DateTime } from "effect";
 import { heldContext } from "../shell/held.ts";
 import { askerOf } from "../needs/groups.ts";
 import { phDotsThreeVertical } from "../icons.ts";
-import { barredFrom, permissionAnswers } from "./actions.ts";
+import { hasLasting, lastingAnswers, permissionAnswers } from "./actions.ts";
 import type { Sending } from "./answers.ts";
 import { type HeldAction, heldActions } from "./menu.ts";
 import {
@@ -232,22 +233,6 @@ export class HeldCard extends LitElement {
       font-weight: inherit;
     }
 
-    /* A permission can be taller than where it sits, so its answers stay in reach at the foot */
-    :host([data-permission]) .body ~ .answers {
-      position: sticky;
-      inset-block-end: var(--upkeep-held-sticky-end, 0px);
-      z-index: 1;
-      margin-inline: calc(-1 * var(--gw-space-3, 0.75rem));
-      padding: var(--gw-space-2, 0.5rem) var(--gw-space-3, 0.75rem);
-      border-radius: 0 0 var(--gw-radius-panel, 1rem)
-        var(--gw-radius-panel, 1rem);
-      background: var(--gw-color-surface-raised);
-    }
-
-    :host([data-permission]) .body ~ .answers:last-child {
-      margin-block-end: calc(-1 * var(--gw-space-2, 0.5rem));
-    }
-
     code[data-command] {
       display: block;
       max-height: 8rem;
@@ -341,10 +326,77 @@ export class HeldCard extends LitElement {
       margin-inline-start: 0;
     }
 
+    .answering {
+      display: contents;
+    }
+
+    .answers {
+      -webkit-user-select: none;
+      user-select: none;
+      -webkit-touch-callout: none;
+    }
+
+    /* Allow once and Deny stay in reach when their row would be out of view.
+       Only they: the lasting answers scroll with the card. */
+    :host([data-permission]) .answers.foot {
+      position: sticky;
+      inset-block-end: var(--upkeep-held-sticky-end, 0px);
+      z-index: 1;
+      margin-block-start: var(--gw-space-1, 0.25rem);
+      margin-inline: calc(-1 * var(--gw-space-3, 0.75rem));
+      padding: var(--gw-space-2, 0.5rem) var(--gw-space-3, 0.75rem);
+      background: var(--gw-color-surface-raised);
+    }
+
     /* A long choice wraps inside the card, never past its edge */
     .answers gw-button {
       min-width: 0;
       max-width: 100%;
+    }
+
+    .answers gw-divider,
+    .answers .scope {
+      flex-basis: 100%;
+    }
+
+    .answers .lasting {
+      flex: 1 0 100%;
+    }
+
+    /* Groundwork gap: gw-button can't wrap its label or start it at the edge, so
+       a lasting answer restyles its parts. Take both rules out once it can. */
+    .answers .lasting::part(button) {
+      justify-content: flex-start;
+      width: 100%;
+      padding-block: var(--gw-space-2, 0.5rem);
+      border-color: var(--gw-color-border-quiet);
+      border-radius: var(--gw-radius-control, 0.375rem);
+      line-height: 1.35;
+      text-align: start;
+      text-transform: none;
+      white-space: normal;
+    }
+
+    .answers .lasting::part(text) {
+      display: grid;
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
+
+    .lasting code {
+      font-family: var(--gw-font-mono, monospace);
+    }
+
+    .choice-detail,
+    .scope {
+      color: var(--gw-color-text-secondary);
+      font-size: var(--gw-font-size-xs, 0.75rem);
+      font-weight: var(--gw-font-weight-normal, 400);
+    }
+
+    .scope a {
+      color: var(--gw-color-link);
+      padding-block: var(--gw-space-1, 0.25rem);
     }
 
     .ask {
@@ -425,6 +477,8 @@ export class HeldCard extends LitElement {
   declare sent: Held["sent"] | undefined;
   /** The choice he selected; unset, the recommended one is. */
   declare private picked: string | undefined;
+  /** The answer last pressed here, which shows it's working while `busy`. */
+  private pressed: string | undefined;
 
   private heightWas = 0;
 
@@ -479,7 +533,10 @@ export class HeldCard extends LitElement {
   }
 
   private answer(answer: CardAnswer) {
-    if (!this.busy) this.say("answer", answer);
+    if (this.busy) return;
+
+    this.pressed = answer.choice;
+    this.say("answer", answer);
   }
 
   /** Settles the item with a choice as its card may: answers, or for a wiki-change batch opens the Review sheet instead of approving. */
@@ -534,13 +591,65 @@ export class HeldCard extends LitElement {
     );
   }
 
-  /** A permission's answers, as the decision settles them: three allows, Deny set apart. */
-  private permissionChoices(item: Held) {
-    return permissionAnswers(item, {
+  /**
+   * A permission's answers, right after what they're about: the one-row ones,
+   * then the lasting ones, with what this sign-in can't do said before whatever
+   * it bars.
+   */
+  private permissionAnswering(item: Held) {
+    const me = this.held.value?.signIn;
+    const listed = item.permission?.required === true;
+    const widening = hasLasting(item);
+
+    const host = {
       busy: this.busy,
-      barred: barredFrom(item, this.held.value?.signIn),
-      answer: (answer) => this.answer(answer),
-    });
+      pressed: this.pressed,
+      me,
+      answer: (answer: CardAnswer) => this.answer(answer),
+    };
+
+    const [before, after] = lastingScope.split("Settings");
+
+    const warning =
+      me !== undefined && me.approves !== true && (listed || widening)
+        ? html`<gw-alert tone="warning" data-sign-in>
+            <strong
+              >${
+                listed
+                  ? "This sign-in can't answer this one."
+                  : "This sign-in can't give a lasting answer."
+              }</strong
+            >
+            Upkeep can't tell that you made “${me.name}”, so an agent could
+            have.
+            ${
+              me.claims === true
+                ? "Say which sign-ins are yours, once, in Settings."
+                : "In Settings on a sign-in that counts, such as your phone's, press Make this one count."
+            }
+            <a href="/?sheet=settings&section=access">Open Settings</a>
+          </gw-alert>`
+        : nothing;
+
+    // One group to a screen reader, and no box, so the row can stick
+    return html`<div class="answering" role="group" aria-label="Answer this">
+      ${listed ? warning : nothing}
+      <div class="answers foot">
+        ${permissionAnswers(item, host)} ${this.overflow()}
+      </div>
+      ${listed ? nothing : warning}
+      ${
+        widening
+          ? html`<div class="answers">
+              ${lastingAnswers(item, host)}
+              <p class="scope">
+                ${before}<a href="/?sheet=settings&section=answers">Settings</a
+                >${after}
+              </p>
+            </div>`
+          : nothing
+      }
+    </div>`;
   }
 
   /** The choices as a radio list: arrows move, Space selects, the recommended one is marked and selected to start. */
@@ -816,11 +925,6 @@ export class HeldCard extends LitElement {
 
   /** Open: the question, and the way to answer it. */
   private openActions(item: Held) {
-    if (item.kind === "permission")
-      return html`<div class="answers" role="group" aria-label="Answer this">
-        ${this.permissionChoices(item)} ${this.overflow()}
-      </div>`;
-
     if (item.choices.length > 0)
       return html`${this.radios(item)}
         <div class="answers">
@@ -858,32 +962,14 @@ export class HeldCard extends LitElement {
       id === generalCoordinator ? "General" : this.name,
     );
 
-    const listed = item.permission?.required === true;
-    const me = this.held.value?.signIn;
-
     return html`${
       who === undefined ? nothing : html`<p class="who" data-who>${who}</p>`
     }
     ${
-      listed
+      item.permission?.required === true
         ? html`<p class="who" data-listed>
             On your list, so only you can answer it.
           </p>`
-        : nothing
-    }
-    ${
-      me !== undefined && barredFrom(item, me)
-        ? html`<gw-alert tone="warning" data-sign-in>
-            <strong>This sign-in can't answer this one.</strong>
-            Upkeep can't tell that you made “${me.name}”, so an agent could
-            have.
-            ${
-              me.claims === true
-                ? "Say which sign-ins are yours, once, in Settings."
-                : "In Settings on a sign-in that counts, such as your phone's, press Make this one count."
-            }
-            <a href="/?sheet=settings&section=access">Open Settings</a>
-          </gw-alert>`
         : nothing
     }`;
   }
@@ -902,7 +988,7 @@ export class HeldCard extends LitElement {
     const context = permission ? item.permission : undefined;
 
     return html`<gw-context-menu
-      targets=".head, .body ~ .answers, [data-more]"
+      targets=".head, .answers, [data-more]"
       @open=${this.openMenu}
       @select=${this.chooseFromMenu}
     >
@@ -936,9 +1022,13 @@ export class HeldCard extends LitElement {
             ? html`<upkeep-permission-details
                 .context=${context}
                 .work=${item?.about.work}
-              ></upkeep-permission-details>`
+                >${
+                  item === undefined ? nothing : this.permissionAnswering(item)
+                }</upkeep-permission-details
+              >`
             : item !== undefined && permission
-              ? html`<code data-command>${commandOf(item)}</code>`
+              ? html`<code data-command>${commandOf(item)}</code>
+                  ${this.permissionAnswering(item)}`
               : body === ""
                 ? nothing
                 : html`<p class=${summaryClass} data-summary>${body}</p>`
@@ -947,9 +1037,11 @@ export class HeldCard extends LitElement {
       ${
         item === undefined
           ? this.handover()
-          : open
-            ? this.openActions(item)
-            : this.glance(item)
+          : permission
+            ? nothing
+            : open
+              ? this.openActions(item)
+              : this.glance(item)
       }
       ${
         this.failed === undefined
