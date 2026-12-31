@@ -2,6 +2,7 @@
  * Upkeep's pushes. The shell shows each push as a notification or a Live
  * Update, takes it away when its `expires` passes, and opens the links the
  * server sent, which are relative to its address (`./` or `./?sheet=<id>`).
+ * A permission's buttons are sent by `Answers`, to the address given here.
  * A Live Update shows the push's own text. The distributor's endpoints go to
  * the Notifier through `UpkeepPush`. Anything that isn't a decrypted push goes
  * to the shell.

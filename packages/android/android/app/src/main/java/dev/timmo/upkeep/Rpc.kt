@@ -1,10 +1,10 @@
 /**
  * Calls to the server's RPC route, `api/rpc` at its address: one NDJSON
  * request line in, one `Exit` line out. The app makes the few calls it needs
- * itself, the Notifier's push key, subscribe and unsubscribe, with its paired
- * token and the WebView's cookies, so they get past whatever signs in before
- * Upkeep. The path is relative to the address, so one served under a path
- * keeps it.
+ * itself (the Notifier's push key, subscribe and unsubscribe, and a
+ * notification's `held.answer`) with its paired token and the WebView's
+ * cookies, so they get past whatever signs in before Upkeep. The path is
+ * relative to the address, so one served under a path keeps it.
  */
 package dev.timmo.upkeep
 

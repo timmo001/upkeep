@@ -5,8 +5,9 @@ description: Install the Android app, give it Upkeep's address, pair it with a c
 
 The Android app is Upkeep's dashboard in a shell of its own, with pushes. It
 opens the same [one page](/dashboard) as the browser, at the address you give
-it. Nothing is answered from a notification: decisions are answered in the
-dashboard the notification opens.
+it. A permission can be
+[allowed once or denied from its notification](#answering-from-a-notification);
+everything else is answered in the dashboard the notification opens.
 
 Build and install it with `mise run android:build` and `mise run android:install`,
 which build the debug APK and put it on a running emulator or phone.
@@ -84,11 +85,23 @@ Notifier, using the paired token, and sends the subscription again each time
 the app opens, in case Android renewed the push address while it was closed.
 A repeat keeps the subscription.
 
-A push carries a title, text and a link. Each push shows as a notification or a
+A push carries a title, text and a link, and a permission's also its **Allow
+once** and **Deny** buttons. Each push shows as a notification or a
 Live Update, which shows the push's own text, and times out when the server says
 it expires. One that arrives already expired takes its notification away
 instead. Notifications are grouped as **Upkeep**, and running work as
 **Running work**.
+
+### Answering from a notification
+
+**Allow once** and **Deny** on a permission's notification answer it without
+opening the app, even when the app is closed. The app sends the answer with its
+paired token, so it's recorded as yours from that phone, as an answer in the
+dashboard is. The notification goes once the server has it, or when the
+permission was already answered or closed elsewhere. When the answer can't be
+sent, such as with no connection or once you've signed out, the notification
+comes back saying **Couldn't send**, without the buttons, and a tap opens
+Decisions.
 
 ### Links
 
