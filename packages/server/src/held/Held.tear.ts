@@ -169,8 +169,6 @@ const yesNo: ReadonlyArray<HeldChoice> = [
   { id: "no", label: "No" },
 ];
 
-const permissionChoices = ["allow-once", "deny", "allow-for", "allow-always"];
-
 /** Each source answers differently, so a loser's answer isn't the winner's. */
 const answerFor = (
   held: Held["id"],
@@ -182,12 +180,7 @@ const answerFor = (
   if (kind === "failure") return { held, from, text: `from ${from}` };
 
   if (kind === "permission")
-    return {
-      held,
-      from,
-      choice: permissionChoices[index] ?? "deny",
-      scope: "these-repos",
-    };
+    return { held, from, choice: index % 2 === 0 ? "allow-once" : "deny" };
 
   return { held, from, choice: index % 2 === 0 ? "yes" : "no" };
 };
