@@ -21,6 +21,8 @@ const Marking = Schema.Struct({
   work: Schema.optionalKey(WorkId),
   parent: Schema.optionalKey(SessionId),
   coordinator: Schema.optionalKey(CoordinatorId),
+  // On a run's session until its start returns
+  unfinished: Schema.optionalKey(Schema.Boolean),
 });
 
 export interface Marking extends Schema.Schema.Type<typeof Marking> {}
@@ -62,16 +64,66 @@ export const markingFor = (
     why: spec.why,
     runner,
     ...(machineCare && { machineCare: true }),
-    ...(spec.run !== undefined && { run: spec.run }),
+    ...(spec.run !== undefined && { run: spec.run, unfinished: true }),
     ...(spec.work !== undefined && { work: spec.work }),
     ...(spec.parent !== undefined && { parent: spec.parent }),
     ...(spec.coordinator !== undefined && { coordinator: spec.coordinator }),
   },
 });
 
+/** Whether a session is left from a start that never returned. */
+export const cutShort = (info: {
+  readonly parentID?: string | null | undefined;
+  readonly metadata?: Schema.Json | null | undefined;
+  readonly time: { readonly archived?: unknown };
+}) =>
+  info.time.archived === undefined &&
+  Option.exists(
+    markingOfSession(info),
+    (marking) => marking.unfinished === true,
+  );
+
+/**
+ * Whether a session is from an earlier start of this step of a run. Not by
+ * `why`, as some steps put a count in it that can change before the retry.
+ */
+export const sameStep = (
+  info: {
+    readonly parentID?: string | null | undefined;
+    readonly metadata?: Schema.Json | null | undefined;
+    readonly location: { readonly directory: string };
+  },
+  spec: StartSpec,
+) =>
+  info.location.directory === spec.directory &&
+  Option.exists(
+    markingOfSession(info),
+    (marking) =>
+      marking.run === spec.run &&
+      marking.role === spec.role &&
+      marking.title === spec.title,
+  );
+
 const decodeRecord = Schema.decodeUnknownOption(
   Schema.Record(Schema.String, Schema.Json),
 );
+
+const emptyRecord = (): Readonly<Record<string, Schema.Json>> => ({});
+
+/** The metadata of a session whose start is done, under the key that did it. */
+export const finishedStart = (
+  metadata: Schema.Json | null | undefined,
+  key: string,
+): Schema.JsonObject => {
+  const all = Option.getOrElse(decodeRecord(metadata), emptyRecord);
+
+  const { unfinished: _, ...upkeep } = Option.getOrElse(
+    decodeRecord(all.upkeep),
+    emptyRecord,
+  );
+
+  return { ...all, upkeep: { ...upkeep, key } };
+};
 
 /**
  * The metadata a rename sends so the relay keeps the new title: the session's

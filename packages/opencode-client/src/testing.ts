@@ -314,6 +314,8 @@ export class FakeOpenCode {
   private readonly faults = new Map<string, number>();
   /** The next request whose path ends so is carried out, and its answer lost. */
   losing: string | undefined;
+  /** The next request of this method is carried out, and the service goes down before answering it. */
+  stoppingAfter: "PATCH" | undefined;
   /** Run once a command has been carried out. */
   afterCommand: (() => void) | undefined;
 
@@ -326,10 +328,19 @@ export class FakeOpenCode {
   readonly client: HttpClient.HttpClient = HttpClient.make((request, url) => {
     const answer = this.handle(request, url);
 
-    if (this.losing === undefined || !url.pathname.endsWith(this.losing))
-      return answer;
+    const stops = request.method === this.stoppingAfter;
 
-    this.losing = undefined;
+    const loses =
+      this.losing !== undefined && url.pathname.endsWith(this.losing);
+
+    if (!stops && !loses) return answer;
+
+    if (loses) this.losing = undefined;
+
+    if (stops) {
+      this.stoppingAfter = undefined;
+      this.down();
+    }
 
     return Effect.fail(
       new HttpClientError.HttpClientError({

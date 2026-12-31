@@ -55,7 +55,13 @@ import * as Headless from "./Headless.ts";
 import { isCoverLock, isShellLock } from "./posting.ts";
 import * as Herdr from "./Herdr.ts";
 import { inert } from "./inert.ts";
-import { markingOfSession, withTitle } from "./meta.ts";
+import {
+  cutShort,
+  finishedStart,
+  markingOfSession,
+  sameStep,
+  withTitle,
+} from "./meta.ts";
 import { rankModels } from "./models.ts";
 import { messageOf, stillRunning } from "./script.ts";
 import { StuckStops } from "./StuckStops.ts";
@@ -208,6 +214,118 @@ export const layer = Layer.effect(
         : (["headless"] as const);
     });
 
+    // The sessions a start is at work on here
+    const starting = new Set<string>();
+
+    // Sessions whose start failed and whose giving up didn't land. The mark can
+    // be off one, where OpenCode stopped before answering the last step
+    const notGivenUp = new Set<string>();
+
+    const lost = () =>
+      new RunnerFailed({ message: "OpenCode lost the new session" });
+
+    const promptFor = (input: RunSession) =>
+      attachments.prompt(Headless.promptText(input), input.files ?? []);
+
+    const sendFirst = (session: string, prompt: Prompt) =>
+      send(session, prompt).pipe(
+        onSession(decodeSession(session)),
+        Effect.catchTag("NotRunningHere", lost),
+      );
+
+    /**
+     * The rest of a start, from the moment its session exists. Anything but
+     * success, an interruption included, gives it up: archived and with its
+     * key stripped, so a retry makes a new one instead of finding this one.
+     * Giving up fails too when OpenCode has stopped, so a run's session is
+     * marked unfinished until the last step here, and kept in `notGivenUp`,
+     * for its retry to carry on.
+     * Called with interrupts held off, and their `restore`.
+     */
+    const complete = <E, R>(
+      input: RunSession,
+      session: string,
+      runner: Runner,
+      directory: string,
+      prompting: Effect.Effect<void, E, R>,
+      restore: <A, E2, R2>(
+        effect: Effect.Effect<A, E2, R2>,
+      ) => Effect.Effect<A, E2, R2>,
+    ) => {
+      starting.add(session);
+
+      const id = decodeSession(session);
+
+      const abandon = oc
+        .update(session, {
+          archived: true,
+          metadata: { upkeep: { abandoned: true } },
+        })
+        .pipe(
+          Effect.match({ onFailure: () => false, onSuccess: () => true }),
+          Effect.tap((landed) =>
+            Effect.sync(() =>
+              landed ? notGivenUp.delete(session) : notGivenUp.add(session),
+            ),
+          ),
+          Effect.andThen(oc.interrupt(session)),
+          Effect.ignore,
+        );
+
+      const rest = Effect.gen(function* () {
+        yield* prompting;
+
+        const made =
+          input.spec.run === undefined
+            ? undefined
+            : yield* oc
+                .get(session)
+                .pipe(onSession(id), Effect.catchTag("NotRunningHere", lost));
+
+        // Only a plugin that keeps the GitHub login and a project's OpenCode
+        // settings from a run lifts these
+        const locked = made?.permissions?.some(isShellLock)
+          ? "OpenCode's upkeep plugin here left the run without a shell: update it, or see its log"
+          : made?.permissions?.some(isCoverLock)
+            ? "OpenCode's upkeep plugin here didn't keep the project's OpenCode settings out of the run: update it, or see its log"
+            : undefined;
+
+        if (locked !== undefined) {
+          const failed = new RunnerFailed({ message: locked });
+
+          // The server keeps only that no session started
+          yield* Effect.logWarning(failed.message);
+
+          return yield* failed;
+        }
+
+        if (runner === "herdr")
+          yield* terminals
+            .open(session, directory)
+            .pipe(
+              Effect.mapError(
+                (error) => new RunnerFailed({ message: error.message }),
+              ),
+            );
+
+        if (made !== undefined)
+          yield* oc
+            .update(session, {
+              metadata: finishedStart(made.metadata, input.key),
+            })
+            .pipe(onSession(id), Effect.catchTag("NotRunningHere", lost));
+      });
+
+      return restore(rest).pipe(
+        Effect.onExit((exit) =>
+          Exit.isSuccess(exit)
+            ? Effect.sync(() => notGivenUp.delete(session))
+            : abandon,
+        ),
+        Effect.ensuring(Effect.sync(() => starting.delete(session))),
+      );
+    };
+
     const begin = Effect.fnUntraced(function* (input: RunSession) {
       const runner: Runner = input.spec.runner ?? "headless";
 
@@ -223,17 +341,62 @@ export const layer = Layer.effect(
 
       const found = yield* onService(Headless.findByKey(oc, input.key));
 
-      if (Option.isSome(found)) {
+      // A run's start that was cut short is retried under a new key, so it's
+      // looked for by its step too
+      const known =
+        Option.isSome(found) || input.spec.run === undefined
+          ? found
+          : Option.fromUndefinedOr(
+              (yield* onService(oc.list())).find(
+                (info) =>
+                  !starting.has(info.id) &&
+                  (cutShort(info) || notGivenUp.has(info.id)) &&
+                  sameStep(info, input.spec),
+              ),
+            );
+
+      if (Option.isSome(known)) {
+        const { id, location } = known.value;
+
+        // Made before a restart, so its folder has had an agent in it
+        agentEntered(location.directory);
+
+        if (cutShort(known.value) || notGivenUp.has(id))
+          yield* Effect.uninterruptibleMask((restore) =>
+            complete(
+              input,
+              id,
+              runner,
+              location.directory,
+              Effect.gen(function* () {
+                yield* Effect.logInfo(`Carrying on the start of session ${id}`);
+
+                const given = yield* Effect.zipWith(
+                  oc.inbox(id),
+                  oc.messages(id, { order: "asc", limit: 20 }),
+                  (waiting, page) =>
+                    [...waiting, ...page.messages].some(
+                      (each) => each.type === "user",
+                    ),
+                ).pipe(
+                  onSession(decodeSession(id)),
+                  Effect.catchTag("NotRunningHere", lost),
+                );
+
+                if (!given) yield* sendFirst(id, yield* promptFor(input));
+              }),
+              restore,
+            ),
+          );
+
         const active = yield* onService(oc.active());
 
         const session = yield* Headless.existing(
-          found.value,
+          known.value,
           identity.machine,
-          active.includes(found.value.id),
+          active.includes(id),
         );
 
-        // Made before a restart, so its folder has had an agent in it
-        agentEntered(found.value.location.directory);
         started.set(input.key, session);
 
         return session;
@@ -245,80 +408,21 @@ export const layer = Layer.effect(
       agentEntered(directory);
 
       // Before the session is made, so a file that can't be got leaves none
-      const prompt = yield* attachments.prompt(
-        Headless.promptText(input),
-        input.files ?? [],
-      );
+      const prompt = yield* promptFor(input);
 
-      // From the moment the session exists until it's prompted (and has its
-      // terminal), anything but success, an interruption included, gives it
-      // up: archived and with its key stripped, so a retry makes a new one
-      // instead of finding this one unprompted.
       const session = yield* Effect.uninterruptibleMask((restore) =>
         Effect.gen(function* () {
           const info = yield* onService(
             Headless.create(oc, input, runner, directory),
           );
 
-          const id = decodeSession(info.id);
-
-          const abandon = oc
-            .update(info.id, {
-              archived: true,
-              metadata: { upkeep: { abandoned: true } },
-            })
-            .pipe(
-              Effect.ignore,
-              Effect.andThen(oc.interrupt(info.id)),
-              Effect.ignore,
-            );
-
-          yield* restore(
-            Effect.gen(function* () {
-              const lost = () =>
-                new RunnerFailed({ message: "OpenCode lost the new session" });
-
-              yield* send(info.id, prompt).pipe(
-                onSession(id),
-                Effect.catchTag("NotRunningHere", lost),
-              );
-
-              // Only a plugin that keeps the GitHub login and a project's
-              // OpenCode settings from a run lifts these
-              if (input.spec.run !== undefined) {
-                const made = yield* oc
-                  .get(info.id)
-                  .pipe(onSession(id), Effect.catchTag("NotRunningHere", lost));
-
-                const locked = made.permissions?.some(isShellLock)
-                  ? "OpenCode's upkeep plugin here left the run without a shell: update it, or see its log"
-                  : made.permissions?.some(isCoverLock)
-                    ? "OpenCode's upkeep plugin here didn't keep the project's OpenCode settings out of the run: update it, or see its log"
-                    : undefined;
-
-                if (locked !== undefined) {
-                  const failed = new RunnerFailed({ message: locked });
-
-                  // The server keeps only that no session started
-                  yield* Effect.logWarning(failed.message);
-
-                  return yield* failed;
-                }
-              }
-
-              if (runner === "herdr")
-                yield* terminals
-                  .open(info.id, directory)
-                  .pipe(
-                    Effect.mapError(
-                      (error) => new RunnerFailed({ message: error.message }),
-                    ),
-                  );
-            }),
-          ).pipe(
-            Effect.onExit((exit) =>
-              Exit.isSuccess(exit) ? Effect.void : abandon,
-            ),
+          yield* complete(
+            input,
+            info.id,
+            runner,
+            directory,
+            sendFirst(info.id, prompt),
+            restore,
           );
 
           return yield* Headless.started(

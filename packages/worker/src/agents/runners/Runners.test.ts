@@ -1147,3 +1147,161 @@ test("a location endpoint that fails or hangs doesn't stop a session ending", as
 
   await runtime.dispose();
 });
+
+/** A run's step: every try of it has a key of its own. */
+const step = (key: string, title = "Step", why = "test") => {
+  const input = run(key);
+  const spec = { ...input.spec, title, why, directory: root };
+
+  return { ...input, spec: { ...spec, run: decodeRunId("r1") } };
+};
+
+const startStep = (input: ReturnType<typeof run>) =>
+  Effect.flatMap(SessionRunner, (runner) => runner.start(input));
+
+/** OpenCode stops once the agent is prompted, before the start returns. */
+const cut = async (runtime: ReturnType<typeof open>) => {
+  let release = () => {};
+
+  fake.promptGate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+
+  const exit = runtime.runPromiseExit(startStep(step("first")));
+
+  await until(() => fake.count(promptRoute) > 0);
+  fake.down();
+  fake.promptGate = undefined;
+  release();
+
+  expect(Exit.isFailure(await exit)).toBe(true);
+};
+
+const unfinished = (session: { readonly metadata: unknown }) =>
+  JSON.stringify(session.metadata).includes('"unfinished"');
+
+test("a run's start cut short makes no second agent: its retry carries the first on", async () => {
+  const runtime = open();
+
+  await cut(runtime);
+
+  // Away isn't gone
+  const away = await runtime.runPromiseExit(startStep(step("second")));
+
+  expect(Exit.isFailure(away)).toBe(true);
+  expect(fake.sessions.size).toBe(1);
+
+  fake.back();
+
+  // The step's `why` may have changed by then
+  const retried = await runtime.runPromise(
+    startStep(step("third", "Step", "1 more")),
+  );
+
+  const session = fake.sessions.get(retried.id);
+
+  expect(fake.sessions.size).toBe(1);
+  expect(fake.prompts).toHaveLength(1);
+  expect(session?.archived).toBeFalsy();
+  expect(keyed("third")).toHaveLength(1);
+  expect(session !== undefined && unfinished(session)).toBe(false);
+
+  // Done with, so the step's next conversation is a new one
+  const next = await runtime.runPromise(startStep(step("fourth")));
+
+  expect(next.id).not.toBe(retried.id);
+
+  await runtime.dispose();
+});
+
+test("a start whose last step lands unanswered as OpenCode stops is carried on by its retry", async () => {
+  const runtime = open();
+
+  fake.stoppingAfter = "PATCH";
+
+  const failed = await runtime.runPromiseExit(startStep(step("first")));
+
+  expect(Exit.isFailure(failed)).toBe(true);
+  expect([...fake.sessions.values()].some(unfinished)).toBe(false);
+
+  fake.back();
+
+  const retried = await runtime.runPromise(startStep(step("second")));
+
+  expect(fake.sessions.size).toBe(1);
+  expect(fake.prompts).toHaveLength(1);
+  expect(keyed("second")).toHaveLength(1);
+
+  const next = await runtime.runPromise(startStep(step("third")));
+
+  expect(next.id).not.toBe(retried.id);
+
+  await runtime.dispose();
+});
+
+/** A run's step that names no folder. */
+const unplaced = (key: string) => {
+  const input = step(key);
+  const { directory: _, ...spec } = input.spec;
+
+  return { ...input, spec };
+};
+
+test.each([
+  ["another step of the run", step("second", "Other step")],
+  ["a step that names no folder", unplaced("second")],
+])("%s doesn't take a start cut short", async (_, other) => {
+  const runtime = open();
+
+  await cut(runtime);
+  fake.back();
+
+  await runtime.runPromise(startStep(other));
+
+  expect(fake.sessions.size).toBe(2);
+
+  await runtime.dispose();
+});
+
+test.each([
+  ["its own key", "first"],
+  ["a new key", "second"],
+])(
+  "a start cut short is carried on by a worker restarted since, asked again under %s",
+  async (_, key) => {
+    const first = open();
+
+    await cut(first);
+    await first.dispose();
+    fake.back();
+
+    const second = open();
+
+    await second.runPromise(startStep(step(key)));
+
+    expect(fake.sessions.size).toBe(1);
+    expect(fake.prompts).toHaveLength(1);
+    expect([...fake.sessions.values()].some(unfinished)).toBe(false);
+
+    await second.dispose();
+  },
+);
+
+test("a session made and never prompted is prompted by the retry", async () => {
+  const runtime = open();
+
+  fake.failNext(promptRoute);
+  fake.failNext("PATCH api/session/:id");
+
+  const failed = await runtime.runPromiseExit(startStep(step("first")));
+
+  expect(Exit.isFailure(failed)).toBe(true);
+  expect(fake.prompts).toHaveLength(0);
+
+  const retried = await runtime.runPromise(startStep(step("second")));
+
+  expect(fake.sessions.size).toBe(1);
+  expect(fake.prompts.map((each) => each.session)).toEqual([retried.id]);
+
+  await runtime.dispose();
+});
