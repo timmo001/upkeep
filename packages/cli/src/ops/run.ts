@@ -51,6 +51,7 @@ const stamped: ReadonlyMap<string, string> = new Map([
   ["wiki.reject", "session"],
   ["sessions.say", "by"],
   ["sessions.command", "by"],
+  ["sessions.end", "by"],
 ]);
 
 /** The input of an operation that says who it's from, with the session it comes from, `OPENCODE_SESSION_ID` when the shell has one and none was given: the server checks and shows which session spoke. */
@@ -60,7 +61,12 @@ export const withSession = Effect.fnUntraced(function* (
 ) {
   const field = stamped.get(op.tag);
 
-  if (field === undefined || !Predicate.isObject(json) || field in json)
+  // An agent ending one is who its shell says, whatever it wrote itself
+  if (
+    field === undefined ||
+    !Predicate.isObject(json) ||
+    (field in json && op.tag !== "sessions.end")
+  )
     return json;
 
   // Only a pull request's hold says who it's from

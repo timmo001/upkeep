@@ -245,4 +245,13 @@ test("a message to a coordinator or a pull-back of a held item takes the session
   expect(stamped(other, { coordinator: "kestrel" }, env)).toEqual({
     coordinator: "kestrel",
   });
+
+  const end = find("sessions.end");
+
+  if (end === undefined) throw new Error("the ops table lacks sessions.end");
+
+  // Who ends one is never what the agent wrote
+  expect(stamped(end, { session: "ses_target", by: "ses_given" }, env)).toEqual(
+    { session: "ses_target", by: "ses_shell" },
+  );
 });

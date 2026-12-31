@@ -80,32 +80,39 @@ const decodeJson = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Unknown),
 );
 
-/** The tools that carry the session they were called from. */
-const stamped: ReadonlySet<string> = new Set([
-  "coordinators.send",
-  "held.answer",
-  "held.withdraw",
-  "work.update",
+/** The tools that carry the session they were called from, and in which field. */
+const stamped: ReadonlyMap<string, string> = new Map([
+  ["coordinators.send", "session"],
+  ["held.answer", "session"],
+  ["held.withdraw", "session"],
+  ["work.update", "session"],
+  // `session` is the one it ends
+  ["sessions.end", "by"],
 ]);
 
-/** What a tool call hands the binary: the agent's input over the tool's fixed fields, and for a message to a coordinator, an answer recorded for him or a pull-back of a held item the session it was called from, whatever the agent said, as that is what lets the server check and show which session spoke. */
+/** What a tool call hands the binary: the agent's input over the tool's fixed fields, and for a message to a coordinator, an answer recorded for him, a pull-back of a held item or the end of a session the session it was called from, whatever the agent said, as that is what lets the server check and show which session spoke. */
 export const inputOf = (
   tool: Pick<ManifestTool, "tag" | "empty" | "fixed">,
   input: unknown,
   sessionID: string,
-): object | null =>
-  tool.empty
-    ? null
-    : {
-        ...(typeof input === "object" && input !== null ? input : {}),
-        ...tool.fixed,
-        // A pull request is read on the calling session's machine
-        ...((stamped.has(tool.tag) ||
-          (tool.tag === "held.hold" &&
-            typeof input === "object" &&
-            input !== null &&
-            "pull" in input)) && { session: sessionID }),
-      };
+): object | null => {
+  if (tool.empty) return null;
+
+  // A pull request is read on the calling session's machine
+  const field =
+    tool.tag === "held.hold" &&
+    typeof input === "object" &&
+    input !== null &&
+    "pull" in input
+      ? "session"
+      : stamped.get(tool.tag);
+
+  return {
+    ...(typeof input === "object" && input !== null ? input : {}),
+    ...tool.fixed,
+    ...(field !== undefined && { [field]: sessionID }),
+  };
+};
 
 /**
  * `<service> <op>` with a JSON input, handed over on standard input (`--json

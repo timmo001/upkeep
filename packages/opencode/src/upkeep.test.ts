@@ -105,6 +105,16 @@ test("a message to a coordinator is stamped with the calling session, over the a
   });
 });
 
+test("the end of a session is stamped with the calling session as who ends it, over the agent's own, and ends the one asked for", () => {
+  expect(
+    inputOf(
+      { tag: "sessions.end", empty: false, fixed: {} },
+      { session: "ses_target", by: "ses_other" },
+      "ses_caller",
+    ),
+  ).toEqual({ session: "ses_target", by: "ses_caller" });
+});
+
 test("an answer recorded for him is stamped with the calling session and from session", () => {
   const answer = {
     tag: "held.answer",
