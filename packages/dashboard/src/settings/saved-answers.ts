@@ -92,7 +92,8 @@ export class SavedAnswers extends Sheet {
     li {
       display: flex;
       align-items: flex-start;
-      gap: var(--gw-space-2);
+      /* Remove's hit area reaches past its look, short of "Show it whole" */
+      gap: var(--gw-space-3);
     }
     .what {
       flex: 1;

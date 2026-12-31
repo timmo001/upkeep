@@ -25,6 +25,7 @@ import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-chip.ts";
 import "@timmo001/groundwork-ui/define/gw-context-menu.ts";
 import "@timmo001/groundwork-ui/define/gw-input.ts";
+import "@timmo001/groundwork-ui/define/layout.ts";
 import "../permission/details.ts";
 import { spans } from "../permission/details.ts";
 import { GwContextMenu } from "@timmo001/groundwork-ui/gw-context-menu.ts";
@@ -318,10 +319,6 @@ export class HeldCard extends LitElement {
     }
 
     .answers {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: var(--gw-space-2, 0.5rem);
       margin-block-start: var(--gw-space-3, 0.75rem);
     }
 
@@ -618,19 +615,19 @@ export class HeldCard extends LitElement {
     // One group to a screen reader, and no box, so the row can stick
     return html`<div class="answering" role="group" aria-label="Answer this">
       ${listed ? warning : nothing}
-      <div class="answers foot">
-        ${permissionAnswers(item, host)} ${this.overflow()}
-      </div>
+      <gw-row class="answers foot">
+        ${permissionAnswers(item, host)} ${this.overflow("outlined")}
+      </gw-row>
       ${listed ? nothing : warning}
       ${
         widening
-          ? html`<div class="answers">
+          ? html`<gw-row class="answers">
               ${lastingAnswers(item, host)}
               <p class="scope">
                 ${before}<a href="/?sheet=settings&section=answers">Settings</a
                 >${after}
               </p>
-            </div>`
+            </gw-row>`
           : nothing
       }
     </div>`;
@@ -756,11 +753,11 @@ export class HeldCard extends LitElement {
   }
 
   /** Send to Inbox, and Dismiss where the server takes one (an item with no choices); an item with choices is dismissed by none of them. */
-  private overflow() {
+  private overflow(appearance: "plain" | "outlined" = "plain") {
     return html`<gw-button
       class="apart"
       size="small"
-      appearance="plain"
+      appearance=${appearance}
       variant="neutral"
       labels="hide"
       label="More actions"
@@ -827,7 +824,7 @@ export class HeldCard extends LitElement {
     return html`<div class="preview" data-send-panel>
       <strong>${payload.subject}</strong>
       <pre>${payload.body}</pre>
-      <div class="answers">
+      <gw-row class="answers">
         <gw-button
           size="small"
           data-send-confirm
@@ -844,12 +841,12 @@ export class HeldCard extends LitElement {
           @click=${() => this.say("cancel-send")}
           >Cancel</gw-button
         >
-      </div>
+      </gw-row>
     </div>`;
   }
 
   private handover() {
-    return html`<div class="answers">
+    return html`<gw-row class="answers">
       <gw-button
         size="small"
         appearance="filled"
@@ -858,7 +855,7 @@ export class HeldCard extends LitElement {
         @click=${() => this.say("open-chat")}
         >Open ${this.name}'s chat</gw-button
       >
-    </div>`;
+    </gw-row>`;
   }
 
   /** Collapsed: Review where there is something to look at, the recommendation with Do it beside it (a wiki change's Review is its only button), or the item's own quick actions. */
@@ -871,7 +868,7 @@ export class HeldCard extends LitElement {
       if (recommended === undefined)
         return reviewOf(item) === undefined
           ? nothing
-          : html`<div class="answers">${this.review(item)}</div>`;
+          : html`<gw-row class="answers">${this.review(item)}</gw-row>`;
 
       const inReview = settleOf(item, recommended.id)?.kind === "review";
 
@@ -905,14 +902,14 @@ export class HeldCard extends LitElement {
 
     return asksQuestion(item)
       ? nothing
-      : html`<div class="answers">${this.plain(item)}</div>`;
+      : html`<gw-row class="answers">${this.plain(item)}</gw-row>`;
   }
 
   /** Open: the question, and the way to answer it. */
   private openActions(item: Held) {
     if (item.choices.length > 0)
       return html`${this.radios(item)}
-        <div class="answers">
+        <gw-row class="answers">
           ${this.review(item)}
           <gw-button
             size="small"
@@ -923,7 +920,7 @@ export class HeldCard extends LitElement {
             >Answer</gw-button
           >
           ${this.overflow()}
-        </div>`;
+        </gw-row>`;
 
     const recommended = this.recommendedLabel(item);
 
@@ -934,10 +931,10 @@ export class HeldCard extends LitElement {
               Recommended: ${recommended}
             </p>`
       }
-      <div class="answers">
+      <gw-row class="answers">
         ${asksQuestion(item) ? this.field(item) : this.plain(item)}
         ${this.overflow()}
-      </div>`;
+      </gw-row>`;
   }
 
   /** Who has a permission, and what a request on the user's list needs, before they press. */

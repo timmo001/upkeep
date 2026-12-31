@@ -39,6 +39,7 @@ import "@timmo001/groundwork-ui/define/gw-empty-state.ts";
 import "@timmo001/groundwork-ui/define/gw-input.ts";
 import "@timmo001/groundwork-ui/define/gw-menu-button.ts";
 import "@timmo001/groundwork-ui/define/gw-segmented.ts";
+import "@timmo001/groundwork-ui/define/layout.ts";
 import { GwContextMenu } from "@timmo001/groundwork-ui/gw-context-menu.ts";
 import type { MenuItem } from "@timmo001/groundwork-ui/gw-menu-button.ts";
 import type { Segment } from "@timmo001/groundwork-ui/gw-segmented.ts";
@@ -348,10 +349,6 @@ export class Decisions extends Sheet implements AnswerHost {
       }
 
       .quick {
-        display: flex;
-        flex-wrap: wrap;
-        gap: var(--gw-space-2);
-        align-items: center;
         cursor: default;
       }
 
@@ -1007,7 +1004,7 @@ export class Decisions extends Sheet implements AnswerHost {
     const stop = (event: Event) => event.stopPropagation();
 
     if (item.kind === "permission")
-      return html`<div
+      return html`<gw-row
         class="quick"
         role="group"
         aria-label="Answer this"
@@ -1020,13 +1017,13 @@ export class Decisions extends Sheet implements AnswerHost {
           me: this.needing?.signIn,
           answer: (answer) => this.answer(entry, answer),
         })}
-      </div>`;
+      </gw-row>`;
 
     const recommended = quickChoiceOf(item);
 
     return recommended === undefined
       ? nothing
-      : html`<div class="quick" data-quick="recommended" @click=${stop}>
+      : html`<gw-row class="quick" data-quick="recommended" @click=${stop}>
           <span class="which">Recommended</span>
           <gw-button
             size="small"
@@ -1036,7 +1033,7 @@ export class Decisions extends Sheet implements AnswerHost {
             @click=${() => this.answer(entry, { choice: recommended.id })}
             >${recommended.label}</gw-button
           >
-        </div>`;
+        </gw-row>`;
   }
 
   /** Why a row's answer didn't go; the picked item's card says it instead. */
