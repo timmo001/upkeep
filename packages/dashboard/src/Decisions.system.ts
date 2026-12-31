@@ -121,7 +121,11 @@ const withCoordinator = "Coordinator has this";
 
 /** Cards with lasting answers: all seven, and only the exact one. */
 const asks = [
-  { request: "per_all", title: "Every answer", command: "git push origin main" },
+  {
+    request: "per_all",
+    title: "Every answer",
+    command: "git push origin main",
+  },
   { request: "per_exact", title: "Only exact", command: "git add src/*.ts" },
 ];
 
@@ -741,9 +745,10 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
             answers: [...(card?.querySelectorAll("[data-answer]") ?? [])].map(
               (each) => each.getAttribute("data-answer") ?? "",
             ),
-            pressable: [...(card?.querySelectorAll("[data-answer]") ?? [])]
-              .filter((each) => !each.hasAttribute("disabled"))
-              .map((each) => each.getAttribute("data-answer") ?? ""),
+            pressable: [
+              ...(card?.querySelectorAll("[data-answer]:not([disabled])") ??
+                []),
+            ].map((each) => each.getAttribute("data-answer") ?? ""),
             scopeMenu:
               card?.querySelector("gw-menu-button[data-answer=allow-for]") !=
               null,
@@ -838,9 +843,9 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
           dismiss: card.querySelector("[data-dismiss]") != null,
           urgent: host.hasAttribute("data-urgent"),
           busy: "busy" in host && host.busy === true,
-          pressable: [...card.querySelectorAll("[data-answer]")]
-            .filter((each) => !each.hasAttribute("disabled"))
-            .map((each) => each.getAttribute("data-answer") ?? ""),
+          pressable: [
+            ...card.querySelectorAll("[data-answer]:not([disabled])"),
+          ].map((each) => each.getAttribute("data-answer") ?? ""),
           openGitHub: card.querySelector('[data-open="github"]') != null,
           sendIdle: menuValues(menu).includes("send"),
           sendPanel: card.querySelector("[data-send-panel]") != null,
@@ -898,9 +903,7 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
               ".quick gw-menu-button[data-answer=always]",
             );
 
-            return menu !== null &&
-              "items" in menu &&
-              Array.isArray(menu.items)
+            return menu !== null && "items" in menu && Array.isArray(menu.items)
               ? menu.items.map(
                   (each: { value?: unknown; disabled?: unknown }) => ({
                     value: String(each.value),
@@ -1101,7 +1104,9 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
 
           url.search = `?session=${session}`;
           history.pushState(history.state, "", url);
-          dispatchEvent(new PopStateEvent("popstate", { state: history.state }));
+          dispatchEvent(
+            new PopStateEvent("popstate", { state: history.state }),
+          );
           sessionStorage.setItem("tear.visited", "yes");
         }, action.session);
       case "key-j":
@@ -1490,6 +1495,7 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
           ? press(selector, action.held)
           : choose(selector, action.held, action.scope);
       }
+
       case "text":
         await page.evaluate((held) => {
           const field = document
