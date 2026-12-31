@@ -5,7 +5,6 @@
  * nothing whenever it isn't sure. Neither reads what OpenCode would save.
  */
 import {
-  basename,
   commandsOf,
   onlySets,
   programOf,
@@ -20,8 +19,13 @@ export interface KindRequest {
   readonly command?: string | undefined;
   /** The session's folder. */
   readonly directory?: string | undefined;
-  /** Where the command runs, when that isn't the session's folder. */
+  /**
+   * Where the command or tool call acts: its own folder, else the session's. A
+   * tool that works in a folder has no lasting kind without it.
+   */
   readonly workdir?: string | undefined;
+  /** The session's GitHub repository. */
+  readonly repository?: string | undefined;
   /** It's on the user's list (`metadata.required`). */
   readonly required?: boolean | undefined;
 }
@@ -85,13 +89,7 @@ const globalValued = new Map([
   ["adb", /^-s$/],
 ]);
 
-const scriptName = (path: string) =>
-  /^(?:\/tmp\/|\/var\/tmp\/|.*\/\.cache\/|\$)/.test(path) ||
-  /\d{4,}|[0-9a-f]{10,}/.test(basename(path))
-    ? "<script>"
-    : basename(path);
-
-/** An interpreter's name with what it was handed, or nothing when it isn't one. */
+/** An interpreter's name, nothing when it isn't one, or null for a script. */
 const interpreterName = (
   program: string,
   args: ReadonlyArray<string>,
@@ -101,11 +99,9 @@ const interpreterName = (
 
   if (!script && !/^(?:node|deno|bun)$/.test(program)) return undefined;
 
-  if (script && args.some((word) => /^-[a-z]*c$/.test(word)))
-    return `${program} -c`;
+  const inline = script ? /^-[a-z]*c$/ : /^(?:-e|--eval|-p|--print)$/;
 
-  if (!script && args.some((word) => /^(?:-e|--eval|-p|--print)$/.test(word)))
-    return `${program} -e`;
+  if (args.some((word) => inline.test(word))) return null;
 
   // `bun` has subcommands of its own
   if (program === "bun") return undefined;
@@ -113,12 +109,10 @@ const interpreterName = (
   if (program === "python" && args[0] === "-m")
     return `python -m ${args[1] ?? ""}`.trim();
 
-  const file = args.find((word) => word === "-" || !word.startsWith("-"));
-
-  if (file !== undefined)
-    return `${program} ${file === "-" ? file : scriptName(file)}`;
-
-  return command.heredocs.length > 0 ? `${program} -` : program;
+  return command.heredocs.length > 0 ||
+    args.some((word) => word === "-" || !word.startsWith("-"))
+    ? null
+    : program;
 };
 
 const subcommandName = (program: string, args: ReadonlyArray<string>) => {
@@ -131,9 +125,8 @@ const subcommandName = (program: string, args: ReadonlyArray<string>) => {
   let name = program;
 
   for (const word of words) {
-    const runs = program === "bun" || name === `${program} run`;
-
-    if (runs && /\/|\.\w+$/.test(word)) return `${name} ${scriptName(word)}`;
+    // `bun` runs a file it's given, which is a script
+    if (program === "bun" && /\/|\.\w+$/.test(word)) return null;
 
     if (!/^[a-z/][a-z0-9_:./-]*$/.test(word) || /\d{4,}/.test(word)) break;
 
@@ -176,34 +169,50 @@ const countedCommand = (command: Command) => {
 
   if (found === undefined || syntax.has(found)) return undefined;
 
-  const program = /^python[\d.]*$/.test(found)
-    ? "python"
-    : /^tmp\.|\d{5,}/.test(found)
-      ? "<script>"
-      : found;
+  // A script run by its own name
+  if (/\.(?:sh|bash|py|js|mjs|cjs|ts|rb|pl)$|^tmp\.|\d{5,}/.test(found))
+    return null;
+
+  const program = /^python[\d.]*$/.test(found) ? "python" : found;
 
   if (program === "mise" && args[0] === "which")
     return { name: "mise which", aside: true };
 
   if (plumbing.has(program)) return { name: program, aside: true };
 
-  return {
-    name:
-      interpreterName(program, args, command) ??
-      (withSubcommands.has(program) ? subcommandName(program, args) : program),
-    aside: false,
-  };
+  const interpreter = interpreterName(program, args, command);
+
+  const name =
+    interpreter === undefined
+      ? withSubcommands.has(program)
+        ? subcommandName(program, args)
+        : program
+      : interpreter;
+
+  return name === null ? null : { name, aside: false };
 };
 
+/**
+ * A line's name, nothing when it holds no command. Null when it runs a script or
+ * an inline line, which is a different thing each time.
+ */
 const countedShell = (texts: ReadonlyArray<string>) => {
   const found = texts.flatMap((text) =>
-    commandsOf(text).flatMap((command) => countedCommand(command) ?? []),
+    commandsOf(text).flatMap((command) => {
+      const each = countedCommand(command);
+
+      return each === undefined ? [] : [each];
+    }),
   );
 
-  const main = found.filter((each) => !each.aside);
+  const commands = found.flatMap((each) => each ?? []);
+
+  if (commands.length < found.length) return null;
+
+  const main = commands.filter((each) => !each.aside);
 
   const names = unique(
-    (main.length > 0 ? main : found).map((each) => each.name),
+    (main.length > 0 ? main : commands).map((each) => each.name),
   );
 
   return names.length > 0 ? `shell ${names.join(", ")}` : undefined;
@@ -258,11 +267,13 @@ const countedFolder = (path: string, users: ReadonlySet<string>) =>
 export const countedKind = (request: KindRequest): string | undefined => {
   const { action, resources, command, directory = "" } = request;
 
-  if (isShell(action))
+  if (isShell(action)) {
+    const written = command === undefined ? undefined : countedShell([command]);
+
     return (
-      (command === undefined ? undefined : countedShell([command])) ??
-      countedShell(resources)
+      (written === undefined ? countedShell(resources) : written) ?? undefined
     );
+  }
 
   if (action === "external_directory") {
     const users = new Set(
@@ -319,14 +330,16 @@ const restApi = /api\/services\/(?:homeassistant|hassio|update|backup|\S*\$)/;
 
 const remote = /(?<![\w-])(?:ssh|mosh)(?![\w-])/;
 
+/** The text as a shell would join it: carried lines and quoting taken off. */
+const unquoted = (text: string) =>
+  text.replace(/\\\r?\n|\$\{IFS\}|\$IFS/g, " ").replace(/["'\\]/g, "");
+
 /**
  * Whether a command might bring Home Assistant down. It reads the text with the
  * quoting taken off, so what's inside a wrapper or a string is read too.
  */
 const bringsDown = (text: string, folders: ReadonlyArray<string>) => {
-  const flat = text
-    .replace(/\\\r?\n|\$\{IFS\}|\$IFS/g, " ")
-    .replace(/["'\\]/g, "");
+  const flat = unquoted(text);
 
   if (power.test(flat) || restApi.test(flat)) return true;
 
@@ -346,6 +359,28 @@ const bringsDown = (text: string, folders: ReadonlyArray<string>) => {
   const compose = flat.includes("compose") ? folders.join(" ") : "";
 
   return down.test(said) && homeAssistant.test(`${said} ${compose}`);
+};
+
+/** A checkout of Home Assistant or of something of its, by folder or name. */
+const homeAssistantProject =
+  /home[-_ ]?assistant|hassio|(?<![a-z])(?:hass|haos|ha)(?![a-z])/i;
+
+/** A task or script run by name, and what follows it. */
+const taskRun =
+  /(?<![\w.-])(?:mise|bun)(?:\.write)?(?:[ \t]+-\S+)*[ \t]+(?:run|r)(?![\w-])([^;&|\n]*)/g;
+
+const stoppingTask =
+  /restart|stop|reboot|shutdown|halt|deploy|rebuild|upgrade|update|restore|kill|(?<!mark)down(?![a-z])/i;
+
+/** Whether it runs a task that may stop something, in a Home Assistant project. */
+const stopsByTask = (text: string, project: string) => {
+  const flat = unquoted(text);
+  const goes = flat.match(/(?<![\w-])cd [^\s;&|]+/g) ?? [];
+
+  return (
+    homeAssistantProject.test([project, ...goes].join(" ")) &&
+    [...flat.matchAll(taskRun)].some((run) => stoppingTask.test(run[1] ?? ""))
+  );
 };
 
 /** An MCP tool's name that stops, installs or restores, or runs what's given. */
@@ -386,7 +421,13 @@ export const mayLast = (request: KindRequest) => {
     folder?.startsWith("/") && folder.length > 1 ? folder : [],
   );
 
-  return !texts.some((text) => bringsDown(text, folders));
+  const project = [request.directory, request.workdir, request.repository].join(
+    " ",
+  );
+
+  return !texts.some(
+    (text) => bringsDown(text, folders) || stopsByTask(text, project),
+  );
 };
 
 // Lasting answers
@@ -506,9 +547,9 @@ interface Usage {
   readonly numeric?: boolean;
   /**
    * What may follow as operands, none unless said: paths in the project, one
-   * task's name, a remote and its refs, or a path anywhere.
+   * task's name, or a remote and its refs.
    */
-  readonly operands?: "paths" | "task" | "remote" | "anywhere";
+  readonly operands?: "paths" | "task" | "remote";
   /** Whether `--` may end the flags. */
   readonly separator?: boolean;
 }
@@ -516,25 +557,10 @@ interface Usage {
 const force = { "-f": "--force", "--force": "--force" };
 const paths = { operands: "paths", separator: true } as const;
 
-const history: Usage = {
-  flags:
-    "--oneline --stat --numstat --shortstat --name-only --name-status --graph " +
-    "--all --decorate --no-decorate --merges --no-merges --first-parent " +
-    "--reverse -p --patch --follow --abbrev-commit --no-color --no-ext-diff " +
-    "-s --no-patch",
-  valued:
-    "-n --max-count --format --pretty --since --until --author --grep --date " +
-    "-S -G --color --diff-filter",
-  numeric: true,
-  ...paths,
-};
-
-const ends: Usage = { valued: "-n -c", numeric: true };
-
 /**
- * The shell commands a saved answer may cover: git's everyday work, the
- * project's own tasks, and a few that can do nothing beside them. A flag that
- * isn't named here, however harmless, means no kind.
+ * The shell commands a saved answer may cover: git's everyday work and the
+ * project's own tasks, with `cd` and `echo` beside them. A flag that isn't
+ * named here, however harmless, means no kind.
  */
 const lastingShell = new Map<string, Usage>(
   Object.entries<Usage>({
@@ -551,10 +577,16 @@ const lastingShell = new Map<string, Usage>(
       valued: "-U --unified --color --diff-filter --stat",
       ...paths,
     },
-    "git log": history,
-    "git show": history,
-    "git rev-parse": {
-      flags: "--short --abbrev-ref --show-toplevel --verify -q",
+    "git log": {
+      flags:
+        "--oneline --stat --numstat --shortstat --name-only --name-status " +
+        "--graph --all --decorate --no-decorate --merges --no-merges " +
+        "--first-parent --reverse -p --patch --follow --abbrev-commit " +
+        "--no-color --no-ext-diff -s --no-patch",
+      valued:
+        "-n --max-count --format --pretty --since --until --author --grep " +
+        "--date -S -G --color --diff-filter",
+      numeric: true,
       ...paths,
     },
     "git add": {
@@ -592,58 +624,6 @@ const lastingShell = new Map<string, Usage>(
       marks: force,
       operands: "remote",
     },
-    "git switch": {
-      flags: "-q --detach -d",
-      valued: "-c --create",
-      marks: {
-        ...force,
-        "--discard-changes": "--force",
-        "-C": "--force",
-        "--force-create": "--force",
-      },
-      operands: "paths",
-    },
-    "git merge": {
-      flags: "--ff-only --no-ff --ff --no-edit --abort --continue -q",
-      valued: "-m",
-      operands: "paths",
-    },
-    "git rebase": {
-      flags: "--continue --abort --skip --autostash -q",
-      valued: "--onto",
-      operands: "paths",
-    },
-    "git branch": {
-      flags: "-a --all -r --remotes -v -vv --list -l --show-current",
-      valued: "--contains --sort --format",
-      marks: {
-        ...force,
-        "-d": "-d",
-        "--delete": "-d",
-        "-D": "-D",
-        "-m": "-m",
-        "--move": "-m",
-        "-M": "--force",
-      },
-      operands: "paths",
-    },
-    "git worktree list": { flags: "--porcelain -v" },
-    "git worktree add": {
-      flags: "-q --detach",
-      valued: "-b",
-      marks: { ...force, "-B": "--force" },
-      operands: "paths",
-    },
-    // git only removes its own repository's worktrees, wherever they are
-    "git worktree remove": { marks: force, operands: "anywhere" },
-    "git stash list": {},
-    "git stash push": {
-      flags: "-u --include-untracked -k --keep-index -q --staged",
-      valued: "-m --message",
-      ...paths,
-    },
-    "git stash pop": { flags: "-q --index", operands: "paths" },
-    "git stash drop": { flags: "-q", operands: "paths" },
     "dot git commit": {
       flags: "--dry-run",
       valued: "-m --message --path",
@@ -657,11 +637,6 @@ const lastingShell = new Map<string, Usage>(
     "bun run": { flags: "--silent", operands: "task" },
     "bun install": { flags: "--frozen-lockfile --silent --no-progress" },
     "mise run": { flags: "-q --quiet", operands: "task" },
-    // Beside another command: none of these can write, or read a file
-    cd: {},
-    echo: {},
-    head: ends,
-    tail: ends,
   }),
 );
 
@@ -669,10 +644,10 @@ const isWithin = (folder: string, path: string) =>
   path === folder || path.startsWith(`${folder}/`);
 
 /** Whether a path may point out of the project. */
-const leaves = (path: string, project: string | undefined) =>
+const leaves = (path: string, project: string) =>
   path.startsWith("~") ||
   path.split("/").includes("..") ||
-  (path.startsWith("/") && (project === undefined || !isWithin(project, path)));
+  (path.startsWith("/") && !isWithin(project, path));
 
 /** A path under a folder of the project, or nothing when it may leave it. */
 const resolved = (path: string, from: string, project: string) => {
@@ -687,22 +662,19 @@ const resolved = (path: string, from: string, project: string) => {
   return isWithin(project, found) ? found : undefined;
 };
 
+const taskName = /^[a-z][a-z0-9_:-]*$/;
+
 /** What the operands add to the name, or nothing when they aren't allowed. */
 const operandMarks = (
   usage: Usage,
   operands: ReadonlyArray<string>,
-  project: string | undefined,
+  project: string,
 ): Array<string> | undefined => {
   const [first = "", ...more] = operands;
 
   // The task is the name, and nothing is passed to it
   if (usage.operands === "task")
-    return more.length === 0 && /^[a-z][a-z0-9_:-]*$/.test(first)
-      ? [first]
-      : undefined;
-
-  if (usage.operands === "anywhere")
-    return operands.length === 1 ? [] : undefined;
+    return more.length === 0 && taskName.test(first) ? [first] : undefined;
 
   if (operands.length === 0) return [];
 
@@ -726,7 +698,7 @@ const operandMarks = (
 const usageMarks = (
   usage: Usage,
   args: ReadonlyArray<string>,
-  project: string | undefined,
+  project: string,
 ) => {
   const flags = new Set(usage.flags?.split(" "));
   const valued = new Set(usage.valued?.split(" "));
@@ -784,34 +756,30 @@ const usageMarks = (
 };
 
 interface Place {
-  /** The session's folder, when known. */
-  readonly project: string | undefined;
+  /** The session's folder. */
+  readonly project: string;
   /** Where the next command runs. */
-  cwd: string | undefined;
+  cwd: string;
 }
 
 /** The folder a command may be judged in, or nothing when it has no project. */
 const placeOf = (request: KindRequest): Place | undefined => {
-  const directory = request.directory?.replace(/(?<=.)\/+$/, "");
+  const project = request.directory?.replace(/(?<=.)\/+$/, "");
 
   // Everything is inside a home folder or `/`, so neither is a project
   if (
-    directory !== undefined &&
-    (!directory.startsWith("/") ||
-      directory === "/" ||
-      homePath.exec(directory)?.[0] === directory)
+    project === undefined ||
+    !project.startsWith("/") ||
+    project === "/" ||
+    homePath.exec(project)?.[0] === project
   )
     return undefined;
 
-  if (request.workdir === undefined)
-    return { project: directory, cwd: directory };
+  if (request.workdir === undefined) return { project, cwd: project };
 
-  const cwd =
-    directory === undefined
-      ? undefined
-      : resolved(request.workdir, directory, directory);
+  const cwd = resolved(request.workdir, project, project);
 
-  return cwd === undefined ? undefined : { project: directory, cwd };
+  return cwd === undefined ? undefined : { project, cwd };
 };
 
 const lastingCommand = (words: ReadonlyArray<string>, place: Place) => {
@@ -821,13 +789,15 @@ const lastingCommand = (words: ReadonlyArray<string>, place: Place) => {
   if (program === "cd") {
     const [target = "-", ...more] = args;
 
-    if (project === undefined || place.cwd === undefined) return undefined;
-
     if (target.startsWith("-") || more.length > 0) return undefined;
 
-    place.cwd = resolved(target, place.cwd, project);
+    const cwd = resolved(target, place.cwd, project);
 
-    return place.cwd === undefined ? undefined : "shell cd";
+    if (cwd === undefined) return undefined;
+
+    place.cwd = cwd;
+
+    return "shell cd";
   }
 
   // It prints whatever it's given, and can do no more
@@ -839,7 +809,7 @@ const lastingCommand = (words: ReadonlyArray<string>, place: Place) => {
     const name = parts.join(" ");
     const usage = lastingShell.get(name);
 
-    // A quoted "worktree remove" is one word, not two
+    // A quoted "dot git" is one word, not two
     if (usage === undefined || parts.some((part) => part.includes(" ")))
       continue;
 
@@ -854,22 +824,17 @@ const lastingCommand = (words: ReadonlyArray<string>, place: Place) => {
 const lastingShellKinds = (request: KindRequest) => {
   const place = placeOf(request);
 
-  if (place === undefined) return undefined;
+  // Without the folder and the text there's no telling what it does
+  if (place === undefined || request.command === undefined) return undefined;
 
+  const commands = plainCommands(request.command);
   const asked = request.resources.map(plainCommands);
 
-  if (asked.some((each) => each === undefined)) return undefined;
-
-  const fromResources = asked.flatMap((each) => each ?? []);
-
-  const commands =
-    request.command === undefined
-      ? fromResources
-      : plainCommands(request.command);
-
-  if (commands === undefined) return undefined;
+  if (commands === undefined || asked.some((each) => each === undefined))
+    return undefined;
 
   const written = new Set(commands.map((words) => JSON.stringify(words)));
+  const fromResources = asked.flatMap((each) => each ?? []);
 
   if (fromResources.some((words) => !written.has(JSON.stringify(words))))
     return undefined;
@@ -916,10 +881,10 @@ const lastingFolder = (path: string) => {
 };
 
 /**
- * The Code Mode tools whose name alone says enough: each creates, changes,
- * opens or restarts something, or works inside the project's git. One that runs
- * what it's given, posts words as the user, or takes something away outside the
- * project's git isn't here.
+ * The Code Mode tools whose name and repository say enough: each creates,
+ * changes, opens, closes, merges or restarts something, or works inside the
+ * project's git. One that runs what it's given, posts words as the user, or
+ * deletes something outside the project's git isn't here.
  */
 const lastingTools = new Set(
   Object.entries({
@@ -929,7 +894,8 @@ const lastingTools = new Set(
       "release_create release_edit repo_clone repo_create repo_fork " +
       "repo_sync run_rerun workflow_dispatch review_thread_resolve " +
       "review_thread_unresolve stack_add stack_checkout stack_init " +
-      "stack_link stack_push stack_rebase stack_submit stack_sync",
+      "stack_link stack_push stack_rebase stack_submit stack_sync " +
+      "pr_merge pr_close run_cancel",
     git:
       "add branch_delete cherry_pick clone fetch merge pull push_with_lease " +
       "rebase restore stash_apply stash_drop stash_pop stash_push " +
@@ -937,7 +903,7 @@ const lastingTools = new Set(
     dot:
       "git_commit overlay_open overlay_camera overlay_place overlay_view " +
       "services_start updates_refresh up up_agents up_herdr up_plugins " +
-      "up_shell up_stow",
+      "up_shell up_stow agent_browser_on agent_browser_off overlay_close",
     mise: "upgrade",
     bun: "test install",
     npm: "install",
@@ -963,10 +929,14 @@ const lastingMcpTools = new Set([
 
 const repositoryName = /^(?:[\w.-]+\/)?[A-Za-z0-9][\w-]*\/[\w.-]+$/;
 
+/** Tools whose call can name a folder of its own, which the request leaves out. */
+const inFolder = /^(?:git|mise|bun|npm|pnpm|aube)\.|^dot\.git_commit$/;
+
 /** Words of a tool's target that change what it does. */
 const toolMarks = new Map([
   ["gh.repo_create", /^(?:public|private|internal)$/],
   ["gh.pr_ready", /^draft$/],
+  ["gh.pr_merge", /^downstack$/],
 ]);
 
 const lastingTool = (request: KindRequest) => {
@@ -984,7 +954,12 @@ const lastingTool = (request: KindRequest) => {
   const name = `${namespace}.${tool}`;
   const target = rest === undefined ? tool : `${tool} ${rest}`;
 
-  if (access !== "write" || !lastingTools.has(name)) return undefined;
+  if (access !== "write") return undefined;
+
+  // A task or script by name is the same kind however it's run
+  const task = /^(?:mise|bun)\.run$/.test(name) && taskName.test(rest ?? "");
+
+  if (!task && !lastingTools.has(name)) return undefined;
 
   // What it asks for must be what it says it does
   if (
@@ -994,13 +969,25 @@ const lastingTool = (request: KindRequest) => {
     return undefined;
 
   const words = rest?.split(" ").filter((word) => word !== "") ?? [];
+  const place = placeOf(request);
 
-  // These act on a folder, which must be in the project
   if (
-    /^(?:bun\.test|gh\.stack_)/.test(name) &&
-    words.some((word) => leaves(word, placeOf(request)?.project))
+    inFolder.test(name) &&
+    (request.workdir === undefined || place === undefined)
   )
     return undefined;
+
+  if (task) return `shell ${namespace} run ${rest}`;
+
+  // A stack tool's target is a folder, and `bun test` is given files
+  if (
+    /^(?:bun\.test|gh\.stack_)/.test(name) &&
+    (place === undefined || words.some((word) => leaves(word, place.project)))
+  )
+    return undefined;
+
+  // A comment posted with a close or a reopen is words as the user
+  if (namespace === "gh" && words.includes("comment")) return undefined;
 
   const repository =
     name === "gh.repo_create"

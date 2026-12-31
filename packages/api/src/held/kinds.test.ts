@@ -23,7 +23,7 @@ const shell = (command: string, workdir?: string): KindRequest => ({
   workdir,
 });
 
-const tool = (name: string, rest?: string, save = true): KindRequest => {
+const tool = (name: string, rest?: string): KindRequest => {
   const [namespace, short = ""] = name.split(".");
   const target = rest === undefined ? short : `${short} ${rest}`;
 
@@ -31,7 +31,7 @@ const tool = (name: string, rest?: string, save = true): KindRequest => {
     action: `${namespace}.write ${target}`,
     resources: [`${namespace}_${target}`],
     directory: project,
-    ...(save && {}),
+    workdir: project,
   };
 };
 
@@ -45,32 +45,17 @@ const allowed = [
   "git status",
   "git diff main..HEAD --stat",
   "git log --oneline -5",
-  "git show HEAD~1",
-  "git rev-parse --short HEAD",
   "git add src/a.ts",
   'git commit -am "Fix it"',
   "git push origin main",
   "git fetch origin",
   "git pull --ff-only",
-  "git switch -c feature",
-  "git merge origin/main",
-  "git rebase origin/main",
-  "git branch -a",
-  "git worktree list",
-  "git worktree add worktrees/x",
-  "git worktree remove /home/someone/repos/app-worktrees/x",
-  "git stash list",
-  "git stash push -u",
-  "git stash pop",
-  "git stash drop",
   'dot git commit -m "Fix it"',
   "bun test src/a.test.ts",
   "bun run check",
   "bun install --frozen-lockfile",
   "mise run check",
   "cd packages",
-  "head -n 5",
-  "tail -20",
 ];
 
 const mutations: ReadonlyArray<(command: string) => KindRequest> = [
@@ -108,6 +93,12 @@ const mutations: ReadonlyArray<(command: string) => KindRequest> = [
   (command) => shell(`cd .. && ${command}`),
   (command) => shell(command, "/elsewhere"),
   (command) => shell(`${command} ../other`),
+  (command) => ({ ...shell(command), directory: undefined }),
+  (command) => ({
+    ...shell(command),
+    command: undefined,
+    resources: [command],
+  }),
 ];
 
 propTest(
@@ -138,10 +129,6 @@ test("a kind is the program and subcommand, with force in the name", () => {
   expect(kinds("git push -uf origin main")).toEqual(["shell git push --force"]);
   expect(kinds("git push origin +main")).toEqual(["shell git push --force"]);
   expect(kinds("git push origin :main")).toEqual(["shell git push --delete"]);
-  expect(kinds("git branch -D old")).toEqual(["shell git branch -D"]);
-  expect(kinds("git worktree remove --force x")).toEqual([
-    "shell git worktree remove --force",
-  ]);
   expect(kinds("git add -f .env")).toEqual(["shell git add --force"]);
   expect(kinds('dot git commit -m "x" --push')).toEqual([
     "shell dot git commit --push",
@@ -151,10 +138,8 @@ test("a kind is the program and subcommand, with force in the name", () => {
 
 test("every part of a line needs a kind, and harmless redirects don't count", () => {
   expect(
-    lastingKinds(
-      shell('cd packages && bun test 2>&1 | tail -5; echo "done" >/dev/null'),
-    ),
-  ).toEqual(["shell bun test", "shell cd", "shell echo", "shell tail"]);
+    lastingKinds(shell('cd packages && bun test 2>&1; echo "done" >/dev/null')),
+  ).toEqual(["shell bun test", "shell cd", "shell echo"]);
   expect(lastingKinds(shell("git status # look"))).toEqual([
     "shell git status",
   ]);
@@ -211,7 +196,9 @@ test("the command's text and the resources have to agree", () => {
   const asked = (resources: Array<string>, command?: string) =>
     lastingKinds({ action: "shell", resources, command, directory: project });
 
-  expect(asked(["git status"])).toEqual(["shell git status"]);
+  expect(asked(["git status"], "git status")).toEqual(["shell git status"]);
+  // An older worker sends no text, so there's no telling what it does
+  expect(asked(["git status"])).toBeUndefined();
   expect(asked(["git status"], "git status > x")).toBeUndefined();
   expect(asked(["git status > x"])).toBeUndefined();
   expect(asked(["git push"], "git status")).toBeUndefined();
@@ -219,7 +206,13 @@ test("the command's text and the resources have to agree", () => {
     "shell cd",
     "shell git push",
   ]);
-  expect(asked([])).toBeUndefined();
+  expect(asked([], "")).toBeUndefined();
+});
+
+test("a command in a folder that isn't known has no kind", () => {
+  expect(
+    lastingKinds({ ...shell("git push"), directory: undefined }),
+  ).toBeUndefined();
 });
 
 test("a session in the home folder has no project for a command", () => {
@@ -245,10 +238,34 @@ test("a Code Mode tool is a kind only when its name says enough", () => {
   expect(lastingKinds(tool("systemd.unit_restart", "a.service"))).toEqual([
     "systemd.unit_restart",
   ]);
+  expect(lastingKinds(tool("gh.pr_merge", "a/b squash downstack"))).toEqual([
+    "gh.pr_merge a/b downstack",
+  ]);
+  expect(lastingKinds(tool("gh.pr_close", "a/b"))).toEqual(["gh.pr_close a/b"]);
+  expect(lastingKinds(tool("mise.run", "check"))).toEqual([
+    "shell mise run check",
+  ]);
+  expect(lastingKinds(tool("bun.run", "check"))).toEqual([
+    "shell bun run check",
+  ]);
+  expect(
+    [
+      tool("gh.run_cancel", "a/b"),
+      tool("dot.agent_browser_on"),
+      tool("dot.agent_browser_off"),
+      tool("dot.overlay_close"),
+    ].filter((each) => !lastingKinds(each)),
+  ).toEqual([]);
 
   const none = [
     tool("bun.exec", "tsc"),
-    tool("mise.run", "check"),
+    tool("mise.run", "check --fix"),
+    tool("mise.run", "build ::: test"),
+    tool("bun.run", "./x.ts"),
+    { ...tool("mise.run", "check"), workdir: undefined },
+    { ...tool("git.push_with_lease"), workdir: undefined },
+    { ...tool("git.worktree_remove", "--force"), workdir: "/elsewhere" },
+    tool("gh.pr_close", "comment a/b"),
     tool("mise.trust", "/x"),
     tool("gh.api", "DELETE repos/a/b"),
     tool("gh.graphql"),
@@ -356,14 +373,8 @@ test("what split into many kinds before has one name", () => {
     ],
     [counted("env A=1 opencode2 debug"), counted("cat f; env opencode2 debug")],
     [
-      counted("sh /home/someone/upkeep.sh | jq ."),
-      counted("sh /home/someone/upkeep.sh"),
-    ],
-    [
-      counted(
-        "dot run --timeout 5 -- bun run --watch src/index.ts | sed s/a/b/",
-      ),
-      counted("bun run src/index.ts"),
+      counted("dot run --timeout 5 -- bun run --watch check | sed s/a/b/"),
+      counted("bun run check"),
     ],
     [counted("$(mise which bun) test"), counted("bun test")],
     [counted("$(command -v bun) test"), counted("bun test")],
@@ -420,6 +431,22 @@ test("nothing is named when there's nothing to call it", () => {
     undefined,
   );
   expect(counted("echo hi")).toBe("shell echo");
+});
+
+test("a script or an inline line is a different thing each time", () => {
+  const unnamed = [
+    "sh /home/someone/upkeep.sh | jq .",
+    "git status && bash -c 'ls'",
+    "python3 - <<'E'\nprint()\nE",
+    "python3 build.py",
+    "node -e 1",
+    "bun -e 1",
+    "bun src/index.ts",
+    "bun run src/index.ts",
+    "./deploy.sh",
+  ];
+
+  expect(unnamed.filter((each) => counted(each) !== undefined)).toEqual([]);
 });
 
 test("nothing that might bring Home Assistant down ever lasts", () => {
@@ -499,6 +526,33 @@ test("nothing that might bring Home Assistant down ever lasts", () => {
   expect(tools.filter((each) => mayLast(each))).toEqual([]);
 });
 
+test("a task that may stop something doesn't last in Home Assistant", () => {
+  const directory = "/home/someone/repos/home-assistant/core";
+
+  const commands = [
+    "mise run restart",
+    "mise run -q stop",
+    "bun run deploy",
+    "bun run compose-down",
+  ];
+
+  expect(
+    commands.filter((each) => mayLast({ ...shell(each), directory })),
+  ).toEqual([]);
+  expect(commands.filter((each) => !lastingKinds(shell(each)))).toEqual([]);
+  expect(
+    [
+      { ...shell("mise run restart"), repository: "home-assistant/core" },
+      shell("cd home-assistant && mise run restart"),
+      { ...tool("mise.run", "restart"), directory, workdir: directory },
+      { ...tool("bun.run", "deploy"), directory, workdir: directory },
+    ].filter((each) => mayLast(each)),
+  ).toEqual([]);
+  expect(
+    lastingKinds({ ...shell("bun run lint:markdown"), directory }),
+  ).toEqual(["shell bun run lint:markdown"]);
+});
+
 test("what's on the user's list never lasts", () => {
   const listed = { ...shell("git status"), action: "shell.listed" };
   const required = { ...tool("gh.pr_create"), required: true };
@@ -517,7 +571,6 @@ test("ordinary work in a folder called home-assistant still lasts", () => {
     `cd ${directory} && git add -A`,
     "bun test",
     "mise run check",
-    "git worktree list",
   ];
 
   expect(
