@@ -325,7 +325,7 @@ export const layerSql = Layer.effectContext(
     const config = yield* Effect.serviceOption(ServerConfig);
 
     const records = makeRecords(sql);
-    const standing = makeStanding(sql);
+    const standing = makeStanding(sql, log);
 
     const find = (id: string) =>
       sql<Row>`SELECT * FROM held WHERE id = ${id}`.pipe(

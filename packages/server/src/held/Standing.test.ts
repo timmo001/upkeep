@@ -11,6 +11,7 @@ import {
 import { calledWith } from "@upkeep/api/held/permission-format";
 import { Service } from "@upkeep/api/held/Service";
 import { CoordinatorId, MachineId, RepoSlug, SessionId } from "@upkeep/api/ids";
+import type { NewEntry } from "@upkeep/api/log/Schema";
 import { Effect, Predicate, type Scope, Schema, Struct } from "effect";
 import { TestClock } from "effect/testing";
 import { SqlClient } from "effect/sql";
@@ -33,10 +34,11 @@ const run = <A, E>(
     E,
     Service | Pieces | SqlClient.SqlClient | Scope.Scope
   >,
+  entries: Array<NewEntry> = [],
 ) =>
   Effect.runPromise(
     Effect.scoped(body).pipe(
-      Effect.provide(harness([])),
+      Effect.provide(harness(entries)),
       Effect.provide(TestClock.layer()),
     ),
   );
@@ -461,7 +463,9 @@ test("an answer never covers a request with no kinds at all", async () => {
 
       yield* save(shell("git status"), "allow-project");
 
-      return yield* makeStanding(sql).find({
+      return yield* makeStanding(sql, {
+        append: () => Effect.die("Every row here can be read"),
+      }).find({
         action: "shell",
         repository: app,
         workRepos: [],
@@ -829,6 +833,47 @@ test("changing a file never lasts, as its name isn't what gets written, and a re
   expect(exact(result.fetched.card)).toBe(
     "Fetching that address and no other, from the same folder.",
   );
+});
+
+test("a saved answer that can't be read covers nothing, stops no other and is one error in the Log", async () => {
+  const entries: Array<NewEntry> = [];
+
+  const result = await run(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const held = yield* Service;
+
+      yield* save(shell("git status"), "allow-project");
+      yield* save(shell("git diff"), "allow-project");
+      yield* save(shell("mise run check"), "allow-project");
+
+      yield* sql`UPDATE standing_answers SET kinds = '{not-json' WHERE label LIKE '%git diff%'`;
+      yield* sql`UPDATE standing_answers SET repos = '7' WHERE label LIKE '%mise run check%'`;
+
+      return {
+        covered: yield* covering([shell("git status")]),
+        broken: yield* covering([shell("git diff"), shell("mise run check")]),
+        card: (yield* ask(shell("git diff"))).card,
+        listed: (yield* held.standing()).map((each) => each.label),
+      };
+    }),
+    entries,
+  );
+
+  expect(result.covered[0]).toBeDefined();
+  expect(result.broken).toEqual([undefined, undefined]);
+  expect(ids(result.card)).toContain("allow-project");
+  expect(result.listed).toEqual([expect.stringContaining("git status")]);
+
+  expect(
+    entries
+      .filter((entry) => entry.level === "error")
+      .map((entry) => entry.text)
+      .toSorted(),
+  ).toEqual([
+    expect.stringContaining("git diff"),
+    expect.stringContaining("mise run check"),
+  ]);
 });
 
 test("a lasting answer that arrives after a Deny saves and allows nothing", async () => {

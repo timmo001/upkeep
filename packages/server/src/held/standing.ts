@@ -16,6 +16,7 @@ import {
   namedRepository,
 } from "@upkeep/api/held/kinds";
 import { redactSecrets } from "@upkeep/api/held/redact";
+import type * as Log from "@upkeep/api/log/Service";
 import { DateTime, Effect, Predicate, Schema } from "effect";
 import type { SqlClient } from "effect/sql";
 
@@ -361,36 +362,76 @@ const toStanding = (row: Row): StandingAnswer =>
     ...(row.used_at !== null && { used: row.used_at }),
   });
 
+/** A saved answer that could be read, beside its row for what the answer leaves out. */
+interface Saved {
+  readonly hash: string | null;
+  readonly owner: string | null;
+  readonly answer: StandingAnswer;
+}
+
 /** Whether an answer is for the request's repository. */
-const reachesIt = (row: Row, repository: string | undefined) => {
-  if (row.reach === "everywhere") return true;
+const reachesIt = (saved: Saved, repository: string | undefined) => {
+  const { reach, repos } = saved.answer;
+
+  if (reach === "everywhere") return true;
 
   if (repository === undefined) return false;
 
-  if (row.reach === "owner") return repository.split("/").at(-2) === row.owner;
+  if (reach === "owner") return repository.split("/").at(-2) === saved.owner;
 
-  const repos: ReadonlyArray<string> = JSON.parse(row.repos ?? "[]");
-
-  return repos.includes(repository);
+  return repos?.some((each) => each === repository) ?? false;
 };
 
 /** Whether an answer in force lets a request through. */
-const covers = (row: Row, lasting: Lasting) => {
-  if (!reachesIt(row, lasting.repository)) return false;
+const covers = (saved: Saved, lasting: Lasting) => {
+  if (!reachesIt(saved, lasting.repository)) return false;
 
-  if (row.match === "exact") return row.hash === lasting.exact?.hash;
+  if (saved.answer.match === "exact") return saved.hash === lasting.exact?.hash;
 
-  const kinds: ReadonlyArray<string> = JSON.parse(row.kinds);
+  const { kinds } = saved.answer;
   const asked = lasting.kinds ?? [];
 
   // `every` of nothing is true, so no kinds is never covered
   return asked.length > 0 && asked.every((kind) => kinds.includes(kind));
 };
 
-export const make = (sql: SqlClient.SqlClient) => {
+export const make = (
+  sql: SqlClient.SqlClient,
+  log: Pick<Log.Interface, "append">,
+) => {
+  /** The rows already said to be unreadable, so each is one error and not one a request. */
+  const reported = new Set<string>();
+
+  // One that can't be read covers nothing and stops no other
+  const read = (row: Row) =>
+    Effect.try(
+      (): Saved => ({
+        hash: row.hash,
+        owner: row.owner,
+        answer: toStanding(row),
+      }),
+    ).pipe(
+      Effect.catch(() => {
+        if (reported.has(row.id)) return Effect.void;
+
+        reported.add(row.id);
+
+        return log
+          .append({
+            kind: "system",
+            level: "error",
+            notable: true,
+            text: `A saved answer can't be read, so it covers nothing and isn't listed: ${row.id}, “${row.label}”`,
+          })
+          .pipe(Effect.asVoid);
+      }),
+    );
+
   const active = sql<Row>`SELECT * FROM standing_answers
     WHERE removed_at IS NULL ORDER BY created_at DESC, id DESC`.pipe(
     Effect.orDie,
+    Effect.flatMap((rows) => Effect.forEach(rows, read)),
+    Effect.map((rows) => rows.flatMap((each) => each ?? [])),
   );
 
   /** The answer that covers a request, if any. */
@@ -398,11 +439,9 @@ export const make = (sql: SqlClient.SqlClient) => {
     lasting === undefined
       ? Effect.succeed(undefined)
       : active.pipe(
-          Effect.map((rows) => {
-            const row = rows.find((each) => covers(each, lasting));
-
-            return row && toStanding(row);
-          }),
+          Effect.map(
+            (rows) => rows.find((each) => covers(each, lasting))?.answer,
+          ),
         );
 
   const used = Effect.fnUntraced(function* (id: string) {
@@ -466,6 +505,7 @@ export const make = (sql: SqlClient.SqlClient) => {
     save,
     used,
     remove,
-    list: () => active.pipe(Effect.map((rows) => rows.map(toStanding))),
+    list: () =>
+      active.pipe(Effect.map((rows) => rows.map((each) => each.answer))),
   };
 };
