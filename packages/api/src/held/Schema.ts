@@ -859,7 +859,10 @@ export const PermissionContext = Schema.Struct({
   resources: Schema.optionalKey(Schema.Array(Schema.String)),
   /** The patterns OpenCode's "always" would save. */
   save: Schema.optionalKey(Schema.Array(Schema.String)),
-  /** `metadata.required`: it's on the user's list, so only the user answers. */
+  /**
+   * `metadata.required`: it's on the user's list, so only the user answers.
+   * The server sets it too where no record bears the card out.
+   */
   required: Schema.optionalKey(Schema.Boolean),
   /** The GitHub repository of the session's folder, from its `origin`. */
   repository: Schema.optionalKey(RepoSlug),

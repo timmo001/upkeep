@@ -956,7 +956,7 @@ export class HeldCard extends LitElement {
     ${
       item.permission?.required === true
         ? html`<p class="who" data-listed>
-            On your list, so only you can answer it.
+            On your list, or not on record, so only you can answer it.
           </p>`
         : nothing
     }`;

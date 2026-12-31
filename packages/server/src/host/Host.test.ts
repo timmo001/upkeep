@@ -2813,6 +2813,7 @@ test("a database failure is a typed error on the calls a permission adds, so the
           const remove = ended((service) =>
             service.removeStanding({ standing: "standing_1" }),
           );
+
           const refused = yield* remove;
 
           yield* Effect.sleep("200 millis");
@@ -2822,6 +2823,7 @@ test("a database failure is a typed error on the calls a permission adds, so the
           yield* sql`DROP TRIGGER refused`;
 
           const removed = yield* remove;
+
           const left = yield* Effect.flatMap(HeldService, (service) =>
             service.standing(),
           );
@@ -2923,7 +2925,10 @@ test("a card from before the update takes allow-always and allow-for only from a
             scoped.worker,
           );
 
-          yield* sql`UPDATE held SET choices = '[
+          // The older server didn't mark a card with no record as the user's
+          yield* sql`UPDATE held SET
+              permission = json_remove(permission, '$.required'),
+              choices = '[
               {"id":"allow-once","label":"Allow once"},
               {"id":"allow-always","label":"Allow always"},
               {"id":"allow-for","label":"Allow for"},
@@ -3171,6 +3176,11 @@ test("only a machine's own worker holds a permission, and only the user answers 
     ]);
   }
 
+  // The card says it's the user's alone, so it's barred before a press
+  expect(result.doubted.map((item) => item.permission?.required)).toEqual(
+    result.doubted.map(() => true),
+  );
+  expect(result.agrees.permission?.required).toBeUndefined();
   expect(result.agrees.withCoordinator).toBeDefined();
   expect(result.coordinator).toEqual(
     result.doubted.map(() => expect.stringContaining("only they answer it")),

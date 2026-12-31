@@ -483,9 +483,17 @@ export const layerSql = Layer.effectContext(
                 const stored = (text: string) =>
                   input.kind === "permission" ? redactSecrets(text) : text;
 
+                // The user's alone, so the card says so and every surface bars
+                // it before a press
                 const context =
                   input.kind === "permission" && input.permission !== undefined
-                    ? encodeContext(hideSecrets(input.permission))
+                    ? encodeContext(
+                        hideSecrets(
+                          vouched
+                            ? input.permission
+                            : { ...input.permission, required: true },
+                        ),
+                      )
                     : undefined;
 
                 const recommendation =
