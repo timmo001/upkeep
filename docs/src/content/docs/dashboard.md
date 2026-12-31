@@ -440,7 +440,9 @@ Once it's yours, a request off your list offers **Allow once** and **Deny**,
 and, where Upkeep can tell exactly what was asked, lasting answers, each saying
 what it covers before you give it:
 
-- **Always allow** that kind of command in this repository.
+- **Always allow** that kind of command in this repository. A kind is the words,
+  not what's behind them: `mise run check` means whatever the checkout's own
+  `mise.toml` says, so anything that can change that file changes what it runs.
 - **Always allow only** this exact command or call in this repository, from the
   same folder of it: nothing longer and nothing different.
 - **Always allow** the kind in every repository of the work, when it spans more
@@ -458,7 +460,9 @@ Upkeep keeps these answers itself and allows a covered request at once, on
 every machine, with no card. The permission log records each time one did. It
 never offers one for a request on your list, one that would bring down Home
 Assistant, or a call it can't read whole, and if Upkeep can't be reached the
-prompt asks. Only you can give one, from the dashboard (a sign-in you've said
+prompt asks. Nor for a push, unless every address `origin` pushes to is the
+repository the answer names and Git's config picks neither what's pushed nor
+another remote. Only you can give one, from the dashboard (a sign-in you've said
 is yours) or the Inbox: a coordinator's answer is always for once. An
 **everywhere** answer also goes to the Machines coordinator, to put in the
 global rules. `held.standing` lists the saved answers, and

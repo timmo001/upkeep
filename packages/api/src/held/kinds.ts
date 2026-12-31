@@ -30,6 +30,8 @@ export interface KindRequest {
   readonly workdir?: string | undefined;
   /** The session's GitHub repository. */
   readonly repository?: string | undefined;
+  /** The one repository a push to `origin` from `workdir` can go to. */
+  readonly pushRepository?: string | undefined;
   /** It's on the user's list (`metadata.required`). */
   readonly required?: boolean | undefined;
 }
@@ -414,15 +416,60 @@ const spoken = (value: Schema.Json): string => {
         .join(" ");
 };
 
+/** What moves a push's command somewhere else than the folder that was read. */
+const movesPush = /(?<!\S)-C(?!\S)|--git-dir|--work-tree|(?<![\w-])GIT_\w+=/;
+
+/**
+ * Whether it sends commits somewhere its label may not say: what was read of
+ * `origin` isn't the repository it's about, or wasn't read where it runs.
+ */
+const pushesElsewhere = (request: KindRequest) => {
+  const { action, repository, pushRepository } = request;
+  const [, namespace, , tool] = toolAction.exec(action) ?? [];
+  const name = `${namespace}.${tool}`;
+  const fields = fieldsOf(request.input);
+
+  const text =
+    namespace === undefined
+      ? unquoted([request.command ?? "", ...request.resources].join("\n"))
+      : "";
+
+  const sends =
+    namespace === undefined
+      ? isShell(action) && /(?<![\w./-])(?:--)?push(?![\w./-])/.test(text)
+      : pushes.test(name) ||
+        (name === "dot.git_commit" && !nothing(fields?.["push"] ?? false));
+
+  if (!sends) return false;
+
+  const named = namedRepository(request) ?? repository;
+
+  if (pushRepository === undefined || pushRepository !== repository)
+    return true;
+
+  if (named !== pushRepository || movesPush.test(text)) return true;
+
+  const at = [request.directory, request.workdir].map((folder) =>
+    folder?.replace(/(?<=.)\/+$/, ""),
+  );
+
+  return [...text.matchAll(/(?<![\w-])(?:cd|pushd) +([^\s;&|]+)/g)].some(
+    ([, folder = ""]) => !at.includes(folder.replace(/(?<=.)\/+$/, "")),
+  );
+};
+
 /**
  * Whether any lasting answer may be offered or matched for a request, the exact
  * one included. Not for what's on the user's list, nor for what might bring Home
- * Assistant down: when it can't tell, it says no.
+ * Assistant down, nor for a push that may go elsewhere: when it can't tell, it
+ * says no.
  */
 export const mayLast = (request: KindRequest) => {
   const { action, resources } = request;
 
   if (request.required === true || action === "shell.listed") return false;
+
+  if (pushesElsewhere(request)) return false;
 
   const [, server, mcp = ""] = mcpAction.exec(action) ?? [];
 

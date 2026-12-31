@@ -177,6 +177,7 @@ export const make = (sql: SqlClient.SqlClient) => {
       "workdir",
       "root",
       "workRepos",
+      "pushRepository",
     ]);
 
     const facts = Struct.assign(request, {

@@ -177,10 +177,53 @@ export const make = Effect.gen(function* () {
       Effect.orElseSucceed(() => undefined),
     );
 
+  // The one repository a push to origin goes to, `insteadOf` and all; nothing
+  // when there's more than one, or config picks what's pushed or where
+  const pushRepositoryOf = Effect.fnUntraced(function* (directory: string) {
+    const urls = yield* ask(directory, [
+      "remote",
+      "get-url",
+      "--push",
+      "--all",
+      "origin",
+    ]);
+
+    const set = yield* ask(directory, [
+      "config",
+      "--get-regexp",
+      "^(remote\\.origin\\.(push|mirror)|remote\\.pushdefault|branch\\..*\\.pushremote)$",
+    ]);
+
+    const branch = yield* ask(directory, [
+      "symbolic-ref",
+      "--quiet",
+      "--short",
+      "HEAD",
+    ]);
+
+    const tracks =
+      branch === undefined
+        ? undefined
+        : yield* ask(directory, [
+            "config",
+            "--get",
+            `branch.${branch.trim()}.remote`,
+          ]);
+
+    const repositories = new Set(urls?.trim().split(/\r?\n/).map(repoOfRemote));
+
+    return set === undefined &&
+      (tracks === undefined || tracks.trim() === "origin") &&
+      repositories.size === 1
+      ? [...repositories][0]
+      : undefined;
+  });
+
   const permissions = makePermissions({
     oc,
     held,
     machine: identity.machine,
+    pushRepositoryOf,
     repositoryOf: (directory) =>
       ask(directory, ["remote", "get-url", "origin"]).pipe(
         Effect.map((origin) =>

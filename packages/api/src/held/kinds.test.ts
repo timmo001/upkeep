@@ -15,7 +15,14 @@ import {
 
 const project = "/home/someone/repos/app";
 
+/** Where the project's `origin` is, and all a push from it can reach. */
+const origin = {
+  repository: "timmo001/app",
+  pushRepository: "timmo001/app",
+};
+
 const shell = (command: string, workdir?: string): KindRequest => ({
+  ...origin,
   action: "shell",
   resources: [],
   command,
@@ -43,6 +50,7 @@ const tool = (
   const target = rest === undefined ? short : `${short} ${rest}`;
 
   return {
+    ...origin,
     action: `${namespace}.write ${target}`,
     resources: [`${namespace}_${target}`],
     directory: project,

@@ -197,6 +197,69 @@ test("a request says where its checkout starts, from a session in a folder of it
   await base.dispose();
 });
 
+test("a request says where a push to origin goes only when it can go nowhere else", async () => {
+  const checkout = `${realpathSync(root)}/pushes`;
+  const git = (...args: Array<string>) =>
+    execFileSync("git", ["-C", checkout, ...args]);
+  const asked: Array<string | undefined> = [];
+
+  mkdirSync(checkout, { recursive: true });
+  execFileSync("git", ["init", "--quiet", "-b", "main", checkout]);
+  git("remote", "add", "origin", "git@github.com:timmo001/app.git");
+
+  const { base, relay, recording } = hearing((real) => (input) => {
+    asked.push(input.pushRepository);
+
+    return real.asked(input);
+  });
+
+  const inside = fake.seed({
+    title: "u",
+    directory: checkout,
+    metadata: { upkeep: { key: "u", title: "u" } },
+  });
+
+  recording.known.add(inside.id);
+
+  const { pass } = await base.runPromise(relay);
+  const settings: ReadonlyArray<ReadonlyArray<readonly [string, string]>> = [
+    [],
+    [["remote.origin.pushurl", "https://github.com/timmo001/app.git"]],
+    [["remote.origin.pushurl", "git@github.com:someone/else.git"]],
+    [
+      ["remote.origin.pushurl", "git@github.com:timmo001/app.git"],
+      ["remote.origin.pushurl", "git@github.com:someone/else.git"],
+    ],
+    [["url.git@github.com:someone/.pushInsteadOf", "git@github.com:timmo001/"]],
+    [["remote.origin.push", "+refs/heads/*:refs/heads/*"]],
+    [["remote.origin.mirror", "true"]],
+    [["remote.pushDefault", "upstream"]],
+    [["branch.main.pushRemote", "upstream"]],
+    [["branch.main.remote", "upstream"]],
+  ];
+
+  for (const [index, config] of settings.entries()) {
+    for (const [key, value] of config) git("config", "--add", key, value);
+
+    fake.ask(inside.id, `Run ${index}`);
+    await base.runPromise(pass);
+
+    for (const key of new Set(config.map(([key]) => key)))
+      git("config", "--unset-all", key);
+  }
+
+  expect(asked).toEqual([
+    "timmo001/app",
+    "timmo001/app",
+    "someone/else",
+    undefined,
+    "someone/app",
+    ...settings.slice(5).map(() => undefined),
+  ]);
+
+  await base.dispose();
+});
+
 test("limit 6: when Upkeep can't be asked, the prompt asks", async () => {
   const { base, relay, session } = hearing(
     () => () => Effect.die("Held is unreachable"),

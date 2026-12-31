@@ -53,6 +53,7 @@ const shell = (command: string, extra: Partial<Asked> = {}): Asked => ({
   directory: project,
   root: project,
   repository: app,
+  pushRepository: app,
   action: "shell",
   resources: [command],
   command,
@@ -673,6 +674,48 @@ test("a push to a fork's upstream is never covered by a push to origin", async (
 
   expect(result.standing).toBeUndefined();
   expect(ids(result.card)).toEqual(["allow-once", "allow-exact", "deny"]);
+});
+
+test("a push lasts only when origin can push nowhere but the repository the label names", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      yield* save(shell("git push origin main"), "allow-everywhere");
+
+      const same = yield* ask(shell("git push origin main"));
+
+      const elsewhere = yield* Effect.forEach(
+        [
+          shell("git push origin main", { pushRepository: undefined }),
+          shell("git push origin main", { pushRepository: lib }),
+          shell("git status && git push", { pushRepository: undefined }),
+          shell("git -C ../other push origin main"),
+          shell("cd ../other && git push origin main"),
+          tool(
+            "git.push_with_lease",
+            "",
+            { remote: "origin" },
+            { pushRepository: undefined },
+          ),
+        ],
+        (asked) => ask(asked),
+      );
+
+      const other = yield* ask(
+        shell("mise run check", { pushRepository: undefined }),
+      );
+
+      return { same, elsewhere, other };
+    }),
+  );
+
+  expect(result.same.standing).toBeDefined();
+  expect(result.elsewhere.map((each) => each.standing)).toEqual(
+    result.elsewhere.map(() => undefined),
+  );
+  expect(result.elsewhere.map((each) => ids(each.card))).toEqual(
+    result.elsewhere.map(() => ["allow-once", "deny"]),
+  );
+  expect(ids(result.other.card)).toContain("allow-exact");
 });
 
 test("no secret is written to the database or shown on a label", async () => {

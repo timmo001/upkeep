@@ -89,8 +89,12 @@ export const make = (options: {
   ) => Effect.Effect<string | undefined>;
   /** The top of the checkout a folder is in. */
   readonly rootOf: (directory: string) => Effect.Effect<string | undefined>;
+  /** The one repository a push to `origin` from a folder can go to. */
+  readonly pushRepositoryOf: (
+    directory: string,
+  ) => Effect.Effect<string | undefined>;
 }) => {
-  const { oc, held, repositoryOf, rootOf } = options;
+  const { oc, held, repositoryOf, rootOf, pushRepositoryOf } = options;
   const followed = new Map<string, Followed>();
 
   const factsOf = Effect.fnUntraced(function* (
@@ -121,7 +125,22 @@ export const make = (options: {
       directory ?? "",
     );
 
+    // Read where it runs, which may not be the session's folder
+    const folder =
+      called.workdir === ""
+        ? directory
+        : called.workdir.startsWith("/")
+          ? called.workdir
+          : directory && `${directory}/${called.workdir}`;
+
+    const pushRepository = decodeRepo(
+      folder === undefined ? undefined : yield* pushRepositoryOf(folder),
+    );
+
     return {
+      ...(Option.isSome(pushRepository) && {
+        pushRepository: pushRepository.value,
+      }),
       ...(called.command !== undefined && { command: called.command }),
       ...(called.input !== undefined && { input: called.input }),
       ...(called.workdir !== "" && { workdir: called.workdir }),

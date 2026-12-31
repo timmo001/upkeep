@@ -902,6 +902,11 @@ export const AskedPermission = Schema.Struct({
   workdir: Schema.optionalKey(Schema.String),
   /** The top of the checkout the directory is in; unset outside one. */
   root: Schema.optionalKey(Schema.String),
+  /**
+   * The one repository a push from `workdir` to `origin` can go to; unset when
+   * Git's config can send it elsewhere, or says what's pushed.
+   */
+  pushRepository: Schema.optionalKey(RepoSlug),
 });
 
 export interface AskedPermission extends Schema.Schema.Type<
