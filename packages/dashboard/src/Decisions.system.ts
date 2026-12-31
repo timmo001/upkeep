@@ -526,13 +526,18 @@ const ViewSchema = Schema.Struct({
       page: Schema.NullOr(Schema.String),
     }),
   ),
-  /** What the last jump to an item (the rail's Open) found: the item, what was picked after, and whether the list shows it. */
+  /** What the last jump to an item (the rail's Open) found: the item, what was picked after, whether the list shows it, and on a narrow screen whether its page took the focus. */
   jumpPress: Schema.NullOr(
     Schema.Struct({
       id: Schema.String,
       picked: Schema.NullOr(Schema.String),
       shown: Schema.Boolean,
+      onCard: Schema.NullOr(Schema.Boolean),
     }),
+  ),
+  /** What the last press of a card's answer that had the focus left: whether the item has gone from the list, and whether the focus went with it. */
+  answerPress: Schema.NullOr(
+    Schema.Struct({ gone: Schema.Boolean, lost: Schema.Boolean }),
   ),
   /** What the last press of the chevron back found: the page before and after, whether the row it came from has the focus, and the history entries it left; null before one. */
   backPress: Schema.NullOr(
@@ -987,7 +992,20 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
             : null,
         jumpPress:
           pending?.kind === "jump"
-            ? { id: pending.id, picked: pending.picked, shown: pending.shown }
+            ? {
+                id: pending.id,
+                picked: pending.picked,
+                shown: pending.shown,
+                onCard: pending.onCard,
+              }
+            : null,
+        answerPress:
+          pending?.kind === "answered"
+            ? {
+                gone:
+                  root?.querySelector(`li[data-held="${pending.id}"]`) == null,
+                lost: document.activeElement === document.body,
+              }
             : null,
         backPress:
           pending?.kind === "back"
@@ -1063,8 +1081,21 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
 
           const target = card?.querySelector(selector);
 
-          if (target instanceof HTMLElement && !target.hasAttribute("disabled"))
+          if (target instanceof HTMLElement && !target.hasAttribute("disabled")) {
+            // A person's press leaves the focus on the button
+            target.focus();
+
+            if (
+              card?.activeElement === target &&
+              document.body.dataset["pending"] === undefined
+            )
+              document.body.dataset["pending"] = JSON.stringify({
+                kind: "answered",
+                id: held,
+              });
+
             target.click();
+          }
         },
         { selector, held },
       );
@@ -1384,17 +1415,28 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
               await open.updateComplete;
           }
 
-          const root =
-            app.shadowRoot?.querySelector("upkeep-decisions")?.shadowRoot;
+          const open = app.shadowRoot?.querySelector("upkeep-decisions");
+          const root = open?.shadowRoot;
+
+          const picked =
+            root
+              ?.querySelector("li.item[aria-current=true]")
+              ?.getAttribute("data-held") ?? null;
+
+          const shown = root?.querySelector(`li[data-held="${held}"]`) != null;
+          const narrow = open?.hasAttribute("data-narrow") === true;
+          const onCard = () => root?.activeElement?.closest("[data-detail]");
+
+          // The page takes the focus once it has slid in and the sheet has opened
+          for (let wait = 0; narrow && wait < 20 && onCard() == null; wait++)
+            await new Promise((done) => setTimeout(done, 50));
 
           document.body.dataset["pending"] = JSON.stringify({
             kind: "jump",
             id: held,
-            picked:
-              root
-                ?.querySelector("li.item[aria-current=true]")
-                ?.getAttribute("data-held") ?? null,
-            shown: root?.querySelector(`li[data-held="${held}"]`) != null,
+            picked,
+            shown,
+            onCard: narrow ? onCard() != null : null,
           });
         }, action.held);
       case "split":
@@ -1814,7 +1856,7 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
     ).toEqual(true);
 
     // Whatever was pressed on a card, the dashboard never approved a wiki change: its Approve is in the Review sheet
-    for (const held of server.held)
+    for (const held of server.answered)
       expect(
         held.kind === "wiki-change" &&
           held.answer?.from === "dashboard" &&
@@ -1836,7 +1878,7 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
     if (!view.present) return;
 
     // Dismiss takes an item back, so no item was ever "answered" with the word Dismissed (release-17: 3g)
-    for (const held of server.held)
+    for (const held of server.answered)
       expect(
         held.state === "answered" && held.answer?.text === "Dismissed",
         "dismiss-withdraws-it-is-no-answer",
@@ -2126,10 +2168,19 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
     }
 
     // A jump to an item, as the rail's Open and the command menu do, picks it
-    if (view.jumpPress !== null && view.jumpPress.shown)
+    if (view.jumpPress !== null && view.jumpPress.shown) {
       expect(view.jumpPress.picked, "a-jump-picks-the-item").toEqual(
         view.jumpPress.id,
       );
+      expect(
+        view.jumpPress.onCard !== false,
+        "a-narrow-jump-focuses-the-card",
+      ).toEqual(true);
+    }
+
+    // The card that had the focus leaves it in the sheet, as when it was the last
+    if (view.open && view.answerPress?.gone === true)
+      expect(view.answerPress.lost, "an-answer-keeps-the-focus").toEqual(false);
 
     // One no longer open shows read-only, saying how it was settled as the server has it
     if (view.closed !== null) {

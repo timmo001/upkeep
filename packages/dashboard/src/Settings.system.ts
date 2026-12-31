@@ -75,6 +75,8 @@ import {
 } from "./settings/sections.ts";
 import * as Coordinators from "@upkeep/api/coordinators/Service";
 import { Effect, Option, Predicate, Schema } from "effect";
+import { SqlClient } from "effect/sql";
+import * as Held from "@upkeep/api/held/Service";
 import { drive, sheetTest, step } from "./search/suite.ts";
 import { connect } from "./chat/standin.ts";
 import { initScript, serverView } from "./system-harness.ts";
@@ -198,6 +200,23 @@ const seed = Effect.gen(function* () {
 
   yield* infra.revokeToken({ id: gonePhone.token.id });
 
+  // Saved permission answers in two repositories and everywhere
+  const sql = yield* SqlClient.SqlClient;
+
+  for (const [id, reach, repo] of [
+    ["standing_demo", "repos", "example/demo"],
+    ["standing_other", "repos", "example/other"],
+    ["standing_all", "everywhere", undefined],
+  ] as const)
+    yield* sql`INSERT INTO standing_answers (
+      id, match, action, kinds, reach, repos, label, source, created_at
+    ) VALUES (
+      ${id}, 'kind', 'shell', '["shell git push"]', ${reach},
+      ${repo === undefined ? null : JSON.stringify([repo])},
+      ${`Always allow \`git push\` in ${repo ?? "every repository"}`},
+      'dashboard', '2026-12-30T12:00:00.000Z'
+    )`;
+
   // Two computers that can show pop-ups, both away
   for (const id of ["suite-desktop", "suite-station"])
     yield* (yield* Machines.Service).hello({
@@ -229,12 +248,16 @@ const ServerView = Schema.Struct({
   backups: Schema.Array(Backup),
   subscriptions: Schema.Array(Subscribed),
   computers: Schema.Array(Computer),
+  /** The saved answers not removed. */
+  standing: Schema.Array(Schema.String),
 });
 
 const observe = Effect.gen(function* () {
   const infra = yield* Infra.Service;
+  const held = yield* Held.Service;
 
   return {
+    standing: (yield* held.standing()).map((answer) => answer.id),
     settings: Schema.encodeSync(Settings)(yield* infra.settings()),
     profiles: Schema.encodeSync(Profiles)(yield* infra.profiles()),
     recommendations: Schema.encodeSync(Recommendations)(
@@ -268,6 +291,16 @@ const Form = Schema.Struct({
 
 const ViewSchema = Schema.Struct({
   present: Schema.Boolean,
+  /** The saved permission answers where their section is drawn: each heading's rows, and what failed. */
+  answers: Schema.NullOr(
+    Schema.Struct({
+      headings: Schema.Array(Schema.String),
+      rows: Schema.Array(Schema.String),
+      failed: Schema.String,
+      /** The answer whose Remove was last confirmed, "" before one. */
+      removed: Schema.String,
+    }),
+  ),
   settings: Schema.NullOr(Form),
   models: Schema.NullOr(Form),
   /** Each role heading's way into its recommendations, and how many it says there are to add. */
@@ -422,6 +455,8 @@ type DriveAct =
   | { readonly kind: "limits"; readonly memory: number }
   | { readonly kind: "issue"; readonly name: string; readonly scope: string }
   | { readonly kind: "done" }
+  | { readonly kind: "answers" }
+  | { readonly kind: "removeAnswer"; readonly id: string }
   | { readonly kind: "revoke"; readonly token: string }
   | { readonly kind: "backup" }
   | {
@@ -1036,7 +1071,7 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
   id: "settings",
   // The harness holds frames while an action runs, so a page change can't run as a View Transition there: it changes straight away, as it does with none
   initScript: `${initScript}\n  document.startViewTransition = undefined;\n`,
-  maxSteps: 14,
+  maxSteps: 17,
   sheet: "settings",
   seed,
   observe,
@@ -1135,6 +1170,23 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
 
       return {
         present: root != null,
+        answers: (() => {
+          const list = root?.querySelector("upkeep-saved-answers")?.shadowRoot;
+
+          if (list == null) return null;
+
+          const rows = [...list.querySelectorAll("li[data-standing]")];
+
+          return {
+            headings: [...list.querySelectorAll("h3")].map(
+              (each) => each.textContent?.trim() ?? "",
+            ),
+            rows: rows.map((each) => each.getAttribute("data-standing") ?? ""),
+            failed:
+              list.querySelector("[role=alert]")?.textContent?.trim() ?? "",
+            removed: document.body.dataset["removed"] ?? "",
+          };
+        })(),
         settings: formOf("times", "settings"),
         models: formOf("models", "models"),
         buttons: [...(root?.querySelectorAll("[data-recommend]") ?? [])].map(
@@ -1583,6 +1635,29 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
       case "done":
         return press("[data-secret-done]");
 
+      case "answers":
+        return page.evaluate(() => {
+          const app = document.querySelector("upkeep-app");
+
+          if (app !== null && "go" in app && app.go instanceof Function)
+            app.go({ area: "settings", params: { section: "answers" } });
+        });
+
+      case "removeAnswer":
+        await page.evaluate((id) => {
+          const remove = document
+            .querySelector("upkeep-app")
+            ?.shadowRoot?.querySelector("upkeep-settings")
+            ?.shadowRoot?.querySelector("upkeep-saved-answers")
+            ?.shadowRoot?.querySelector(`[data-standing="${id}"] [data-remove]`);
+
+          document.body.dataset["removed"] = id;
+
+          if (remove instanceof HTMLElement) remove.click();
+        }, action.id);
+
+        return press("[data-confirm]");
+
       case "revoke":
         await press("[data-revoke]", `[data-token="${action.token}"]`);
 
@@ -1656,6 +1731,18 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
     }
   },
   choices: (w, _snap, view) => {
+    // Saved answers first, in every run: one is removed
+    if (serverView(w, ServerView).standing.includes("standing_demo"))
+      return [
+        step(
+          drive<DriveAct, Act>(
+            view.answers === null
+              ? { kind: "answers" }
+              : { kind: "removeAnswer", id: "standing_demo" },
+          ),
+        ),
+      ];
+
     const out: Array<ReturnType<typeof step<DriveAct, Act>>> = [
       step({ page: { kind: "resize", to: "wide" } }),
       step({ page: { kind: "resize", to: "narrow" } }),
@@ -1789,6 +1876,30 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
 
     if (view.expect === "closed")
       expect(view.present, "a-clean-sheet-closes").toEqual(false);
+
+    // Saved answers by repository, then everywhere, and a removed one is gone
+    if (view.answers !== null) {
+      const { standing } = serverView(w, ServerView);
+      const listed = [
+        ["example/demo", "standing_demo"],
+        ["example/other", "standing_other"],
+        ["Everywhere", "standing_all"],
+      ].filter(([, id]) => standing.includes(id ?? ""));
+
+      expect(
+        [view.answers.headings, view.answers.rows],
+        "saved-answers-are-listed-by-repository",
+      ).toEqual([
+        listed.map(([heading]) => heading),
+        listed.map(([, id]) => id),
+      ]);
+
+      if (view.answers.removed !== "")
+        expect(
+          standing.includes(view.answers.removed),
+          "a-removed-answer-is-gone",
+        ).toEqual(false);
+    }
 
     if (!view.present) return;
 
