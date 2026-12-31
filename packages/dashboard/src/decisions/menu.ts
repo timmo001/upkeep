@@ -8,7 +8,7 @@
 import type { MenuItem } from "@timmo001/groundwork-ui/gw-menu-button.ts";
 import type { Choice, Held } from "@upkeep/api/held/Schema";
 import type { Whoami } from "@upkeep/api/infra/Schema";
-import { barredFrom, lastingItems } from "./actions.ts";
+import { barredFrom, lastingGroups, lastingItems } from "./actions.ts";
 import type { CardAnswer } from "./card.ts";
 import {
   asksQuestion,
@@ -55,6 +55,8 @@ const answersOf = (
     lastingItems(item, host.me).map((each) => [each.value, each]),
   );
 
+  const { near, wide } = lastingGroups(item);
+
   // The server's order, with a line before Deny
   return item.choices.flatMap((choice, index): ReadonlyArray<HeldAction> => {
     if (choice.id === "allow-for")
@@ -68,8 +70,16 @@ const answersOf = (
     const action = choose(choice);
     const widened = lasting.get(choice.id);
 
-    if (widened !== undefined)
-      return [{ ...action, ...widened, value: action.value }];
+    if (widened !== undefined) {
+      const lastingAction = { ...action, ...widened, value: action.value };
+
+      // Deny splits them in two, and the words over the first stand for both
+      if (near.length === 0 || !wide.includes(choice)) return [lastingAction];
+
+      const { group: _said, ...unheaded } = lastingAction;
+
+      return [unheaded];
+    }
 
     const barred = barredFrom(item, host.me, choice) && { disabled: true };
 
@@ -114,11 +124,17 @@ export const heldActions = (
     ...answersOf(item, host),
     ...links,
     host.sent === undefined
-      ? { value: "send", label: "Send to Inbox", run: host.preview }
+      ? {
+          value: "send",
+          label: "Send to Inbox",
+          separator: true,
+          run: host.preview,
+        }
       : {
           value: "sent",
           label: "In the Inbox",
           disabled: true,
+          separator: true,
           run: () => {},
         },
     ...(item.choices.length === 0
