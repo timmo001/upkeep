@@ -55,7 +55,10 @@ export const marksUrgent = (item: {
 }) => item.urgent && item.withCoordinator === undefined;
 
 /** A label where there's no code type, such as a menu or a toast. */
-export const plainLabel = (text: string) => text.replace(codeSpans, "$2");
+export const plainLabel = (text: string) =>
+  text.replace(codeSpans, (found: string, ticks: string) =>
+    found.slice(ticks.length, -ticks.length).trim(),
+  );
 
 /** How an item that is no longer open was settled, as its read-only page says it: never an agent's pull-back or recorded answer as his own. */
 export const closedLine = (item: Held) => {
