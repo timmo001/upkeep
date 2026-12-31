@@ -6,8 +6,10 @@
  */
 import { gen, property } from "@anomaly/tear/pbt";
 import { propTest } from "@anomaly/tear/pbt/bun";
+import { BunServices } from "@effect/platform-bun";
 import { expect, test } from "bun:test";
-import { jobsOf, stoppingFor, unitOf } from "./Stopping.ts";
+import { Clock, ConfigProvider, Effect, FileSystem } from "effect";
+import { jobsOf, stoppingFor, takePausedFor, unitOf } from "./Stopping.ts";
 
 const job = (unit: string, type: string, state = "running") =>
   `${(unit.length + type.length) * 7} ${unit} ${type} ${state}`;
@@ -44,6 +46,58 @@ test("a stop or restart job on the worker's own unit says stopped or restarting,
   expect(stoppingFor({ userJobs: job(own, "stop") })).toBeUndefined();
   expect(stoppingFor({ unit: own })).toBeUndefined();
   expect(stoppingFor({})).toBeUndefined();
+});
+
+test("a reason written for the stop is used once, and an old, empty or missing one gives nothing", async () => {
+  const taken = await Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const runtime = yield* fs.makeTempDirectoryScoped();
+    const file = `${runtime}/upkeep/stopping`;
+
+    yield* fs.makeDirectory(`${runtime}/upkeep`);
+
+    const take = takePausedFor.pipe(
+      Effect.provide(
+        ConfigProvider.layer(
+          ConfigProvider.fromUnknown({ XDG_RUNTIME_DIR: runtime }),
+        ),
+      ),
+    );
+
+    const written = (text: string) =>
+      fs.writeFileString(file, text).pipe(Effect.andThen(take));
+
+    const fresh = yield* written(` an OpenCode\u0007 restart \r\nand more\n`);
+    const again = yield* take;
+    const long = yield* written("x".repeat(200));
+    const empty = yield* written("\n");
+
+    yield* fs.writeFileString(file, "a game");
+
+    const before = new Date((yield* Clock.currentTimeMillis) - 61_000);
+
+    yield* fs.utimes(file, before, before);
+
+    const old = yield* take;
+
+    return {
+      fresh,
+      again,
+      long,
+      empty,
+      old,
+      left: yield* fs.exists(file),
+    };
+  }).pipe(Effect.scoped, Effect.provide(BunServices.layer), Effect.runPromise);
+
+  expect(taken).toEqual({
+    fresh: "an OpenCode restart",
+    again: undefined,
+    long: "x".repeat(80),
+    empty: undefined,
+    old: undefined,
+    left: false,
+  });
 });
 
 test("a start job on a reboot target says rebooting, on a poweroff or halt target shutting down, and so does a system that says it is stopping", () => {

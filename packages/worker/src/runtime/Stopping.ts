@@ -10,7 +10,15 @@
  * left out rather than guessed, and what's left out reads as a restart.
  */
 import type { Stopping } from "@upkeep/api/machines/Schema";
-import { Duration, Effect, FileSystem, Option, Stream } from "effect";
+import {
+  Clock,
+  Config,
+  Duration,
+  Effect,
+  FileSystem,
+  Option,
+  Stream,
+} from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 /** What was read from systemd, each left out when it couldn't be. */
@@ -111,6 +119,50 @@ const printed = (command: string, args: ReadonlyArray<string>) =>
     Effect.map(Option.getOrUndefined),
     Effect.orElseSucceed(() => undefined),
   );
+
+/**
+ * The line what stops the worker may write first, saying what the stop is for,
+ * in `upkeep/stopping` under the runtime folder. Reading it deletes it, so it
+ * labels one stop only; one older than a minute is left over from an earlier
+ * one. Any program of the user's can write it, so nothing about it may hold up
+ * or fail the stop.
+ */
+export const takePausedFor = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem;
+
+  const runtime = yield* Config.String("XDG_RUNTIME_DIR").pipe(
+    Config.withDefault(""),
+  );
+
+  if (runtime === "") return undefined;
+
+  const file = `${runtime}/upkeep/stopping`;
+
+  const read = Effect.gen(function* () {
+    const info = yield* fs.stat(file);
+
+    // A pipe would never finish reading
+    if (info.type !== "File") return undefined;
+
+    const age =
+      (yield* Clock.currentTimeMillis) -
+      Option.getOrThrow(info.mtime).getTime();
+
+    return age > 60_000 ? undefined : yield* fs.readFileString(file);
+  }).pipe(Effect.catchCause(() => Effect.undefined));
+
+  const text = yield* read;
+
+  yield* fs.remove(file).pipe(Effect.ignore);
+
+  const line = (text?.split("\n")[0] ?? "").replace(/\p{Cc}/gu, "").trim();
+
+  return Array.from(line).slice(0, 80).join("").trimEnd() || undefined;
+}).pipe(
+  Effect.timeoutOption(Duration.seconds(1)),
+  Effect.map(Option.getOrUndefined),
+  Effect.orElseSucceed(() => undefined),
+);
 
 /** Why this worker is being stopped, asked of systemd now; undefined when it can't tell. */
 export const stopping = Effect.gen(function* () {

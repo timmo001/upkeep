@@ -391,6 +391,44 @@ test("a worker that says why it's stopping has that in its state and the Log", a
   ]);
 });
 
+test("a planned stop's reason is in the machine's state and the Log until its next process says hello", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const machines = yield* Machines;
+      const log = yield* Log;
+      const id = machineId("box");
+      const worker = yield* attach(id);
+
+      const restart = {
+        reason: "stopped",
+        pausedFor: "an OpenCode restart",
+      } as const;
+
+      yield* sayHello(worker, { restart });
+      yield* worker.drop;
+
+      yield* until(machines.list(), (all) =>
+        all.every((each) => !each.connected),
+      );
+
+      const away = (yield* machines.get({ machine: id })).restart;
+
+      yield* sayHello(yield* attach(id), { instance: "next" });
+
+      const back = (yield* machines.get({ machine: id })).restart;
+      const rows = yield* log.read({ limit: 20, kinds: ["system"] });
+
+      return { away, back, lines: rows.entries.map(({ text }) => text) };
+    }),
+  );
+
+  expect(result.away?.pausedFor).toBe("an OpenCode restart");
+  expect(result.back).toBeUndefined();
+  expect(result.lines).toContain(
+    "box went away: paused for an OpenCode restart",
+  );
+});
+
 test("a second hello on the same connection leaves it connected, announcing nothing new", async () => {
   const result = await run(
     Effect.gen(function* () {

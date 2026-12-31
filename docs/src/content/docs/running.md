@@ -362,6 +362,19 @@ dashboard's machines page.
 A SIGTERM hands every run back and exits within the service's stop timeout of
 10 seconds, so nothing is killed with a run in hand.
 
+A script that stops the worker for a while can say what for. It writes one line
+just before the stop:
+
+```bash
+mkdir -p "$XDG_RUNTIME_DIR/upkeep"
+echo "an OpenCode restart" > "$XDG_RUNTIME_DIR/upkeep/stopping"
+```
+
+The dashboard then reads "paused for an OpenCode restart" rather than
+"stopped", and the chat says so for 30 minutes. It's still a stop: the
+machine's agents stay on it. The worker reads the line once and ignores one
+more than a minute old.
+
 ### Swapping a tested build in
 
 On the machine that runs the server and a worker from the `upkeep-git`

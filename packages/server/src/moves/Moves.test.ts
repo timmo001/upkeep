@@ -929,6 +929,19 @@ test("what must not be handed over stays", async () => {
 
       expect(yield* movesNow).toEqual([]);
 
+      // A planned stop is still a stop by hand: its agents may be finishing there
+      yield* fixture.connect("alpha", able);
+      yield* copied(uncopied.id);
+      yield* fixture.disconnect(
+        "alpha",
+        undefined,
+        "stopped",
+        "an OpenCode restart",
+      );
+      yield* passed("20 minutes");
+
+      expect(yield* movesNow).toEqual([]);
+
       // Nor one from a worker that wouldn't stop it
       yield* fixture.connect("alpha", machine);
       yield* fixture.disconnect("alpha");

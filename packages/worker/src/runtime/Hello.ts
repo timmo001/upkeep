@@ -66,10 +66,11 @@ export class Hello extends Context.Service<
     readonly steps: ReadonlyArray<StepId>;
     /** The placement the server last gave, refreshed on a nudge. */
     readonly setPlacement: (placement: Placement) => Effect.Effect<void>;
-    /** Says the worker is draining to restart or stopping, what's installed to restart onto, and why it's stopping when it could tell (left out, a restart), now and in each hello after: the server shows it. True when the server took it now. */
+    /** Says the worker is draining to restart or stopping, what's installed to restart onto, why it's stopping when it could tell (left out, a restart) and what a stop by hand is for when that was written, now and in each hello after: the server shows it. True when the server took it now. */
     readonly restarting: (
       installed: string | undefined,
       reason?: Stopping,
+      pausedFor?: string,
     ) => Effect.Effect<boolean>;
   }
 >()("@upkeep/worker/runtime/Hello/Hello") {}
@@ -197,11 +198,12 @@ export const layer = Layer.effect(
 
     const state = yield* SubscriptionRef.make<State>(State.Down());
 
-    // Some once the worker drains to restart or stops: what's installed to restart onto, when it could be read, and why it's stopping, when it could tell
+    // Some once the worker drains to restart or stops: what's installed to restart onto, when it could be read, why it's stopping, when it could tell, and what for
     const restart = yield* Ref.make<
       Option.Option<{
         readonly installed: string | undefined;
         readonly reason: Stopping | undefined;
+        readonly pausedFor: string | undefined;
       }>
     >(Option.none());
 
@@ -252,6 +254,9 @@ export const layer = Layer.effect(
             }),
             ...(pending.value.reason !== undefined && {
               reason: pending.value.reason,
+            }),
+            ...(pending.value.pausedFor !== undefined && {
+              pausedFor: pending.value.pausedFor,
             }),
           },
         }),
@@ -357,8 +362,8 @@ export const layer = Layer.effect(
         SubscriptionRef.update(state, (now): State =>
           State.$is("Connected")(now) ? State.Connected({ placement }) : now,
         ),
-      restarting: (installed, reason) =>
-        Ref.set(restart, Option.some({ installed, reason })).pipe(
+      restarting: (installed, reason, pausedFor) =>
+        Ref.set(restart, Option.some({ installed, reason, pausedFor })).pipe(
           Effect.andThen(sayAgain("a restart is pending")),
         ),
     });

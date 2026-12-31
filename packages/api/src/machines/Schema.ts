@@ -57,6 +57,8 @@ export const Restart = Schema.Struct({
   installed: Schema.optionalKey(Schema.NonEmptyString),
   /** Why it's stopping; left out when the worker couldn't tell, which reads as a restart. */
   reason: Schema.optionalKey(Stopping),
+  /** What a planned stop is for, as written by what stopped the worker; only beside `stopped`. */
+  pausedFor: Schema.optionalKey(Schema.NonEmptyString),
   /** When it started draining. */
   since: Instant,
 });
@@ -183,6 +185,7 @@ export const Hello = Schema.Struct({
     Schema.Struct({
       installed: Schema.optionalKey(Schema.NonEmptyString),
       reason: Schema.optionalKey(Stopping),
+      pausedFor: Schema.optionalKey(Schema.NonEmptyString),
     }),
   ),
 });

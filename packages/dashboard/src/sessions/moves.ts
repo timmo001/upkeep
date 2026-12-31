@@ -182,10 +182,13 @@ export interface Away {
   readonly moves: ReadonlyArray<Move>;
   /** When the server started, when it says. */
   readonly serverStarted: number | undefined;
-  readonly now: number;
   /** How the planned time and the copy's read: to the minute, as neither is exact. */
   readonly minute: (at: Date) => string;
 }
+
+/** What becomes of an agent on a machine that was stopped by hand. */
+const staysUntilStarted = (name: string) =>
+  `It stays on ${name} until Upkeep is started there again.`;
 
 /**
  * What happens to an agent while its machine is away, by the rules the server
@@ -196,12 +199,12 @@ export interface Away {
 const whatNext = (
   machine: Machine,
   name: string,
-  { session, moves, serverStarted, now, minute }: Away,
+  { session, moves, serverStarted, minute }: Away,
+  now: number,
 ): string => {
   const reason = machine.restart?.reason;
 
-  if (reason === "stopped")
-    return `It stays on ${name} until Upkeep is started there again.`;
+  if (reason === "stopped") return staysUntilStarted(name);
 
   // The server never carries these on, and their workers send no copy
   if (
@@ -255,12 +258,16 @@ const whatNext = (
     : `It's waiting for a machine that can take it, with ${copy}.`;
 };
 
-/** What the chat says when the machine running its session can't be reached: the machine, what it is doing and since when, from the restart its worker announced as it drained, and, with `away`, what happens to the agent meanwhile. */
+/** How long a planned stop is taken at its word: after that the worker may not be coming back. */
+const pausedLasts = 30 * 60_000;
+
+/** What the chat says when the machine running its session can't be reached: the machine, what it is doing and since when, from the restart its worker announced as it drained, and, with `away`, what happens to the agent meanwhile. A stop for a reason is a pause until it has lasted too long. */
 export const unreachableNote = (
   machine: Machine | undefined,
   names: Names,
   /** How a moment reads: the page's clock, so tests can fix it. */
   clock: (at: Date) => string,
+  now: number,
   away?: Away,
 ): string => {
   if (machine === undefined)
@@ -275,6 +282,11 @@ export const unreachableNote = (
 
   const doing = awayDoing(machine);
 
+  if (machine.restart?.reason === "stopped" && machine.restart.pausedFor)
+    return now - since.getTime() < pausedLasts
+      ? `${name} is ${doing} (since ${clock(since)}). It carries on by itself once that's done.`
+      : `${name} was ${doing} (since ${clock(since)}) and hasn't come back. ${staysUntilStarted(name)}`;
+
   const gone =
     doing === undefined
       ? `${name} hasn't been reachable since ${clock(since)}.`
@@ -282,7 +294,8 @@ export const unreachableNote = (
         ? `${name} is ${doing} (since ${clock(since)}).`
         : `${name} was ${doing} (since ${clock(since)}).`;
 
-  if (away !== undefined) return `${gone} ${whatNext(machine, name, away)}`;
+  if (away !== undefined)
+    return `${gone} ${whatNext(machine, name, away, now)}`;
 
   return doing !== undefined && awayComesBack(machine)
     ? `${gone} Messages show again once it's back.`

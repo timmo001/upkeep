@@ -144,6 +144,7 @@ export class Fixture extends Context.Service<
       machine: string,
       awayFor?: Duration.Duration,
       reason?: Stopping,
+      pausedFor?: string,
     ) => Effect.Effect<void>;
     /** The next this many `startSession` and `message` calls fail as a dropped link does. */
     readonly drop: Ref.Ref<number>;
@@ -911,7 +912,7 @@ export const standIns = Layer.effectContext(
             return next;
           });
         }),
-      disconnect: (machine, awayFor = Duration.zero, reason) =>
+      disconnect: (machine, awayFor = Duration.zero, reason, pausedFor) =>
         Effect.gen(function* () {
           const since = DateTime.subtractDuration(yield* DateTime.now, awayFor);
 
@@ -924,7 +925,13 @@ export const standIns = Layer.effectContext(
                 machine: Object.assign({}, known.machine, {
                   connected: false,
                   awaySince: since,
-                  ...(reason !== undefined && { restart: { reason, since } }),
+                  ...(reason !== undefined && {
+                    restart: {
+                      reason,
+                      ...(pausedFor !== undefined && { pausedFor }),
+                      since,
+                    },
+                  }),
                 }),
                 client: undefined,
               });

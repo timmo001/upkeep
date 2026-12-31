@@ -13,6 +13,7 @@ interface Announced {
   readonly restart?: {
     readonly installed?: string;
     readonly reason?: Stopping;
+    readonly pausedFor?: string;
   };
 }
 
@@ -20,11 +21,11 @@ interface Announced {
 export const awayDoing = (machine: Announced): string | undefined => {
   if (machine.restart === undefined) return undefined;
 
-  const { installed, reason } = machine.restart;
+  const { installed, reason, pausedFor } = machine.restart;
 
   switch (reason) {
     case "stopped":
-      return "stopped";
+      return pausedFor === undefined ? "stopped" : `paused for ${pausedFor}`;
     case "shutting-down":
       return "shutting down";
     case "rebooting":

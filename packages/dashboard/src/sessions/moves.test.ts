@@ -333,7 +333,7 @@ propTest(
     const names = new Map([["box", "Box"]]);
 
     // A worker that announced no restart, or an older server that sends no reason
-    expect(unreachableNote(gone, names, clock)).toBe(
+    expect(unreachableNote(gone, names, clock, 5_000)).toBe(
       "Box hasn't been reachable since t5000.",
     );
 
@@ -344,6 +344,7 @@ propTest(
         }),
         names,
         clock,
+        7_000,
       ),
     ).toBe("Box hasn't been reachable since t7000.");
 
@@ -352,11 +353,11 @@ propTest(
       restart: { installed: `r${installed}9`, since: away },
     });
 
-    expect(unreachableNote(restarting, names, clock)).toBe(
+    expect(unreachableNote(restarting, names, clock, 5_000)).toBe(
       `Box is restarting onto r${installed}9 (since t5000). Messages show again once it's back.`,
     );
 
-    expect(unreachableNote(undefined, names, clock)).toBe(
+    expect(unreachableNote(undefined, names, clock, 5_000)).toBe(
       "The machine running this session isn't reachable.",
     );
   }),
@@ -375,6 +376,7 @@ test("an unreachable session says when its machine is shutting down, rebooting o
       }),
       names,
       clock,
+      5_000,
     );
 
   expect(noteFor("shutting-down")).toBe(
@@ -386,6 +388,30 @@ test("an unreachable session says when its machine is shutting down, rebooting o
   );
 
   expect(noteFor("stopped")).toBe("Box was stopped (since t5000).");
+
+  // A stop for a reason reads as a pause, until it has lasted too long
+  const paused = (after: number) =>
+    unreachableNote(
+      machineOf("box", false, [], undefined, {
+        awaySince: away,
+        restart: {
+          reason: "stopped",
+          pausedFor: "an OpenCode restart",
+          since: away,
+        },
+      }),
+      names,
+      clock,
+      5_000 + after,
+    );
+
+  expect(paused(30 * 60_000 - 1)).toBe(
+    "Box is paused for an OpenCode restart (since t5000). It carries on by itself once that's done.",
+  );
+
+  expect(paused(30 * 60_000)).toBe(
+    "Box was paused for an OpenCode restart (since t5000) and hasn't come back. It stays on Box until Upkeep is started there again.",
+  );
 });
 
 test("an unreachable agent's line says whether it carries on elsewhere, when and from which copy, and stops promising once the time has passed", () => {
@@ -513,14 +539,13 @@ test("an unreachable agent's line says whether it carries on elsewhere, when and
 
   expect(
     cases.map((each) =>
-      unreachableNote(each.machine ?? gone(), names, clock, {
+      unreachableNote(each.machine ?? gone(), names, clock, each.now ?? since, {
         session: session({
           ...(each.uncopied !== true && { snapshot: copied }),
           ...each.agent,
         }),
         moves: each.moves ?? [],
         serverStarted: each.serverStarted ?? 0,
-        now: each.now ?? since,
         minute: (at) => `m${at.getTime()}`,
       })
         .split(/\)\. |t100000\. /)

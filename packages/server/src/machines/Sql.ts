@@ -309,6 +309,9 @@ export const layerService = Layer.effect(
                     ...(input.restart.reason !== undefined && {
                       reason: input.restart.reason,
                     }),
+                    ...(input.restart.pausedFor !== undefined && {
+                      pausedFor: input.restart.pausedFor,
+                    }),
                     since: Option.getOrElse(began, () =>
                       DateTime.makeUnsafe(now),
                     ),

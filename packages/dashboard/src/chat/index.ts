@@ -3728,6 +3728,7 @@ export class Chat extends LitElement {
       machine,
       names,
       (at) => clock.format(at),
+      Date.now(),
       session === undefined || session.queued === true
         ? undefined
         : {
@@ -3737,7 +3738,6 @@ export class Chat extends LitElement {
               moving?.since === undefined
                 ? undefined
                 : DateTime.toEpochMillis(moving.since),
-            now: Date.now(),
             minute: (at) => time.format(at),
           },
     );

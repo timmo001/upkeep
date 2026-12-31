@@ -31,7 +31,7 @@ import * as Popups from "./Popups.ts";
 import { Door, SessionMover, SessionRunner } from "./Ports.ts";
 import { RunLog } from "./RunLog.ts";
 import * as Scan from "./Scan.ts";
-import { stopping } from "./Stopping.ts";
+import { stopping, takePausedFor } from "./Stopping.ts";
 import { Cutoff } from "../cutoff/Cutoff.ts";
 import { gather } from "../checkouts/pull.ts";
 import { GitHubAccess } from "./GitHub.ts";
@@ -77,13 +77,21 @@ export const layer = WorkerRpcs.toLayer(
     const draining = yield* Ref.make(false);
     const escalated = yield* Deferred.make<void>();
 
-    /** Tells the server the worker is stopping: onto what version it restarts when the installed binary says, and why when `why` can tell. */
+    // A reason left from before this process is for an earlier stop
+    yield* takePausedFor;
+
+    /** Tells the server the worker is stopping: onto what version it restarts when the installed binary says, why when `why` can tell, and for a stop by hand what `what` says it's for. */
     const tell = (
       why: Effect.Effect<
         Stopping | undefined,
         never,
         FileSystem.FileSystem | ChildProcessSpawner.ChildProcessSpawner
       >,
+      what: Effect.Effect<
+        string | undefined,
+        never,
+        FileSystem.FileSystem
+      > = Effect.undefined,
     ) =>
       Effect.all(
         [
@@ -93,14 +101,19 @@ export const layer = WorkerRpcs.toLayer(
             Effect.map(Option.flatten),
           ),
           why,
+          what,
         ],
         { concurrency: "unbounded" },
       ).pipe(
         Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
         Effect.provideService(FileSystem.FileSystem, files),
-        Effect.flatMap(([version, reason]) =>
+        Effect.flatMap(([version, reason, pausedFor]) =>
           cutoff.goingDown(reason, (said) =>
-            hello.restarting(Option.getOrUndefined(version), said),
+            hello.restarting(
+              Option.getOrUndefined(version),
+              said,
+              said === "stopped" ? pausedFor : undefined,
+            ),
           ),
         ),
         Effect.timeoutOption("3 seconds"),
@@ -111,7 +124,7 @@ export const layer = WorkerRpcs.toLayer(
     const announce = tell(Effect.undefined);
 
     // A SIGTERM is whatever systemd says it is, a restart when it can't tell
-    const announceStop = tell(stopping);
+    const announceStop = tell(stopping, takePausedFor);
 
     const describe = Effect.gen(function* () {
       return {
