@@ -21,13 +21,14 @@
  * OpenCode doesn't have fails `NotRunningHere` and one to a service that's
  * down fails `RunnerFailed`, never a defect; that a permission has at most
  * one open held item; that after a pass no held item waits on a prompt that
- * is gone, and every pending prompt of a session the server knows is held;
+ * is gone (one that went without an answer by a later pass, `endingWait`
+ * on), and every pending prompt of a session the server knows is held;
  * that every reply sent to OpenCode is the one his answer maps
  * to; that a session the server learns of is observed by a pass while its own
  * time says it's live (updated in the last two minutes, or within five of
  * the server learning of it while updated in the last half hour); that
  * OpenCode is only asked for permissions and questions about sessions the
- * server knows; and that no session
+ * server knows, or to learn how a request on record ended; and that no session
  * is retitled, a child least of all to its parent's title.
  */
 /* oxlint-disable timmo-effect/prefer-platform-services -- the model's fixtures need synchronous real files, outside the service under test */
@@ -64,6 +65,7 @@ import {
 import { TestClock } from "effect/testing";
 import { SessionRunner } from "../../runtime/Ports.ts";
 import { layer as runnersLayer } from "./Runners.ts";
+import { endingWait } from "./Permissions.ts";
 import { type Recording, layer, newRecording } from "./testing.ts";
 import {
   learnWithin,
@@ -215,6 +217,8 @@ interface App {
   readonly extras: Array<Extra>;
   readonly followers: Array<Follower>;
   readonly usedKeys: Set<string>;
+  /** The sessions a permission has been asked on. */
+  readonly prompted: Set<string>;
   listener: Fiber.Fiber<unknown, unknown> | undefined;
   clock: number;
   /** How many times the runners have started; a message key is only remembered within one. */
@@ -418,7 +422,10 @@ const perform = async (app: App, a: Act): Promise<Reply> => {
     }
 
     case "ask": {
-      const made = app.fake.ask(sessionOf(app, a.n), "Run ls");
+      const session = sessionOf(app, a.n);
+      const made = app.fake.ask(session, "Run ls");
+
+      if (made !== undefined) app.prompted.add(session);
 
       return { ...base, result: made === undefined ? "none" : "ok" };
     }
@@ -719,18 +726,47 @@ const perform = async (app: App, a: Act): Promise<Reply> => {
       });
 
       // OpenCode is asked for permissions and questions, twice at most, only
-      // about sessions the server knows, however many it doesn't
-      const wasted = asked() - askedBefore > 2 * app.recording.known.size;
+      // about sessions the server knows, however many it doesn't, and once
+      // more for a session with a request on record, to learn how that ended
+      const wasted =
+        asked() - askedBefore >
+        2 * app.recording.known.size + app.prompted.size;
 
-      const stale = viewHeld(await heldItems(app)).filter(
-        (item) =>
-          item.state === "open" &&
-          !(
-            app.fake.sessions
-              .get(item.session)
-              ?.permissions.some((each) => each.id === item.permission) ?? false
-          ),
-      );
+      const gone = async () =>
+        viewHeld(await heldItems(app)).filter(
+          (item) =>
+            item.state === "open" &&
+            !(
+              app.fake.sessions
+                .get(item.session)
+                ?.permissions.some((each) => each.id === item.permission) ??
+              false
+            ),
+        );
+
+      let stale = await gone();
+
+      // A prompt gone without an answer is settled by a pass `endingWait`
+      // after the first to miss it, so OpenCode's own word on it can still
+      // arrive
+      if (stale.length > 0) {
+        const missed = new Set(stale.map((item) => item.permission));
+
+        const again = () =>
+          on(
+            app,
+            Effect.flatMap(Relay, (relay) => relay.pass),
+          );
+
+        await again();
+        await advance(app, Duration.toSeconds(endingWait) + 1);
+        await again();
+        await waitFor(() => false, 20);
+
+        stale = app.fake.up
+          ? (await gone()).filter((item) => missed.has(item.permission))
+          : [];
+      }
 
       // A prompt pending on a session the server knows is held by the first
       // pass that looks, whether or not it has waited
@@ -798,6 +834,7 @@ const modelHost = host<App, Act, Reply, Snap>({
       extras: [],
       followers: [],
       usedKeys: new Set(),
+      prompted: new Set(),
       listener: undefined,
       clock: start,
       generation: 0,
