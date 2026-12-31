@@ -10,6 +10,7 @@ import {
   mkdirSync,
   openSync,
   realpathSync,
+  readlinkSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -219,6 +220,19 @@ test.skipIf(!canStart)(
   },
 );
 
+test.skipIf(!canStart)(
+  "a run has a user namespace and message queues of its own",
+  () => {
+    // Said outright, as bwrap installed setuid makes neither unasked
+    expect(bwrapOptions(marker, env)).toContain("--unshare-user");
+
+    for (const name of ["user", "ipc"])
+      expect(run(`readlink /proc/self/ns/${name}`)).not.toBe(
+        readlinkSync(`/proc/self/ns/${name}`),
+      );
+  },
+);
+
 test.skipIf(!canStart)("a run sees none of the machine's devices", () => {
   const probe = `/dev/shm/upkeep-block-${process.pid}`;
 
@@ -318,9 +332,17 @@ test.skipIf(!canStart)(
       ".local/share/immich-before-4/postgres/made",
       ".config/dot/brief/workers-ai.yml",
       ".local/state/herdr/client/endpoints.json",
+      ".claude/history.jsonl",
+      ".claude/projects/made/talk.jsonl",
+      ".config/anthropic/made",
+      "claude-config/history.jsonl",
     ];
 
-    const from = { HOME: own, UPKEEP_STATE_DIR: join(own, "server-state") };
+    const from = {
+      HOME: own,
+      UPKEEP_STATE_DIR: join(own, "server-state"),
+      CLAUDE_CONFIG_DIR: join(own, "claude-config"),
+    };
 
     for (const file of logins) {
       mkdirSync(dirname(join(own, file)), { recursive: true });
@@ -336,6 +358,30 @@ test.skipIf(!canStart)(
     );
 
     expect(refused).toEqual(logins.map(() => readRefusal));
+  },
+);
+
+test.skipIf(!canStart)(
+  "a folder the environment names that holds the home hides nothing but Claude Code's login there",
+  async () => {
+    const own = join(home, "whole");
+    const work = join(own, "work");
+    const files = ["work/kept", ".credentials.json"];
+
+    mkdirSync(work, { recursive: true });
+
+    for (const file of files) writeFileSync(join(own, file), "made-up");
+
+    const from = { HOME: own, CLAUDE_CONFIG_DIR: own, GH_CONFIG_DIR: home };
+    const script = `cd "$HOME"; for file in ${files.join(" ")}; do [ "$(cat $file 2>/dev/null)" = made-up ] && echo "$file"; done; echo looked`;
+
+    expect(run(script, work, from)).toBe("work/kept\nlooked");
+
+    expect(
+      await Promise.all(
+        files.map((file) => tried(work, "read", join(own, file), from)),
+      ),
+    ).toEqual(["allowed", readRefusal]);
   },
 );
 

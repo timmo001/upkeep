@@ -23,7 +23,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { basename, dirname, resolve } from "node:path";
+import { basename, dirname, isAbsolute, resolve } from "node:path";
 import { heldSettings } from "./settings";
 
 /** The user's own login, which OpenCode's launcher sets for its GitHub server. */
@@ -308,6 +308,11 @@ export const secrets = (env: Environment) => {
   const states = [env["XDG_STATE_HOME"], `${home}/.local/state`];
   const user = process.getuid?.();
   const data = openCodeData(env);
+  const [own = home] = existing([home]);
+  const claudeFolder = env["CLAUDE_CONFIG_DIR"];
+
+  const claude =
+    claudeFolder && isAbsolute(claudeFolder) ? claudeFolder : undefined;
 
   const listed = existing([
     ...linkedFolders(env),
@@ -315,7 +320,12 @@ export const secrets = (env: Environment) => {
     // Upkeep's database, with its push key and token hashes, and its backups.
     // The plugin and the worker use it from outside
     env["UPKEEP_STATE_DIR"],
+    // Where Claude Code keeps all of its own, when it isn't ~/.claude
+    claude,
+    // Its login by name too, as a folder that holds the home isn't covered
+    ...under([claude], [".credentials.json"]),
     ...under(configs, [
+      "anthropic",
       "gh",
       "github-bot",
       "github-copilot",
@@ -388,7 +398,9 @@ export const secrets = (env: Environment) => {
         ".1password",
         ".gnupg/private-keys-v1.d",
         ".pki",
-        ".claude/sessions",
+        // Claude Code's conversations, history and login. A run's skills are
+        // in ~/.agents, so nothing of it is given back
+        ".claude",
         // A Home Assistant run from a checkout keeps its users' tokens here
         ".homeassistant/.storage",
       ],
@@ -426,7 +438,6 @@ export const secrets = (env: Environment) => {
     ...entriesOf(home)
       .filter((entry) => entry.name.startsWith(".claude.json"))
       .map((entry) => `${home}/${entry.name}`),
-    `${home}/.claude/.credentials.json`,
     `${home}/.cursor/mcp.json`,
     `${home}/.pi/agent/auth.json`,
     `${home}/.android/adbkey`,
@@ -475,7 +486,8 @@ export const secrets = (env: Environment) => {
     ),
     ...keyFiles(env),
     ...data.linked,
-  ]);
+    // Hiding what holds the home would hide the run's own work too
+  ]).filter((path) => !within(own, [path]));
 
   // By what each is, whatever its name says: bwrap stops at a tmpfs over a
   // file, and at /dev/null over a folder
@@ -1103,6 +1115,11 @@ export const bwrapOptions = (
   ];
 
   return [
+    // Always a user namespace of its own, which bwrap installed setuid wouldn't
+    // make: without one, /proc gives the environment of the server's process.
+    // Message queues and shared memory are its own too
+    "--unshare-user",
+    "--unshare-ipc",
     ...rootLayout(),
     ...resolverFile(),
     ["--perms", "0700", "--tmpfs", hutchTemp],
