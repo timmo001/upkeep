@@ -57,6 +57,7 @@ import { Fixture as RunsFixture, definitionOf } from "../runs/testing.ts";
 import { CoordinatorHooks } from "../coordinators/Hooks.ts";
 import { Files } from "../requests/Files.ts";
 import { Asking } from "../held/Asking.ts";
+import { coordinatorOf as speaksFor } from "../held/first.ts";
 import { onRecord } from "../held/testing.ts";
 import { Fixture, layer, withoutSessions, type Options } from "./testing.ts";
 import { layerSql } from "./Sql.ts";
@@ -2440,17 +2441,29 @@ test("a fresh coordinator session moves to the coordinators' machine in a new fo
       yield* fixture.connect("beta");
 
       const moved = yield* fresh;
+      const item = yield* askedFirst(child.id, "Push one");
+
+      const speaks = (session: SessionId) =>
+        speaksFor(sessions, coordinators, item, session).pipe(
+          Effect.as(true),
+          Effect.orElseSucceed(() => false),
+        );
 
       return {
         old,
         failed,
         kept,
         moved,
+        speaks: {
+          old: yield* speaks(old.id),
+          moved: yield* speaks(moved.id),
+        },
         child: yield* sessions.get({ session: child.id }),
       };
     }),
   );
 
+  expect(result.speaks).toEqual({ old: false, moved: true });
   expect(result.failed).toMatchObject({ _tag: "NoRunner", machine: beta });
   expect(result.kept).toBe(result.old.id);
   expect(result.moved.machine).toBe(beta);
@@ -3997,6 +4010,55 @@ test("a permission wakes the coordinator that has it at once, one wake each with
   expect(result.woken[0]).toContain(result.first.id);
   expect(result.woken[0]).toContain("upkeep_held_escalate");
   expect(result.woken[1]).toContain(result.second.id);
+});
+
+test("after a coordinator starts fresh only its new session speaks for it, and a request waiting over the switch still goes to the user in 5 minutes", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      yield* ready;
+      const sessions = yield* Service;
+      const coordinators = yield* Coordinators.Service;
+      const old = yield* coordinatorOf(upkeep);
+      const worker = yield* begin({ work: (yield* newWork(upkeep)).id });
+      const item = yield* askedFirst(worker.id, "Push one");
+
+      const speaks = (session: SessionId) =>
+        speaksFor(sessions, coordinators, item, session).pipe(
+          Effect.as(true),
+          Effect.orElseSucceed(() => false),
+        );
+
+      const before = yield* speaks(old.id);
+
+      const fresh = yield* coordinators.freshSession({
+        coordinator: upkeep,
+        handover: "Carry on",
+        reason: "by-hand",
+      });
+
+      const after = {
+        old: yield* speaks(old.id),
+        fresh: yield* speaks(fresh.id),
+      };
+
+      yield* TestClock.adjust("6 minutes");
+      yield* settle;
+
+      return {
+        before,
+        after,
+        waited: yield* (yield* Held.Service).get({ held: item.id }),
+      };
+    }),
+  );
+
+  expect(result.before).toBe(true);
+  expect(result.after).toEqual({ old: false, fresh: true });
+  expect(result.waited.state).toBe("open");
+  expect(result.waited.withCoordinator).toBeUndefined();
+  expect(result.waited.passedOn?.reason).toBe(
+    "The coordinator didn't answer within 5 minutes.",
+  );
 });
 
 test("a permission no coordinator can be woken for is the user's at once, saying so", async () => {

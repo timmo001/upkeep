@@ -36,7 +36,14 @@ import { Effect, Layer, Struct } from "effect";
 import { live, speaker } from "../sessions/speaker.ts";
 import { requireMachine, requireScope } from "../tokens/scope.ts";
 import { Asking } from "./Asking.ts";
-import { agentAnswer, coordinatorOf, firstAsked, raiseOften } from "./first.ts";
+import {
+  agentAnswer,
+  byTool,
+  coordinatorOf,
+  firstAsked,
+  isCurrent,
+  raiseOften,
+} from "./first.ts";
 import { place } from "./place.ts";
 import { announce, handIn, sayDropped, threadUrl } from "./pull.ts";
 import { cardKey } from "./records.ts";
@@ -189,6 +196,7 @@ const answer = ServerRpcs.toLayerHandler(
     const held = yield* Service;
     const asking = yield* Asking;
     const sessions = yield* Sessions;
+    const coordinators = yield* Coordinators;
     const infra = yield* Infra.Service;
 
     return Effect.fn("Held.handlers.answer")(function* (input) {
@@ -265,7 +273,13 @@ const answer = ServerRpcs.toLayerHandler(
       const asked = yield* held.get({ held: input.held });
 
       if (asked.kind === "permission" && asked.state === "open")
-        yield* agentAnswer(sessions, asked, input).pipe(
+        yield* agentAnswer(
+          sessions,
+          coordinators,
+          asked,
+          input,
+          caller.scope,
+        ).pipe(
           Effect.provideService(Asking, asking),
         );
 
@@ -302,6 +316,7 @@ const withdraw = ServerRpcs.toLayerHandler(
   Effect.gen(function* () {
     const held = yield* Service;
     const sessions = yield* Sessions;
+    const coordinators = yield* Coordinators;
     const dropped = yield* sayDropped;
 
     const refuse = (message: string) => new Unauthorized({ message });
@@ -375,9 +390,12 @@ const withdraw = ServerRpcs.toLayerHandler(
           `Session ${session.id} belongs to ${session.owner.coordinator}, and this item to ${item.coordinator}`,
         );
 
-      if (item.choices.length > 0 && session.role !== "coordinator")
+      if (
+        item.choices.length > 0 &&
+        !(yield* isCurrent(sessions, coordinators, session))
+      )
         return yield* refuse(
-          "Only a coordinator pulls back an item with choices; ask it to",
+          "Only a coordinator pulls back an item with choices, from its current session; ask it to",
         );
 
       // A pull-back of an item already answered or closed doesn't take: the
@@ -601,7 +619,7 @@ const escalate = ServerRpcs.toLayerHandler(
     const coordinators = yield* Coordinators;
 
     return Effect.fn("Held.handlers.escalate")(function* (input) {
-      yield* requireScope(...writers);
+      const caller = yield* requireScope(...writers);
 
       if (input.session === undefined)
         return yield* new Unauthorized({
@@ -616,7 +634,14 @@ const escalate = ServerRpcs.toLayerHandler(
           message: "Only a permission is passed on",
         });
 
-      const by = yield* coordinatorOf(sessions, item, input.session);
+      yield* byTool(caller.scope);
+
+      const by = yield* coordinatorOf(
+        sessions,
+        coordinators,
+        item,
+        input.session,
+      );
 
       // Named as the card names a coordinator, not by its session's title
       const name = yield* sessions.get({ session: input.session }).pipe(

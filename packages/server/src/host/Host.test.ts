@@ -2300,6 +2300,10 @@ test("held.withdraw: his Dismiss only without choices, an agent pulls back only 
         }),
       );
 
+      yield* Effect.flatMap(CoordinatorsService, (coordinators) =>
+        coordinators.attachSession({ coordinator: upkeep, session: lead }),
+      );
+
       yield* Effect.flatMap(SessionsService, (sessions) =>
         sessions.link({
           session: builder,
@@ -2475,7 +2479,7 @@ test("held.withdraw: his Dismiss only without choices, an agent pulls back only 
     otherCoordinator: theWorkers,
     workerOnPermission: theWorkers,
     workerOnDecision:
-      "Unauthorized: Only a coordinator pulls back an item with choices; ask it to",
+      "Unauthorized: Only a coordinator pulls back an item with choices, from its current session; ask it to",
     workerTokenOnPermission: theWorkers,
     watcherElsewhere:
       "Unauthorized: Session ses_host_test isn't on this worker's machine",
@@ -2562,6 +2566,10 @@ test("held.withdraw: an agent's pull-back of an item already answered or closed 
           runner: "headless",
           directory: "/work",
         }),
+      );
+
+      yield* Effect.flatMap(CoordinatorsService, (coordinators) =>
+        coordinators.attachSession({ coordinator: upkeep, session: lead }),
       );
 
       const hold = (title: string, choices: boolean) =>
@@ -3067,10 +3075,12 @@ test("a request on the user's list takes no agent's answer by any route; a coord
   const theirs = expect.stringContaining("only they answer it");
   const elsewhere = expect.stringContaining("in the Inbox or in OpenCode");
 
+  const tool = expect.stringContaining("upkeep_held_answer tool");
+
   expect(result.shells).toEqual({
-    cli: elsewhere,
-    cliDeny: elsewhere,
-    worker: elsewhere,
+    cli: tool,
+    cliDeny: tool,
+    worker: tool,
     plugin: elsewhere,
   });
   expect(result.listed.withCoordinator).toBeUndefined();
@@ -3095,6 +3105,140 @@ test("a request on the user's list takes no agent's answer by any route; a coord
   // Its own reason, not a failed wake's
   expect(result.passed.passedOn?.reason).toBe("Upkeep passed it on: Not sure");
   expect(result.claimed).toBe("ok");
+});
+
+test("an agent speaks for a permission only with the plugin's token, and only from the coordinator's current session", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const scoped = yield* tokens;
+      const upkeep = CoordinatorId.make("upkeep");
+      const lead = SessionId.make("ses_upkeep_lead");
+      const worker = SessionId.make("ses_upkeep_worker");
+      const made = SessionId.make("ses_made_up");
+      const earlier = SessionId.make("ses_upkeep_earlier");
+
+      yield* team(scoped, lead, worker);
+
+      // Rows that only say they're a coordinator's: General's, and one upkeep had before
+      yield* Effect.forEach(
+        [
+          [made, CoordinatorId.make("general")],
+          [earlier, upkeep],
+        ] as const,
+        ([session, coordinator]) =>
+          Effect.flatMap(SessionsService, (sessions) =>
+            sessions.link({
+              session,
+              coordinator,
+              role: "coordinator",
+              machine: MachineId.make("box"),
+              runner: "headless",
+              directory: "/work",
+            }),
+          ),
+      );
+
+      yield* recorded(scoped.worker, worker, "per_1");
+
+      const request = yield* outcomeValue(
+        Effect.flatMap(HeldService, (held) =>
+          held.hold(card(worker, "per_1")),
+        ),
+        scoped.worker,
+      );
+
+      const decision = yield* outcomeValue(
+        Effect.flatMap(HeldService, (held) =>
+          held.hold({
+            kind: "decision",
+            coordinator: upkeep,
+            title: "Ship it?",
+            summary: "",
+            recommendation: "yes",
+            choices: [
+              { id: "yes", label: "Yes" },
+              { id: "no", label: "No" },
+            ],
+            about: {},
+          }),
+        ),
+        scoped.worker,
+      );
+
+      const note = { verdict: "none" as const, why: "Just this once" };
+
+      const answer = (
+        from: "cli" | "session",
+        session: SessionId,
+        token: string,
+      ) =>
+        outcome(
+          Effect.flatMap(HeldService, (held) =>
+            held.answer({
+              held: request.id,
+              choice: "allow-once",
+              from,
+              session,
+              note,
+            }),
+          ),
+          token,
+        );
+
+      const withdraw = (session: SessionId) =>
+        outcome(
+          Effect.flatMap(HeldService, (held) =>
+            held.withdraw({
+              held: decision.id,
+              reason: "Not needed",
+              session,
+            }),
+          ),
+          scoped.plugin,
+        );
+
+      // Each names upkeep's real coordinator session, as a shell can
+      const shells = {
+        cli: yield* answer("cli", lead, scoped.cli),
+        worker: yield* answer("cli", lead, scoped.worker),
+        cliPasses: yield* escalate(request.id, lead, scoped.cli),
+        workerPasses: yield* escalate(request.id, lead, scoped.worker),
+      };
+
+      const rows = {
+        made: yield* answer("session", made, scoped.plugin),
+        madePasses: yield* escalate(request.id, made, scoped.plugin),
+        earlier: yield* answer("session", earlier, scoped.plugin),
+        earlierPasses: yield* escalate(request.id, earlier, scoped.plugin),
+        earlierWithdraws: yield* withdraw(earlier),
+      };
+
+      const current = {
+        answers: yield* answer("session", lead, scoped.plugin),
+        withdraws: yield* withdraw(lead),
+      };
+
+      return { shells, rows, current };
+    }),
+  );
+
+  const tool = expect.stringContaining("upkeep_held_answer tool");
+  const only = expect.stringContaining("upkeep's coordinator");
+
+  expect(result.shells).toEqual({
+    cli: tool,
+    worker: tool,
+    cliPasses: tool,
+    workerPasses: tool,
+  });
+  expect(result.rows).toEqual({
+    made: only,
+    madePasses: only,
+    earlier: only,
+    earlierPasses: only,
+    earlierWithdraws: expect.stringContaining("current session"),
+  });
+  expect(result.current).toEqual({ answers: "ok", withdraws: "ok" });
 });
 
 test("the third request of a kind a worker reports is sent to Machines, once", async () => {
@@ -3304,7 +3448,7 @@ test("a session's answer to a permission is its own, applied once, and refused w
 
   expect(result.outcomes).toEqual({
     unnamed:
-      "Unauthorized: Answer this one on the dashboard, in the Inbox or in OpenCode. From a shell, only the coordinator session that has it can answer",
+      "Unauthorized: Answer this one on the dashboard, in the Inbox or in OpenCode. An agent's answer is a coordinator's, with the upkeep_held_answer tool",
     allowOnce: "ok",
     again: expect.stringContaining("AlreadyAnswered"),
     unknownSession: "Unauthorized: No session ses_x is known",

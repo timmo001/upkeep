@@ -48,13 +48,14 @@ a permission or a wiki change the answer is the agent's own, shown everywhere as
 in chat, shown as `Answered in chat, recorded by <session>`. Neither ever shows
 as yours. A permission takes `allow-once` or `deny`, from the coordinator that
 has it, with a `note` on a lasting rule; `upkeep_held_escalate` passes it to you
-with a reason. One on your always-ask list is only yours. From a shell with no
-session, `upkeep held answer` takes no permission at all: answer it on the
-dashboard, in the Inbox or in OpenCode. `upkeep_held_withdraw`
-pulls an item back, never
-answers it: it needs a `reason`, and the plugin stamps the session it was called
-from. A session may pull back only its own coordinator's items, and only a
-coordinator's session may pull back one with choices. A permission request is
+with a reason. One on your always-ask list is only yours. Only the current
+session of that coordinator, or of General, speaks for one, and only with those
+tools: a `cli` or `worker` token takes no permission at all, as a shell can name
+any session. Answer one yourself on the dashboard, in the Inbox or in OpenCode.
+`upkeep_held_withdraw` pulls an item back, never answers it: it needs a
+`reason`, and the plugin stamps the session it was called from. A session may
+pull back only its own coordinator's items, and only the coordinator's current
+session may pull back one with choices. A permission request is
 never pulled back, replaced or held by an agent: that's the worker's, on its
 session's machine, once the prompt is gone.
 Decisions, the Log and the Inbox show it as `Pulled back by <coordinator>:

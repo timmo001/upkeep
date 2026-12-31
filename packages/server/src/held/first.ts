@@ -15,7 +15,8 @@ import {
   type NewHeld,
 } from "@upkeep/api/held/Schema";
 import type { SessionId } from "@upkeep/api/ids";
-import { Unauthorized } from "@upkeep/api/infra/Schema";
+import { type TokenScope, Unauthorized } from "@upkeep/api/infra/Schema";
+import type { Session } from "@upkeep/api/sessions/Schema";
 import type { Interface as Sessions } from "@upkeep/api/sessions/Service";
 import { Effect, Option } from "effect";
 import { speaker } from "../sessions/speaker.ts";
@@ -47,9 +48,44 @@ export const firstAsked = Effect.fnUntraced(function* (
     : generalCoordinator;
 });
 
-/** An agent speaks for a permission only from the coordinator that has it, or General's, and never about its own. */
+/**
+ * Whether Upkeep holds this as its coordinator's current session, read as what
+ * a start that was waiting became. A row's role says only what it was linked
+ * as, which any token can say.
+ */
+export const isCurrent = Effect.fnUntraced(function* (
+  sessions: Sessions,
+  coordinators: Coordinators,
+  session: Session,
+) {
+  if (session.role !== "coordinator") return false;
+
+  const held = yield* coordinators
+    .get({ coordinator: session.owner.coordinator })
+    .pipe(Effect.option);
+
+  if (Option.isNone(held) || held.value.session === undefined) return false;
+
+  const current = yield* found(sessions, held.value.session);
+
+  return Option.isSome(current) && current.value.id === session.id;
+});
+
+/** The plugin stamps the session a tool was called from, and a shell can name any it likes, so only the plugin's token speaks for a permission. */
+export const byTool = (scope: TokenScope) =>
+  scope === "plugin"
+    ? Effect.void
+    : Effect.fail(
+        new Unauthorized({
+          message:
+            "Use the upkeep_held_answer tool, or upkeep_held_escalate to pass it on: a shell can name any session, so only those speak for a permission. You answer it on the dashboard, in the Inbox or in OpenCode",
+        }),
+      );
+
+/** An agent speaks for a permission only from the current session of the coordinator that has it, or General's, and never about its own. */
 export const coordinatorOf = Effect.fnUntraced(function* (
   sessions: Sessions,
+  coordinators: Coordinators,
   item: Held,
   session: SessionId,
 ) {
@@ -64,12 +100,12 @@ export const coordinatorOf = Effect.fnUntraced(function* (
 
   if (
     Option.isNone(from) ||
-    from.value.role !== "coordinator" ||
     (from.value.owner.coordinator !== has &&
-      from.value.owner.coordinator !== generalCoordinator)
+      from.value.owner.coordinator !== generalCoordinator) ||
+    !(yield* isCurrent(sessions, coordinators, from.value))
   )
     return yield* new Unauthorized({
-      message: `Only ${has}'s coordinator answers this one, or passes it on`,
+      message: `Only ${has}'s coordinator answers this one, or passes it on, from its current session`,
     });
 
   return by;
@@ -78,8 +114,10 @@ export const coordinatorOf = Effect.fnUntraced(function* (
 /** What a shell or an agent may answer a permission with: once or not at all, only from the session that answers, and never one that's the user's alone. */
 export const agentAnswer = Effect.fnUntraced(function* (
   sessions: Sessions,
+  coordinators: Coordinators,
   item: Held,
   input: AnswerHeld,
+  scope: TokenScope,
 ) {
   const asking = yield* Asking;
 
@@ -89,11 +127,13 @@ export const agentAnswer = Effect.fnUntraced(function* (
         "This is on the user's list, or its record can't vouch for its card, so only they answer it, on the dashboard or in the Inbox",
     });
 
-  // With no session it would show as the user's, and an agent's shell can leave it out
+  yield* byTool(scope);
+
+  // With no session it would show as the user's
   if (input.session === undefined)
     return yield* new Unauthorized({
       message:
-        "Answer this one on the dashboard, in the Inbox or in OpenCode. From a shell, only the coordinator session that has it can answer",
+        "Answer this one on the dashboard, in the Inbox or in OpenCode. An agent's answer is a coordinator's, with the upkeep_held_answer tool",
     });
 
   if (input.choice !== "allow-once" && input.choice !== "deny")
@@ -103,7 +143,7 @@ export const agentAnswer = Effect.fnUntraced(function* (
         "An agent answers a permission once at a time: allow-once or deny, or pass it on with held.escalate",
     });
 
-  yield* coordinatorOf(sessions, item, input.session);
+  yield* coordinatorOf(sessions, coordinators, item, input.session);
 
   if (input.note === undefined)
     return yield* new InvalidAnswer({
