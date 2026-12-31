@@ -587,4 +587,22 @@ test("what a lasting answer is named from is the asking call's own", () => {
   expect(calledWith(asking("git.write add"), script, "/work")).toEqual({
     workdir: "/work",
   });
+
+  // OpenCode cuts a long string, so the call isn't whole
+  const long = running("execute", {
+    input: { code: "" },
+    metadata: {
+      toolCalls: [
+        {
+          tool: "gh.pr_close",
+          status: "running",
+          input: { number: 5, comment: "first\u2026 [3 more chars]" },
+        },
+      ],
+    },
+  });
+
+  expect(calledWith(asking("gh.write pr_close 5"), long, "/work")).toEqual({
+    workdir: "/work",
+  });
 });

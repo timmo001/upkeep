@@ -524,6 +524,9 @@ const isNamed = (action: string, tool: string) => {
     : flat === `${namespace}_${name}`;
 };
 
+/** How OpenCode ends a long string in what a script records of its calls. */
+const cut = /\u2026 \[\d+ more chars\]"/;
+
 /** What `calledWith` found. */
 export interface Called {
   readonly workdir: string;
@@ -562,6 +565,11 @@ export const calledWith = (
     return { workdir: directory };
 
   const input = part?.name === "execute" ? running?.input : part?.state.input;
+
+  // Half a call names nothing: another one could start the same way
+  if (input !== undefined && cut.test(JSON.stringify(input)))
+    return { workdir: directory };
+
   const fieldsGiven = fields(input);
 
   return {
