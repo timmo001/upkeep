@@ -249,7 +249,12 @@ export const layer = Layer.effect(
       const found = yield* onService(Headless.findByKey(lists, input.key));
 
       if (Option.isSome(found)) {
-        const active = yield* onService(oc.active());
+        // The routed `active` takes a runs server that's away for idle
+        const active = yield* onService(
+          toRuns && onRunsServer(found.value.metadata)
+            ? runsServer.active()
+            : oc.active(),
+        );
 
         const session = yield* Headless.existing(
           found.value,
@@ -364,10 +369,33 @@ export const layer = Layer.effect(
     // Folders that sessions ended before this start left loaded
     yield* Effect.forkIn(LoadedFolders.sweep(oc), scope);
 
+    // Whether the runs server being away has been logged since it last listed
+    let runsAway = false;
+
+    const runsSessions = runsServer.list().pipe(
+      Effect.tap(() =>
+        Effect.sync(() => {
+          runsAway = false;
+        }),
+      ),
+      Effect.catch((error) => {
+        if (runsAway) return Effect.succeed([]);
+
+        runsAway = true;
+
+        return Effect.logWarning(
+          `The runs server's sessions can't be listed: ${error.message}`,
+        ).pipe(Effect.as([]));
+      }),
+    );
+
     return SessionRunner.of({
       runners: () => available.pipe(Effect.map((list) => [...list])),
       sessions: () =>
-        oc.list().pipe(
+        Effect.zipWith(oc.list(), runsSessions, (mine, theirs) => [
+          ...mine,
+          ...theirs,
+        ]).pipe(
           Effect.map((all) =>
             all.flatMap((info) =>
               info.time.archived === undefined &&

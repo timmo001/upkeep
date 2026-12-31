@@ -866,28 +866,30 @@ export const make = Effect.gen(function* () {
         ...[...holds.values()].map((hold) => hold.session),
       ]);
 
+      // The user's server says a run's subagent is gone, which would end it.
+      // One it only leaves off its list, as an archived one is, it still has
+      const onRunsAlone = (id: string) =>
+        byId.has(id) || !runsServer.configured
+          ? Effect.succeed(false)
+          : oc.get(id).pipe(
+              Effect.as(false),
+              Effect.catchTag("SessionGone", () => runsServer.mayHave(id)),
+            );
+
       const look = (id: string) =>
-        // The user's server says a run's subagent is gone, which would end it
-        (byId.has(id) ? Effect.succeed(false) : runsServer.mayHave(id)).pipe(
+        onRunsAlone(id).pipe(
           Effect.flatMap((theirs) =>
             theirs
               ? Effect.void
-              : watchOne(
-                  id,
-                  byId.get(id),
-                  running.has(id),
-                  now,
-                  restarted,
-                ).pipe(
-                  Effect.catchTags({
-                    OpenCodeUnavailable: () =>
-                      Effect.sync(() => {
-                        lost = true;
-                      }),
-                    OpenCodeRejected: () => Effect.void,
-                  }),
-                ),
+              : watchOne(id, byId.get(id), running.has(id), now, restarted),
           ),
+          Effect.catchTags({
+            OpenCodeUnavailable: () =>
+              Effect.sync(() => {
+                lost = true;
+              }),
+            OpenCodeRejected: () => Effect.void,
+          }),
         );
 
       yield* Effect.forEach(ids, look, { discard: true });

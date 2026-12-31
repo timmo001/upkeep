@@ -1219,10 +1219,8 @@ test("a pass still observes a session OpenCode lists when sessions.list fails", 
   await base.dispose();
 });
 
-test("a run's subagent on the runs server isn't ended by the user's watcher, away or not", async () => {
-  const runs = new FakeOpenCode("r");
-  const subagent = runs.seed({ title: "Sub", directory: "/d", metadata: {} });
-  const recording = serverHas(unlisted(subagent.id, "unknown/unknown", gone));
+/** A relay beside a runs server, and a pass at the next check. */
+const besideRuns = async (runs: FakeOpenCode, recording: Recording) => {
   const base = ManagedRuntime.make(layer(fake, root, recording));
   const registration = `${root}/runs.json`;
 
@@ -1244,6 +1242,15 @@ test("a run's subagent on the runs server isn't ended by the user's watcher, awa
     await base.runPromise(pass);
   };
 
+  return { base, again };
+};
+
+test("a run's subagent on the runs server isn't ended by the user's watcher, away or not", async () => {
+  const runs = new FakeOpenCode("r");
+  const subagent = runs.seed({ title: "Sub", directory: "/d", metadata: {} });
+  const recording = serverHas(unlisted(subagent.id, "unknown/unknown", gone));
+  const { base, again } = await besideRuns(runs, recording);
+
   await again();
 
   runs.up = false;
@@ -1257,6 +1264,23 @@ test("a run's subagent on the runs server isn't ended by the user's watcher, awa
   await again();
 
   expect(ends(recording)).toEqual([[subagent.id, "ended"]]);
+
+  await base.dispose();
+});
+
+test("an archived session of the user's is ended while the runs server is away", async () => {
+  const runs = new FakeOpenCode("r");
+  const session = fake.seed({ title: "t", directory: "/d", metadata: {} });
+  const recording = serverHas(unlisted(session.id, "unknown/unknown", gone));
+
+  session.archived = true;
+  runs.up = false;
+
+  const { base, again } = await besideRuns(runs, recording);
+
+  await again();
+
+  expect(ends(recording)).toEqual([[session.id, "ended"]]);
 
   await base.dispose();
 });

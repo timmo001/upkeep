@@ -13,10 +13,23 @@ import { RunId, SessionId } from "@upkeep/api/ids";
 import { StepCall } from "@upkeep/api/steps";
 import { OpenCode } from "@upkeep/opencode-client/Client";
 import { FakeOpenCode } from "@upkeep/opencode-client/testing";
-import { Cause, Effect, Exit, Layer, ManagedRuntime, Schema } from "effect";
+import {
+  Cause,
+  Effect,
+  Exit,
+  Layer,
+  ManagedRuntime,
+  Option,
+  Schema,
+} from "effect";
 import { HttpClient } from "effect/http";
+import { TestClock } from "effect/testing";
+import { claimedRun, makeCurrent } from "../../runtime/fixtures.ts";
 import { SessionRunner } from "../../runtime/Ports.ts";
+import { RunLog } from "../../runtime/RunLog.ts";
+import { CurrentRun } from "../../runtime/Steps.ts";
 import { OpenCodeAccess, layer as accessLayer } from "../run/OpenCodeAccess.ts";
+import { Outages, layerOf as outagesLayer } from "../run/Outages.ts";
 import { layer as plainLayer } from "../run/RunSettings.ts";
 import { noteRun } from "./care.ts";
 import { onRunsServer } from "./meta.ts";
@@ -92,6 +105,41 @@ const say = (key: string, session: SessionId) =>
 const available = Effect.flatMap(OpenCodeAccess, (access) =>
   access.available(),
 );
+
+/** `waitOut` with GitHub up: whether a run would wait for OpenCode. */
+const waitOut = (id: string, session?: SessionId) =>
+  Effect.gen(function* () {
+    const access = yield* OpenCodeAccess;
+
+    const claimed = claimedRun({ id, leaseUntil: 0 });
+
+    return yield* Effect.gen(function* () {
+      const outages = yield* Outages;
+
+      // Live, so that one that's waiting is given up on
+      return yield* TestClock.withLive(
+        outages
+          .waitOut("test", session)
+          .pipe(Effect.timeoutOption("100 millis")),
+      );
+    }).pipe(
+      Effect.provide(
+        outagesLayer({
+          github: () => Effect.succeed(true),
+          opencode: access.available(),
+        }).pipe(
+          Layer.provide(
+            Layer.mock(RunLog, {
+              info: () => Effect.void,
+              warn: () => Effect.void,
+            }),
+          ),
+        ),
+      ),
+      Effect.provideService(CurrentRun, makeCurrent(claimed, "agent")),
+      Effect.map(Option.getOrElse(() => "waiting" as const)),
+    );
+  });
 
 /** The calls a server got about one session or another, reads of one aside. */
 const aboutSessions = (fake: FakeOpenCode) =>
@@ -266,6 +314,72 @@ test("with the runs server away, a run waits, isn't called gone and gets no seco
 
   await runtime.dispose();
   await restarted.dispose();
+});
+
+test("a run waits only for the server it uses", async () => {
+  noteRun({
+    id: decodeRunId("run_care"),
+    steps: [StepCall.cases["machine-stages"].make({ stage: "disk" })],
+  });
+
+  const runtime = open();
+  const theirs = await runtime.runPromise(start(run("k", "run_1")));
+
+  const mine = decodeSession(
+    user.seed({ title: "t", directory: root, metadata: {} }).id,
+  );
+
+  runs.up = false;
+
+  // From before the switch, and machine care's own start
+  expect(await runtime.runPromise(waitOut("run_1", mine))).toBe("up");
+  expect(await runtime.runPromise(waitOut("run_care"))).toBe("up");
+  expect(await runtime.runPromise(waitOut("run_1", theirs.id))).toBe("waiting");
+  expect(await runtime.runPromise(waitOut("run_1"))).toBe("waiting");
+
+  runs.up = true;
+  user.up = false;
+
+  expect(await runtime.runPromise(waitOut("run_1", theirs.id))).toBe("up");
+  // A start looks for its key on both
+  expect(await runtime.runPromise(waitOut("run_1"))).toBe("waiting");
+
+  await runtime.dispose();
+});
+
+test("a session found on the runs server isn't called idle when it can't be asked", async () => {
+  const runtime = open();
+
+  await runtime.runPromise(start(run("k", "run_1")));
+
+  const restarted = open();
+
+  // Its list answers, then what's busy doesn't
+  runs.failNext("GET api/session/:id");
+
+  expect(
+    failure(await restarted.runPromiseExit(start(run("k", "run_1")))),
+  ).toBe("RunnerFailed");
+  expect(runs.sessions.size).toBe(1);
+
+  await runtime.dispose();
+  await restarted.dispose();
+});
+
+test("the sessions listed are both servers', and the user's while the runs server is away", async () => {
+  const runtime = open();
+  const theirs = await runtime.runPromise(start(run("k", "run_1")));
+  const mine = await runtime.runPromise(start(run("c")));
+
+  const listed = Effect.flatMap(SessionRunner, (runner) => runner.sessions());
+
+  expect(await runtime.runPromise(listed)).toEqual([mine.id, theirs.id]);
+
+  runs.up = false;
+
+  expect(await runtime.runPromise(listed)).toEqual([mine.id]);
+
+  await runtime.dispose();
 });
 
 test("with the user's server away, a run under way isn't disturbed, and nothing is called gone", async () => {

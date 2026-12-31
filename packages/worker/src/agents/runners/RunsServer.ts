@@ -31,6 +31,8 @@ export const RunsServer = Context.Reference<{
   readonly ready: Effect.Effect<void, OpenCodeUnavailable>;
   /** Its sessions, which the user's server doesn't list. */
   readonly list: OpenCode["Service"]["list"];
+  /** Its busy ones, failing while it can't be asked. */
+  readonly active: OpenCode["Service"]["active"];
   /** Whether it may have the session: it does, or it can't be asked. */
   readonly mayHave: (session: string) => Effect.Effect<boolean>;
 }>("@upkeep/worker/agents/runners/RunsServer", {
@@ -38,6 +40,7 @@ export const RunsServer = Context.Reference<{
     configured: false,
     ready: Effect.void,
     list: () => Effect.succeed([]),
+    active: () => Effect.succeed([]),
     mayHave: () => Effect.succeed(false),
   }),
 });
@@ -83,6 +86,7 @@ export const layerRunsServer = (registration: string) =>
           ),
         ),
         list: runs.list,
+        active: runs.active,
         mayHave: (session) =>
           runs.get(session).pipe(
             Effect.as(true),

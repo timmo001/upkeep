@@ -7,8 +7,7 @@
  * needs, with its three failures as one `OpenCodeProblem`; `layer` is that
  * narrowing over the real client, and the agent code's tests script it.
  */
-import type { SessionId } from "@upkeep/api/ids";
-import type { Json } from "@upkeep/api/ids";
+import type { Json, RunId, SessionId } from "@upkeep/api/ids";
 import { SessionId as SessionIdSchema } from "@upkeep/api/ids";
 import { OpenCode } from "@upkeep/opencode-client/Client";
 import type {
@@ -18,6 +17,7 @@ import type {
 } from "@upkeep/opencode-client/Errors";
 import { Context, Effect, Layer, Match, Schema } from "effect";
 import * as LoadedFolders from "../LoadedFolders.ts";
+import { isMachineCare } from "../runners/care.ts";
 import { RunsServer } from "../runners/RunsServer.ts";
 
 /** `unavailable`: no service or no answer. `gone`: the session isn't there. `rejected`: the service refused. */
@@ -74,6 +74,14 @@ export interface Interface {
   /** Whether the service's registration is readable and it answers. */
   readonly available: () => Effect.Effect<boolean>;
 }
+
+/**
+ * The run `available` is asked for, with its session once it has one. Without
+ * it, every server has to answer.
+ */
+export const Waiting = Context.Reference<
+  { readonly run: RunId; readonly session?: SessionId | undefined } | undefined
+>("@upkeep/worker/agents/run/Waiting", { defaultValue: () => undefined });
 
 export class OpenCodeAccess extends Context.Service<
   OpenCodeAccess,
@@ -200,13 +208,25 @@ export const layer = Layer.effect(
             Effect.forkIn(LoadedFolders.afterSession(oc, session), scope),
           ),
         ),
-      // Outages waits on this, and a run's agent needs the runs server too
+      // Outages waits on this. A session needs only the server it's on; a
+      // start looks for its key on both, though machine care's only on the
+      // user's
       available: () =>
-        oc.active().pipe(
-          Effect.andThen(runsServer.ready),
-          Effect.as(true),
-          Effect.orElseSucceed(() => false),
-        ),
+        Effect.gen(function* () {
+          const waiting = yield* Waiting;
+
+          if (runsServer.configured && waiting?.session !== undefined) {
+            yield* oc
+              .get(waiting.session)
+              .pipe(Effect.catchTag("SessionGone", () => Effect.void));
+          } else {
+            yield* oc.active();
+
+            if (!isMachineCare(waiting?.run)) yield* runsServer.ready;
+          }
+
+          return true;
+        }).pipe(Effect.orElseSucceed(() => false)),
     });
   }),
 );

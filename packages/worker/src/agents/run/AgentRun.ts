@@ -755,7 +755,7 @@ export const make = Effect.gen(function* () {
       if (drop > dropouts) return yield* failed(error.message, error.transient);
 
       const lost = yield* Clock.currentTimeMillis;
-      const status = yield* outages.waitOut(what);
+      const status = yield* outages.waitOut(what, session);
 
       if (status === "down")
         return yield* failed(`${error.message}, and it's still down`, true);
