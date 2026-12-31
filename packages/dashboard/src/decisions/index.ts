@@ -243,7 +243,8 @@ export class Decisions extends Sheet implements AnswerHost {
         box-shadow: inset 3px 0 0 var(--gw-color-border-danger);
       }
 
-      .item:focus-visible {
+      .item:focus-visible,
+      .empty:focus-visible {
         outline: var(--gw-focus-width) solid var(--gw-color-focus);
         outline-offset: calc(-1 * var(--gw-focus-width));
       }
@@ -497,6 +498,8 @@ export class Decisions extends Sheet implements AnswerHost {
   private opening = false;
   /** Whether the sheet had the focus before the last render. */
   private hadFocus = false;
+  /** Whether what had the focus left the page, so it's owed somewhere in the sheet. */
+  private lost = false;
 
   private readonly picked = new Picked(this, {
     param: "held",
@@ -656,13 +659,23 @@ export class Decisions extends Sheet implements AnswerHost {
     return back instanceof HTMLElement ? back : undefined;
   }
 
-  /** What takes the focus as a page opens: the card's answer, else the chevron back. */
+  /** What takes the focus as a page opens: the card's answer, else the chevron back. A card jumped to with none takes it itself. */
   private async answerFor() {
     const card = this.detailCard();
 
     await card?.updateComplete;
 
-    return card?.answerTarget() ?? this.backButton();
+    const answer = card?.answerTarget();
+
+    if (answer !== undefined) return answer;
+
+    if (card !== undefined && this.targeted === this.picked.selected) {
+      card.tabIndex = -1;
+
+      return card;
+    }
+
+    return this.backButton();
   }
 
   /** The row the Tab key lands on: the one the keys last reached, else the one picked, else the first. */
@@ -682,6 +695,24 @@ export class Decisions extends Sheet implements AnswerHost {
 
     if (this.matches(":focus-within")) {
       this.placing = false;
+      this.lost = false;
+
+      return;
+    }
+
+    const order = this.order();
+    const open = this.picked.selected;
+
+    // A narrow window's page covers the list, so the page takes it, not its row
+    if (
+      this.picked.narrow &&
+      open !== undefined &&
+      (order.includes(open) || open === this.closed?.id)
+    ) {
+      void this.answerFor().then((found) => {
+        found?.focus({ preventScroll: true });
+        this.placing = !this.matches(":focus-within");
+      });
 
       return;
     }
@@ -689,11 +720,15 @@ export class Decisions extends Sheet implements AnswerHost {
     const id = this.tabbable();
     const row = id === undefined ? undefined : this.rowOf(id);
 
-    if (row === undefined) return;
+    // The last one left with the focus on it: what says so takes it
+    const target = row ?? (this.lost ? within(this, ".empty") : undefined);
 
-    row.focus({ preventScroll: true });
-    row.scrollIntoView({ block: "nearest" });
+    if (target === undefined) return;
+
+    target.focus({ preventScroll: true });
+    row?.scrollIntoView({ block: "nearest" });
     this.placing = !this.matches(":focus-within");
+    this.lost &&= this.placing;
   }
 
   /** gw-sheet puts the focus on its close button as it opens, so that is when the rows take it. */
@@ -1182,11 +1217,15 @@ export class Decisions extends Sheet implements AnswerHost {
         this.focused = wanted;
         this.targeted = wanted;
 
+        // Its row is hidden behind its page on a narrow window
+        if (this.picked.narrow) this.placing = true;
+
         void this.updateComplete.then(() => {
           const row = this.rowOf(wanted);
 
           row?.scrollIntoView({ block: "center" });
-          row?.focus({ preventScroll: true });
+
+          if (!this.picked.narrow) row?.focus({ preventScroll: true });
 
           setTimeout(() => {
             if (this.targeted === wanted) this.targeted = undefined;
@@ -1239,9 +1278,11 @@ export class Decisions extends Sheet implements AnswerHost {
 
     if (this.opening) return;
 
-    // A row that lit moved in the list lost its focus
-    if (this.hadFocus && document.activeElement === document.body)
+    // A row that lit moved in the list lost its focus, as does what had it as it leaves
+    if (this.hadFocus && document.activeElement === document.body) {
       this.placing = true;
+      this.lost = true;
+    }
 
     this.place();
   }
@@ -1426,7 +1467,9 @@ export class Decisions extends Sheet implements AnswerHost {
         }
         ${
           shown.length === 0 && connected
-            ? html`<p class="empty">Nothing is held under this view.</p>`
+            ? html`<p class="empty" tabindex="-1">
+                Nothing is held under this view.
+              </p>`
             : html`<gw-context-menu
                 targets="li.item"
                 @open=${(event: CustomEvent<{ target: Element }>) =>

@@ -137,6 +137,11 @@ export class HeldCard extends LitElement {
       font-size: var(--gw-font-size-s, 0.875rem);
     }
 
+    :host(:focus-visible) {
+      outline: var(--gw-focus-width) solid var(--gw-color-focus);
+      outline-offset: calc(-1 * var(--gw-focus-width));
+    }
+
     .meta {
       display: flex;
       flex-wrap: wrap;
