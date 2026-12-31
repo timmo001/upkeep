@@ -755,6 +755,34 @@ test("a folder no kind may cover gets no lasting answer at all, and any other sa
   ).toBe("Access to that folder and all in it, whatever is run there.");
 });
 
+test("a lasting answer that arrives after a Deny saves and allows nothing", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const held = yield* Service;
+      const denied = yield* ask(shell("mise run check"));
+      const waiting = yield* ask(shell("mise run check"));
+
+      yield* choose(denied.card.id, "deny");
+
+      const late = yield* held
+        .answer({
+          held: denied.card.id,
+          choice: "allow-project",
+          from: "inbox",
+        })
+        .pipe(Effect.flip);
+
+      return {
+        late: late._tag === "AlreadyAnswered" && late.answer.choice,
+        saved: yield* held.standing(),
+        waiting: (yield* held.get({ held: waiting.card.id })).state,
+      };
+    }),
+  );
+
+  expect(result).toEqual({ late: "deny", saved: [], waiting: "open" });
+});
+
 test("no secret is written to the database or shown on a label", async () => {
   const secret = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
 

@@ -83,9 +83,10 @@ const reach = (answer: Reaching) => {
 /**
  * Whether a late answer is still to be acted on: a lasting one or an "Allow
  * for" that is strictly wider than the one that stood. A choice as wide or
- * narrower is only late.
+ * narrower is only late, and so is anything after a Deny.
  */
 export const isStanding = (late: Reaching, stood: Reaching) =>
+  pickOf(stood) !== "deny" &&
   (pickOf(late) === "allow-for" || isLasting(pickOf(late))) &&
   reach(late) > reach(stood);
 

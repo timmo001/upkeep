@@ -466,16 +466,18 @@ tool's input as words, and offers none for a word for the machine's power, a
 task or script named for stopping something (`mise run restart`, `bun run
 deploy`, `make down`), or a word that stops something beside one for Home
 Assistant, in the request, its folder or its repository. That refuses some
-harmless ones too, which only means being asked again. Nor for a push, unless every address `origin` pushes to is the
-repository the answer names and Git's config picks neither what's pushed nor
-another remote. Only you can give one, from the dashboard (a sign-in you've said
-is yours) or the Inbox: a coordinator's answer is always for once. An
-**everywhere** answer also goes to the Machines coordinator, to put in the
-global rules. `held.standing` lists the saved answers, and
-`held.removeStanding`, from the dashboard only, takes one back. A request that
+harmless ones too, which only means being asked again. Nor for a push, unless
+every address `origin` pushes to is the repository the answer names and Git's
+config picks neither what's pushed nor another remote. Only you can give one,
+from the dashboard (a sign-in you've said is yours) or the Inbox: a
+coordinator's answer is always for once. An **everywhere** answer also goes to
+the Machines coordinator, to put in the global rules. `held.standing` lists the
+saved answers, and `held.removeStanding`, from the dashboard only, takes one
+back. A request that
 blocks a running session is urgent, so it pushes to your phone and desktops. A
 request answered in OpenCode's own terminal or app shows as answered there,
-with that answer.
+with that answer. After a **Deny**, an answer that comes too late saves and
+allows nothing: the Inbox says it was already answered with Deny.
 
 Every permission request is also kept for 90 days, including a subagent's and
 one of a session Upkeep doesn't own, which get no card: what was asked, who
