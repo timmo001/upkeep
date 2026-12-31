@@ -36,7 +36,7 @@
  */
 import { ContextProvider } from "@lit/context";
 import { CoordinatorId, SessionId } from "@upkeep/api/ids";
-import { sheetQuery } from "@timmo001/groundwork-ui/adaptive.ts";
+import { sheetQuery, sidewaysQuery } from "@timmo001/groundwork-ui/adaptive.ts";
 import { shortcutKey } from "@timmo001/groundwork-ui/keys.ts";
 import { getStorage } from "@timmo001/groundwork-ui/storage.ts";
 import "@timmo001/groundwork-ui/define/gw-resize-handle.ts";
@@ -529,6 +529,11 @@ export class App extends LitElement {
     right: window.matchMedia(`${sheetQuery()}, (width < ${dockedRem}rem)`),
   };
 
+  /** A phone on its side, where half a screen shows next to nothing. */
+  private readonly sideways = window.matchMedia(sidewaysQuery);
+
+  private readonly onTurn = () => this.requestUpdate();
+
   private readonly size = new ResizeObserver((entries) => {
     const entry = entries.at(-1);
 
@@ -682,6 +687,7 @@ export class App extends LitElement {
     for (const side of sides)
       this.columns[side].addEventListener("change", this.onColumns);
 
+    this.sideways.addEventListener("change", this.onTurn);
     document.addEventListener("keydown", this.onKey);
     window.addEventListener("popstate", this.onPop);
     window.addEventListener(entryChanged, this.onEntry);
@@ -727,6 +733,7 @@ export class App extends LitElement {
     for (const side of sides)
       this.columns[side].removeEventListener("change", this.onColumns);
 
+    this.sideways.removeEventListener("change", this.onTurn);
     document.removeEventListener("keydown", this.onKey);
     window.removeEventListener("popstate", this.onPop);
     window.removeEventListener("storage", this.onStorage);
@@ -1662,7 +1669,11 @@ export class App extends LitElement {
         data-name="sheet"
         data-sheet=${shown?.id ?? ""}
         ?data-wide=${areaOf(shown?.id)?.wide === true}
-        open-at=${areaOf(shown?.id)?.tall === true ? "largest" : "half"}
+        open-at=${
+          this.sideways.matches || areaOf(shown?.id)?.tall === true
+            ? "largest"
+            : "half"
+        }
         heading=${shown?.title ?? ""}
         wide-side="end"
         ?back=${this.depth > 0}
