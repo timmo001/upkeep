@@ -20,6 +20,7 @@
  * to look at (a wiki change, a review, a skill change) has Review as its first
  * action, which opens the review sheet at it.
  */
+import "@timmo001/groundwork-ui/define/gw-alert.ts";
 import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-chip.ts";
 import "@timmo001/groundwork-ui/define/gw-context-menu.ts";
@@ -34,6 +35,10 @@ import type {
   PermissionScope,
 } from "@upkeep/api/held/Schema";
 import { css, html, LitElement, nothing } from "lit";
+import { ContextConsumer } from "@lit/context";
+import { generalCoordinator } from "@upkeep/api/coordinators/Schema";
+import { DateTime } from "effect";
+import { heldContext } from "../shell/held.ts";
 import { askerOf } from "../needs/groups.ts";
 import { phDotsThreeVertical } from "../icons.ts";
 import { permissionAnswers } from "./actions.ts";
@@ -81,7 +86,31 @@ const answerFirst = [
   "gw-input",
 ];
 
+/** Who has a permission before the user and until when, or why it reached them. */
+export const whoHasIt = (item: Held) => {
+  const { withCoordinator, passedOn } = item;
+
+  if (withCoordinator !== undefined) {
+    const until = new Date(
+      DateTime.toEpochMillis(withCoordinator.until),
+    ).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+
+    const who =
+      withCoordinator.coordinator === generalCoordinator
+        ? "General"
+        : `The ${withCoordinator.coordinator} coordinator`;
+
+    return `${who} has this until ${until}. You can answer it now.`;
+  }
+
+  return passedOn?.reason;
+};
+
 export class HeldCard extends LitElement {
+  private readonly held = new ContextConsumer(this, {
+    context: heldContext,
+    subscribe: true,
+  });
   static override readonly properties = {
     entry: { attribute: false },
     name: {},
@@ -350,6 +379,12 @@ export class HeldCard extends LitElement {
     .failed {
       margin-block-start: var(--gw-space-2, 0.5rem);
       color: var(--gw-color-text-strong);
+    }
+
+    .who {
+      margin: var(--gw-space-1, 0.25rem) 0 0;
+      color: var(--gw-color-text-secondary);
+      font-size: var(--gw-font-size-xs, 0.75rem);
     }
 
     .refused {
@@ -816,6 +851,39 @@ export class HeldCard extends LitElement {
       </div>`;
   }
 
+  /** Who has a permission, and what a request on the user's list needs, before they press. */
+  private asked(item: Held) {
+    const who = whoHasIt(item);
+    const listed = item.permission?.required === true;
+    const me = this.held.value?.signIn;
+
+    return html`${
+      who === undefined ? nothing : html`<p class="who" data-who>${who}</p>`
+    }
+    ${
+      listed
+        ? html`<p class="who" data-listed>
+            On your list, so only you can answer it.
+          </p>`
+        : nothing
+    }
+    ${
+      listed && me !== undefined && me.approves !== true
+        ? html`<gw-alert tone="warning" data-sign-in>
+            <strong>This sign-in can't answer this one.</strong>
+            Upkeep can't tell that you made “${me.name}”, so an agent could
+            have.
+            ${
+              me.claims === true
+                ? "Say which sign-ins are yours, once, in Settings."
+                : "In Settings on a sign-in that counts, such as your phone's, press Make this one count."
+            }
+            <a href="/?sheet=settings&section=access">Open Settings</a>
+          </gw-alert>`
+        : nothing
+    }`;
+  }
+
   override render() {
     const { entry } = this;
 
@@ -870,6 +938,7 @@ export class HeldCard extends LitElement {
                 ? nothing
                 : html`<p class=${summaryClass} data-summary>${body}</p>`
         }
+        ${item !== undefined && permission ? this.asked(item) : nothing}
       </div>
       ${
         item === undefined

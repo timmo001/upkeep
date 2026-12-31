@@ -257,6 +257,42 @@ const outcome = <A, E>(
     ),
   );
 
+/** What a remote call answered with, which has to succeed. */
+const outcomeValue = <A, E>(
+  effect: Effect.Effect<A, E, Remote>,
+  token: string,
+) =>
+  HttpServer.addressFormattedWith((server) =>
+    effect.pipe(Effect.provide(remote(server, token, "http"))),
+  );
+
+/** `held.escalate`, which only agents call, so no dashboard service carries it. */
+const escalate = (held: HeldId, session: SessionId, token: string) =>
+  HttpServer.addressFormattedWith((server) =>
+    RpcClient.make(ServerRpcs).pipe(
+      Effect.flatMap((client) =>
+        client["held.escalate"]({ held, session, reason: "Not sure" }),
+      ),
+      Effect.scoped,
+      Effect.provide(
+        RpcClient.layerProtocolHttp({
+          url: new URL(rpcPath, server).href,
+          transformClient: HttpClient.mapRequest(
+            HttpClientRequest.bearerToken(token),
+          ),
+        }).pipe(
+          Layer.provide(RpcSerialization.layerNdjson),
+          Layer.provide(FetchHttpClient.layer),
+        ),
+      ),
+      Effect.exit,
+    ),
+  ).pipe(
+    Effect.map((exit) =>
+      Exit.isSuccess(exit) ? "ok" : Cause.pretty(exit.cause),
+    ),
+  );
+
 /** Like `outcome`, but a call that gets past the scope check says so, whatever the service then answers. */
 const pastScope = <A, E>(effect: Effect.Effect<A, E, Remote>, token?: string) =>
   outcome(effect, token).pipe(
@@ -2612,6 +2648,192 @@ test("held.withdraw: an agent's pull-back of an item already answered or closed 
   });
 });
 
+test("a request on the user's list takes no agent's answer by any route; a coordinator answers the rest once, with a note, or passes it on", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const scoped = yield* tokens;
+      const upkeep = CoordinatorId.make("upkeep");
+      const lead = SessionId.make("ses_upkeep_lead");
+      const worker = SessionId.make("ses_upkeep_worker");
+
+      yield* Effect.flatMap(SessionsService, (sessions) =>
+        sessions
+          .link({
+            session: lead,
+            coordinator: upkeep,
+            role: "coordinator",
+            machine: MachineId.make("box"),
+            runner: "headless",
+            directory: "/work",
+            title: "Upkeep lead",
+          })
+          .pipe(
+            Effect.andThen(
+              Effect.flatMap(CoordinatorsService, (coordinators) =>
+                coordinators.attachSession({
+                  coordinator: upkeep,
+                  session: lead,
+                }),
+              ),
+            ),
+            Effect.andThen(
+              sessions.link({
+                session: worker,
+                parent: lead,
+                role: "builder",
+                machine: MachineId.make("box"),
+                runner: "headless",
+                directory: "/work",
+              }),
+            ),
+          ),
+      );
+
+      const hold = (required: boolean) =>
+        outcomeValue(
+          Effect.flatMap(HeldService, (held) =>
+            held.hold({
+              kind: "permission",
+              key: `permission:${worker}:per_${required}`,
+              coordinator: upkeep,
+              title: "Worker asks: push",
+              summary: "",
+              choices: [],
+              about: { session: worker },
+              permission: {
+                id: "per_1",
+                sentence: "Run `git push`",
+                tool: "shell",
+                code: "git push",
+                language: "bash",
+                sessionTitle: "Worker",
+                machine: "box",
+                ...(required && { required: true }),
+              },
+            }),
+          ),
+          scoped.worker,
+        );
+
+      const listed = yield* hold(true);
+      const other = yield* hold(false);
+      const note = { verdict: "none" as const, why: "Just this once" };
+
+      const answer = (
+        held: HeldId,
+        input: {
+          from: "dashboard" | "cli" | "session";
+          choice?: string;
+          session?: SessionId;
+          note?: typeof note;
+        },
+        token: string,
+      ) =>
+        outcome(
+          Effect.flatMap(HeldService, (service) =>
+            service.answer({ held, choice: "allow-once", ...input }),
+          ),
+          token,
+        );
+
+      const agents = {
+        coordinator: yield* answer(
+          listed.id,
+          { from: "session", session: lead, note },
+          scoped.plugin,
+        ),
+        cli: yield* answer(listed.id, { from: "cli" }, scoped.cli),
+        cliDeny: yield* answer(
+          listed.id,
+          { from: "cli", choice: "deny" },
+          scoped.cli,
+        ),
+        worker: yield* answer(listed.id, { from: "cli" }, scoped.worker),
+        dashboard: yield* answer(
+          listed.id,
+          { from: "dashboard" },
+          scoped.dashboard,
+        ),
+      };
+
+      const rest = {
+        lasting: yield* answer(
+          other.id,
+          { from: "session", session: lead, note, choice: "allow-always" },
+          scoped.plugin,
+        ),
+        unnoted: yield* answer(
+          other.id,
+          { from: "session", session: lead },
+          scoped.plugin,
+        ),
+        own: yield* answer(
+          other.id,
+          { from: "session", session: worker, note },
+          scoped.plugin,
+        ),
+        escalateOwn: yield* escalate(other.id, worker, scoped.plugin),
+        escalate: yield* escalate(other.id, lead, scoped.plugin),
+      };
+
+      const passed = yield* outcomeValue(
+        Effect.flatMap(HeldService, (held) => held.get({ held: other.id })),
+        scoped.plugin,
+      );
+
+      yield* Effect.flatMap(InfraService, (infra) =>
+        Effect.flatMap(infra.tokens(), (all) =>
+          Effect.forEach(
+            all.filter((token) => token.name === "dashboard"),
+            (token) =>
+              outcome(
+                Effect.flatMap(InfraService, (remote) =>
+                  remote.claimTokens({ ids: [token.id] }),
+                ),
+                scoped.dashboard,
+              ),
+          ),
+        ),
+      );
+
+      const claimed = yield* answer(
+        listed.id,
+        { from: "dashboard" },
+        scoped.dashboard,
+      );
+
+      return { listed, other, agents, rest, passed, claimed };
+    }),
+  );
+
+  const theirs = expect.stringContaining("only they answer it");
+
+  expect(result.listed.withCoordinator).toBeUndefined();
+  expect(result.other.withCoordinator?.coordinator).toBe(
+    CoordinatorId.make("upkeep"),
+  );
+  expect(result.agents).toEqual({
+    coordinator: theirs,
+    cli: theirs,
+    cliDeny: theirs,
+    worker: theirs,
+    dashboard: expect.stringContaining("can't answer a request on your list"),
+  });
+  expect(result.rest).toEqual({
+    lasting: expect.stringContaining("once at a time"),
+    unnoted: expect.stringContaining("lasting rule"),
+    own: expect.stringContaining("Only upkeep's coordinator"),
+    escalateOwn: expect.stringContaining("Only upkeep's coordinator"),
+    escalate: "ok",
+  });
+  expect(result.passed.withCoordinator).toBeUndefined();
+  // No worker is connected here, so the wake may pass it on first
+  expect(result.passed.passedOn?.reason).toMatch(
+    /^Upkeep lead passed it on: Not sure$|^No coordinator could be woken/,
+  );
+  expect(result.claimed).toBe("ok");
+});
+
 test("a session's answer to a permission is its own, applied once, and refused with no session; an answer it records is shown as recorded by it", async () => {
   const result = await run(
     Effect.gen(function* () {
@@ -2680,6 +2902,7 @@ test("a session's answer to a permission is its own, applied once, and refused w
         choice: string;
         session?: SessionId;
         recordedBy?: { session: SessionId; name: string };
+        note?: { verdict: "none"; why: string };
       }) =>
         outcome(
           Effect.flatMap(HeldService, (held) =>
@@ -2691,12 +2914,13 @@ test("a session's answer to a permission is its own, applied once, and refused w
       const outcomes = {
         unnamed: yield* answer({
           held: permission.id,
-          choice: "allow-always",
+          choice: "allow-once",
         }),
-        allowAlways: yield* answer({
+        allowOnce: yield* answer({
           held: permission.id,
-          choice: "allow-always",
+          choice: "allow-once",
           session: lead,
+          note: { verdict: "none", why: "A one off" },
         }),
         again: yield* answer({
           held: permission.id,
@@ -2768,7 +2992,7 @@ test("a session's answer to a permission is its own, applied once, and refused w
   expect(result.outcomes).toEqual({
     unnamed:
       "Unauthorized: Name the session that answers: an agent's answer is shown as its own",
-    allowAlways: "ok",
+    allowOnce: "ok",
     again: expect.stringContaining("AlreadyAnswered"),
     unknownSession: "Unauthorized: No session ses_x is known",
     endedSession: "Unauthorized: Session ses_upkeep_ended isn't running",
@@ -2776,12 +3000,12 @@ test("a session's answer to a permission is its own, applied once, and refused w
     recorded: "ok",
   });
   expect(result.permission).toEqual({
-    choice: "allow-always",
+    choice: "allow-once",
     by: "Upkeep lead",
     recorded: undefined,
   });
   expect(result.permissionLine).toEqual([
-    "Run rm: Answered by the agent Upkeep lead: Allow always",
+    "Run rm: Answered by the agent Upkeep lead: Allow once",
   ]);
   expect(result.recordedBy).toEqual({
     session: "ses_upkeep_lead",

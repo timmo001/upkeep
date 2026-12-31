@@ -149,12 +149,19 @@ export class Permissions extends Sheet implements AnswerHost {
   /** The prompts shown: the open ones, answered-here ones kept until they've left, in the sessions asked for. */
   private shown() {
     const { within } = this;
+    const items = this.answers.shown(this.needing.items);
 
-    return needsOf(this.answers.shown(this.needing.items)).permissions.filter(
-      (item) =>
-        within === undefined ||
-        (item.about.session !== undefined && within.has(item.about.session)),
-    );
+    // A session's own view shows what a coordinator has too; Needs you doesn't
+    if (within !== undefined)
+      return items.filter(
+        (item) =>
+          item.kind === "permission" &&
+          item.state === "open" &&
+          item.about.session !== undefined &&
+          within.has(item.about.session),
+      );
+
+    return needsOf(items).permissions;
   }
 
   override willUpdate() {

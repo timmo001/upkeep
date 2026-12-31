@@ -55,6 +55,7 @@ import { TestClock } from "effect/testing";
 import { Fixture as RunsFixture, definitionOf } from "../runs/testing.ts";
 import { CoordinatorHooks } from "../coordinators/Hooks.ts";
 import { Files } from "../requests/Files.ts";
+import { Asking } from "../held/Asking.ts";
 import { Fixture, layer, withoutSessions, type Options } from "./testing.ts";
 import { layerSql } from "./Sql.ts";
 import { ListChanges } from "./ListChanges.ts";
@@ -3750,13 +3751,12 @@ const holdOf = (
   ...fields,
 });
 
-test("new failure, permission, asks-you and unowned items wake their coordinator once, together, with each title, summary and id; reviews, wiki changes and the rest wake no one", async () => {
+test("new failure, asks-you and unowned items wake their coordinator once, together, with each title, summary and id; reviews, wiki changes and the rest wake no one", async () => {
   const result = await run(
     Effect.gen(function* () {
       const fixture = yield* ready;
       const held = yield* Held.Service;
       const own = yield* coordinatorOf(upkeep);
-      const worker = yield* begin({ work: (yield* newWork(upkeep)).id });
 
       const failure = yield* held.hold(holdOf("failure", "Deps failed"));
 
@@ -3766,12 +3766,7 @@ test("new failure, permission, asks-you and unowned items wake their coordinator
         message: InboxMessageId.make("message_1"),
       });
 
-      const permissionItem = yield* held.hold(
-        holdOf("permission", "Worker asks: push", {
-          about: { session: worker.id },
-        }),
-      );
-
+      const second = yield* held.hold(holdOf("failure", "Build failed"));
       const asks = yield* held.hold(holdOf("asks-you", "A PR asks you"));
 
       yield* held.hold(holdOf("review", "Skill change"));
@@ -3786,7 +3781,7 @@ test("new failure, permission, asks-you and unowned items wake their coordinator
         (delivery) => delivery.session === own.id,
       );
 
-      return { woken, failure, permissionItem, asks };
+      return { woken, failure, second, asks };
     }),
   );
 
@@ -3798,7 +3793,7 @@ test("new failure, permission, asks-you and unowned items wake their coordinator
   expect(message).toContain("Deps failed");
   expect(message).toContain("About Deps failed");
   expect(message).toContain(result.failure.id);
-  expect(message).toContain(result.permissionItem.id);
+  expect(message).toContain(result.second.id);
   expect(message).toContain(result.asks.id);
 });
 
@@ -3811,7 +3806,7 @@ test("an item on a coordinator's own session, or on one that's gone, goes to Gen
       const top = yield* coordinatorOf(general);
 
       const onOwnSession = yield* held.hold(
-        holdOf("permission", "I ask: push", { about: { session: own.id } }),
+        holdOf("failure", "I failed", { about: { session: own.id } }),
       );
 
       const onGone = yield* held.hold(
@@ -3821,7 +3816,7 @@ test("an item on a coordinator's own session, or on one that's gone, goes to Gen
       );
 
       const onGeneral = yield* held.hold(
-        holdOf("permission", "General asks: push", {
+        holdOf("failure", "General failed", {
           coordinator: general,
           about: { session: top.id },
         }),
@@ -3889,33 +3884,13 @@ test("a failure that repeats an earlier open item on its subject says so, and th
   expect(result.woken[0]?.message).toContain("repeats 1 earlier open item");
 });
 
-test("three permissions held within milliseconds wake their coordinator once", async () => {
-  const result = await run(
-    Effect.gen(function* () {
-      const fixture = yield* ready;
-      const own = yield* coordinatorOf(upkeep);
-      const worker = yield* begin({ work: (yield* newWork(upkeep)).id });
-
-      yield* permission(worker.id, "Push one");
-      yield* TestClock.adjust("10 millis");
-      yield* permission(worker.id, "Push two");
-      yield* TestClock.adjust("10 millis");
-      yield* permission(worker.id, "Push three");
-      yield* settle;
-
-      return (yield* fixture.delivered).filter(
-        (delivery) => delivery.session === own.id,
-      );
-    }),
+/** A permission of a session, asked of `upkeep`'s coordinator first. */
+const askedFirst = (session: SessionId, title: string) =>
+  Asking.use((asking) =>
+    asking.hold(holdOf("permission", title, { about: { session } }), upkeep),
   );
 
-  expect(result).toHaveLength(1);
-  expect(result[0]?.message).toContain("Push one");
-  expect(result[0]?.message).toContain("Push two");
-  expect(result[0]?.message).toContain("Push three");
-});
-
-test("a permission whose session told its coordinator it was waiting in the last minute wakes no one again, and one later does", async () => {
+test("a permission wakes the coordinator that has it at once, one wake each with its id, and the session waiting on it sends none of its own", async () => {
   const result = await run(
     Effect.gen(function* () {
       const fixture = yield* ready;
@@ -3926,38 +3901,46 @@ test("a permission whose session told its coordinator it was waiting in the last
       yield* sessions.observe({
         session: worker.id,
         state: "waiting",
-        until: "permission",
+        until: "permission: Push one",
       });
-      yield* permission(worker.id, "Push soon");
+      const first = yield* askedFirst(worker.id, "Push one");
+      const second = yield* askedFirst(worker.id, "Push two");
       yield* settle;
 
-      const soon = (yield* fixture.delivered).filter(
-        (delivery) =>
-          delivery.session === own.id && delivery.message.includes("Push soon"),
-      );
-
-      const said = (yield* fixture.delivered).filter(
-        (delivery) =>
-          delivery.session === own.id && delivery.message.includes("waiting"),
-      );
-
-      yield* TestClock.adjust("2 minutes");
-      yield* permission(worker.id, "Push later");
-      yield* settle;
-
-      const later = (yield* fixture.delivered).filter(
-        (delivery) =>
-          delivery.session === own.id &&
-          delivery.message.includes("Push later"),
-      );
-
-      return { soon, said, later };
+      return {
+        first,
+        second,
+        woken: (yield* fixture.delivered)
+          .filter((delivery) => delivery.session === own.id)
+          .map((delivery) => delivery.message),
+      };
     }),
   );
 
-  expect(result.said).toHaveLength(1);
-  expect(result.soon).toEqual([]);
-  expect(result.later).toHaveLength(1);
+  expect(result.woken).toHaveLength(2);
+  expect(result.woken[0]).toContain(result.first.id);
+  expect(result.woken[0]).toContain("upkeep_held_escalate");
+  expect(result.woken[1]).toContain(result.second.id);
+});
+
+test("a permission no coordinator can be woken for is the user's at once, saying so", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      yield* ready;
+      const held = yield* Held.Service;
+      const worker = yield* begin({ work: (yield* newWork(upkeep)).id });
+      const item = yield* askedFirst(worker.id, "Push");
+
+      yield* settle;
+
+      return yield* held.get({ held: item.id });
+    }),
+  );
+
+  expect(result.withCoordinator).toBeUndefined();
+  expect(result.passedOn?.reason).toBe(
+    "No coordinator could be woken to answer it.",
+  );
 });
 
 test("an item for a coordinator with no live session goes to General", async () => {

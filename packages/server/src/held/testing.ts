@@ -50,6 +50,17 @@ const pieces = Layer.effect(
 );
 
 /**
+ * Held's store and everything under it, without `layerSql`, so a test can
+ * build that twice over one store, as a restarted server does.
+ */
+export const beneath = (config: Parameters<typeof Config.layerTest>[0] = {}) =>
+  WorkSql.layerSql.pipe(
+    Layer.provideMerge(logLayer),
+    Layer.provideMerge(Store.layerMemory),
+    Layer.provideMerge(Config.layerTest(config)),
+  );
+
+/**
  * The real `layerSql` over S1's store and the real Log and Work. Only Held
  * sees the recording Log, so `entries` holds Held's rows and not Work's.
  */
@@ -59,10 +70,7 @@ export const layer = (
 ) =>
   layerSql.pipe(
     Layer.provide(recording(entries)),
-    Layer.provideMerge(WorkSql.layerSql),
-    Layer.provideMerge(logLayer),
-    Layer.provideMerge(Store.layerMemory),
-    Layer.provideMerge(Config.layerTest(config)),
+    Layer.provideMerge(beneath(config)),
   );
 
 /** `layer` with the two `Pieces` of work made, for the tests. */

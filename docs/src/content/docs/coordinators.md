@@ -143,13 +143,18 @@ unavailable and why, and the rest of the brief is unaffected.
 
 The log is never in a brief.
 
-A new failure, permission, unowned session or question that asks you wakes the
+A new failure, unowned session or question that asks you wakes the
 coordinator that owns it once, with the item's title, summary and id. An item
 on a coordinator's own session, or on one that no longer exists, goes to
 General. Wiki changes and reviews wake no one. The woken coordinator says what
 broke, the cause and the fix, and does the fix when it's obvious and the
 repository pushes first; otherwise it holds the fix as a decision with a
 recommendation.
+
+A permission request wakes a coordinator at once, on its own, with the whole
+command and the item's id, and it has 5 minutes to allow it once, deny it or
+pass it on. One on your always-ask list, and General's own, wake no one. See
+[Decisions](/dashboard/#decisions).
 
 Your answer to a held item, with anything you wrote, wakes the session the item
 is about. When it names no session, it wakes the current session of the

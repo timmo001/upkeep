@@ -25,6 +25,12 @@ import { Stage, State as WorkState } from "../work/Schema.ts";
 /** The coordinator whose repositories are work: what it holds is the user's work area, and every other coordinator's is personal. */
 export const workCoordinator = CoordinatorId.make("home-assistant");
 
+/** Takes what has no other coordinator. */
+export const generalCoordinator = CoordinatorId.make("general");
+
+/** Looks after the machines, and the rules that say what agents may do. */
+export const machinesCoordinator = CoordinatorId.make("machines");
+
 /**
  * Where the server reads what's installed of what a coordinator looks after,
  * all on its own machine: Upkeep's own build, the version a

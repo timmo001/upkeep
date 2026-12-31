@@ -289,7 +289,8 @@ offline or a move holds it.
 
 Every open permission prompt sits at the very top of the right column, with the
 command and the answers on it: **Allow once**, **Allow always**, **Allow for…**
-and **Deny**. Under them are the other held items, in groups, and unread
+and **Deny**. One a coordinator has isn't there, or in the count, until it
+comes to you. Under them are the other held items, in groups, and unread
 handovers between coordinators. The count shows on the header's jump button.
 
 ### Machines
@@ -411,11 +412,28 @@ stood. A newer item can supersede an older one, and a step that holds the same
 kind of item each run supersedes the last one it held about the same subject,
 so repeats don't pile up.
 
-A permission request offers its three allows, **Allow for** with its scopes
-(these repositories, all repositories, or globally), and **Deny**, set apart. A
-request that blocks a running session is urgent, so it pushes to your phone and
-desktops. A request answered in OpenCode's own terminal or app shows as
-answered there, with that answer.
+A permission request is asked of the session's coordinator first: General for
+a coordinator's own, and General again when the owning coordinator can't be
+woken. It may allow it once, deny it or pass it on, saying why. Until then the
+request is in Decisions and in the session's own view, with who has it and until
+when, and you can answer it there, but it isn't in Needs you or the Inbox and
+nothing notifies you. After 5 minutes, or at once when no coordinator can be
+woken, it comes to you, saying why. General's own requests come straight to you.
+
+A request on your always-ask list (one OpenCode marks as required) comes
+straight to you, offers only **Allow once** and **Deny**, and no agent can
+answer it. From the dashboard it takes a sign-in you've said is yours, as
+approving a pull request does. In the Inbox you answer it as usual.
+
+A coordinator's answer comes with a note for the weekly audit: whether a lasting
+rule makes sense, which one and why. The third request of a kind in 7 days also
+goes to the Machines coordinator, once a week for each kind.
+
+Once it's yours, a request off your list offers its three allows, **Allow for**
+with its scopes (these repositories, all repositories, or globally), and
+**Deny**, set apart. A request that blocks a running session is urgent, so it
+pushes to your phone and desktops. A request answered in OpenCode's own terminal
+or app shows as answered there, with that answer.
 
 Every permission request is also kept for 90 days, including a subagent's and
 one of a session Upkeep doesn't own, which get no card: what was asked, who

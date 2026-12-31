@@ -67,7 +67,7 @@ import "../shell/split.ts";
 import { askerOf } from "../needs/groups.ts";
 import { spans } from "../permission/details.ts";
 import { type AnswerHost, HeldAnswers } from "./answers.ts";
-import { type CardAnswer, commandOf, HeldCard } from "./card.ts";
+import { type CardAnswer, commandOf, HeldCard, whoHasIt } from "./card.ts";
 import "./card.ts";
 import { type HeldAction, heldActions } from "./menu.ts";
 import { permissionAnswers } from "./actions.ts";
@@ -881,6 +881,11 @@ export class Decisions extends Sheet implements AnswerHost {
                   : spans(item.permission.sentence)
               }
             </div>`
+          : nothing
+      }
+      ${
+        item !== undefined && permission && whoHasIt(item) !== undefined
+          ? html`<div class="command">${whoHasIt(item)}</div>`
           : nothing
       }
       ${item === undefined ? nothing : this.quick(item, entry)}

@@ -63,7 +63,12 @@ When you can't go on without them, hold it with `upkeep_held_hold`: a `kind`, th
 id of the choice you recommend. Every decision comes with one. Add a `key`, so
 repeating the call returns the item already held. The first answer stands,
 wherever it came from. `upkeep_held_answer` records an answer as a session; use
-it only for what the user told you, never to answer for them.
+it only for what the user told you, never to answer for them. A permission
+prompt is different: Upkeep wakes its coordinator with the item's id, and that
+answer is the coordinator's own, `allow-once` or `deny` with a `note`
+(`verdict`: `none`, `fix-rule`, `use-tool` or `new-allow`; the `rule`; `why`).
+Pass on what you can't settle with `upkeep_held_escalate` and a reason. A
+request on the user's list is never yours.
 `upkeep_held_withdraw` dismisses an item with nothing left to answer, such as
 an asks-you item the user has settled; it stays settled until GitHub shows new
 activity on it. Don't ask in chat what Decisions can hold.

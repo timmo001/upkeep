@@ -279,6 +279,9 @@ const heldNotification = (item: HeldItem, now: DateTime.Utc): Notification => {
 
   return {
     ...words,
+    ...(item.passedOn !== undefined && {
+      body: `${item.passedOn.reason}\n${words.body}`,
+    }),
     coordinator: item.coordinator,
     held: item.id,
     key: `held:${item.id}`,
@@ -1163,7 +1166,13 @@ export const layerSql = Layer.effectContext(
 
     const onHeld = Effect.fn("Notifier.onHeld")(function* (item: HeldItem) {
       if (item.state === "open") {
-        if (!item.urgent || notified.has(item.id)) return;
+        // A permission a coordinator has isn't the user's yet
+        if (
+          !item.urgent ||
+          item.withCoordinator !== undefined ||
+          notified.has(item.id)
+        )
+          return;
 
         notified.add(item.id);
 

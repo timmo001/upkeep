@@ -20,7 +20,9 @@ import {
   AlreadyAnswered,
   type Held,
   HeldClosed,
+  InvalidAnswer,
 } from "@upkeep/api/held/Schema";
+import { Service as Coordinators } from "@upkeep/api/coordinators/Service";
 import { Service } from "@upkeep/api/held/Service";
 import type { SessionId } from "@upkeep/api/ids";
 import { Unauthorized } from "@upkeep/api/infra/Schema";
@@ -30,6 +32,8 @@ import { Service as Sessions } from "@upkeep/api/sessions/Service";
 import { Effect, Layer, Struct } from "effect";
 import { live, speaker } from "../sessions/speaker.ts";
 import { requireMachine, requireScope } from "../tokens/scope.ts";
+import { Asking } from "./Asking.ts";
+import { agentAnswer, coordinatorOf, firstAsked, raiseOften } from "./first.ts";
 import { place } from "./place.ts";
 import { announce, handIn, sayDropped, threadUrl } from "./pull.ts";
 
@@ -48,6 +52,8 @@ const hold = ServerRpcs.toLayerHandler(
   "held.hold",
   Effect.gen(function* () {
     const held = yield* Service;
+    const asking = yield* Asking;
+    const sessions = yield* Sessions;
     const placed = yield* place;
     const pull = yield* handIn;
     const waiting = yield* announce;
@@ -62,8 +68,11 @@ const hold = ServerRpcs.toLayerHandler(
             "Hand a pull request in as `pull`, not as a card of your own",
         });
 
-      if (input.pull === undefined)
-        return yield* held.hold(yield* placed(input));
+      if (input.pull === undefined) {
+        const item = yield* placed(input);
+
+        return yield* asking.hold(item, yield* firstAsked(sessions, item));
+      }
 
       // A worker's token is a script's: only an agent's session hands one in
       if (caller.scope === "worker")
@@ -129,6 +138,19 @@ const answer = ServerRpcs.toLayerHandler(
       } = input;
 
       if (caller.scope === "dashboard") {
+        const item = yield* held.get({ held: input.held });
+
+        // An agent can make a dashboard sign-in, so the user's list takes only
+        // one the user has said is theirs, as approving a pull request does
+        if (item.permission?.required === true) {
+          const me = yield* infra.whoami();
+
+          if (me.approves !== true)
+            return yield* new Unauthorized({
+              message: `This sign-in (“${me.name}”) can't answer a request on your list: it isn't one you've made or said is yours, so an agent could have made it. ${me.claims === true ? "Say which sign-ins are yours, once, from here" : "From a sign-in that can, such as your phone's, make this one count"}`,
+            });
+        }
+
         // Approving opens something in the user's name: not from a sign-in an
         // agent could have made
         if (input.choice === "approve") {
@@ -153,6 +175,12 @@ const answer = ServerRpcs.toLayerHandler(
           ...(device !== undefined && { device }),
         });
       }
+
+      // A shell's or an agent's answer to a permission, whatever it says it is
+      const asked = yield* held.get({ held: input.held });
+
+      if (asked.kind === "permission" && asked.state === "open")
+        yield* agentAnswer(sessions, asked, input);
 
       // A shell that names a session is an agent's. The plugin's answer to a
       // permission or a wiki change is its own too; to anything else it
@@ -403,6 +431,8 @@ const asked = ServerRpcs.toLayerHandler(
   Effect.gen(function* () {
     const held = yield* Service;
     const sessions = yield* Sessions;
+    const asking = yield* Asking;
+    const coordinators = yield* Coordinators;
 
     return Effect.fn("Held.handlers.asked")(function* (input) {
       const caller = yield* requireScope("worker");
@@ -424,7 +454,7 @@ const asked = ServerRpcs.toLayerHandler(
           message: "A worker token names its machine",
         });
 
-      return yield* held.asked({
+      const kept = yield* held.asked({
         ...input,
         machine: caller.machine,
         ...(session !== undefined && {
@@ -433,6 +463,53 @@ const asked = ServerRpcs.toLayerHandler(
           ...(session.owner.run !== undefined && { run: session.owner.run }),
         }),
       });
+
+      yield* raiseOften(
+        asking,
+        coordinators,
+        sessions,
+        input.session,
+        input.request,
+      );
+
+      return kept;
+    });
+  }),
+);
+
+const escalate = ServerRpcs.toLayerHandler(
+  "held.escalate",
+  Effect.gen(function* () {
+    const held = yield* Service;
+    const asking = yield* Asking;
+    const sessions = yield* Sessions;
+
+    return Effect.fn("Held.handlers.escalate")(function* (input) {
+      yield* requireScope(...writers);
+
+      if (input.session === undefined)
+        return yield* new Unauthorized({
+          message: "Name the session that passes it on",
+        });
+
+      const item = yield* held.get({ held: input.held });
+
+      if (item.kind !== "permission")
+        return yield* new InvalidAnswer({
+          held: item.id,
+          message: "Only a permission is passed on",
+        });
+
+      const by = yield* coordinatorOf(sessions, item, input.session);
+
+      // Nothing changes for one that's answered, or the user already has
+      return (
+        (yield* asking.passOn(
+          item.id,
+          `${by.name} passed it on: ${input.reason}`,
+          by,
+        )) ?? (yield* held.get({ held: item.id }))
+      );
     });
   }),
 );
@@ -476,6 +553,7 @@ const records = ServerRpcs.toLayerHandler(
 
 export const layer = Layer.mergeAll(
   asked,
+  escalate,
   settled,
   records,
   hold,

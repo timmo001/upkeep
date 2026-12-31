@@ -18,6 +18,8 @@ import {
 } from "@upkeep/api/held/Schema";
 import { toast } from "@timmo001/groundwork-ui/gw-toast.ts";
 import * as HeldService from "@upkeep/api/held/Service";
+import type { Whoami } from "@upkeep/api/infra/Schema";
+import * as Infra from "@upkeep/api/infra/Service";
 import { unauthorized } from "@upkeep/api/remote";
 import { type Cause, Effect, Fiber, Option, Schedule, Stream } from "effect";
 import { applyHeld } from "../decisions/view.ts";
@@ -29,6 +31,8 @@ export type Connection =
 export interface OpenHeld {
   readonly items: ReadonlyArray<Held>;
   readonly connection: Connection;
+  /** This page's own sign-in, which says whether it answers a request on the user's list. */
+  readonly signIn?: Whoami;
 }
 
 export const emptyHeld: OpenHeld = { items: [], connection: "unpaired" };
@@ -41,14 +45,16 @@ export const handoverContext = createContext<number>(
 );
 
 /**
- * How many things need him: every open held item and every unread handover.
+ * How many things need him: every open held item that isn't with a
+ * coordinator and every unread handover.
  * The header's jump count, the phone's Needs-you button and the Needs-you
  * heading all show this one number.
  */
 export const needCount = (
   items: ReadonlyArray<Held>,
   handovers: number,
-): number => items.length + handovers;
+): number =>
+  items.filter((item) => item.withCoordinator === undefined).length + handovers;
 
 /** Follows the open held items on `remote` and hands each new state to `emit`. */
 export class HeldFeed {
@@ -125,12 +131,17 @@ export class HeldFeed {
 
       const open = yield* held.list({ states: ["open"] });
 
+      const signIn = yield* Effect.flatMap(Infra.Service, (infra) =>
+        infra.whoami(),
+      ).pipe(Effect.option);
+
       this.set({
         items: applyAll(
           open.filter((item) => item.state === "open"),
           [],
         ),
         connection: "connected",
+        ...(Option.isSome(signIn) && { signIn: signIn.value }),
       });
 
       for (const item of early) take(item);

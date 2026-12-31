@@ -9,6 +9,7 @@ import { call, stream } from "../remote.ts";
 import {
   AlreadyAnswered,
   AnswerHeld,
+  EscalateHeld,
   AskedOutcome,
   AskedPermission,
   Held,
@@ -85,6 +86,11 @@ export class Rpcs extends RpcGroup.make(
   }),
   Rpc.make("held.asked", { payload: AskedPermission, success: AskedOutcome }),
   Rpc.make("held.settled", { payload: SettledPermission }),
+  Rpc.make("held.escalate", {
+    payload: EscalateHeld,
+    success: Held,
+    error: Schema.Union([HeldNotFound, InvalidAnswer]),
+  }),
   Rpc.make("held.records", {
     payload: PermissionRecordFilter,
     success: Schema.Array(PermissionRecord),

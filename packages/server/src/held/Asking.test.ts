@@ -1,0 +1,146 @@
+/**
+ * Who a permission is asked of: the 5 minutes a coordinator has it, kept
+ * across a restart, the card a request on the user's list gets, and the third
+ * of a kind in a week.
+ */
+import { expect, test } from "bun:test";
+import type { NewHeld } from "@upkeep/api/held/Schema";
+import { Service } from "@upkeep/api/held/Service";
+import { CoordinatorId, MachineId, SessionId } from "@upkeep/api/ids";
+import { Effect, Layer } from "effect";
+import { TestClock } from "effect/testing";
+import { Asking } from "./Asking.ts";
+import { layerSql } from "./Sql.ts";
+import { beneath } from "./testing.ts";
+
+const upkeep = CoordinatorId.make("upkeep");
+const session = SessionId.make("ses_worker");
+
+const permission = (required: boolean): NewHeld => ({
+  kind: "permission",
+  key: `permission:ses_worker:per_${required}`,
+  coordinator: upkeep,
+  title: "Worker asks: git push",
+  summary: "shell git push\nPermission per_1",
+  choices: [],
+  about: { session },
+  permission: {
+    id: "per_1",
+    sentence: "Run `git push`",
+    tool: "shell",
+    code: "git push",
+    language: "bash",
+    sessionTitle: "Worker",
+    machine: "box",
+    ...(required && { required: true }),
+  },
+});
+
+/** A server's Held over the test's store, gone again when `body` ends. */
+const server = <A, E>(body: Effect.Effect<A, E, Service | Asking>) =>
+  Effect.scoped(
+    Layer.build(Layer.fresh(layerSql)).pipe(
+      Effect.flatMap((built) => Effect.provideContext(body, built)),
+    ),
+  );
+
+const run = <A, E>(
+  body: Effect.Effect<A, E, Layer.Success<ReturnType<typeof beneath>>>,
+) =>
+  Effect.runPromise(
+    body.pipe(Effect.provide(beneath()), Effect.provide(TestClock.layer())),
+  );
+
+test("a permission a coordinator has goes to the user after 5 minutes, counted across a restart, and only once", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const held = yield* server(
+        Effect.gen(function* () {
+          const item = yield* (yield* Asking).hold(permission(false), upkeep);
+
+          yield* TestClock.adjust("3 minutes");
+
+          return item;
+        }),
+      );
+
+      return yield* server(
+        Effect.gen(function* () {
+          const service = yield* Service;
+          const read = service.get({ held: held.id });
+
+          yield* TestClock.adjust("1 minute");
+          const before = yield* read;
+
+          yield* TestClock.adjust("70 seconds");
+          const after = yield* read;
+
+          const again = yield* (yield* Asking).passOn(held.id, "Again");
+
+          return { held, before, after, again };
+        }),
+      );
+    }),
+  );
+
+  expect(result.held.withCoordinator?.coordinator).toBe(upkeep);
+  expect(result.before.withCoordinator).toEqual(result.held.withCoordinator);
+  expect(result.after.withCoordinator).toBeUndefined();
+  expect(result.after.passedOn?.reason).toBe(
+    "The coordinator didn't answer within 5 minutes.",
+  );
+  expect(result.again).toBeUndefined();
+});
+
+test("a request on the user's list is theirs at once and offers only once and deny", async () => {
+  const item = await run(
+    server(Asking.use((asking) => asking.hold(permission(true), upkeep))),
+  );
+
+  expect(item.withCoordinator).toBeUndefined();
+  expect(item.choices.map((choice) => choice.id)).toEqual([
+    "allow-once",
+    "deny",
+  ]);
+});
+
+test("the third request of a kind in a week is raised once, and the user's list doesn't count", async () => {
+  const result = await run(
+    server(
+      Effect.gen(function* () {
+        const held = yield* Service;
+        const asking = yield* Asking;
+
+        const ask = (request: string, required = false) =>
+          held
+            .asked({
+              session,
+              machine: MachineId.make("box"),
+              request,
+              action: "shell",
+              resources: ["git push origin main"],
+              save: ["git push *"],
+              ...(required && { required: true }),
+            })
+            .pipe(Effect.andThen(asking.often(session, request)));
+
+        return [
+          yield* ask("per_1"),
+          yield* ask("per_listed", true),
+          yield* ask("per_2"),
+          yield* ask("per_3"),
+          yield* ask("per_4"),
+        ];
+      }),
+    ),
+  );
+
+  expect(result.map((each) => each?.requests.length)).toEqual([
+    undefined,
+    undefined,
+    undefined,
+    3,
+    undefined,
+  ]);
+  expect(result[3]?.kind).toBe("shell git push *");
+});

@@ -1,0 +1,37 @@
+/**
+ * Who a permission is asked of, and when: a coordinator first, then the user.
+ * The server's own side of `held`, provided by its layer.
+ */
+import type { Held, NewHeld, Recorder } from "@upkeep/api/held/Schema";
+import type { CoordinatorId, HeldId } from "@upkeep/api/ids";
+import { Context, Duration, type Effect } from "effect";
+import type { make as makeRecords } from "./records.ts";
+
+/** How long a coordinator has a permission before the user does. */
+export const coordinatorTime = Duration.minutes(5);
+
+/** The wait before the first look for permissions whose time is up, and after a failed one. */
+export const retryAfter = Duration.seconds(10);
+
+export class Asking extends Context.Service<
+  Asking,
+  {
+    /** Holds an item, giving a permission to `first` when the user isn't asked at once. */
+    readonly hold: (
+      input: NewHeld,
+      first: CoordinatorId | undefined,
+    ) => Effect.Effect<Held>;
+    /** Gives the user a permission a coordinator has, saying why; nothing when no coordinator has it. */
+    readonly passOn: (
+      held: HeldId,
+      reason: string,
+      by?: Recorder,
+    ) => Effect.Effect<Held | undefined>;
+    /** Moves a permission to another coordinator, within the same time. */
+    readonly handOn: (
+      held: HeldId,
+      coordinator: CoordinatorId,
+    ) => Effect.Effect<Held | undefined>;
+    readonly often: ReturnType<typeof makeRecords>["often"];
+  }
+>()("upkeep/server/held/Asking") {}

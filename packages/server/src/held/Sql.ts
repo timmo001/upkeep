@@ -27,6 +27,7 @@ import {
   ReviewDetail,
   PullOutcome,
   type SettledPermission,
+  type Recorder,
 } from "@upkeep/api/held/Schema";
 import type {
   AnswerHeld,
@@ -49,7 +50,7 @@ import type { NewEntry } from "@upkeep/api/log/Schema";
 import { heldOrder } from "@upkeep/api/held/order";
 import { capPatch } from "@upkeep/api/held/patch";
 import { Service } from "@upkeep/api/held/Service";
-import { HeldId } from "@upkeep/api/ids";
+import { type CoordinatorId, HeldId } from "@upkeep/api/ids";
 import * as Log from "@upkeep/api/log/Service";
 import * as Work from "@upkeep/api/work/Service";
 import {
@@ -57,22 +58,26 @@ import {
   permissionCard,
 } from "@upkeep/api/held/permission-format";
 import { redactSecrets } from "@upkeep/api/held/redact";
+import { Asking, coordinatorTime, retryAfter } from "./Asking.ts";
 import { inboxChoices } from "./permission.ts";
 import { cardKey, endingOf, make as makeRecords } from "./records.ts";
 import { takesWords } from "./stopped.ts";
 import {
+  Context,
   DateTime,
   Duration,
   Effect,
   Layer,
   Option,
   PubSub,
+  Queue,
   Schedule,
   Schema,
   Semaphore,
   Stream,
 } from "effect";
 import { SqlClient } from "effect/sql";
+import type { SqlError } from "effect/sql/SqlError";
 import { newId } from "../store/ids.ts";
 
 interface Row {
@@ -96,6 +101,9 @@ interface Row {
   readonly settled_at: string | null;
   readonly pulled_back: string | null;
   readonly permission: string | null;
+  readonly with_coordinator: string | null;
+  readonly ask_user_at: string | null;
+  readonly passed_on: string | null;
 }
 
 const decodeHeld = Schema.decodeUnknownSync(Held);
@@ -138,6 +146,8 @@ interface EncodedHeld {
   settledAt?: string;
   pulledBack?: unknown;
   permission?: unknown;
+  withCoordinator?: { coordinator: string; until: string };
+  passedOn?: unknown;
 }
 
 const toHeld = (row: Row): Held => {
@@ -171,6 +181,14 @@ const toHeld = (row: Row): Held => {
 
   if (row.permission !== null) encoded.permission = JSON.parse(row.permission);
 
+  if (row.with_coordinator !== null && row.ask_user_at !== null)
+    encoded.withCoordinator = {
+      coordinator: row.with_coordinator,
+      until: row.ask_user_at,
+    };
+
+  if (row.passed_on !== null) encoded.passedOn = JSON.parse(row.passed_on);
+
   return decodeHeld(encoded);
 };
 
@@ -198,6 +216,11 @@ const standardPermission: ReadonlyArray<Choice> = [
   { id: "allow-for", label: "Allow for…" },
   { id: "deny", label: "Deny" },
 ];
+
+/** A request on the user's list: OpenCode saves nothing for it, so a wider answer would be a lie. */
+const listedPermission = standardPermission.filter(
+  (choice) => choice.id === "allow-once" || choice.id === "deny",
+);
 
 /** The error for an item that can't be answered because it isn't open. */
 const settled = (held: Held) =>
@@ -229,8 +252,16 @@ const inboxBody = (held: Held, reviewNotes?: string, heldBecause?: string) => {
       ? undefined
       : labelOf(held.recommendation);
 
-  if (held.kind === "permission" && held.permission !== undefined)
-    return permissionCard(held.permission, { choices: offered, recommended });
+  if (held.kind === "permission" && held.permission !== undefined) {
+    const card = permissionCard(held.permission, {
+      choices: offered,
+      recommended,
+    });
+
+    return held.passedOn === undefined
+      ? card
+      : `${held.passedOn.reason}\n\n${card}`;
+  }
 
   // A permission's summary ends in the line that ties it to its prompt, which
   // is Upkeep's to read, not his
@@ -265,8 +296,7 @@ const inboxBody = (held: Held, reviewNotes?: string, heldBecause?: string) => {
   return lines.join("\n");
 };
 
-export const layerSql = Layer.effect(
-  Service,
+export const layerSql = Layer.effectContext(
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const log = yield* Log.Service;
@@ -278,6 +308,8 @@ export const layerSql = Layer.effect(
     );
 
     const lock = yield* Semaphore.make(1);
+    // Told of each permission a coordinator is given, to watch its time
+    const waits = yield* Queue.sliding<void>(1);
     const config = yield* Effect.serviceOption(ServerConfig);
 
     const find = (id: string) =>
@@ -347,7 +379,10 @@ export const layerSql = Layer.effect(
       });
     });
 
-    const hold = Effect.fn("Held.hold")(function* (handed: NewHeld) {
+    const hold = Effect.fn("Held.hold")(function* (
+      handed: NewHeld,
+      first?: CoordinatorId,
+    ) {
       const input = yield* withBlanks(handed);
 
       const outcome = yield* lock
@@ -389,7 +424,17 @@ export const layerSql = Layer.effect(
                 const permission =
                   input.kind === "permission" && input.choices.length === 0;
 
-                const choices = permission ? standardPermission : input.choices;
+                const choices = !permission
+                  ? input.choices
+                  : input.permission?.required === true
+                    ? listedPermission
+                    : standardPermission;
+
+                const asked =
+                  input.kind === "permission" &&
+                  input.permission?.required !== true
+                    ? first
+                    : undefined;
 
                 // An older worker's prompt is the command as it came, so a
                 // permission's secrets are hidden here too
@@ -412,7 +457,8 @@ export const layerSql = Layer.effect(
                 yield* sql`INSERT INTO held (
                   id, key, kind, coordinator, title, summary, recommendation,
                   choices, about, about_work, about_session, about_repo,
-                  about_number, urgent, area, state, created_at, permission
+                  about_number, urgent, area, state, created_at, permission,
+                  with_coordinator, ask_user_at
                 ) VALUES (
                   ${id}, ${input.key ?? null}, ${input.kind}, ${input.coordinator},
                   ${stored(input.title)}, ${stored(input.summary)}, ${recommendation ?? null},
@@ -421,7 +467,9 @@ export const layerSql = Layer.effect(
                   ${input.about.repo ?? null}, ${input.about.number ?? null},
                   ${input.urgent === true ? 1 : 0}, ${area}, 'open',
                   ${DateTime.formatIso(at)},
-                  ${context === undefined ? null : JSON.stringify(context)}
+                  ${context === undefined ? null : JSON.stringify(context)},
+                  ${asked ?? null},
+                  ${asked === undefined ? null : DateTime.formatIso(DateTime.addDuration(at, coordinatorTime))}
                 )`;
 
                 const superseded: Array<Held> = [];
@@ -485,6 +533,9 @@ export const layerSql = Layer.effect(
                 } satisfies Outcome;
               }),
             );
+
+            if (result.created && result.held.withCoordinator !== undefined)
+              yield* Queue.offer(waits, undefined);
 
             if (result.created || result.retitled)
               yield* PubSub.publish(changes, result.held);
@@ -667,6 +718,9 @@ export const layerSql = Layer.effect(
             answer.recordedBy = input.recordedBy;
 
           if (input.decidedBy !== undefined) answer.decidedBy = input.decidedBy;
+
+          if (current.kind === "permission" && input.note !== undefined)
+            answer.note = input.note;
 
           const encoded = encodeAnswer(answer);
 
@@ -1121,7 +1175,88 @@ export const layerSql = Layer.effect(
       );
     });
 
-    return Service.of({
+    /** Writes a change to a permission a coordinator still has, and publishes it. */
+    const moved = (change: Effect.Effect<ReadonlyArray<Row>, SqlError>) =>
+      lock.withPermit(
+        Effect.gen(function* () {
+          const [row] = yield* change.pipe(Effect.orDie);
+
+          if (row === undefined) return undefined;
+
+          const held = toHeld(row);
+
+          yield* PubSub.publish(changes, held);
+
+          return held;
+        }),
+      );
+
+    const passOn = Effect.fn("Held.passOn")(function* (
+      held: HeldId,
+      reason: string,
+      by?: Recorder,
+    ) {
+      const passed = {
+        reason: redactSecrets(reason),
+        at: DateTime.formatIso(yield* DateTime.now),
+        ...(by !== undefined && { by }),
+      };
+
+      return yield* moved(
+        sql<Row>`UPDATE held SET with_coordinator = NULL, ask_user_at = NULL,
+          passed_on = ${JSON.stringify(passed)}
+          WHERE id = ${held} AND state = 'open'
+          AND with_coordinator IS NOT NULL RETURNING *`,
+      );
+    });
+
+    const handOn = (held: HeldId, coordinator: CoordinatorId) =>
+      moved(
+        sql<Row>`UPDATE held SET with_coordinator = ${coordinator}
+          WHERE id = ${held} AND state = 'open'
+          AND with_coordinator IS NOT NULL RETURNING *`,
+      );
+
+    // The time is kept in the row, so a restart neither loses it nor starts it again
+    const passOnLate = Effect.gen(function* () {
+      const late = yield* sql<{ readonly id: string }>`SELECT id FROM held
+        WHERE state = 'open' AND ask_user_at <= ${DateTime.formatIso(yield* DateTime.now)}`;
+
+      for (const { id } of late)
+        yield* passOn(
+          decodeId(id),
+          `The coordinator didn't answer within ${Duration.toMinutes(coordinatorTime)} minutes.`,
+        );
+
+      // Each has the same time, so none held from now on is due before these
+      const [next] = yield* sql<{
+        readonly at: string | null;
+      }>`SELECT MIN(ask_user_at) AS at FROM held WHERE state = 'open'`;
+
+      if (next === undefined || next.at === null)
+        return yield* Queue.take(waits);
+
+      yield* Effect.sleep(
+        Duration.millis(
+          Date.parse(next.at) - DateTime.toEpochMillis(yield* DateTime.now),
+        ),
+      );
+    }).pipe(
+      Effect.catchCause((cause) =>
+        Effect.logError(
+          "Passing permissions on to the user failed",
+          cause,
+        ).pipe(Effect.andThen(Effect.sleep(retryAfter))),
+      ),
+    );
+
+    // Waits first, so the Inbox and the notifications are listening by then
+    yield* Effect.sleep(retryAfter).pipe(
+      Effect.andThen(Effect.forever(passOnLate)),
+      Effect.forkScoped,
+    );
+
+    const service = Service.of({
       asked: records.asked,
       settled: settledRequest,
       records: records.list,
@@ -1137,5 +1272,9 @@ export const layerSql = Layer.effect(
       markSent,
       changes: () => Stream.fromPubSub(changes),
     });
+
+    return Context.make(Service, service).pipe(
+      Context.add(Asking, { hold, passOn, handOn, often: records.often }),
+    );
   }),
 );

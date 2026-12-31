@@ -13,6 +13,7 @@ import {
   type RecordedPermission,
   replyFor,
 } from "@upkeep/api/held/Schema";
+import { permissionKind } from "@upkeep/api/held/permission-format";
 import { redactSecrets } from "@upkeep/api/held/redact";
 import { DateTime, Effect, Schema, Struct } from "effect";
 import type { SqlClient } from "effect/sql";
@@ -131,9 +132,10 @@ export const make = (sql: SqlClient.SqlClient) => {
     });
 
     yield* sql`INSERT INTO permission_records
-      (session, request, machine, asked_at, asked, required)
+      (session, request, machine, asked_at, asked, required, kind)
       VALUES (${input.session}, ${input.request}, ${input.machine}, ${at},
-        ${JSON.stringify(facts)}, ${input.required === true ? 1 : 0})
+        ${JSON.stringify(facts)}, ${input.required === true ? 1 : 0},
+        ${permissionKind(facts) ?? null})
       ON CONFLICT (session, request) DO NOTHING`;
 
     yield* sql`DELETE FROM permission_records WHERE asked_at < ${yield* cutoff}`;
@@ -199,5 +201,48 @@ export const make = (sql: SqlClient.SqlClient) => {
     });
   }, Effect.orDie);
 
-  return { asked, end, list };
+  /**
+   * The third request of a kind in a week, taken once for that kind and week,
+   * with every one of them. Requests on the user's list don't count.
+   */
+  const often = Effect.fnUntraced(function* (session: string, request: string) {
+    const now = yield* DateTime.now;
+    const week = DateTime.formatIso(DateTime.subtract(now, { days: 7 }));
+
+    const [this_] = yield* sql<{ readonly kind: string }>`SELECT kind
+      FROM permission_records WHERE session = ${session}
+      AND request = ${request} AND required = 0 AND kind IS NOT NULL`;
+
+    if (this_ === undefined) return undefined;
+
+    const same = yield* sql<Row>`SELECT asked_at, asked, ended
+      FROM permission_records WHERE kind = ${this_.kind} AND required = 0
+      AND asked_at >= ${week} ORDER BY asked_at`;
+
+    if (same.length < 3) return undefined;
+
+    const claimed = yield* sql`INSERT INTO permission_raised (kind, at)
+      VALUES (${this_.kind}, ${DateTime.formatIso(now)})
+      ON CONFLICT (kind) DO UPDATE SET at = excluded.at
+      WHERE permission_raised.at < ${week} RETURNING kind`;
+
+    if (claimed.length === 0) return undefined;
+
+    return {
+      kind: this_.kind,
+      requests: same.map((row) => {
+        const facts: RecordedPermission = JSON.parse(row.asked);
+
+        const ending: Ending | undefined =
+          row.ended === null ? undefined : JSON.parse(row.ended);
+
+        return Struct.assign(facts, {
+          at: row.asked_at,
+          ...(ending !== undefined && { ending }),
+        });
+      }),
+    };
+  }, Effect.orDie);
+
+  return { asked, end, list, often };
 };

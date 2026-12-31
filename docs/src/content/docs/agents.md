@@ -46,7 +46,10 @@ or a table.
 a permission or a wiki change the answer is the agent's own, shown everywhere as
 `Answered by the agent <session>`; on anything else it records an answer you gave
 in chat, shown as `Answered in chat, recorded by <session>`. Neither ever shows
-as yours. `upkeep_held_withdraw` pulls an item back, never
+as yours. A permission takes `allow-once` or `deny`, from the coordinator that
+has it, with a `note` on a lasting rule; `upkeep_held_escalate` passes it to you
+with a reason. One on your always-ask list is only yours. `upkeep_held_withdraw`
+pulls an item back, never
 answers it: it needs a `reason`, and the plugin stamps the session it was called
 from. A session may pull back only its own coordinator's items, and only a
 coordinator's session may pull back one with choices, such as a permission.

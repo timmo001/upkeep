@@ -36,6 +36,7 @@ export const toolTags = [
   "work.ownerOf",
   "held.hold",
   "held.answer",
+  "held.escalate",
   "held.withdraw",
   "sessions.start",
   "sessions.list",
@@ -119,7 +120,9 @@ const notes: Readonly<Record<string, string>> = {
   "work.update":
     "patch.status is a line shown under the work, { text, next?, until? } of up to 160 characters each: write it when the work waits on something Upkeep can't see, or is parked with nobody on it. null clears it. patch.place moves your coordinator's todo work in the queue: { to: 'top' }, { before: <work id> } or { after: <work id> }",
   "held.answer":
-    "Answers an item. On a permission or a wiki change the answer is your own, shown as 'Answered by the agent <this session>', never as the user's: answer a permission only when what it asks for is what the user asked for or plainly part of it, and say which and why. On anything else it records an answer the user gave you in chat, shown as 'Answered in chat, recorded by <this session>'",
+    "Answers an item. On a permission or a wiki change the answer is your own, shown as 'Answered by the agent <this session>', never as the user's: answer a permission only when what it asks for is what the user asked for or plainly part of it, and say which and why. A permission takes allow-once or deny only, from the coordinator that has it, with note { verdict: none | fix-rule | use-tool | new-allow, rule?, why }: whether a lasting rule makes sense (no, fix a rule that misreads a harmless command, point the command at a tool, or let agents do something new), the rule it would be, and one line on why. One on the user's list is only theirs. On anything else it records an answer the user gave you in chat, shown as 'Answered in chat, recorded by <this session>'",
+  "held.escalate":
+    "Passes a permission your coordinator has on to the user, saying why in reason, when you can't settle it. They get it at once; without an answer from you they get it after 5 minutes anyway",
   "held.withdraw":
     "Pulls back an open item of your own coordinator, never answers it: say why in reason, which Decisions, the Log and the Inbox show as 'Pulled back by <coordinator>: <reason>'. Only a coordinator's session pulls back an item with choices, such as a permission; an asks-you item then stays settled until GitHub shows new activity on it. An item already answered or closed is refused (AlreadyAnswered with the answer that stood, or HeldClosed), never pulled back",
 };

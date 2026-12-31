@@ -34,8 +34,7 @@
  * OpenCode is tried again on the next pass.
  */
 import type { HeldId } from "@upkeep/api/ids";
-import { CoordinatorId, SessionId } from "@upkeep/api/ids";
-import { Service as CoordinatorsService } from "@upkeep/api/coordinators/Service";
+import { SessionId } from "@upkeep/api/ids";
 import { type Held, replyFor } from "@upkeep/api/held/Schema";
 import {
   permissionContext,

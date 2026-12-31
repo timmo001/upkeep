@@ -49,6 +49,7 @@ export const restricted: Readonly<
   "held.settlePull": ["worker"],
   "held.pullFills": ["worker"],
   "held.withdraw": all,
+  "held.escalate": writers,
   "held.markSent": writers,
   "held.asked": ["worker"],
   "held.settled": ["worker"],

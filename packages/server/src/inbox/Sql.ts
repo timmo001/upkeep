@@ -1916,6 +1916,8 @@ export const layerSql = Layer.effectContext(
         return (item.urgent ||
           item.kind === "permission" ||
           item.about.thread !== undefined) &&
+          // A coordinator has it first
+          item.withCoordinator === undefined &&
           item.sent === undefined
           ? sendHeld({ held: item.id }).pipe(
               Effect.asVoid,

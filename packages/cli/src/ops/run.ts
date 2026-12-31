@@ -45,6 +45,7 @@ const stamped: ReadonlyMap<string, string> = new Map([
   ["coordinators.send", "session"],
   ["held.hold", "session"],
   ["held.answer", "session"],
+  ["held.escalate", "session"],
   ["held.withdraw", "session"],
   ["work.update", "session"],
   ["wiki.approve", "session"],

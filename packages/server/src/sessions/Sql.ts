@@ -49,6 +49,8 @@ import {
 } from "@upkeep/api/coordinators/checkpoint";
 import * as Held from "@upkeep/api/held/Service";
 import type { Held as HeldItem } from "@upkeep/api/held/Schema";
+import { fenced } from "@upkeep/api/held/permission-format";
+import { Asking } from "../held/Asking.ts";
 import { stoppedSubject } from "../held/stopped.ts";
 import {
   AutomationId,
@@ -585,6 +587,7 @@ export const layerSql = Layer.effectContext(
     const hooks = yield* CoordinatorHooks;
     const works = yield* Work.Service;
     const held = yield* Held.Service;
+    const asking = yield* Asking;
     const runs = yield* Runs.Service;
     const machines = yield* Machines.Service;
     const channel = yield* Channel;
@@ -817,9 +820,6 @@ export const layerSql = Layer.effectContext(
     const bootedAt = yield* DateTime.now;
 
     const scope = yield* Effect.scope;
-
-    // When each session last told its coordinator it was waiting, in ms
-    const waitedAt = new Map<string, number>();
 
     // Items opened in the last few seconds, by the coordinator they wake, and
     // how many items each of them superseded, counted from Held's changes
@@ -5601,7 +5601,8 @@ export const layerSql = Layer.effectContext(
         case "waiting":
           return {
             text: `${row.title} (${row.id}) is waiting: ${row.until ?? "on you"}. sessions.transcript reads its output.`,
-            wake: true,
+            // A permission prompt has one wake, from its held item, which has its id
+            wake: row.until?.startsWith("permission: ") !== true,
             final: false,
           };
         case "ended":
@@ -5752,9 +5753,6 @@ export const layerSql = Layer.effectContext(
 
       if (!said.wake) yield* note(said.text, after, "info", false);
       else {
-        if (after.state === "waiting")
-          waitedAt.set(after.id, DateTime.toEpochMillis(yield* DateTime.now));
-
         yield* wakeCoordinator(
           decodeCoordinatorId(after.owner_coordinator),
           "worker",
@@ -6766,9 +6764,6 @@ export const layerSql = Layer.effectContext(
     /** Items one coordinator is woken for within this long of each other come in one wake. */
     const gatherFor = Duration.seconds(3);
 
-    /** A session that told its coordinator it was waiting this recently has already said so: its permission prompt wakes no one. */
-    const waitingTold = Duration.minutes(1);
-
     const heldText = (items: ReadonlyArray<HeldItem>, to: CoordinatorId) => {
       const lines = (item: HeldItem) => {
         const repeats = repeated.get(item.id) ?? 0;
@@ -6803,6 +6798,60 @@ export const layerSql = Layer.effectContext(
 
     const markTold = (item: HeldItem) =>
       claimKey(toldKey(item), item.about.session ?? "");
+
+    const askText = (
+      item: HeldItem,
+      until: NonNullable<HeldItem["withCoordinator"]>["until"],
+    ) => {
+      const asked = item.permission;
+
+      return [
+        `Held permission ${item.id}: ${item.title}`,
+        ...(asked === undefined
+          ? [item.summary]
+          : [
+              `Session ${item.about.session ?? "unknown"}${item.about.work === undefined ? "" : `, ${item.about.work}`}${asked.repository === undefined ? "" : `, ${asked.repository}`} on ${asked.machine}. ${asked.sentence}.`,
+              fenced(asked.code, asked.language),
+            ]),
+        `Yours to answer until ${DateTime.formatIso(until)}, then the user's. Allow it once or deny it with upkeep_held_answer (choice allow-once or deny, with note { verdict, rule?, why }), or pass it on with upkeep_held_escalate and a reason. You can't give a lasting answer.`,
+      ].join("\n");
+    };
+
+    /**
+     * A permission's one wake, with its id: the coordinator that has it, else
+     * General, else it's the user's at once.
+     */
+    const askCoordinator = Effect.fnUntraced(function* (item: HeldItem) {
+      if (item.withCoordinator === undefined) return;
+
+      const told = yield* sql<{
+        readonly key: string;
+      }>`SELECT key FROM session_says WHERE key = ${toldKey(item)}`.pipe(
+        Effect.orDie,
+      );
+
+      if (told.length > 0) return;
+
+      const { coordinator, until } = item.withCoordinator;
+
+      for (const to of new Set([coordinator, general])) {
+        if (!(yield* hasLiveSession(to))) continue;
+
+        if (yield* tryWakeCoordinator(to, "held", askText(item, until))) {
+          yield* markTold(item);
+
+          if (to !== coordinator) yield* asking.handOn(item.id, to);
+
+          return;
+        }
+      }
+
+      yield* markTold(item);
+      yield* asking.passOn(
+        item.id,
+        "No coordinator could be woken to answer it.",
+      );
+    });
 
     /**
      * Wakes a coordinator once for what was held for it in the last few
@@ -6868,6 +6917,13 @@ export const layerSql = Layer.effectContext(
           (repeated.get(item.supersededBy) ?? 0) + 1,
         );
 
+      // A permission is never gathered with others: its coordinator hears at once
+      if (item.kind === "permission") {
+        if (item.state === "open") yield* askCoordinator(item);
+
+        return;
+      }
+
       if (
         item.state !== "open" ||
         !wakingKinds.includes(item.kind) ||
@@ -6897,20 +6953,6 @@ export const layerSql = Layer.effectContext(
       );
 
       if (told.length > 0) return;
-
-      const waited =
-        item.kind === "permission" && item.about.session !== undefined
-          ? waitedAt.get(item.about.session)
-          : undefined;
-
-      if (
-        waited !== undefined &&
-        now - waited < Duration.toMillis(waitingTold)
-      ) {
-        yield* markTold(item);
-
-        return;
-      }
 
       const origin =
         item.about.session === undefined

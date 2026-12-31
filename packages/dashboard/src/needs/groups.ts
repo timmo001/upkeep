@@ -48,7 +48,10 @@ export const askerOf = (item: Held) => {
 };
 
 export const needsOf = (open: ReadonlyArray<Held>): Needs => {
-  const shown = open.filter((item) => item.state === "open");
+  // A permission a coordinator has isn't his yet
+  const shown = open.filter(
+    (item) => item.state === "open" && item.withCoordinator === undefined,
+  );
 
   return {
     permissions: shown.filter((item) => item.kind === "permission"),
