@@ -9,11 +9,13 @@ import { Option, Schema } from "effect";
 import { join } from "node:path";
 
 const decodeRegistration = Schema.decodeUnknownOption(
-  Schema.fromJsonString(Schema.Struct({ pid: Schema.Number })),
+  Schema.fromJsonString(
+    Schema.Struct({ pid: Schema.Number, id: Schema.optional(Schema.Unknown) }),
+  ),
 );
 
-/** True when `service.json` under `XDG_STATE_HOME` or `~/.local/state` has this pid; false when it can't be read. */
-export const isOwnService = async (
+/** `service.json` under `XDG_STATE_HOME` or `~/.local/state` when it has this pid; undefined when it can't be read or names another. */
+export const ownRegistration = async (
   env: Readonly<Record<string, string | undefined>> = process.env,
   pid = process.pid,
 ) => {
@@ -24,15 +26,23 @@ export const isOwnService = async (
         ? undefined
         : join(env.HOME, ".local", "state");
 
-  if (state === undefined) return false;
+  if (state === undefined) return undefined;
 
   try {
     const found = decodeRegistration(
       await Bun.file(join(state, "opencode", "service.json")).text(),
     );
 
-    return Option.isSome(found) && found.value.pid === pid;
+    return Option.isSome(found) && found.value.pid === pid
+      ? found.value
+      : undefined;
   } catch {
-    return false;
+    return undefined;
   }
 };
+
+/** True when `service.json` names this pid. */
+export const isOwnService = async (
+  env: Readonly<Record<string, string | undefined>> = process.env,
+  pid = process.pid,
+) => (await ownRegistration(env, pid)) !== undefined;
