@@ -1351,12 +1351,17 @@ export class Composer extends LitElement {
     this.cleared = undefined;
   }
 
+  /** The skills the next send carries. With a note that it goes elsewhere there are none, as that coordinator may not have them: they stay in this draft. */
+  private get goingSkills() {
+    return this.note === undefined ? this.skills : [];
+  }
+
   /** Whether there is anything to send: text, or files or chips with or without it. */
   private get blank() {
     return (
       this.text.trim() === "" &&
       this.attached.length === 0 &&
-      this.skills.length === 0 &&
+      this.goingSkills.length === 0 &&
       this.items.length === 0
     );
   }
@@ -1399,7 +1404,8 @@ export class Composer extends LitElement {
     }
 
     const attachments = this.attached;
-    const skills = this.skills;
+    const held = this.skills;
+    const skills = this.goingSkills;
     const items = this.items;
     const draft = this.text;
 
@@ -1428,7 +1434,7 @@ export class Composer extends LitElement {
 
     this.text = "";
     this.attached = [];
-    this.setSkills([]);
+    this.setSkills(held.filter((each) => !skills.includes(each)));
     this.setItems([]);
     this.problem = undefined;
     this.recall = idle;
@@ -1459,7 +1465,7 @@ export class Composer extends LitElement {
     if (!accepted) {
       this.text = draft;
       this.attached = attachments;
-      this.setSkills(skills);
+      this.setSkills(held);
       this.setItems(items);
       this.problem = "Couldn't send that, try again";
       this.keep();
@@ -1542,7 +1548,7 @@ export class Composer extends LitElement {
     if (action === "compact" && this.attached.length > 0)
       return "/compact takes no files.";
 
-    if (action === "compact" && this.skills.length > 0)
+    if (action === "compact" && this.goingSkills.length > 0)
       return "/compact takes no skills.";
 
     if (action === "compact" && this.items.length > 0)
@@ -2160,6 +2166,13 @@ export class Composer extends LitElement {
 
     const starts = `${this.name} isn't running right now. Send starts a new session with your message.`;
 
+    const staying = this.skills.length - this.goingSkills.length;
+
+    const stays =
+      staying === 1
+        ? "The skill isn't sent: it stays here."
+        : "The skills aren't sent: they stay here.";
+
     return html`<p
       class="note"
       id="instead"
@@ -2171,7 +2184,11 @@ export class Composer extends LitElement {
         <path d=${phInfo}></path>
       </svg>
       <span
-        >${[this.note, this.starts ? starts : undefined]
+        >${[
+          this.note,
+          staying > 0 ? stays : undefined,
+          this.starts ? starts : undefined,
+        ]
           .filter((part) => part !== undefined)
           .join(" ")}</span
       >

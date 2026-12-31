@@ -3,6 +3,7 @@ import "@timmo001/groundwork-ui/define/gw-expansion.ts";
 import { GwExpansion } from "@timmo001/groundwork-ui/gw-expansion.ts";
 import type { TranscriptMessage } from "@upkeep/api/sessions/Schema";
 import { css, html, nothing } from "lit";
+import { capitalised } from "../sessions/title.ts";
 import type { AgentsView } from "./agent-card.ts";
 
 export const toldFold = (message: TranscriptMessage, view: AgentsView) => {
@@ -32,7 +33,7 @@ export const toldFold = (message: TranscriptMessage, view: AgentsView) => {
           <a
             href=${view.href(said.session)}
             @click=${(event: MouseEvent) => view.pick(event, said.session)}
-            >${said.title}</a
+            >${capitalised(said.title)}</a
           >
           <span>${said.text}</span>
         </p>`,
