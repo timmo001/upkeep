@@ -56,11 +56,23 @@ const shownLength = 80;
 
 const unique = (names: ReadonlyArray<string>) => [...new Set(names)];
 
-/** The project's folder as `.`, so a worktree or another clone compares alike. */
-const relative = (project: string) => {
-  const folder = new RegExp(`${RegExp.escape(project)}(?![\\w.-])`, "g");
+/**
+ * Stands for the checkout's folder in what's hashed. It has NULs, and a request
+ * with one gets no exact answer, so nothing it says can be taken for it.
+ */
+const checkout = "\0checkout\0";
 
-  return (text: string) => text.replace(folder, ".");
+/** The checkout's folder marked, so a worktree or another clone compares alike. */
+const relative = (root: string | undefined) => {
+  if (root === undefined) return (text: string) => text;
+
+  // Only a path that starts there, and is it or is inside it
+  const folder = new RegExp(
+    `(?<![^\\s"'=<>|;&(])${RegExp.escape(root)}(?![^\\s"'/<>|;&)])`,
+    "g",
+  );
+
+  return (text: string) => text.replace(folder, checkout);
 };
 
 /** A value with every string changed and every object's keys in order. */
@@ -97,13 +109,24 @@ const exactOf = Effect.fnUntraced(function* (input: RecordedPermission) {
     directory === undefined ||
     (isShell && command === undefined) ||
     (name !== undefined && input.input === undefined) ||
-    (!isShell && name === undefined && !plain.test(action))
+    (!isShell && name === undefined && !plain.test(action)) ||
+    JSON.stringify([action, command, resources, workdir, input.input]).includes(
+      "\\u0000",
+    )
   )
     return undefined;
 
-  const project = directory.replace(/(?<=.)\/+$/, "");
-  const here = relative(project);
-  const folder = here(workdir ?? project);
+  const here = relative(input.root?.replace(/(?<=.)\/+$/, ""));
+  const session = directory.replace(/(?<=.)\/+$/, "");
+
+  // Where it runs, in full: the same relative folder from two places isn't one
+  const folder = here(
+    !workdir
+      ? session
+      : workdir.startsWith("/")
+        ? workdir
+        : `${session}/${workdir}`,
+  );
 
   const given = input.input ?? null;
 
@@ -113,8 +136,15 @@ const exactOf = Effect.fnUntraced(function* (input: RecordedPermission) {
       ? ""
       : JSON.stringify(mapped(given, here));
 
+  // The checkout's repository too: a call naming another still reads from here
   const hash = yield* sha256HexText(
-    JSON.stringify([here(action), text, resources.map(here), folder]),
+    JSON.stringify([
+      here(action),
+      text,
+      resources.map(here),
+      folder,
+      input.repository ?? null,
+    ]),
   ).pipe(Effect.orDie);
 
   const hidden = () =>
@@ -134,7 +164,7 @@ const exactOf = Effect.fnUntraced(function* (input: RecordedPermission) {
     hash,
     shown: redactSecrets(shown),
     resources: resources.map(redactSecrets),
-    folder,
+    folder: folder.replace(checkout, "."),
   };
 });
 
@@ -153,16 +183,17 @@ export const lastingOf = Effect.fnUntraced(function* (
     action: redactSecrets(input.action),
     ...(repository !== undefined && { repository }),
     workRepos: input.workRepos ?? [],
-    ...(kinds !== undefined && {
-      kinds: kinds.map((kind) =>
-        named === undefined
-          ? kind
-          : kind
-              .split(" ")
-              .map((word) => (word === named ? "@" : word))
-              .join(" "),
-      ),
-    }),
+    ...(kinds !== undefined &&
+      kinds.length > 0 && {
+        kinds: kinds.map((kind) =>
+          named === undefined
+            ? kind
+            : kind
+                .split(" ")
+                .map((word) => (word === named ? "@" : word))
+                .join(" "),
+        ),
+      }),
     ...(exact !== undefined && { exact }),
   } satisfies Lasting;
 });
@@ -175,15 +206,23 @@ const list = (items: ReadonlyArray<string>) =>
 const code = (text: string) =>
   text.includes("`") ? `"${text}"` : `\`${text}\``;
 
-/** The kinds as a label names them: `cd` and `echo` only when alone. */
+/** The kinds a label names, and those it leaves out: `cd` and `echo` beside others. */
 const named = (kinds: ReadonlyArray<string>) => {
   const names = unique(
     kinds.map((kind) => kind.replace(/^shell /, "").replaceAll(" @", "")),
   );
 
   const main = names.filter((name) => name !== "cd" && name !== "echo");
+  const shown = main.length > 0 ? main : names;
+  const rest = names.filter((name) => !shown.includes(name));
 
-  return list((main.length > 0 ? main : names).map(code));
+  return {
+    label: list(shown.map(code)),
+    also:
+      rest.length > 0
+        ? `Also covers ${list(rest.map(code))} beside it.`
+        : undefined,
+  };
 };
 
 const shortened = (text: string) => {
@@ -212,30 +251,19 @@ export const choicesFor = (lasting: Lasting | undefined) => {
   if (lasting === undefined) return { before, after };
 
   const { repository, kinds, exact } = lasting;
-  const what = kinds && named(kinds);
+  const names = kinds && named(kinds);
+  const what = names?.label;
 
-  const covered =
-    kinds && list(unique(kinds.map((k) => k.replace(/^shell /, ""))).map(code));
-
+  // Only what the label doesn't say
   const offer = (
     to: Array<Choice>,
     id: LastingChoice,
     label: string,
-    where: string,
-  ) =>
-    to.push({
-      id,
-      label,
-      detail: `Covers ${where}, on every machine. It can be removed in Settings.`,
-    });
+    detail = names?.also,
+  ) => to.push({ id, label, ...(detail !== undefined && { detail }) });
 
   if (what !== undefined && repository !== undefined)
-    offer(
-      before,
-      "allow-project",
-      `Always allow ${what} in ${repository}`,
-      `${covered} when asked in ${repository}`,
-    );
+    offer(before, "allow-project", `Always allow ${what} in ${repository}`);
 
   if (exact !== undefined && repository !== undefined) {
     // For a folder the exact answer and its kind are the same thing
@@ -244,7 +272,7 @@ export const choicesFor = (lasting: Lasting | undefined) => {
         before,
         "allow-exact",
         `Always allow only ${code(shortened(exact.shown))} in ${repository}`,
-        `exactly this command or call, run from the same folder, in ${repository}`,
+        "Only these exact words, from the same folder.",
       );
   }
 
@@ -253,12 +281,7 @@ export const choicesFor = (lasting: Lasting | undefined) => {
   const work = workOf(lasting);
 
   if (work !== undefined)
-    offer(
-      before,
-      "allow-work",
-      `Always allow ${what} in ${list(work)}`,
-      `${covered} when asked in ${list(work)}`,
-    );
+    offer(before, "allow-work", `Always allow ${what} in ${list(work)}`);
 
   if (repository !== undefined) {
     const owner = repository.split("/").at(-2);
@@ -267,15 +290,16 @@ export const choicesFor = (lasting: Lasting | undefined) => {
       after,
       "allow-owner",
       `Always allow ${what} in all ${owner} repositories`,
-      `${covered} when asked in any ${owner} repository`,
     );
   }
+
+  const machines = "Also asks Machines to put it in every agent's rules.";
 
   offer(
     after,
     "allow-everywhere",
     `Always allow ${what} everywhere`,
-    `${covered} in every repository and folder, and asks Machines to add it to the global rules`,
+    names?.also === undefined ? machines : `${names.also} ${machines}`,
   );
 
   return { before, after };
@@ -341,8 +365,10 @@ const covers = (row: Row, lasting: Lasting) => {
   if (row.match === "exact") return row.hash === lasting.exact?.hash;
 
   const kinds: ReadonlyArray<string> = JSON.parse(row.kinds);
+  const asked = lasting.kinds ?? [];
 
-  return lasting.kinds?.every((kind) => kinds.includes(kind)) === true;
+  // `every` of nothing is true, so no kinds is never covered
+  return asked.length > 0 && asked.every((kind) => kinds.includes(kind));
 };
 
 export const make = (sql: SqlClient.SqlClient) => {

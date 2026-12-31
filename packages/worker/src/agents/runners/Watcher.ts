@@ -170,17 +170,26 @@ export const make = Effect.gen(function* () {
   const holds = new Map<HeldId, Hold>();
   const git = yield* Git.make;
 
+  // What Git says of a folder; nothing when it isn't one, or there's no Git
+  const ask = (directory: string, args: ReadonlyArray<string>) =>
+    git.attempt(args, { cwd: directory }).pipe(
+      Effect.map((out) => (out.exitCode === 0 ? out.stdout : undefined)),
+      Effect.orElseSucceed(() => undefined),
+    );
+
   const permissions = makePermissions({
     oc,
     held,
     machine: identity.machine,
     repositoryOf: (directory) =>
-      git.attempt(["remote", "get-url", "origin"], { cwd: directory }).pipe(
+      ask(directory, ["remote", "get-url", "origin"]).pipe(
         Effect.map((origin) =>
-          origin.exitCode === 0 ? repoOfRemote(origin.stdout) : undefined,
+          origin === undefined ? undefined : repoOfRemote(origin),
         ),
-        // Not a folder any more, or no Git to ask
-        Effect.orElseSucceed(() => undefined),
+      ),
+    rootOf: (directory) =>
+      ask(directory, ["rev-parse", "--show-toplevel"]).pipe(
+        Effect.map((top) => top?.replace(/\r?\n$/, "")),
       ),
   });
 

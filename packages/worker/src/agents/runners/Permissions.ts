@@ -87,8 +87,10 @@ export const make = (options: {
   readonly repositoryOf: (
     directory: string,
   ) => Effect.Effect<string | undefined>;
+  /** The top of the checkout a folder is in. */
+  readonly rootOf: (directory: string) => Effect.Effect<string | undefined>;
 }) => {
-  const { oc, held, repositoryOf } = options;
+  const { oc, held, repositoryOf, rootOf } = options;
   const followed = new Map<string, Followed>();
 
   const factsOf = Effect.fnUntraced(function* (
@@ -105,6 +107,8 @@ export const make = (options: {
     const repository = decodeRepo(
       directory === undefined ? undefined : yield* repositoryOf(directory),
     );
+
+    const root = directory === undefined ? undefined : yield* rootOf(directory);
 
     const session = decodeSession(request.sessionID);
     const parent = decodeSession(found?.parentID);
@@ -126,6 +130,7 @@ export const make = (options: {
       ...(Option.isSome(parent) && { parent: parent.value }),
       ...(found?.agent != null && { agent: found.agent }),
       ...(directory !== undefined && { directory }),
+      ...(root !== undefined && { root }),
       ...(Option.isSome(repository) && { repository: repository.value }),
       ...(request.source?.id !== undefined && { call: request.source.id }),
       action: request.action,

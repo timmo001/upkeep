@@ -436,8 +436,8 @@ and, where Upkeep can tell exactly what was asked, lasting answers, each saying
 what it covers before you give it:
 
 - **Always allow** that kind of command in this repository.
-- **Always allow only** this exact command or call in this repository: nothing
-  longer and nothing different.
+- **Always allow only** this exact command or call in this repository, from the
+  same folder of it: nothing longer and nothing different.
 - **Always allow** the kind in every repository of the work, when it spans more
   than one.
 - Below **Deny**, the kind in all of the owner's repositories, or everywhere.

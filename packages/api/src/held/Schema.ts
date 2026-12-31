@@ -145,6 +145,10 @@ export type LastingChoice = typeof LastingChoice.Type;
 
 export const isLasting = Schema.is(LastingChoice);
 
+/** What every lasting answer shares, for a card to say once. */
+export const lastingScope =
+  "A lasting answer covers every machine, until you remove it in Settings.";
+
 /** OpenCode's three replies to a permission. */
 export const PermissionReply = Schema.Literals(["once", "always", "reject"]);
 
@@ -896,6 +900,8 @@ export const AskedPermission = Schema.Struct({
   input: Schema.optionalKey(Schema.Json),
   /** Where the command or call acts: its own folder, else the session's. */
   workdir: Schema.optionalKey(Schema.String),
+  /** The top of the checkout the directory is in; unset outside one. */
+  root: Schema.optionalKey(Schema.String),
 });
 
 export interface AskedPermission extends Schema.Schema.Type<
@@ -1013,7 +1019,7 @@ export const StandingAnswer = Schema.Struct({
   /** An `exact` answer's command or call, secrets hidden. */
   shown: Schema.optionalKey(Schema.String),
   resources: Schema.optionalKey(Schema.Array(Schema.String)),
-  /** Where an `exact` answer's command runs, from the project's folder. */
+  /** Where an `exact` answer's command runs, `.` for the checkout's folder. */
   folder: Schema.optionalKey(Schema.String),
   reach: Schema.Literals(["repos", "owner", "everywhere"]),
   /** For `repos`. */

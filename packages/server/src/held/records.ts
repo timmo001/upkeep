@@ -156,6 +156,7 @@ export const make = (sql: SqlClient.SqlClient) => {
       "command",
       "input",
       "workdir",
+      "root",
       "workRepos",
     ]);
 

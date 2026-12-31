@@ -17,7 +17,14 @@
  * can't list the linked ones doesn't stop a pass.
  */
 /* oxlint-disable timmo-effect/prefer-platform-services -- the fixtures need synchronous real files, outside the service under test */
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import {
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { Service as HeldService } from "@upkeep/api/held/Service";
@@ -140,7 +147,7 @@ const hearing = (
 
   recording.known.add(session.id);
 
-  return { base, relay, session };
+  return { base, relay, session, recording };
 };
 
 test("a request a lasting answer covers is allowed once, with no card", async () => {
@@ -155,6 +162,37 @@ test("a request a lasting answer covers is allowed once, with no card", async ()
 
   expect(fake.count(replyRoute)).toBe(1);
   expect(await base.runPromise(held)).toEqual([]);
+
+  await base.dispose();
+});
+
+test("a request says where its checkout starts, from a session in a folder of it", async () => {
+  const checkout = `${realpathSync(root)}/repo`;
+  const asked: Array<[string | undefined, string | undefined]> = [];
+
+  mkdirSync(`${checkout}/sub`, { recursive: true });
+  execFileSync("git", ["init", "--quiet", checkout]);
+
+  const { base, relay, recording } = hearing((real) => (input) => {
+    asked.push([input.directory, input.root]);
+
+    return real.asked(input);
+  });
+
+  const inside = fake.seed({
+    title: "u",
+    directory: `${checkout}/sub`,
+    metadata: { upkeep: { key: "u", title: "u" } },
+  });
+
+  recording.known.add(inside.id);
+
+  const { pass } = await base.runPromise(relay);
+
+  fake.ask(inside.id, "Run ls");
+  await base.runPromise(pass);
+
+  expect(asked).toEqual([[`${checkout}/sub`, checkout]]);
 
   await base.dispose();
 });

@@ -10,6 +10,7 @@ import { CoordinatorId, MachineId, RepoSlug, SessionId } from "@upkeep/api/ids";
 import { Effect, type Scope, Schema, Struct } from "effect";
 import { TestClock } from "effect/testing";
 import { SqlClient } from "effect/sql";
+import { make as makeStanding } from "./standing.ts";
 import { harness, type Pieces } from "./testing.ts";
 
 const coordinator = Schema.decodeUnknownSync(CoordinatorId)("general");
@@ -46,6 +47,7 @@ const shell = (command: string, extra: Partial<Asked> = {}): Asked => ({
   session,
   machine: machine("desk"),
   directory: project,
+  root: project,
   repository: app,
   action: "shell",
   resources: [command],
@@ -193,9 +195,33 @@ test("limit 3: always is that kind in the project, only is the exact command, wi
     ["allow-owner", "Always allow `git push` in all timmo001 repositories"],
     ["allow-everywhere", "Always allow `git push` everywhere"],
   ]);
-  expect(card.choices[1]?.detail).toBe(
-    "Covers `git push` when asked in timmo001/app, on every machine. It can be removed in Settings.",
-  );
+  // A detail says only what its label doesn't
+  expect(card.choices.map((choice) => choice.detail)).toEqual([
+    undefined,
+    undefined,
+    "Only these exact words, from the same folder.",
+    undefined,
+    undefined,
+    undefined,
+    "Also asks Machines to put it in every agent's rules.",
+  ]);
+
+  const chained = await run(ask(shell("cd src && git status && echo done")));
+  const also = "Also covers `cd` and `echo` beside it.";
+
+  expect(
+    chained.card.choices.map((choice) => [choice.id, choice.detail]),
+  ).toEqual([
+    ["allow-once", undefined],
+    ["allow-project", also],
+    ["allow-exact", "Only these exact words, from the same folder."],
+    ["deny", undefined],
+    ["allow-owner", also],
+    [
+      "allow-everywhere",
+      `${also} Also asks Machines to put it in every agent's rules.`,
+    ],
+  ]);
 });
 
 test("limit 4: each saved answer says what it covers, when it was given and last used, and removed it answers no longer", async () => {
@@ -302,6 +328,107 @@ test("an exact answer covers that command from that folder, and nothing longer o
   expect(result.others).toEqual(Array(5).fill(undefined));
 });
 
+/** Saves the first as an exact answer and says whether it covers the second. */
+const reaches = (saved: Asked, asked: Asked) =>
+  run(
+    Effect.gen(function* () {
+      yield* save(saved, "allow-exact");
+
+      const [found] = yield* covering([asked]);
+
+      return found !== undefined;
+    }),
+  );
+
+const clone = "/srv/clones/app";
+
+const inClone = (command: string) =>
+  shell(command, { directory: clone, root: clone, workdir: clone });
+
+test("the project's folder compares as no word a command or input can say", async () => {
+  const api = (path: string, extra: Partial<Asked> = {}) =>
+    tool("gh.api", "DELETE files", { path }, extra);
+
+  const there = (path: string) =>
+    api(path, { directory: clone, root: clone, workdir: clone });
+
+  const covered = [
+    await reaches(api("."), api(project)),
+    // A path only is the project's when it starts and ends there
+    await reaches(api(`/backup${project}`), there(`/backup${clone}`)),
+    await reaches(api(`${project}~`), there(`${clone}~`)),
+    await reaches(api(`${project}/dist`), there(`${clone}/dist`)),
+    // A shell command is compared as it was written
+    await reaches(shell("ls -a ."), shell(`ls -a ${project}`)),
+  ];
+
+  expect(covered).toEqual([false, false, false, true, false]);
+
+  const { card } = await run(ask(api("\0project\0")));
+
+  expect(ids(card)).not.toContain("allow-exact");
+});
+
+test("an exact answer is for one place in the repository", async () => {
+  const sub = `${project}/dist`;
+
+  const from = (command: string, extra: Partial<Asked> = {}) =>
+    shell(command, { directory: sub, workdir: sub, ...extra });
+
+  // A call naming one repository reads its files from the checkout it's in
+  const release = (extra: Partial<Asked> = {}) =>
+    tool("gh.release_upload", "v1", { repo: lib, files: ["a.zip"] }, extra);
+
+  const covered = [
+    await reaches(from("chmod -R 700 ."), shell("chmod -R 700 .")),
+    await reaches(
+      from(`chmod -R 700 ${sub}`),
+      shell(`chmod -R 700 ${project}`),
+    ),
+    // The same folder of another clone is the same place
+    await reaches(
+      from("chmod -R 700 ."),
+      shell("chmod -R 700 .", {
+        directory: `${clone}/dist`,
+        root: clone,
+        workdir: `${clone}/dist`,
+      }),
+    ),
+    // A folder given from the session's own
+    await reaches(
+      shell("ls", { workdir: "dist" }),
+      from("ls", { workdir: "dist" }),
+    ),
+    // Outside a checkout, or from an older worker, only the very same folder
+    await reaches(
+      Struct.omit(shell("chmod -R 700 ."), ["root"]),
+      Struct.omit(inClone("chmod -R 700 ."), ["root"]),
+    ),
+    await reaches(release(), release({ repository: lib })),
+  ];
+
+  expect(covered).toEqual([false, false, true, false, false, false]);
+});
+
+test("an answer never covers a request with no kinds at all", async () => {
+  const found = await run(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+
+      yield* save(shell("git status"), "allow-project");
+
+      return yield* makeStanding(sql).find({
+        action: "shell",
+        repository: app,
+        workRepos: [],
+        kinds: [],
+      });
+    }),
+  );
+
+  expect(found).toBeUndefined();
+});
+
 test("a kind covers a compound command only when every part is covered", async () => {
   const result = await run(
     Effect.gen(function* () {
@@ -321,7 +448,12 @@ test("a kind covers a compound command only when every part is covered", async (
 
 test("a project's answer reaches its worktrees, other clones and machines, and no other repository or scratch folder", async () => {
   const at = (directory: string, extra: Partial<Asked> = {}) =>
-    shell("git status", { directory, workdir: directory, ...extra });
+    shell("git status", {
+      directory,
+      root: directory,
+      workdir: directory,
+      ...extra,
+    });
 
   const result = await run(
     Effect.gen(function* () {
@@ -348,6 +480,7 @@ test("a project's answer reaches its worktrees, other clones and machines, and n
         elsewhere: yield* covering([
           shell("mise run check", {
             directory: "/srv/clones/app",
+            root: "/srv/clones/app",
             workdir: "/srv/clones/app",
           }),
         ]),
