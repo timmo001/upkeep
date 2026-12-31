@@ -5,10 +5,13 @@
  */
 import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-expansion.ts";
+import "@timmo001/groundwork-ui/define/gw-skeleton.ts";
+import { measureLayout } from "@timmo001/groundwork-ui/motion.ts";
 import type { StandingAnswer } from "@upkeep/api/held/Schema";
 import * as HeldService from "@upkeep/api/held/Service";
-import { Cause, DateTime, Effect, Predicate, Schedule } from "effect";
-import { css, html, nothing } from "lit";
+import { DateTime, Effect, Schedule } from "effect";
+import { css, html, nothing, type PropertyValues } from "lit";
+import { repeat } from "lit/directives/repeat.js";
 import { spans } from "../permission/details.ts";
 import { Sheet } from "../search/sheet.ts";
 import type { Remote } from "../shell/remote.ts";
@@ -63,7 +66,7 @@ export class SavedAnswers extends Sheet {
     confirm: { attribute: false },
     answers: { state: true },
     removing: { state: true },
-    failure: { state: true },
+    failed: { state: true },
   };
 
   static override readonly styles = css`
@@ -99,6 +102,10 @@ export class SavedAnswers extends Sheet {
       flex: 1;
       min-width: 0;
     }
+    gw-expansion {
+      display: block;
+      margin-block-start: var(--gw-space-2);
+    }
     code {
       font-family: var(--gw-font-mono, monospace);
     }
@@ -119,7 +126,8 @@ export class SavedAnswers extends Sheet {
   declare confirm: Confirm | undefined;
   declare private answers: ReadonlyArray<StandingAnswer> | undefined;
   declare private removing: string | undefined;
-  declare private failure: string | undefined;
+  declare private failed: boolean | undefined;
+  private slide: (() => void) | undefined;
 
   protected override opened(remote: Remote) {
     this.calls.run(
@@ -146,24 +154,15 @@ export class SavedAnswers extends Sheet {
     if (remote === undefined || this.removing !== undefined) return;
 
     this.removing = answer.id;
-    this.failure = undefined;
+    this.failed = false;
     this.calls.run(
       remote,
       Effect.flatMap(HeldService.Service, (held) =>
         held.removeStanding({ standing: answer.id }),
       ).pipe(
         Effect.andThen(this.load()),
-        Effect.catchCause((cause) =>
-          Effect.sync(() => {
-            const error = Cause.squash(cause);
-
-            this.failure =
-              Predicate.hasProperty(error, "message") &&
-              Predicate.isString(error.message)
-                ? error.message
-                : "It didn't go through. Try again.";
-          }),
-        ),
+        // The server's own words say nothing the user can act on
+        Effect.catchCause(() => Effect.sync(() => (this.failed = true))),
         Effect.ensuring(Effect.sync(() => (this.removing = undefined))),
       ),
     );
@@ -217,31 +216,61 @@ export class SavedAnswers extends Sheet {
     </li>`;
   }
 
+  override willUpdate(changed: PropertyValues) {
+    const list = this.renderRoot.querySelector("ul");
+
+    // The rest slide to close the gap an answer leaves, or to make room for one
+    if (list !== null && changed.has("answers"))
+      this.slide = measureLayout(list);
+  }
+
+  override updated() {
+    this.slide?.();
+    this.slide = undefined;
+  }
+
   override render() {
-    if (this.answers === undefined) return nothing;
+    if (this.answers === undefined)
+      return html`<gw-skeleton-lines
+        lines="6"
+        aria-busy="true"
+      ></gw-skeleton-lines>`;
 
     const groups = [...grouped(this.answers)];
 
     return html`${
-      this.failure === undefined
-        ? nothing
-        : html`<p class="failed" role="alert">${this.failure}</p>`
-    }
-    ${
-      this.answers.length === 0
-        ? html`<p class="muted" data-none>
-            None yet. An “Always allow” answer to a permission request is saved
-            here.
-          </p>`
-        : groups.map(
-            ([heading, answers]) =>
-              // One group needs no heading: its labels say what it covers
-              html`${groups.length > 1 ? html`<h3>${heading}</h3>` : nothing}
-                <ul>
-                  ${answers.map((answer) => this.row(answer))}
-                </ul>`,
-          )
-    }`;
+        this.failed
+          ? html`<p class="failed" role="alert">
+              Couldn't remove this answer. Try again.
+            </p>`
+          : nothing
+      }
+      <ul>
+        ${repeat(
+          groups,
+          ([heading]) => heading,
+          ([heading, answers]) =>
+            // One group needs no heading: its labels say what it covers
+            html`${
+              groups.length > 1
+                ? html`<li role="presentation"><h3>${heading}</h3></li>`
+                : nothing
+            }
+            ${repeat(
+              answers,
+              (answer) => answer.id,
+              (answer) => this.row(answer),
+            )}`,
+        )}
+      </ul>
+      ${
+        this.answers.length === 0
+          ? html`<p class="muted" data-none>
+              None yet. An “Always allow” answer to a permission request is saved
+              here.
+            </p>`
+          : nothing
+      }`;
   }
 }
 
