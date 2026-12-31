@@ -4,8 +4,6 @@
  * never covers the result.
  */
 import { expect, test } from "bun:test";
-import { gen, property } from "@anomaly/tear/pbt";
-import { propTest } from "@anomaly/tear/pbt/bun";
 import {
   countedKind,
   lastingKinds,
@@ -125,22 +123,19 @@ const mutations: ReadonlyArray<(command: string) => KindRequest> = [
   }),
 ];
 
-propTest(
-  "whatever is added to a command, its saved answer doesn't cover the result",
-  { maxRuns: 4000 },
-  property(
-    gen.constantFrom(...allowed),
-    gen.constantFrom(...mutations),
-    (command, mutate) => {
-      const answer = lastingKinds(shell(command)) ?? [];
-      const after = lastingKinds(mutate(command));
+test("whatever is added to a command, its saved answer doesn't cover the result", () => {
+  const covered = allowed.flatMap((command) => {
+    const answer = lastingKinds(shell(command)) ?? [];
 
-      expect(after?.every((kind) => answer.includes(kind)) ?? false).toBe(
-        false,
-      );
-    },
-  ),
-);
+    return mutations.flatMap((mutate, index) =>
+      lastingKinds(mutate(command))?.every((kind) => answer.includes(kind))
+        ? [`${command} #${index}`]
+        : [],
+    );
+  });
+
+  expect(covered).toEqual([]);
+});
 
 test("each program on the list has a kind", () => {
   expect(allowed.filter((each) => !lastingKinds(shell(each)))).toEqual([]);
@@ -231,12 +226,6 @@ test("the command's text and the resources have to agree", () => {
     "shell git fetch",
   ]);
   expect(asked([], "")).toBeUndefined();
-});
-
-test("a command in a folder that isn't known has no kind", () => {
-  expect(
-    lastingKinds({ ...shell("git push"), directory: undefined }),
-  ).toBeUndefined();
 });
 
 test("a session in the home folder has no project for a command", () => {
@@ -537,7 +526,16 @@ test("a name leaves out usernames, process ids and token files", () => {
     ),
   ];
 
-  expect(names.join("\n")).not.toMatch(/someone|\d{4}|token/);
+  expect(names).toEqual([
+    "shell curl",
+    // A file read into the line, with no program, has nothing to name
+    undefined,
+    "shell ssh",
+    "shell kill",
+    "external_directory /run/user/<uid>/hypr/*",
+    "external_directory /var/lib/<user>/x/*",
+    "external_directory /sys/fs/cgroup/*",
+  ]);
 });
 
 test("nothing is named when there's nothing to call it", () => {

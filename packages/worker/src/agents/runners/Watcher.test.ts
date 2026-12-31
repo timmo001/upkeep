@@ -160,7 +160,7 @@ test("a request a lasting answer covers is allowed once, with no card", async ()
   fake.ask(session.id, "Run ls");
   await base.runPromise(pass);
 
-  expect(fake.count(replyRoute)).toBe(1);
+  expect(fake.replies.map((reply) => reply.decision)).toEqual(["once"]);
   expect(await base.runPromise(held)).toEqual([]);
 
   await base.dispose();

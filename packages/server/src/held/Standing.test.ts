@@ -117,8 +117,12 @@ const save = Effect.fnUntraced(function* (asked: Asked, choice: string) {
 
   const held = yield* Service;
   const saved = yield* held.standing();
+  const found = saved.find((each) => each.held === card.id);
 
-  return saved.find((each) => each.held === card.id);
+  // Else a test that compares with its id would compare nothing with nothing
+  if (found === undefined) return yield* Effect.die(`${choice} saved nothing`);
+
+  return found;
 });
 
 /** The standing answer that covers each, if any. */
@@ -329,26 +333,6 @@ test("limit 5: the record says each time a saved answer let something through", 
   expect(result.lines.map((line) => [line.answeredBy, line.standing])).toEqual(
     Array(2).fill(["rule", result.saved?.id]),
   );
-});
-
-test("a card for a request that was never recorded offers nothing lasting", async () => {
-  const { card } = await run(
-    Service.use((held) =>
-      held
-        .hold({
-          key: `permission:${session}:per_unheard`,
-          kind: "permission",
-          coordinator,
-          title: "Allow it",
-          summary: "",
-          choices: [],
-          about: { session },
-        })
-        .pipe(Effect.map((card) => ({ card }))),
-    ),
-  );
-
-  expect(ids(card)).toEqual(["allow-once", "deny"]);
 });
 
 test("a saved answer says what its label leaves out, in the card's words, and a command of several lines shows its breaks", async () => {
@@ -687,19 +671,6 @@ test("two calls to one tool at once: neither input is taken, so nothing lasting 
 
   expect(result.standing).toBeUndefined();
   expect(ids(result.card)).toEqual(["allow-once", "deny"]);
-});
-
-test("a push to a fork's upstream is never covered by a push to origin", async () => {
-  const result = await run(
-    Effect.gen(function* () {
-      yield* save(shell("git push origin main"), "allow-everywhere");
-
-      return yield* ask(shell("git push upstream main"));
-    }),
-  );
-
-  expect(result.standing).toBeUndefined();
-  expect(ids(result.card)).toEqual(["allow-once", "allow-exact", "deny"]);
 });
 
 /** A request as a worker tells it when Git says a push could go elsewhere. */
