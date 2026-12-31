@@ -23,7 +23,18 @@ const shell = (command: string, workdir?: string): KindRequest => ({
   workdir,
 });
 
-const tool = (name: string, rest?: string): KindRequest => {
+/** What a plain call of a tool was given: the least that says what it does. */
+const plain = (name: string, rest: string | undefined): object => {
+  if (name === "mise.run") return { tasks: [rest] };
+
+  if (name === "bun.run") return { script: rest };
+
+  return /push_with_lease|stack_(push|submit|sync|link)$/.test(name)
+    ? { remote: "origin" }
+    : {};
+};
+
+const tool = (name: string, rest?: string, input?: object): KindRequest => {
   const [namespace, short = ""] = name.split(".");
   const target = rest === undefined ? short : `${short} ${rest}`;
 
@@ -32,6 +43,7 @@ const tool = (name: string, rest?: string): KindRequest => {
     resources: [`${namespace}_${target}`],
     directory: project,
     workdir: project,
+    input: input ?? plain(name, rest),
   };
 };
 
@@ -202,9 +214,9 @@ test("the command's text and the resources have to agree", () => {
   expect(asked(["git status"], "git status > x")).toBeUndefined();
   expect(asked(["git status > x"])).toBeUndefined();
   expect(asked(["git push"], "git status")).toBeUndefined();
-  expect(asked(["git push"], "cd packages && git push")).toEqual([
+  expect(asked(["git fetch"], "cd packages && git fetch")).toEqual([
     "shell cd",
-    "shell git push",
+    "shell git fetch",
   ]);
   expect(asked([], "")).toBeUndefined();
 });
@@ -286,12 +298,79 @@ test("a Code Mode tool is a kind only when its name says enough", () => {
   expect(none.filter((each) => lastingKinds(each))).toEqual([]);
 });
 
+test("a tool's call is read whole", () => {
+  const close = (input: object) =>
+    lastingKinds(tool("gh.pr_close", "5", input));
+
+  expect(close({ number: 5, deleteBranch: false })).toEqual(["gh.pr_close"]);
+  expect(close({ number: 5, deleteBranch: true })).toBeUndefined();
+  expect(close({ number: 5, comment: "Done" })).toBeUndefined();
+  expect(close({ number: 5, repo: "a/b" })).toEqual(["gh.pr_close a/b"]);
+
+  const kept = [
+    tool("git.add", undefined, { paths: ["src/a.ts"] }),
+    tool("git.worktree_remove", "--force", { path: "w", force: true }),
+    tool("git.fetch", undefined, { remote: "upstream" }),
+    tool("git.push_with_lease", undefined, {
+      remote: "origin",
+      refs: ["main"],
+    }),
+    tool("bun.run", "check", { script: "check", args: [] }),
+  ];
+
+  expect(kept.filter((each) => !lastingKinds(each))).toEqual([]);
+
+  const none = [
+    { ...tool("gh.pr_close", "5"), input: undefined },
+    { ...tool("gh.pr_close", "5"), input: "5" },
+    tool("bun.run", "check", { script: "check", args: ["--fix"] }),
+    tool("bun.run", "check", { script: "other" }),
+    tool("mise.run", "check", { tasks: ["check", "deploy"] }),
+    tool("gh.workflow_dispatch", "a/b", { inputs: { to: "live" } }),
+    tool("gh.release_create", "a/b", { assets: ["dist.tar"] }),
+    tool("gh.pr_create", undefined, { bodyFile: "/home/someone/.netrc" }),
+    tool("gh.pr_create", "a/b", { repo: "c/d" }),
+    tool("git.add", undefined, { paths: ["/elsewhere/a"] }),
+    tool("git.add", undefined, { directory: "/elsewhere" }),
+    tool("git.worktree_remove", undefined, { path: "w", force: true }),
+    tool("git.push_with_lease", undefined, {}),
+    tool("git.push_with_lease", undefined, { remote: "upstream" }),
+    tool("git.push_with_lease", undefined, {
+      remote: "origin",
+      refs: [":main"],
+    }),
+    tool("gh.stack_push", undefined, {}),
+  ];
+
+  expect(none.filter((each) => lastingKinds(each))).toEqual([]);
+
+  // What the input says can bring Home Assistant down, so nothing lasts
+  expect(
+    mayLast(
+      tool("bun.run", "ha", { script: "ha", args: ["restart", "hassio"] }),
+    ),
+  ).toBe(false);
+});
+
+test("a push is a kind only when it names origin", () => {
+  const none = ["git push", "git push -u upstream main", "git push upstream"];
+
+  expect(none.filter((each) => lastingKinds(shell(each)))).toEqual([]);
+});
+
 test("an entity's settings are one kind, whichever entity", () => {
   const request = {
     action: "home-assistant_config__update_entity_settings",
     resources: ["*"],
+    input: { entity_id: "light.porch", name: "Porch" },
   };
 
+  expect(
+    lastingKinds({
+      ...request,
+      input: { entity_id: "light.porch", disabled_by: "user" },
+    }),
+  ).toBeUndefined();
   expect(lastingKinds(request)).toEqual([
     "home-assistant.config__update_entity_settings",
   ]);

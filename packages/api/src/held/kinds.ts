@@ -17,6 +17,8 @@ export interface KindRequest {
   readonly resources: ReadonlyArray<string>;
   /** The shell command's own text, which keeps what the resources can lose. */
   readonly command?: string | undefined;
+  /** A tool call's whole input: to a tool what the text is to the shell. */
+  readonly input?: unknown;
   /** The session's folder. */
   readonly directory?: string | undefined;
   /**
@@ -387,6 +389,18 @@ const stopsByTask = (text: string, project: string) => {
 const mcpBringsDown =
   /^(?:hassio|update|backup|supervisor|host)__|restart|stop|reboot|shutdown|restore|rebuild|install|call_|trigger|execute|run|fire/i;
 
+/** A call's input as words, each value after its name. */
+const spoken = (value: unknown): string => {
+  if (Array.isArray(value)) return value.map(spoken).join(" ");
+
+  if (typeof value === "object" && value !== null)
+    return Object.entries(value)
+      .map(([name, each]) => `${name} ${spoken(each)}`)
+      .join(" ");
+
+  return String(value ?? "");
+};
+
 /**
  * Whether any lasting answer may be offered or matched for a request, the exact
  * one included. Not for what's on the user's list, nor for what might bring Home
@@ -415,7 +429,7 @@ export const mayLast = (request: KindRequest) => {
   const texts =
     namespace === undefined
       ? [request.command ?? "", ...resources]
-      : [`${action}\n${resources.join("\n")}`];
+      : [`${action}\n${resources.join("\n")}\n${spoken(request.input)}`];
 
   const folders = [request.directory, request.workdir].flatMap((folder) =>
     folder?.startsWith("/") && folder.length > 1 ? folder : [],
@@ -547,9 +561,10 @@ interface Usage {
   readonly numeric?: boolean;
   /**
    * What may follow as operands, none unless said: paths in the project, one
-   * task's name, or a remote and its refs.
+   * task's name, a remote and its refs, or `origin` and its refs, which must be
+   * named.
    */
-  readonly operands?: "paths" | "task" | "remote";
+  readonly operands?: "paths" | "task" | "remote" | "origin";
   /** Whether `--` may end the flags. */
   readonly separator?: boolean;
 }
@@ -611,7 +626,9 @@ const lastingShell = new Map<string, Usage>(
         "--tags": "--tags",
         "--follow-tags": "--tags",
       },
-      operands: "remote",
+      // The label names the project, which is `origin`: a fork's `upstream`
+      // is somebody else's
+      operands: "origin",
     },
     "git fetch": {
       flags: "-q --quiet -p --prune --all --tags --no-tags -v",
@@ -675,6 +692,8 @@ const operandMarks = (
   // The task is the name, and nothing is passed to it
   if (usage.operands === "task")
     return more.length === 0 && taskName.test(first) ? [first] : undefined;
+
+  if (usage.operands === "origin" && first !== "origin") return undefined;
 
   if (operands.length === 0) return [];
 
@@ -881,50 +900,135 @@ const lastingFolder = (path: string) => {
 };
 
 /**
- * The Code Mode tools whose name and repository say enough: each creates,
- * changes, opens, closes, merges or restarts something, or works inside the
- * project's git. One that runs what it's given, posts words as the user, or
- * deletes something outside the project's git isn't here.
+ * The Code Mode tools whose name and repository say enough, each with the
+ * input that adds nothing to them: which thing it acts on and its words. Each
+ * creates, changes, opens, closes, merges or restarts something, or works
+ * inside the project's git. One that runs what it's given, posts words as the
+ * user, or deletes something outside the project's git isn't here, and any
+ * other input but an empty one means no kind: `deleteBranch`, `args`,
+ * `inputs`, a file to upload.
  */
-const lastingTools = new Set(
+const lastingTools = new Map(
   Object.entries({
-    gh:
-      "pr_create pr_edit pr_ready pr_reopen pr_checkout issue_create " +
-      "issue_edit issue_reopen label_create label_edit label_clone " +
-      "release_create release_edit repo_clone repo_create repo_fork " +
-      "repo_sync run_rerun workflow_dispatch review_thread_resolve " +
-      "review_thread_unresolve stack_add stack_checkout stack_init " +
-      "stack_link stack_push stack_rebase stack_submit stack_sync " +
-      "pr_merge pr_close run_cancel",
-    git:
-      "add branch_delete cherry_pick clone fetch merge pull push_with_lease " +
-      "rebase restore stash_apply stash_drop stash_pop stash_push " +
-      "submodule_update switch worktree_add worktree_remove",
-    dot:
-      "git_commit overlay_open overlay_camera overlay_place overlay_view " +
-      "services_start updates_refresh up up_agents up_herdr up_plugins " +
-      "up_shell up_stow agent_browser_on agent_browser_off overlay_close",
-    mise: "upgrade",
-    bun: "test install",
-    npm: "install",
-    pnpm: "install",
-    aube: "install",
-    systemd: "unit_start unit_restart daemon_reload",
-    pitchfork: "start restart",
-    triage: "set_issue_status add_issue_note label_issue",
-    notes: "create write move priority",
-    opencode2: "service_restart",
-    "skill-maintenance": "consumers_sync skill_reviews_mark",
-    "ha-bridge":
-      "create_label create_category update_label update_category set_category " +
-      "set_device_area set_entity_area change_labels",
-  }).flatMap(([namespace, tools]) =>
-    tools.split(" ").map((tool) => `${namespace}.${tool}`),
-  ),
+    "gh.pr_create": "repo title body base head draft assignees labels",
+    "gh.pr_edit":
+      "repo number title body base addLabels removeLabels addAssignees " +
+      "removeAssignees addReviewers removeReviewers",
+    "gh.pr_ready": "repo number",
+    "gh.pr_reopen": "repo number",
+    "gh.pr_checkout": "number branch",
+    "gh.pr_merge": "repo number method headSha auto",
+    "gh.pr_close": "repo number",
+    "gh.issue_create": "repo title body labels type parent blockedBy blocking",
+    "gh.issue_edit":
+      "repo number title body addLabels removeLabels addAssignees " +
+      "removeAssignees milestone type removeType parent removeParent " +
+      "addSubIssues removeSubIssues addBlockedBy removeBlockedBy " +
+      "addBlocking removeBlocking",
+    "gh.issue_reopen": "repo number",
+    "gh.label_create": "repo name color description",
+    "gh.label_edit": "repo name newName color description",
+    "gh.label_clone": "repo source",
+    "gh.release_create":
+      "repo tag title notes target draft prerelease generateNotes " +
+      "notesStartTag verifyTag",
+    "gh.release_edit": "repo tag title notes target draft prerelease",
+    "gh.repo_clone": "repository depth",
+    "gh.repo_create":
+      "name description homepage readme gitignore license template " +
+      "disableIssues disableWiki",
+    "gh.repo_fork": "repo organization name defaultBranchOnly",
+    "gh.repo_sync": "repo branch",
+    "gh.run_rerun": "repo runId failedOnly job",
+    "gh.run_cancel": "repo runId",
+    "gh.workflow_dispatch": "repo workflow ref",
+    "gh.review_thread_resolve": "threadId",
+    "gh.review_thread_unresolve": "threadId",
+    "gh.stack_add": "branch message stage",
+    "gh.stack_checkout": "target",
+    "gh.stack_init": "branches base",
+    "gh.stack_link": "items stack base open atomic",
+    "gh.stack_push": "atomic",
+    "gh.stack_rebase": "action branch scope trunk acceptBaseChange",
+    "gh.stack_submit": "open atomic",
+    "gh.stack_sync": "acceptBaseChange atomic",
+    "git.add": "",
+    "git.branch_delete": "branch",
+    "git.cherry_pick": "revs strategyOptions allowEmpty empty action",
+    "git.clone": "source depth",
+    "git.fetch": "all prune tags",
+    "git.merge": "rev ffOnly noFf action",
+    "git.pull": "branch rebase",
+    "git.push_with_lease": "refs",
+    "git.rebase": "upstream onto autostash action",
+    "git.restore": "staged both source",
+    "git.stash_apply": "stash",
+    "git.stash_drop": "stash",
+    "git.stash_pop": "stash",
+    "git.stash_push": "message untracked staged",
+    "git.submodule_update": "init recursive",
+    "git.switch": "branch create startPoint",
+    "git.worktree_add": "rev detach branch",
+    "git.worktree_remove": "",
+    "dot.git_commit": "message dryRun",
+    "dot.overlay_open": "target maximised by",
+    "dot.overlay_camera": "camera hide by",
+    "dot.overlay_place": "place",
+    "dot.overlay_view": "view",
+    "dot.overlay_close": "window",
+    "dot.services_start": "unit",
+    "dot.updates_refresh": "timeout scheduled quick",
+    "dot.up": "repo pull stow app check checkRepos checkAll noReload",
+    "dot.up_agents": "repo",
+    "dot.up_herdr": "repo",
+    "dot.up_plugins": "repo",
+    "dot.up_shell": "repo",
+    "dot.up_stow": "repo",
+    "dot.agent_browser_on": "",
+    "dot.agent_browser_off": "",
+    "mise.upgrade": "tools",
+    "bun.test": "",
+    "bun.install": "frozen",
+    "npm.install": "frozen",
+    "pnpm.install": "frozen",
+    "aube.install": "frozen",
+    "systemd.unit_start": "unit",
+    "systemd.unit_restart": "unit",
+    "systemd.daemon_reload": "",
+    "pitchfork.start": "ids",
+    "pitchfork.restart": "ids",
+    "triage.set_issue_status": "issue status note",
+    "triage.add_issue_note": "issue text",
+    "triage.label_issue": "issue label",
+    "notes.create": "name content description kind",
+    "notes.write": "path content expectedHash",
+    "notes.move": "path to",
+    "notes.priority": "path value",
+    "opencode2.service_restart": "delaySeconds",
+    "skill-maintenance.consumers_sync": "repository dryRun",
+    "skill-maintenance.skill_reviews_mark": "skill",
+    "ha-bridge.create_label": "name icon color description",
+    "ha-bridge.create_category": "scope name icon",
+    "ha-bridge.update_label": "label name icon color description",
+    "ha-bridge.update_category": "scope category name icon",
+    "ha-bridge.set_category": "entity_id scope category",
+    "ha-bridge.set_device_area": "device_id area",
+    "ha-bridge.set_entity_area": "entity_id area",
+    "ha-bridge.change_labels": "entity_id device_id area_id add remove",
+  }).map(([tool, keys]) => [tool, new Set(keys.split(" "))]),
 );
 
-const lastingMcpTools = new Set([
-  "home-assistant.config__update_entity_settings",
+/** MCP tools with a lasting kind: disabling or renaming an entity has none. */
+const lastingMcpTools = new Map([
+  [
+    "home-assistant.config__update_entity_settings",
+    new Set(
+      (
+        "entity_id aliases area_id device_class display_precision icon " +
+        "labels name unit_of_measurement"
+      ).split(" "),
+    ),
+  ],
 ]);
 
 const repositoryName = /^(?:[\w.-]+\/)?[A-Za-z0-9][\w-]*\/[\w.-]+$/;
@@ -939,13 +1043,128 @@ const toolMarks = new Map([
   ["gh.pr_merge", /^downstack$/],
 ]);
 
+/** Input the kind's name may carry, and the word it carries it as. */
+const marked = new Map<string, (value: unknown) => unknown>([
+  ["force", () => "--force"],
+  ["amend", () => "--amend"],
+  ["push", () => "--push"],
+  ["draft", () => "draft"],
+  ["includeDownstack", () => "downstack"],
+  ["visibility", (value) => value],
+]);
+
+/** Input that names files or folders, which must stay in the project. */
+const pathKeys = new Set([
+  "directory",
+  "path",
+  "paths",
+  "destination",
+  "filters",
+]);
+
+/** Tools that send commits to a remote, which the call has to name. */
+const pushes = /^(?:git\.push_with_lease|gh\.stack_(?:push|submit|sync|link))$/;
+
+const fieldsOf = (input: unknown): Record<string, unknown> | undefined =>
+  typeof input === "object" && input !== null && !Array.isArray(input)
+    ? { ...input }
+    : undefined;
+
+const listOf = (value: unknown): ReadonlyArray<unknown> =>
+  Array.isArray(value) ? value : [value];
+
+/** Whether an input value asks for nothing. */
+const nothing = (value: unknown) =>
+  value === undefined ||
+  value === null ||
+  value === false ||
+  value === "" ||
+  (typeof value === "object" && Object.keys(value).length === 0);
+
+/**
+ * The repository a tool's call names, which is the one an answer to it is
+ * about: by its input, else by its target.
+ */
+export const namedRepository = (request: KindRequest): string | undefined => {
+  const [, namespace, access, tool, rest] =
+    toolAction.exec(request.action) ?? [];
+
+  const name = `${namespace}.${tool}`;
+
+  if (access !== "write" || !/^(?:gh\.|git\.clone$|skill-maint)/.test(name))
+    return undefined;
+
+  const input = fieldsOf(request.input) ?? {};
+  const words = rest?.split(" ").filter((word) => word !== "") ?? [];
+
+  const written =
+    name === "gh.repo_create"
+      ? words[0]
+      : words.find((word) => repositoryName.test(word));
+
+  const given =
+    name === "gh.repo_create"
+      ? input["name"]
+      : name === "git.clone"
+        ? input["source"]
+        : (input["repo"] ?? input["repository"]);
+
+  return typeof given === "string" && given !== "" ? given : written;
+};
+
+/** Whether a call's input asks for no more than its kind says. */
+const sameAsNamed = (
+  request: KindRequest,
+  name: string,
+  keys: ReadonlySet<string>,
+  marks: ReadonlyArray<string>,
+) => {
+  const input = fieldsOf(request.input);
+
+  if (input === undefined) return false;
+
+  if (pushes.test(name) && input["remote"] !== "origin") return false;
+
+  const project = placeOf(request)?.project;
+
+  return Object.entries(input).every(([key, value]) => {
+    if (nothing(value)) return true;
+
+    // A vault's paths aren't the project's
+    if (pathKeys.has(key) && !name.startsWith("notes."))
+      return (
+        project !== undefined &&
+        listOf(value).every(
+          (path) => typeof path === "string" && !leaves(path, project),
+        )
+      );
+
+    // A URL or a path for a remote would reach somewhere else
+    if (key === "remote")
+      return typeof value === "string" && /^[A-Za-z0-9][\w.-]*$/.test(value);
+
+    // A leading `:` deletes and `+` forces
+    if (key === "refs")
+      return listOf(value).every(
+        (ref) => typeof ref === "string" && !/^[+:]|:\/\//.test(ref),
+      );
+
+    if (keys.has(key)) return true;
+
+    const mark = marked.get(key)?.(value);
+
+    return typeof mark === "string" && marks.includes(mark);
+  });
+};
+
 const lastingTool = (request: KindRequest) => {
   const [, server, mcp] = mcpAction.exec(request.action) ?? [];
 
   if (server !== undefined) {
     const name = `${server}.${mcp}`;
+    const keys = lastingMcpTools.get(name);
 
-    return lastingMcpTools.has(name) ? name : undefined;
+    return keys && sameAsNamed(request, name, keys, []) ? name : undefined;
   }
 
   const [, namespace = "", access, tool, rest] =
@@ -958,8 +1177,9 @@ const lastingTool = (request: KindRequest) => {
 
   // A task or script by name is the same kind however it's run
   const task = /^(?:mise|bun)\.run$/.test(name) && taskName.test(rest ?? "");
+  const keys = lastingTools.get(name);
 
-  if (!task && !lastingTools.has(name)) return undefined;
+  if (!task && keys === undefined) return undefined;
 
   // What it asks for must be what it says it does
   if (
@@ -977,7 +1197,20 @@ const lastingTool = (request: KindRequest) => {
   )
     return undefined;
 
-  if (task) return `shell ${namespace} run ${rest}`;
+  if (task) {
+    const input = fieldsOf(request.input);
+
+    // The one task or script, and nothing passed to it
+    const only =
+      name === "mise.run"
+        ? listOf(input?.["tasks"]).join("\n") === rest
+        : input?.["script"] === rest;
+
+    return only &&
+      sameAsNamed(request, name, new Set(["tasks", "script"]), [])
+      ? `shell ${namespace} run ${rest}`
+      : undefined;
+  }
 
   // A stack tool's target is a folder, and `bun test` is given files
   if (
@@ -989,22 +1222,32 @@ const lastingTool = (request: KindRequest) => {
   // A comment posted with a close or a reopen is words as the user
   if (namespace === "gh" && words.includes("comment")) return undefined;
 
-  const repository =
+  const named = namedRepository(request);
+
+  const written =
     name === "gh.repo_create"
       ? words[0]
-      : /^(?:gh\.|git\.clone$|skill-maintenance\.)/.test(name)
-        ? words.find((word) => repositoryName.test(word))
-        : undefined;
+      : words.find((word) => repositoryName.test(word));
+
+  // What the call names and what its target says must agree
+  if (
+    named !== undefined &&
+    (!repositoryName.test(named) ||
+      (written !== undefined &&
+        repositoryName.test(written) &&
+        written !== named))
+  )
+    return undefined;
 
   const marks = words.filter(
     (word) =>
-      word !== repository &&
+      word !== named &&
       (/^--[a-z-]+$/.test(word) || toolMarks.get(name)?.test(word) === true),
   );
 
-  return [name, ...(repository ? [repository] : []), ...unique(marks)].join(
-    " ",
-  );
+  if (!keys || !sameAsNamed(request, name, keys, marks)) return undefined;
+
+  return [name, ...(named ? [named] : []), ...unique(marks)].join(" ");
 };
 
 /**
