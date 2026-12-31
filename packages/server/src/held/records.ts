@@ -19,6 +19,8 @@ import { redactSecrets } from "@upkeep/api/held/redact";
 import { DateTime, Effect, Schema, Struct } from "effect";
 import type { SqlClient } from "effect/sql";
 
+import type { Lasting } from "./standing.ts";
+
 /** How much of a heredoc or a long quoted string is kept. */
 const bodyKept = 200;
 
@@ -136,26 +138,88 @@ export const make = (sql: SqlClient.SqlClient) => {
     ),
   );
 
-  /** Writes a request down, once; a repeat changes nothing. */
-  const asked = Effect.fnUntraced(function* (input: RecordedPermission) {
+  /**
+   * Writes a request down, once; a repeat changes only which lasting answer
+   * covers it, for one saved since.
+   */
+  const asked = Effect.fnUntraced(function* (
+    input: RecordedPermission,
+    lasting: Lasting | undefined,
+    standing: string | undefined,
+  ) {
     const at = DateTime.formatIso(yield* DateTime.now);
 
-    const facts = Struct.assign(input, {
+    // The unmasked text and input are never written down
+    const { command, workdir } = input;
+
+    const request = Struct.omit(input, [
+      "command",
+      "input",
+      "workdir",
+      "workRepos",
+    ]);
+
+    const facts = Struct.assign(request, {
       action: masked(input.action),
       resources: input.resources.map(masked),
       ...(input.save !== undefined && { save: input.save.map(masked) }),
     });
 
+    const kind = countedKind({
+      ...facts,
+      ...(command !== undefined && { command: masked(command) }),
+      ...(workdir !== undefined && { workdir }),
+    });
+
     yield* sql`INSERT INTO permission_records
-      (session, request, machine, asked_at, asked, required, kind)
+      (session, request, machine, asked_at, asked, required, kind, lasting, standing)
       VALUES (${input.session}, ${input.request}, ${input.machine}, ${at},
         ${JSON.stringify(facts)}, ${input.required === true ? 1 : 0},
-        ${countedKind(facts) ?? null})
-      ON CONFLICT (session, request) DO NOTHING`;
+        ${kind ?? null},
+        ${lasting === undefined ? null : JSON.stringify(lasting)},
+        ${standing ?? null})
+      ON CONFLICT (session, request) DO UPDATE
+        SET standing = COALESCE(permission_records.standing, excluded.standing)
+        WHERE permission_records.ended IS NULL`;
 
     yield* sql`DELETE FROM permission_records WHERE asked_at < ${yield* cutoff}`;
+  }, Effect.orDie);
 
-    return {};
+  /** A request's lasting facts and the answer that covers it, by its card's key. */
+  const byKey = Effect.fnUntraced(function* (key: string) {
+    const [row] = yield* sql<{
+      readonly lasting: string | null;
+      readonly standing: string | null;
+    }>`SELECT lasting, standing FROM permission_records
+      WHERE 'permission:' || session || ':' || request = ${key}`;
+
+    const lasting: Lasting | undefined =
+      row?.lasting == null ? undefined : JSON.parse(row.lasting);
+
+    return { lasting, standing: row?.standing ?? undefined };
+  }, Effect.orDie);
+
+  /** The open requests a lasting answer could cover, by their cards' keys. */
+  const waiting = Effect.gen(function* () {
+    const rows = yield* sql<{
+      readonly session: string;
+      readonly request: string;
+      readonly lasting: string;
+    }>`SELECT session, request, lasting FROM permission_records
+      WHERE ended IS NULL AND standing IS NULL AND lasting IS NOT NULL
+      ORDER BY asked_at`;
+
+    return rows.map((row) => {
+      const lasting: Lasting = JSON.parse(row.lasting);
+
+      return { key: cardKey(row.session, row.request), lasting };
+    });
+  }).pipe(Effect.orDie);
+
+  /** Marks the answer that covers a request, as its card is answered by it. */
+  const coveredBy = Effect.fnUntraced(function* (key: string, id: string) {
+    yield* sql`UPDATE permission_records SET standing = ${id}
+      WHERE 'permission:' || session || ':' || request = ${key}`;
   }, Effect.orDie);
 
   /** Writes how a request ended. The first ending stands, except that OpenCode's reply replaces a guess. */
@@ -259,5 +323,5 @@ export const make = (sql: SqlClient.SqlClient) => {
     };
   }, Effect.orDie);
 
-  return { asked, end, list, often };
+  return { asked, end, list, often, byKey, waiting, coveredBy };
 };

@@ -52,6 +52,7 @@ import {
   WorkId,
 } from "@upkeep/api/ids";
 import type { KeyedInboxSend } from "@upkeep/api/channel";
+import { machinesCoordinator } from "@upkeep/api/coordinators/Schema";
 import * as Coordinators from "@upkeep/api/coordinators/Service";
 import type { AnswerHeld, Held, InboxPayload } from "@upkeep/api/held/Schema";
 import { pulledBackLine, recordedLine } from "@upkeep/api/held/Schema";
@@ -1055,10 +1056,10 @@ export const layerSql = Layer.effectContext(
                   ? `in ${sourceWords(error.answer.from)}`
                   : `by the agent ${agent.name}`;
 
-              // Only a strictly wider choice than the one that stood is a
-              // standing rule he wants: it goes to the coordinator to make,
-              // not dropped. A narrower or equal one is just late.
-              const standing =
+              // Only a strictly wider choice than the one that stood counts:
+              // a narrower or equal one is just late. A lasting one is
+              // already saved; a rule in the config is a coordinator's to make
+              const wider =
                 item.kind === "permission" &&
                 isStanding(
                   scope !== undefined
@@ -1067,13 +1068,21 @@ export const layerSql = Layer.effectContext(
                   error.answer,
                 );
 
-              const late = `Already answered ${where}: ${chosen ?? "answered"}. Your answer "${said}" came after it, so it didn't change that.`;
+              const everywhere = picked?.id === "allow-everywhere";
+              const standing = wider && (scope !== undefined || everywhere);
+
+              const owner = everywhere ? machinesCoordinator : item.coordinator;
+
+              const late = `Already answered ${where}: ${chosen ?? "answered"}. Your answer "${said}" came after it, so it didn't change that.${
+                wider && !standing ? " It's saved for next time." : ""
+              }`;
 
               // The same answer twice needs no line
               const same =
                 item.kind === "permission" &&
                 note === "" &&
-                request.choice === error.answer.choice &&
+                request.choice ===
+                  (error.answer.picked ?? error.answer.choice) &&
                 request.scope === error.answer.scope;
 
               return {
@@ -1085,8 +1094,8 @@ export const layerSql = Layer.effectContext(
                 ...(!same && { told: late }),
                 ...(standing && {
                   standing: {
-                    coordinator: item.coordinator,
-                    told: `${late} "${said}" is a standing rule, so it has been passed on to the ${item.coordinator} coordinator to set up.`,
+                    coordinator: owner,
+                    told: `${late} "${said}" is a standing rule, so it has been passed on to the ${owner} coordinator to set up.`,
                   },
                 }),
               } satisfies Taken;

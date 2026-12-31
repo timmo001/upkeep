@@ -4,6 +4,8 @@
  * forgiving, and `lastingKinds` says what a saved answer may cover, so it says
  * nothing whenever it isn't sure. Neither reads what OpenCode would save.
  */
+import { Predicate, Schema } from "effect";
+
 import {
   commandsOf,
   onlySets,
@@ -18,7 +20,7 @@ export interface KindRequest {
   /** The shell command's own text, which keeps what the resources can lose. */
   readonly command?: string | undefined;
   /** A tool call's whole input: to a tool what the text is to the shell. */
-  readonly input?: unknown;
+  readonly input?: Schema.Json | undefined;
   /** The session's folder. */
   readonly directory?: string | undefined;
   /**
@@ -389,16 +391,27 @@ const stopsByTask = (text: string, project: string) => {
 const mcpBringsDown =
   /^(?:hassio|update|backup|supervisor|host)__|restart|stop|reboot|shutdown|restore|rebuild|install|call_|trigger|execute|run|fire/i;
 
+/** A call's input by name; nothing when it isn't an object. */
+const InputFields = Schema.Record(Schema.String, Schema.Json);
+
+const isFields = Schema.is(InputFields);
+
+const fieldsOf = (input: Schema.Json | undefined) =>
+  isFields(input) ? input : undefined;
+
 /** A call's input as words, each value after its name. */
-const spoken = (value: unknown): string => {
+const spoken = (value: Schema.Json): string => {
+  if (Predicate.isString(value)) return value;
+
   if (Array.isArray(value)) return value.map(spoken).join(" ");
 
-  if (typeof value === "object" && value !== null)
-    return Object.entries(value)
-      .map(([name, each]) => `${name} ${spoken(each)}`)
-      .join(" ");
+  const fields = fieldsOf(value);
 
-  return String(value ?? "");
+  return fields === undefined
+    ? JSON.stringify(value)
+    : Object.entries(fields)
+        .map(([name, each]) => `${name} ${spoken(each)}`)
+        .join(" ");
 };
 
 /**
@@ -429,7 +442,7 @@ export const mayLast = (request: KindRequest) => {
   const texts =
     namespace === undefined
       ? [request.command ?? "", ...resources]
-      : [`${action}\n${resources.join("\n")}\n${spoken(request.input)}`];
+      : [`${action}\n${resources.join("\n")}\n${spoken(request.input ?? "")}`];
 
   const folders = [request.directory, request.workdir].flatMap((folder) =>
     folder?.startsWith("/") && folder.length > 1 ? folder : [],
@@ -1044,7 +1057,7 @@ const toolMarks = new Map([
 ]);
 
 /** Input the kind's name may carry, and the word it carries it as. */
-const marked = new Map<string, (value: unknown) => unknown>([
+const marked = new Map<string, (value: Schema.Json) => Schema.Json>([
   ["force", () => "--force"],
   ["amend", () => "--amend"],
   ["push", () => "--push"],
@@ -1065,21 +1078,36 @@ const pathKeys = new Set([
 /** Tools that send commits to a remote, which the call has to name. */
 const pushes = /^(?:git\.push_with_lease|gh\.stack_(?:push|submit|sync|link))$/;
 
-const fieldsOf = (input: unknown): Record<string, unknown> | undefined =>
-  typeof input === "object" && input !== null && !Array.isArray(input)
-    ? { ...input }
-    : undefined;
-
-const listOf = (value: unknown): ReadonlyArray<unknown> =>
+const listOf = (value: Schema.Json): ReadonlyArray<Schema.Json> =>
   Array.isArray(value) ? value : [value];
 
 /** Whether an input value asks for nothing. */
-const nothing = (value: unknown) =>
-  value === undefined ||
-  value === null ||
-  value === false ||
-  value === "" ||
-  (typeof value === "object" && Object.keys(value).length === 0);
+const nothing = (value: Schema.Json) => {
+  if (value === null || value === false || value === "") return true;
+
+  if (Array.isArray(value)) return value.length === 0;
+
+  const fields = fieldsOf(value);
+
+  return fields !== undefined && Object.keys(fields).length === 0;
+};
+
+/** The input that names a tool's repository. */
+const repositoryInput = (name: string, input: Schema.Json | undefined) => {
+  const fields = fieldsOf(input) ?? {};
+
+  if (name === "gh.repo_create") return fields["name"];
+
+  if (name === "git.clone") return fields["source"];
+
+  return fields["repo"] ?? fields["repository"];
+};
+
+/** The repository a tool's target names. */
+const repositoryWritten = (name: string, words: ReadonlyArray<string>) =>
+  name === "gh.repo_create"
+    ? words[0]
+    : words.find((word) => repositoryName.test(word));
 
 /**
  * The repository a tool's call names, which is the one an answer to it is
@@ -1094,22 +1122,12 @@ export const namedRepository = (request: KindRequest): string | undefined => {
   if (access !== "write" || !/^(?:gh\.|git\.clone$|skill-maint)/.test(name))
     return undefined;
 
-  const input = fieldsOf(request.input) ?? {};
   const words = rest?.split(" ").filter((word) => word !== "") ?? [];
+  const given = repositoryInput(name, request.input);
 
-  const written =
-    name === "gh.repo_create"
-      ? words[0]
-      : words.find((word) => repositoryName.test(word));
-
-  const given =
-    name === "gh.repo_create"
-      ? input["name"]
-      : name === "git.clone"
-        ? input["source"]
-        : (input["repo"] ?? input["repository"]);
-
-  return typeof given === "string" && given !== "" ? given : written;
+  return Predicate.isString(given) && given !== ""
+    ? given
+    : repositoryWritten(name, words);
 };
 
 /** Whether a call's input asks for no more than its kind says. */
@@ -1135,25 +1153,25 @@ const sameAsNamed = (
       return (
         project !== undefined &&
         listOf(value).every(
-          (path) => typeof path === "string" && !leaves(path, project),
+          (path) => Predicate.isString(path) && !leaves(path, project),
         )
       );
 
     // A URL or a path for a remote would reach somewhere else
     if (key === "remote")
-      return typeof value === "string" && /^[A-Za-z0-9][\w.-]*$/.test(value);
+      return Predicate.isString(value) && /^[A-Za-z0-9][\w.-]*$/.test(value);
 
     // A leading `:` deletes and `+` forces
     if (key === "refs")
       return listOf(value).every(
-        (ref) => typeof ref === "string" && !/^[+:]|:\/\//.test(ref),
+        (ref) => Predicate.isString(ref) && !/^[+:]|:\/\//.test(ref),
       );
 
     if (keys.has(key)) return true;
 
     const mark = marked.get(key)?.(value);
 
-    return typeof mark === "string" && marks.includes(mark);
+    return Predicate.isString(mark) && marks.includes(mark);
   });
 };
 
@@ -1203,11 +1221,11 @@ const lastingTool = (request: KindRequest) => {
     // The one task or script, and nothing passed to it
     const only =
       name === "mise.run"
-        ? listOf(input?.["tasks"]).join("\n") === rest
+        ? JSON.stringify(listOf(input?.["tasks"] ?? [])) ===
+          JSON.stringify([rest])
         : input?.["script"] === rest;
 
-    return only &&
-      sameAsNamed(request, name, new Set(["tasks", "script"]), [])
+    return only && sameAsNamed(request, name, new Set(["tasks", "script"]), [])
       ? `shell ${namespace} run ${rest}`
       : undefined;
   }
@@ -1224,10 +1242,7 @@ const lastingTool = (request: KindRequest) => {
 
   const named = namedRepository(request);
 
-  const written =
-    name === "gh.repo_create"
-      ? words[0]
-      : words.find((word) => repositoryName.test(word));
+  const written = repositoryWritten(name, words);
 
   // What the call names and what its target says must agree
   if (

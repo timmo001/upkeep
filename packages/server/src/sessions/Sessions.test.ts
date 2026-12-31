@@ -10,6 +10,7 @@
 /* oxlint-disable anti-slop-effect/no-manual-tagged-construction, anti-slop-effect/no-manual-tag-comparison -- the tests spell firings and callers as plain data and read replies by tag */
 import { expect, test } from "bun:test";
 import { CurrentCaller } from "@upkeep/api/auth";
+import { machinesCoordinator } from "@upkeep/api/coordinators/Schema";
 import * as Coordinators from "@upkeep/api/coordinators/Service";
 import * as Held from "@upkeep/api/held/Service";
 import type { NewHeld } from "@upkeep/api/held/Schema";
@@ -3726,14 +3727,75 @@ test("a permission answered allow-for wakes the coordinator with its scope, allo
   );
 
   expect(result.quiet).toEqual([]);
-  expect(result.woken).toHaveLength(2);
-  expect(
-    result.woken.every((delivery) => delivery.session === result.own.id),
-  ).toBe(true);
+  // `allow-always` is OpenCode's to keep, so only `allow-for` asks for a rule
+  expect(result.woken).toHaveLength(1);
+  expect(result.woken[0]?.session).toBe(result.own.id);
   expect(result.woken[0]?.message).toContain("Push to anything");
   expect(result.woken[0]?.message).toContain("allow-for for these-repos");
   expect(result.woken[0]?.message).toContain(result.worker.id);
-  expect(result.woken[1]?.message).toContain("allow-always");
+});
+
+test("only an everywhere answer wakes a coordinator, and it's Machines", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const held = yield* Held.Service;
+      const machines = yield* coordinatorOf(machinesCoordinator);
+      const worker = yield* begin({ work: (yield* newWork(upkeep)).id });
+
+      const ask = Effect.fnUntraced(function* (request: string, task: string) {
+        yield* held.asked({
+          request,
+          session: worker.id,
+          machine: MachineId.make("box"),
+          directory: "/home/someone/repos/app",
+          repository: RepoSlug.make("timmo001/app"),
+          action: "shell",
+          resources: [`mise run ${task}`],
+          command: `mise run ${task}`,
+          workdir: "/home/someone/repos/app",
+        });
+
+        return yield* held.hold({
+          key: `permission:${worker.id}:${request}`,
+          kind: "permission",
+          coordinator: upkeep,
+          title: `Run ${task}`,
+          summary: "",
+          choices: [],
+          about: { session: worker.id },
+        });
+      });
+
+      const project = yield* ask("per_1", "lint");
+      const everywhere = yield* ask("per_2", "test");
+
+      yield* held.answer({
+        held: project.id,
+        choice: "allow-project",
+        from: "dashboard",
+      });
+      yield* held.answer({
+        held: everywhere.id,
+        choice: "allow-everywhere",
+        from: "dashboard",
+      });
+      yield* settle;
+
+      return {
+        machines,
+        woken: (yield* fixture.delivered).filter((delivery) =>
+          delivery.message.startsWith("The user answered"),
+        ),
+      };
+    }),
+  );
+
+  expect(result.woken).toHaveLength(1);
+  expect(result.woken[0]?.session).toBe(result.machines.id);
+  expect(result.woken[0]?.message).toContain(
+    "Always allow `mise run test` everywhere",
+  );
 });
 
 const holdOf = (

@@ -47,6 +47,8 @@ export const statements: ReadonlyArray<string> = [
     required INTEGER NOT NULL,
     ended_at TEXT,
     ended TEXT,
+    lasting TEXT,
+    standing TEXT,
     PRIMARY KEY (session, request)
   ) STRICT`,
   "CREATE INDEX IF NOT EXISTS permission_records_asked ON permission_records (asked_at)",
@@ -54,15 +56,21 @@ export const statements: ReadonlyArray<string> = [
   // Lasting answers to permissions. A removed one stays, as records name it
   `CREATE TABLE IF NOT EXISTS standing_answers (
     id TEXT PRIMARY KEY,
-    action TEXT NOT NULL,
     match TEXT NOT NULL,
-    patterns TEXT NOT NULL,
+    action TEXT NOT NULL,
+    kinds TEXT NOT NULL,
+    hash TEXT,
+    shown TEXT,
+    resources TEXT,
+    folder TEXT,
     reach TEXT NOT NULL,
     repos TEXT,
     owner TEXT,
+    label TEXT NOT NULL,
     source TEXT NOT NULL,
     held TEXT,
     created_at TEXT NOT NULL,
+    used_at TEXT,
     removed_at TEXT
   ) STRICT`,
   // When a kind of permission was last raised as coming up too often

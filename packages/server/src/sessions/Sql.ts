@@ -41,6 +41,7 @@ import { CurrentCaller } from "@upkeep/api/auth";
 import {
   type Coordinator,
   CoordinatorNotFound,
+  machinesCoordinator,
 } from "@upkeep/api/coordinators/Schema";
 import * as Coordinators from "@upkeep/api/coordinators/Service";
 import {
@@ -529,12 +530,14 @@ const settledItself = (item: HeldItem) => {
   );
 };
 
-/** Whether an answer is passed on to a coordinator: a wider permission, or an item that names no session to take it. */
+/** Whether an answer is passed on to a coordinator: a rule for Machines, or an item that names no session to take it. */
 const owedToCoordinator = (item: HeldItem) =>
   item.kind === "permission"
-    ? // One given in OpenCode itself asked nothing of Upkeep
+    ? // One given in OpenCode itself asked nothing of Upkeep. Upkeep keeps
+      // lasting answers itself, so only `everywhere` asks for a rule, with a
+      // card from before that answered `allow-for`
       item.answer?.from !== "opencode" &&
-      (item.answer?.choice === "allow-always" ||
+      (item.answer?.picked === "allow-everywhere" ||
         item.answer?.choice === "allow-for")
     : item.about.session === undefined &&
       item.kind !== "unowned-session" &&
@@ -6510,14 +6513,17 @@ export const layerSql = Layer.effectContext(
 
       if (pending.length === 0) return true;
 
-      const heir = (yield* heirOf(item.coordinator))?.id ?? item.coordinator;
+      // A rule for every repository is Machines' to make, whoever held the card
+      const everywhere = item.answer?.picked === "allow-everywhere";
+      const owner = everywhere ? machinesCoordinator : item.coordinator;
+      const heir = (yield* heirOf(owner))?.id ?? owner;
       const own = yield* liveSessionOf(heir);
       const row = own ?? (yield* liveSessionOf(general));
 
       if (row === undefined) return false;
 
       const to = own === undefined ? general : heir;
-      const meant = to === item.coordinator ? "" : ` for ${item.coordinator}`;
+      const meant = to === owner ? "" : ` for ${owner}`;
       const session = item.about.session;
 
       const asker = session === undefined ? undefined : yield* rowOf(session);
@@ -6535,7 +6541,9 @@ export const layerSql = Layer.effectContext(
 
       const message =
         item.kind === "permission"
-          ? `${agent === undefined ? "The user" : `The agent ${agent.name}, not the user,`} allowed "${item.title}"${meant}${session === undefined ? "" : ` from session ${session}`}: ${item.answer?.choice}${scope}. Make the wider config change and report done.`
+          ? everywhere
+            ? `The user answered "${item.choices.find((choice) => choice.id === "allow-everywhere")?.label}" on "${item.title}"${meant}${session === undefined ? "" : ` from session ${session}`}. Upkeep allows it itself from now on; put exactly those kinds in the global rules too, and report done.`
+            : `${agent === undefined ? "The user" : `The agent ${agent.name}, not the user,`} allowed "${item.title}"${meant}${session === undefined ? "" : ` from session ${session}`}: ${item.answer?.choice}${scope}. Make the wider config change and report done.`
           : `${from}${agent === undefined ? "Answered" : `The agent ${agent.name}, not the user, answered`} "${item.title}"${meant} (${about.join(", ")}): ${answerText(item)}`;
 
       // The session that answered knows already

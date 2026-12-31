@@ -54,6 +54,9 @@ export const restricted: Readonly<
   "held.asked": ["worker"],
   "held.settled": ["worker"],
   "held.records": ["dashboard", "worker", "plugin", "cli"],
+  "held.standing": ["dashboard", "plugin", "cli"],
+  // Taking a lasting answer back is the user's, and only narrows
+  "held.removeStanding": ["dashboard"],
   "automations.setState": writers,
   "automations.clearState": writers,
   "checks.start": writers,

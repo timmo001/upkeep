@@ -24,17 +24,21 @@ const shell = (command: string, workdir?: string): KindRequest => ({
 });
 
 /** What a plain call of a tool was given: the least that says what it does. */
-const plain = (name: string, rest: string | undefined): object => {
-  if (name === "mise.run") return { tasks: [rest] };
+const plain = (name: string, rest: string | undefined) => {
+  if (name === "mise.run") return { tasks: [rest ?? ""] };
 
-  if (name === "bun.run") return { script: rest };
+  if (name === "bun.run") return { script: rest ?? "" };
 
   return /push_with_lease|stack_(push|submit|sync|link)$/.test(name)
     ? { remote: "origin" }
     : {};
 };
 
-const tool = (name: string, rest?: string, input?: object): KindRequest => {
+const tool = (
+  name: string,
+  rest?: string,
+  input?: KindRequest["input"],
+): KindRequest => {
   const [namespace, short = ""] = name.split(".");
   const target = rest === undefined ? short : `${short} ${rest}`;
 
@@ -299,7 +303,7 @@ test("a Code Mode tool is a kind only when its name says enough", () => {
 });
 
 test("a tool's call is read whole", () => {
-  const close = (input: object) =>
+  const close = (input: KindRequest["input"]) =>
     lastingKinds(tool("gh.pr_close", "5", input));
 
   expect(close({ number: 5, deleteBranch: false })).toEqual(["gh.pr_close"]);

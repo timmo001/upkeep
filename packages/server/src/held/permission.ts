@@ -5,6 +5,7 @@
  * `allow-for` answer with that scope.
  */
 import {
+  isLasting,
   PermissionScope,
   type Choice,
   type Held,
@@ -29,11 +30,13 @@ export const answerLabel = (item: Held) => {
 
   if (answer === undefined) return undefined;
 
+  if (answer.standing !== undefined) return "Allowed by your lasting answer";
+
   if (answer.choice === "allow-for" && answer.scope !== undefined)
     return scopeLabels[answer.scope];
 
   return (
-    item.choices.find((choice) => choice.id === answer.choice)?.label ??
+    item.choices.find((choice) => choice.id === pickOf(answer))?.label ??
     answer.text ??
     answer.choice
   );
@@ -41,34 +44,50 @@ export const answerLabel = (item: Held) => {
 
 interface Reaching {
   readonly choice?: string | undefined;
+  readonly picked?: string | undefined;
   readonly scope?: PermissionScope | undefined;
 }
 
-/** A permission answer's reach, in the order of the Inbox's choices: once, always, these repos, all repos, globally. Deny, text and anything else reach nothing. */
+/** A permission answer's choice as it was picked, whatever OpenCode was told. */
+const pickOf = (answer: Reaching) => answer.picked ?? answer.choice;
+
+/** The answers from narrowest to widest; `allow-always` is a card's from before. */
+const widths = [
+  "allow-once",
+  "allow-always",
+  "allow-exact",
+  "allow-project",
+  "allow-work",
+  "allow-owner",
+  "allow-everywhere",
+];
+
+/** A permission answer's reach. Deny, text and anything else reach nothing. */
 const reach = (answer: Reaching) => {
-  if (answer.choice === "allow-once") return 1;
+  const pick = pickOf(answer);
 
-  if (answer.choice === "allow-always") return 2;
-
-  if (answer.choice === "allow-for")
+  // `allow-for`'s scopes stand beside work, owner and everywhere
+  if (pick === "allow-for")
     return (
-      3 +
+      widths.indexOf("allow-work") +
+      1 +
       Math.max(
         0,
         PermissionScope.literals.indexOf(answer.scope ?? "these-repos"),
       )
     );
 
-  return 0;
+  return widths.indexOf(pick ?? "") + 1;
 };
 
 /**
- * Whether a late answer is a standing rule to set up: an "always" or an
- * "Allow for" choice that is strictly wider than the one that stood. A choice
- * as wide or narrower is only late.
+ * Whether a late answer is still to be acted on: a lasting one or an "Allow
+ * for" that is strictly wider than the one that stood. A choice as wide or
+ * narrower is only late.
  */
 export const isStanding = (late: Reaching, stood: Reaching) =>
-  reach(late) >= 2 && reach(late) > reach(stood);
+  (pickOf(late) === "allow-for" || isLasting(pickOf(late))) &&
+  reach(late) > reach(stood);
 
 /** The scope whose Inbox choice the text is, if it is one. */
 export const scopeOfLabel = (text: string): PermissionScope | undefined => {

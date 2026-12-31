@@ -21,9 +21,11 @@ import {
   type Held,
   HeldClosed,
   InvalidAnswer,
+  isLasting,
 } from "@upkeep/api/held/Schema";
 import { Service as Coordinators } from "@upkeep/api/coordinators/Service";
 import { Service } from "@upkeep/api/held/Service";
+import { Service as Work } from "@upkeep/api/work/Service";
 import type { SessionId } from "@upkeep/api/ids";
 import { Unauthorized } from "@upkeep/api/infra/Schema";
 import * as Infra from "@upkeep/api/infra/Service";
@@ -148,6 +150,17 @@ const answer = ServerRpcs.toLayerHandler(
           if (me.approves !== true)
             return yield* new Unauthorized({
               message: `This sign-in (“${me.name}”) can't answer a request on your list: it isn't one you've made or said is yours, so an agent could have made it. ${me.claims === true ? "Say which sign-ins are yours, once, from here" : "From a sign-in that can, such as your phone's, make this one count"}`,
+            });
+        }
+
+        // A lasting answer is the user's alone, so it takes a sign-in that
+        // counts as theirs
+        if (isLasting(input.choice)) {
+          const me = yield* infra.whoami();
+
+          if (me.approves !== true)
+            return yield* new Unauthorized({
+              message: `This sign-in (“${me.name}”) can't save a lasting answer: it isn't one you've made or said is yours, so an agent could have made it. ${me.claims === true ? "Say which sign-ins are yours, once, from here" : "From a sign-in that can, such as your phone's, make this one count"}`,
             });
         }
 
@@ -433,6 +446,7 @@ const asked = ServerRpcs.toLayerHandler(
     const sessions = yield* Sessions;
     const asking = yield* Asking;
     const coordinators = yield* Coordinators;
+    const work = yield* Work;
 
     return Effect.fn("Held.handlers.asked")(function* (input) {
       const caller = yield* requireScope("worker");
@@ -454,8 +468,18 @@ const asked = ServerRpcs.toLayerHandler(
           message: "A worker token names its machine",
         });
 
+      // A work gone since only means there's no answer for its repositories
+      const owned =
+        session?.owner.work === undefined
+          ? undefined
+          : yield* work.get({ work: session.owner.work }).pipe(
+              Effect.map((found) => found.repos),
+              Effect.catchCause(() => Effect.succeed(undefined)),
+            );
+
       const kept = yield* held.asked({
         ...input,
+        ...(owned !== undefined && { workRepos: owned }),
         machine: caller.machine,
         ...(session !== undefined && {
           role: session.role,
@@ -464,16 +488,42 @@ const asked = ServerRpcs.toLayerHandler(
         }),
       });
 
-      yield* raiseOften(
-        asking,
-        coordinators,
-        sessions,
-        input.session,
-        input.request,
-      );
+      // One already settled by a lasting answer needs no rule asking for
+      if (kept.standing === undefined)
+        yield* raiseOften(
+          asking,
+          coordinators,
+          sessions,
+          input.session,
+          input.request,
+        );
 
       return kept;
     });
+  }),
+);
+
+const standing = ServerRpcs.toLayerHandler(
+  "held.standing",
+  Effect.gen(function* () {
+    const held = yield* Service;
+
+    return () =>
+      requireScope("dashboard", "plugin", "cli").pipe(
+        Effect.andThen(held.standing()),
+      );
+  }),
+);
+
+const removeStanding = ServerRpcs.toLayerHandler(
+  "held.removeStanding",
+  Effect.gen(function* () {
+    const held = yield* Service;
+
+    return (input) =>
+      requireScope("dashboard").pipe(
+        Effect.andThen(held.removeStanding(input)),
+      );
   }),
 );
 
@@ -570,6 +620,8 @@ const records = ServerRpcs.toLayerHandler(
 
 export const layer = Layer.mergeAll(
   asked,
+  standing,
+  removeStanding,
   escalate,
   settled,
   records,

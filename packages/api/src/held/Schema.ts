@@ -129,6 +129,22 @@ export const recordedLine = (answer: Answer | undefined) => {
     : undefined;
 };
 
+/**
+ * A permission card's lasting answers. OpenCode is told `allow-once` for each,
+ * and the answer keeps the one picked.
+ */
+export const LastingChoice = Schema.Literals([
+  "allow-project",
+  "allow-exact",
+  "allow-work",
+  "allow-owner",
+  "allow-everywhere",
+]);
+
+export type LastingChoice = typeof LastingChoice.Type;
+
+export const isLasting = Schema.is(LastingChoice);
+
 /** OpenCode's three replies to a permission. */
 export const PermissionReply = Schema.Literals(["once", "always", "reject"]);
 
@@ -849,8 +865,8 @@ export interface PermissionContext extends Schema.Schema.Type<
   typeof PermissionContext
 > {}
 
-/** A permission request a worker saw OpenCode ask, in any session on its machine. */
-export const AskedPermission = Schema.Struct({
+/** A request as it's recorded: what was asked, by whom and where. */
+export const PermissionFacts = Schema.Struct({
   /** OpenCode's `per_` id. */
   request: Schema.NonEmptyString,
   session: SessionId,
@@ -865,6 +881,21 @@ export const AskedPermission = Schema.Struct({
   resources: Schema.Array(Schema.String),
   save: Schema.optionalKey(Schema.Array(Schema.String)),
   required: Schema.optionalKey(Schema.Boolean),
+});
+
+/**
+ * A permission request a worker saw OpenCode ask, in any session on its
+ * machine. `command`, `input` and `workdir` are unmasked: the server compares
+ * and hashes them and writes none of them down.
+ */
+export const AskedPermission = Schema.Struct({
+  ...PermissionFacts.fields,
+  /** A shell command's whole text. */
+  command: Schema.optionalKey(Schema.String),
+  /** A tool call's whole input; unset when it can't be told which call asked. */
+  input: Schema.optionalKey(Schema.Json),
+  /** Where the command or call acts: its own folder, else the session's. */
+  workdir: Schema.optionalKey(Schema.String),
 });
 
 export interface AskedPermission extends Schema.Schema.Type<
@@ -886,6 +917,8 @@ export const RecordedPermission = Schema.Struct({
   role: Schema.optionalKey(Role),
   work: Schema.optionalKey(WorkId),
   run: Schema.optionalKey(RunId),
+  /** The repositories of the session's work. */
+  workRepos: Schema.optionalKey(Schema.Array(RepoSlug)),
 });
 
 export interface RecordedPermission extends Schema.Schema.Type<
@@ -916,7 +949,7 @@ export const PermissionRecord = Schema.Struct({
   machine: MachineId,
   harness: Schema.Literal("opencode"),
   event: Schema.Literals(["asked", "answered", "ended"]),
-  ...AskedPermission.fields,
+  ...PermissionFacts.fields,
   role: Schema.optionalKey(Role),
   work: Schema.optionalKey(WorkId),
   run: Schema.optionalKey(RunId),
@@ -971,17 +1004,28 @@ export interface EscalateHeld extends Schema.Schema.Type<typeof EscalateHeld> {}
 /** A lasting answer to permissions, which Upkeep keeps itself for every machine. */
 export const StandingAnswer = Schema.Struct({
   id: Schema.NonEmptyString,
-  action: Schema.String,
-  /** `exact` compares resources as text; `kind` matches as OpenCode's wildcards do. */
+  /** `kind` covers its `kinds`; `exact` one command or tool call. */
   match: Schema.Literals(["kind", "exact"]),
-  patterns: Schema.Array(Schema.String),
+  /** The action of the request it was made from. */
+  action: Schema.String,
+  /** What a `kind` answer covers, with `@` for a repository a call names. */
+  kinds: Schema.Array(Schema.String),
+  /** An `exact` answer's command or call, secrets hidden. */
+  shown: Schema.optionalKey(Schema.String),
+  resources: Schema.optionalKey(Schema.Array(Schema.String)),
+  /** Where an `exact` answer's command runs, from the project's folder. */
+  folder: Schema.optionalKey(Schema.String),
   reach: Schema.Literals(["repos", "owner", "everywhere"]),
   /** For `repos`. */
   repos: Schema.optionalKey(Schema.Array(RepoSlug)),
   /** For `owner`. */
   owner: Schema.optionalKey(Schema.NonEmptyString),
+  /** The words of the choice that made it. */
+  label: Schema.NonEmptyString,
   from: Schema.Literals(["dashboard", "inbox"]),
   at: Instant,
+  /** When it last let a request through. */
+  used: Schema.optionalKey(Instant),
   /** The card whose answer made it. */
   held: Schema.optionalKey(HeldId),
 });

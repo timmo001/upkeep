@@ -1685,6 +1685,8 @@ export class Server {
         asked: unused,
         settled: unused,
         records: unused,
+        standing: unused,
+        removeStanding: unused,
         changes: () => Stream.die("not used"),
       } satisfies HeldInterface),
     ),

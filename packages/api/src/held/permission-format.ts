@@ -512,6 +512,65 @@ const pendingPart = (request: Prompt, messages: ReadonlyArray<Spoken>) => {
   return running.length === 1 ? running[0] : undefined;
 };
 
+/** Whether a running call is the tool a request's action names. */
+const isNamed = (action: string, tool: string) => {
+  const [, namespace, name] =
+    /^([a-z0-9-]+)\.(?:write|bot) ([a-z0-9_]+)/.exec(action) ?? [];
+
+  const flat = tool.replace(".", "_");
+
+  return namespace === undefined
+    ? flat === action
+    : flat === `${namespace}_${name}`;
+};
+
+/** What `calledWith` found. */
+export interface Called {
+  readonly workdir: string;
+  readonly command?: string;
+  readonly input?: Json;
+}
+
+/**
+ * What a request's lasting answers are named from: a shell command's whole
+ * text or a tool call's whole input, and the folder it acts in. Nothing of
+ * the call when it can't be told which one asked, or it's another tool's.
+ */
+export const calledWith = (
+  request: Prompt,
+  messages: ReadonlyArray<Spoken>,
+  directory: string,
+): Called => {
+  const part = pendingPart(request, messages);
+  const given = fields(part?.state.input);
+
+  if (part?.name === "shell" || part?.name === "bash") {
+    const command = string(given.command);
+
+    return {
+      workdir: string(given.workdir) ?? directory,
+      ...(command !== undefined && { command }),
+    };
+  }
+
+  const running =
+    part?.name === "execute" ? runningCall(request, part) : undefined;
+
+  const tool = part?.name === "execute" ? running?.tool : part?.name;
+
+  if (tool === undefined || !isNamed(request.action, tool))
+    return { workdir: directory };
+
+  const input = part?.name === "execute" ? running?.input : part?.state.input;
+  const fieldsGiven = fields(input);
+
+  return {
+    workdir:
+      string(fieldsGiven.directory) ?? string(fieldsGiven.workdir) ?? directory,
+    ...(input !== undefined && { input }),
+  };
+};
+
 interface Found {
   readonly asked: Asked;
   /** What the call was given, which names its branch and repository. */

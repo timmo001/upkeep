@@ -64,7 +64,7 @@ const decision = (title: string, extra: Partial<NewHeld> = {}): NewHeld => ({
   ...extra,
 });
 
-test("a permission with no choices gets the four standard ones, recommending allow once", async () => {
+test("a permission with no record of its request gets once and deny, recommending allow once", async () => {
   const held = await run(() =>
     Effect.gen(function* () {
       const service = yield* Service;
@@ -80,16 +80,8 @@ test("a permission with no choices gets the four standard ones, recommending all
     }),
   );
 
-  expect(held.choices.map((choice) => choice.id)).toEqual([
-    "allow-once",
-    "allow-always",
-    "allow-for",
-    "deny",
-  ]);
   expect(held.choices.map((choice) => choice.label)).toEqual([
     "Allow once",
-    "Allow always",
-    "Allow for…",
     "Deny",
   ]);
   expect(held.recommendation).toBe("allow-once");
@@ -221,7 +213,13 @@ test("answer: shape rules, then the first answer stands", async () => {
         coordinator: coordinator("general"),
         title: "Allow it",
         summary: "",
-        choices: [],
+        // A card made before lasting answers, still open
+        choices: [
+          { id: "allow-once", label: "Allow once" },
+          { id: "allow-always", label: "Allow always" },
+          { id: "allow-for", label: "Allow for…" },
+          { id: "deny", label: "Deny" },
+        ],
         about: {},
       });
 

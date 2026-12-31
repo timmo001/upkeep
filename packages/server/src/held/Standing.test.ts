@@ -1,0 +1,532 @@
+/**
+ * Lasting answers to permissions through the real Held layer: General's six
+ * limits, one test each, and what a saved answer covers.
+ */
+import { expect, test } from "bun:test";
+import { type NewHeld, InvalidAnswer } from "@upkeep/api/held/Schema";
+import { calledWith } from "@upkeep/api/held/permission-format";
+import { Service } from "@upkeep/api/held/Service";
+import { CoordinatorId, MachineId, RepoSlug, SessionId } from "@upkeep/api/ids";
+import { Effect, type Scope, Schema, Struct } from "effect";
+import { TestClock } from "effect/testing";
+import { SqlClient } from "effect/sql";
+import { harness, type Pieces } from "./testing.ts";
+
+const coordinator = Schema.decodeUnknownSync(CoordinatorId)("general");
+const machine = Schema.decodeUnknownSync(MachineId);
+const repoSlug = Schema.decodeUnknownSync(RepoSlug);
+const sessionId = Schema.decodeUnknownSync(SessionId);
+
+const session = sessionId("ses_one");
+const project = "/home/someone/repos/app";
+const app = repoSlug("timmo001/app");
+const lib = repoSlug("timmo001/lib");
+
+const run = <A, E>(
+  body: Effect.Effect<
+    A,
+    E,
+    Service | Pieces | SqlClient.SqlClient | Scope.Scope
+  >,
+) =>
+  Effect.runPromise(
+    Effect.scoped(body).pipe(
+      Effect.provide(harness([])),
+      Effect.provide(TestClock.layer()),
+    ),
+  );
+
+type Asked = Parameters<Service["Service"]["asked"]>[0];
+
+let requests = 0;
+
+/** A shell command asked in the project. */
+const shell = (command: string, extra: Partial<Asked> = {}): Asked => ({
+  request: `per_${++requests}`,
+  session,
+  machine: machine("desk"),
+  directory: project,
+  repository: app,
+  action: "shell",
+  resources: [command],
+  command,
+  workdir: project,
+  ...extra,
+});
+
+/** A Code Mode tool's call, with its whole input. */
+const tool = (
+  name: string,
+  target: string,
+  input: Schema.Json,
+  extra: Partial<Asked> = {},
+): Asked => {
+  const [namespace, short] = name.split(".");
+
+  return {
+    ...Struct.omit(shell(""), ["command"]),
+    action: `${namespace}.write ${short}${target && ` ${target}`}`,
+    resources: [`${namespace}_${short}${target && ` ${target}`}`],
+    input,
+    ...extra,
+  };
+};
+
+/** Told to the server, then held as the worker does when nothing covers it. */
+const ask = Effect.fnUntraced(function* (
+  asked: Asked,
+  extra: Partial<NewHeld> = {},
+) {
+  const held = yield* Service;
+  const outcome = yield* held.asked(asked);
+
+  const card = yield* held.hold({
+    key: `permission:${asked.session}:${asked.request}`,
+    kind: "permission",
+    coordinator,
+    title: `Allow ${asked.request}`,
+    summary: "",
+    choices: [],
+    about: { session: asked.session },
+    ...extra,
+  });
+
+  return { standing: outcome.standing, card };
+});
+
+const choose = (
+  held: Parameters<Service["Service"]["get"]>[0]["held"],
+  choice: string,
+) =>
+  Service.use((service) => service.answer({ held, choice, from: "dashboard" }));
+
+/** Asks, answers with a lasting choice and gives back the saved answer. */
+const save = Effect.fnUntraced(function* (asked: Asked, choice: string) {
+  const { card } = yield* ask(asked);
+
+  yield* choose(card.id, choice);
+
+  const held = yield* Service;
+  const saved = yield* held.standing();
+
+  return saved.find((each) => each.held === card.id);
+});
+
+/** The standing answer that covers each, if any. */
+const covering = (asked: ReadonlyArray<Asked>) =>
+  Service.use((held) =>
+    Effect.forEach(asked, (each) =>
+      held.asked(each).pipe(Effect.map((outcome) => outcome.standing)),
+    ),
+  );
+
+const ids = (card: { readonly choices: ReadonlyArray<{ id: string }> }) =>
+  card.choices.map((choice) => choice.id);
+
+test("limit 1: what's on the list, and what brings Home Assistant down, never gets a lasting answer", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const saved = yield* save(shell("mise run check"), "allow-everywhere");
+
+      const listed = yield* ask(shell("mise run check", { required: true }));
+      const down = yield* ask(shell("mise run ha:restart"));
+
+      const restart = yield* ask(
+        tool("ha-bridge.call_action", "homeassistant.restart", {
+          domain: "homeassistant",
+          action: "restart",
+        }),
+      );
+
+      return { saved, listed, down, restart };
+    }),
+  );
+
+  for (const each of [result.listed, result.down, result.restart]) {
+    expect(each.standing).toBeUndefined();
+    expect(ids(each.card)).toEqual(["allow-once", "deny"]);
+  }
+});
+
+test("limit 2: only the user's own answer is saved", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const held = yield* Service;
+      const { card } = yield* ask(shell("git status"));
+      const by = { session, name: "Lead" };
+
+      const refused = yield* Effect.forEach(
+        [
+          { from: "session" as const, decidedBy: by },
+          { from: "session" as const, recordedBy: by },
+          { from: "cli" as const },
+          { from: "dashboard" as const, decidedBy: by },
+        ],
+        (who) =>
+          Effect.flip(
+            held.answer({ held: card.id, choice: "allow-project", ...who }),
+          ),
+      );
+
+      return { refused, saved: yield* held.standing() };
+    }),
+  );
+
+  expect(result.refused.map((each) => each._tag)).toEqual(
+    Array(4).fill("InvalidAnswer"),
+  );
+  expect(result.refused[0]).toBeInstanceOf(InvalidAnswer);
+  expect(result.saved).toEqual([]);
+});
+
+test("limit 3: always is that kind in the project, only is the exact command, wider ones come below Deny", async () => {
+  const { card } = await run(
+    ask(shell("git push origin main", { workRepos: [app, lib] })),
+  );
+
+  expect(card.choices.map((choice) => [choice.id, choice.label])).toEqual([
+    ["allow-once", "Allow once"],
+    ["allow-project", "Always allow `git push` in timmo001/app"],
+    ["allow-exact", "Always allow only `git push origin main` in timmo001/app"],
+    ["allow-work", "Always allow `git push` in timmo001/app and timmo001/lib"],
+    ["deny", "Deny"],
+    ["allow-owner", "Always allow `git push` in all timmo001 repositories"],
+    ["allow-everywhere", "Always allow `git push` everywhere"],
+  ]);
+  expect(card.choices[1]?.detail).toBe(
+    "Covers `git push` when asked in timmo001/app, on every machine. It can be removed in Settings.",
+  );
+});
+
+test("limit 4: each saved answer says what it covers, when it was given and last used, and removed it answers no longer", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const held = yield* Service;
+      const saved = yield* save(shell("git status"), "allow-project");
+
+      yield* TestClock.adjust("1 hour");
+
+      const [before] = yield* covering([shell("git status -s")]);
+      const [used] = yield* held.standing();
+
+      yield* held.removeStanding({ standing: saved?.id ?? "" });
+
+      const [after] = yield* covering([shell("git status")]);
+
+      return { saved, before, used, after, left: yield* held.standing() };
+    }),
+  );
+
+  expect(result.saved?.label).toBe("Always allow `git status` in timmo001/app");
+  expect(result.saved?.kinds).toEqual(["shell git status"]);
+  expect(result.saved?.used).toBeUndefined();
+  expect(result.before).toBe(result.saved?.id);
+  expect(
+    (result.used?.used?.epochMilliseconds ?? 0) -
+      (result.used?.at.epochMilliseconds ?? 0),
+  ).toBe(3_600_000);
+  expect(result.after).toBeUndefined();
+  expect(result.left).toEqual([]);
+});
+
+test("limit 5: the record says each time a saved answer let something through", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const held = yield* Service;
+      const saved = yield* save(shell("git status"), "allow-project");
+      const later = [shell("git status"), shell("git status -s")];
+
+      for (const each of later) {
+        yield* held.asked(each);
+        yield* held.settled({
+          session: each.session,
+          request: each.request,
+          reply: "once",
+        });
+      }
+
+      const records = yield* held.records({});
+
+      return {
+        saved,
+        lines: records.filter((line) => line.standing !== undefined),
+      };
+    }),
+  );
+
+  expect(result.lines.map((line) => [line.answeredBy, line.standing])).toEqual(
+    Array(2).fill(["rule", result.saved?.id]),
+  );
+});
+
+test("a card for a request that was never recorded offers nothing lasting", async () => {
+  const { card } = await run(
+    Service.use((held) =>
+      held
+        .hold({
+          key: `permission:${session}:per_unheard`,
+          kind: "permission",
+          coordinator,
+          title: "Allow it",
+          summary: "",
+          choices: [],
+          about: { session },
+        })
+        .pipe(Effect.map((card) => ({ card }))),
+    ),
+  );
+
+  expect(ids(card)).toEqual(["allow-once", "deny"]);
+});
+
+test("an exact answer covers that command from that folder, and nothing longer or wider", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const saved = yield* save(shell("git add src/*.ts"), "allow-exact");
+
+      return {
+        saved,
+        same: yield* covering([shell("git add src/*.ts")]),
+        others: yield* covering([
+          shell("git add src/a.ts"),
+          shell("git add src/?.ts"),
+          shell("git add src/*.ts docs"),
+          shell("git add src/*.ts && git push"),
+          shell("git add src/*.ts", { workdir: `${project}/packages` }),
+        ]),
+      };
+    }),
+  );
+
+  expect(result.same).toEqual([result.saved?.id]);
+  expect(result.others).toEqual(Array(5).fill(undefined));
+});
+
+test("a kind covers a compound command only when every part is covered", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const saved = yield* save(shell("git status"), "allow-project");
+
+      return {
+        saved,
+        covered: yield* covering([shell("git status && git status -s")]),
+        not: yield* covering([shell("git status && git push origin main")]),
+      };
+    }),
+  );
+
+  expect(result.covered).toEqual([result.saved?.id]);
+  expect(result.not).toEqual([undefined]);
+});
+
+test("a project's answer reaches its worktrees, other clones and machines, and no other repository or scratch folder", async () => {
+  const at = (directory: string, extra: Partial<Asked> = {}) =>
+    shell("git status", { directory, workdir: directory, ...extra });
+
+  const result = await run(
+    Effect.gen(function* () {
+      const kind = yield* save(shell("git status"), "allow-project");
+
+      const reached = yield* covering([
+        at("/home/someone/repos/app-worktrees/fix"),
+        at("/srv/clones/app"),
+        shell("git status", { machine: machine("rack") }),
+      ]);
+
+      const others = yield* covering([
+        at("/home/someone/repos/lib", { repository: lib }),
+        Struct.omit(at("/tmp/scratch"), ["repository"]),
+      ]);
+
+      const exact = yield* save(shell("mise run check"), "allow-exact");
+
+      return {
+        kind,
+        exact,
+        reached,
+        others,
+        elsewhere: yield* covering([
+          shell("mise run check", {
+            directory: "/srv/clones/app",
+            workdir: "/srv/clones/app",
+          }),
+        ]),
+      };
+    }),
+  );
+
+  expect(result.reached).toEqual(Array(3).fill(result.kind?.id));
+  expect(result.others).toEqual([undefined, undefined]);
+  expect(result.elsewhere).toEqual([result.exact?.id]);
+});
+
+test("one press answers every other open request it covers, and says so on each", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const held = yield* Service;
+
+      const pressed = yield* ask(tool("gh.pr_close", "5", { number: 5 }));
+      const other = yield* ask(tool("gh.pr_close", "6", { number: 6 }));
+
+      const uncovered = yield* ask(
+        tool("gh.pr_close", "7", { number: 7, deleteBranch: true }),
+      );
+
+      const answered = yield* choose(pressed.card.id, "allow-project");
+      const [saved] = yield* held.standing();
+
+      yield* held.settled({
+        session,
+        request: pressed.card.title.replace("Allow ", ""),
+        reply: "once",
+      });
+      yield* held.settled({
+        session,
+        request: other.card.title.replace("Allow ", ""),
+        reply: "once",
+      });
+
+      return {
+        saved,
+        answered,
+        uncovered: uncovered.card,
+        other: yield* held.get({ held: other.card.id }),
+        left: yield* held.get({ held: uncovered.card.id }),
+        records: yield* held.records({}),
+      };
+    }),
+  );
+
+  expect(result.answered.answer?.choice).toBe("allow-once");
+  expect(result.answered.answer?.picked).toBe("allow-project");
+  expect(result.other.answer?.choice).toBe("allow-once");
+  expect(result.other.answer?.standing).toBe(result.saved?.id);
+  expect(result.left.state).toBe("open");
+
+  // gh.pr_close deleting its branch has no kind, only the exact answer
+  expect(ids(result.uncovered)).toEqual(["allow-once", "allow-exact", "deny"]);
+
+  expect(
+    result.records
+      .filter((line) => line.event === "answered")
+      .map((line) => line.answeredBy),
+  ).toEqual(["user", "rule"]);
+});
+
+test("an older card's old answer still works, and saves nothing here", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const held = yield* Service;
+
+      const { card } = yield* ask(shell("git status"), {
+        choices: [
+          { id: "allow-once", label: "Allow once" },
+          { id: "allow-always", label: "Allow always" },
+          { id: "deny", label: "Deny" },
+        ],
+      });
+
+      return {
+        answered: yield* choose(card.id, "allow-always"),
+        saved: yield* held.standing(),
+      };
+    }),
+  );
+
+  expect(result.answered.answer?.choice).toBe("allow-always");
+  expect(result.saved).toEqual([]);
+});
+
+test("two calls to one tool at once: neither input is taken, so nothing lasting is offered or used", async () => {
+  const call = (number: number) => ({
+    tool: "gh.pr_close",
+    status: "running",
+    input: { number },
+  });
+
+  const called = calledWith(
+    {
+      id: "per_two",
+      action: "gh.write pr_close 5",
+      resources: ["gh_pr_close 5"],
+      source: { id: "prt_1" },
+    },
+    [
+      {
+        id: "msg_1",
+        type: "assistant",
+        content: [
+          {
+            type: "tool",
+            id: "prt_1",
+            name: "execute",
+            state: {
+              status: "running",
+              input: { code: "" },
+              metadata: { toolCalls: [call(5), call(6)] },
+            },
+          },
+        ],
+      },
+    ],
+    project,
+  );
+
+  expect(called).toEqual({ workdir: project });
+
+  const result = await run(
+    Effect.gen(function* () {
+      yield* save(tool("gh.pr_close", "5", { number: 5 }), "allow-everywhere");
+
+      return yield* ask(Struct.omit(tool("gh.pr_close", "5", null), ["input"]));
+    }),
+  );
+
+  expect(result.standing).toBeUndefined();
+  expect(ids(result.card)).toEqual(["allow-once", "deny"]);
+});
+
+test("a push to a fork's upstream is never covered by a push to origin", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      yield* save(shell("git push origin main"), "allow-everywhere");
+
+      return yield* ask(shell("git push upstream main"));
+    }),
+  );
+
+  expect(result.standing).toBeUndefined();
+  expect(ids(result.card)).toEqual(["allow-once", "allow-exact", "deny"]);
+});
+
+test("no secret is written to the database or shown on a label", async () => {
+  const secret = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+
+  const result = await run(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const command = `GH_TOKEN=${secret} git push origin main`;
+      const shelled = yield* save(shell(command), "allow-exact");
+
+      const called = yield* ask(
+        tool("gh.api", "GET user", { token: secret, password: "hunter2" }),
+      );
+
+      yield* choose(called.card.id, "allow-exact");
+
+      return {
+        shelled,
+        again: yield* covering([shell(command)]),
+        rows: JSON.stringify([
+          yield* sql`SELECT * FROM standing_answers`,
+          yield* sql`SELECT * FROM permission_records`,
+          yield* sql`SELECT * FROM held`,
+        ]),
+      };
+    }),
+  );
+
+  expect(result.again).toEqual([result.shelled?.id]);
+  expect(result.rows).not.toContain(secret);
+  expect(result.rows).not.toContain("hunter2");
+});

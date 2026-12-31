@@ -24,6 +24,8 @@ import {
   PullRefused,
   PermissionRecord,
   PermissionRecordFilter,
+  StandingAnswer,
+  StandingAnswerRef,
   ReviewDetail,
   SettlePull,
   PullFills,
@@ -95,6 +97,8 @@ export class Rpcs extends RpcGroup.make(
     payload: PermissionRecordFilter,
     success: Schema.Array(PermissionRecord),
   }),
+  Rpc.make("held.standing", { success: Schema.Array(StandingAnswer) }),
+  Rpc.make("held.removeStanding", { payload: StandingAnswerRef }),
   Rpc.make("held.changes", { success: Held, stream: true }),
 ) {}
 
@@ -122,6 +126,8 @@ export const layerRemote = Layer.effect(
       asked: (input) => call(client["held.asked"](input)),
       settled: (input) => call(client["held.settled"](input)),
       records: (input) => call(client["held.records"](input)),
+      standing: () => call(client["held.standing"]()),
+      removeStanding: (input) => call(client["held.removeStanding"](input)),
       changes: () => stream(client["held.changes"]()),
     });
   }),

@@ -4,6 +4,7 @@ import { CoordinatorId, InboxThreadId, SessionId } from "../ids.ts";
 import {
   codeCap,
   literal,
+  calledWith,
   permissionCard,
   permissionContext,
   permissionNotification,
@@ -532,4 +533,58 @@ test("code that names a file stays plain, whatever follows the name", () => {
     "`src/Make\u2060file:42:5`",
     "`src/app.\u2060ts:42:5`",
   ]);
+});
+
+/** A message whose call is running, as the worker reads it. */
+const running = (name: string, state: Record<string, Schema.Json>) => [
+  {
+    id: "msg_1",
+    type: "assistant",
+    content: [
+      {
+        type: "tool",
+        id: "prt_1",
+        name,
+        state: { status: "running", ...state },
+      },
+    ],
+  },
+];
+
+test("what a lasting answer is named from is the asking call's own", () => {
+  const asking = (action: string) => ({
+    id: "per_1",
+    action,
+    resources: [],
+    source: { id: "prt_1" },
+  });
+
+  expect(
+    calledWith(
+      asking("shell"),
+      running("shell", {
+        input: { command: "git status", workdir: "packages" },
+      }),
+      "/work",
+    ),
+  ).toEqual({ command: "git status", workdir: "packages" });
+
+  const close = { number: 5, deleteBranch: true, directory: "/elsewhere" };
+
+  const script = running("execute", {
+    input: { code: "" },
+    metadata: {
+      toolCalls: [{ tool: "gh.pr_close", status: "running", input: close }],
+    },
+  });
+
+  expect(calledWith(asking("gh.write pr_close 5"), script, "/work")).toEqual({
+    input: close,
+    workdir: "/elsewhere",
+  });
+
+  // Another tool's call is running: its input says nothing of this request
+  expect(calledWith(asking("git.write add"), script, "/work")).toEqual({
+    workdir: "/work",
+  });
 });

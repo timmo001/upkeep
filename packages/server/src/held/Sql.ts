@@ -28,6 +28,9 @@ import {
   PullOutcome,
   type SettledPermission,
   type Recorder,
+  isLasting,
+  type LastingChoice,
+  type RecordedPermission,
 } from "@upkeep/api/held/Schema";
 import type {
   AnswerHeld,
@@ -59,8 +62,14 @@ import {
 } from "@upkeep/api/held/permission-format";
 import { redactSecrets } from "@upkeep/api/held/redact";
 import { Asking, coordinatorTime, retryAfter } from "./Asking.ts";
-import { inboxChoices } from "./permission.ts";
-import { cardKey, endingOf, make as makeRecords } from "./records.ts";
+import { inboxChoices, isStanding } from "./permission.ts";
+import {
+  cardKey,
+  type Ending,
+  endingOf,
+  make as makeRecords,
+} from "./records.ts";
+import { choicesFor, lastingOf, make as makeStanding } from "./standing.ts";
 import { takesWords } from "./stopped.ts";
 import {
   Context,
@@ -210,17 +219,9 @@ const outcomeOf = (held: Held): Outcome => ({
   skipped: [],
 });
 
-const standardPermission: ReadonlyArray<Choice> = [
-  { id: "allow-once", label: "Allow once" },
-  { id: "allow-always", label: "Allow always" },
-  { id: "allow-for", label: "Allow for…" },
-  { id: "deny", label: "Deny" },
-];
+const allowOnce: Choice = { id: "allow-once", label: "Allow once" };
 
-/** A request on the user's list: OpenCode saves nothing for it, so a wider answer would be a lie. */
-const listedPermission = standardPermission.filter(
-  (choice) => choice.id === "allow-once" || choice.id === "deny",
-);
+const deny: Choice = { id: "deny", label: "Deny" };
 
 /** The error for an item that can't be answered because it isn't open. */
 const settled = (held: Held) =>
@@ -312,12 +313,22 @@ export const layerSql = Layer.effectContext(
     const waits = yield* Queue.sliding<void>(1);
     const config = yield* Effect.serviceOption(ServerConfig);
 
+    const records = makeRecords(sql);
+    const standing = makeStanding(sql);
+
     const find = (id: string) =>
       sql<Row>`SELECT * FROM held WHERE id = ${id}`.pipe(
         Effect.map((rows) =>
           rows[0] === undefined ? undefined : toHeld(rows[0]),
         ),
         Effect.catchTag("SqlError", Effect.die),
+      );
+
+    const keyOf = (id: string) =>
+      sql<{ readonly key: string | null }>`SELECT key FROM held
+        WHERE id = ${id}`.pipe(
+        Effect.map((rows) => rows[0]?.key ?? ""),
+        Effect.orDie,
       );
 
     const note = (
@@ -424,11 +435,20 @@ export const layerSql = Layer.effectContext(
                 const permission =
                   input.kind === "permission" && input.choices.length === 0;
 
+                // A request on the user's list, and one nothing lasting may
+                // cover, offers once and deny alone
+                const lasting =
+                  permission &&
+                  input.permission?.required !== true &&
+                  input.key !== undefined
+                    ? (yield* records.byKey(input.key)).lasting
+                    : undefined;
+
+                const { before, after } = choicesFor(lasting);
+
                 const choices = !permission
                   ? input.choices
-                  : input.permission?.required === true
-                    ? listedPermission
-                    : standardPermission;
+                  : [allowOnce, ...before, deny, ...after];
 
                 const asked =
                   input.kind === "permission" &&
@@ -614,141 +634,269 @@ export const layerSql = Layer.effectContext(
       ];
     });
 
-    const answer = Effect.fn("Held.answer")(function* (input: AnswerHeld) {
-      const answered = yield* lock.withPermit(
-        Effect.gen(function* () {
-          const current = yield* find(input.held);
+    const factsOf = (id: string) =>
+      keyOf(id).pipe(
+        Effect.flatMap(records.byKey),
+        Effect.map((found) => found.lasting),
+      );
 
-          if (current === undefined)
-            return yield* new HeldNotFound({ held: input.held });
+    /** Saves the lasting answer a card's choice asks for, if its request is still on record. */
+    const keep = Effect.fnUntraced(function* (
+      held: Held,
+      choice: LastingChoice,
+      from: "dashboard" | "inbox",
+    ) {
+      const lasting = yield* factsOf(held.id);
 
-          if (current.state !== "open") return yield* settled(current);
+      if (lasting === undefined) return false;
 
-          const invalid = (message: string) =>
-            new InvalidAnswer({ held: current.id, message });
+      yield* standing.save({
+        lasting,
+        choice,
+        label: held.choices.find((each) => each.id === choice)?.label ?? choice,
+        from,
+        held: held.id,
+      });
 
-          const words =
-            input.choice === undefined && (input.text ?? "").trim() !== "";
+      return true;
+    });
 
-          if (current.choices.length > 0) {
-            if (
-              !(words && takesWords(current)) &&
-              !current.choices.some((choice) => choice.id === input.choice)
-            )
-              return yield* invalid(
-                `Answer with one of: ${current.choices.map((choice) => choice.id).join(", ")}`,
-              );
-          } else if (input.choice !== undefined) {
-            return yield* invalid("This has no choices to answer with");
-          } else if ((input.text ?? "").trim() === "") {
-            return yield* invalid("Answer with some text");
-          }
+    /** Answers each other open request a lasting answer now covers. */
+    const settleCovered = lock.withPermit(
+      Effect.gen(function* () {
+        for (const request of yield* records.waiting) {
+          const found = yield* standing.find(request.lasting);
 
-          if (
-            current.kind === "permission" &&
-            input.choice === "allow-for" &&
-            input.scope === undefined
-          )
-            return yield* invalid(
-              "Allow for needs a scope: these-repos, all-repos or globally",
-            );
-
-          const card =
-            current.kind === "review"
-              ? (yield* stored(current.id))?.pull
-              : undefined;
-
-          if (card !== undefined) {
-            const link = Option.match(config, {
-              onNone: () => "",
-              onSome: ({ publicUrl }) =>
-                publicUrl === ""
-                  ? ""
-                  : `: ${publicUrl.replace(/\/$/, "")}/?sheet=review&held=${current.id}`,
-            });
-
-            if (input.decidedBy !== undefined || input.recordedBy !== undefined)
-              return yield* invalid(
-                "Only the user's own answer counts for a pull request. To take it back, withdraw it",
-              );
-
-            if (input.from !== "dashboard")
-              return yield* invalid(
-                `A pull request is answered on the dashboard or the phone app, never from the Inbox or a shell${link}`,
-              );
-
-            const ticked = input.ticked ?? [];
-
-            if (
-              new Set(ticked).size !== ticked.length ||
-              ticked.some(
-                (line) => !card.boxes.some((box) => box.line === line),
-              )
-            )
-              return yield* invalid("A ticked line isn't one of the boxes");
-
-            if (
-              input.choice === "approve" &&
-              (input.seen !== seenOf(card) || input.ticked === undefined)
-            )
-              return yield* invalid(
-                `Open the card to approve this: an approval carries what the card showed and the boxes ticked on it${link}`,
-              );
-          }
+          if (found === undefined) continue;
 
           const at = yield* DateTime.now;
 
-          const answer: Mutable<Answer> = { from: input.from, at };
+          const encoded = encodeAnswer({
+            choice: "allow-once",
+            from: found.from,
+            standing: found.id,
+            at,
+          });
 
-          if (input.choice !== undefined) answer.choice = input.choice;
-
-          if (input.text !== undefined) answer.text = input.text;
-
-          if (input.scope !== undefined) answer.scope = input.scope;
-
-          if (card !== undefined && input.ticked !== undefined)
-            answer.ticked = input.ticked;
-
-          if (card !== undefined && input.notes !== undefined)
-            answer.notes = input.notes;
-
-          if (input.device !== undefined) answer.device = input.device;
-
-          if (input.from === "session" && input.recordedBy !== undefined)
-            answer.recordedBy = input.recordedBy;
-
-          if (input.decidedBy !== undefined) answer.decidedBy = input.decidedBy;
-
-          if (current.kind === "permission" && input.note !== undefined)
-            answer.note = input.note;
-
-          const encoded = encodeAnswer(answer);
-
-          const rows = yield* sql<Row>`UPDATE held
+          const [row] = yield* sql<Row>`UPDATE held
             SET state = 'answered', answer = ${JSON.stringify(encoded)},
             settled_at = ${DateTime.formatIso(at)}
-            WHERE id = ${current.id} AND state = 'open' RETURNING *`.pipe(
-            Effect.catchTag("SqlError", Effect.die),
-          );
+            WHERE key = ${request.key} AND state = 'open'
+            AND kind = 'permission' RETURNING *`.pipe(Effect.orDie);
 
-          const row = rows[0];
+          if (row === undefined) continue;
 
-          if (row === undefined) {
-            const latest = yield* find(current.id);
-
-            if (latest === undefined)
-              return yield* new HeldNotFound({ held: current.id });
-
-            return yield* settled(latest);
-          }
+          yield* records.coveredBy(request.key, found.id);
+          yield* standing.used(found.id);
 
           const held = toHeld(row);
 
           yield* PubSub.publish(changes, held);
+          yield* note(
+            held,
+            `${held.title}: allowed by your lasting answer: ${found.label}`,
+            { notable: true },
+          );
+        }
+      }),
+    );
 
-          return held;
-        }),
-      );
+    const answer = Effect.fn("Held.answer")(function* (input: AnswerHeld) {
+      let savedLate = false;
+
+      const answered = yield* lock
+        .withPermit(
+          Effect.gen(function* () {
+            const current = yield* find(input.held);
+
+            if (current === undefined)
+              return yield* new HeldNotFound({ held: input.held });
+
+            if (current.state !== "open") {
+              // The Inbox's late lasting answer still counts when it's wider
+              // than the one that stood
+              const late = input.from === "inbox" ? input.choice : undefined;
+
+              if (
+                current.answer !== undefined &&
+                isLasting(late) &&
+                current.choices.some((choice) => choice.id === late) &&
+                isStanding({ choice: late }, current.answer)
+              )
+                savedLate = yield* keep(current, late, "inbox");
+
+              return yield* settled(current);
+            }
+
+            const invalid = (message: string) =>
+              new InvalidAnswer({ held: current.id, message });
+
+            const words =
+              input.choice === undefined && (input.text ?? "").trim() !== "";
+
+            if (current.choices.length > 0) {
+              if (
+                !(words && takesWords(current)) &&
+                !current.choices.some((choice) => choice.id === input.choice)
+              )
+                return yield* invalid(
+                  `Answer with one of: ${current.choices.map((choice) => choice.id).join(", ")}`,
+                );
+            } else if (input.choice !== undefined) {
+              return yield* invalid("This has no choices to answer with");
+            } else if ((input.text ?? "").trim() === "") {
+              return yield* invalid("Answer with some text");
+            }
+
+            if (
+              current.kind === "permission" &&
+              input.choice === "allow-for" &&
+              input.scope === undefined
+            )
+              return yield* invalid(
+                "Allow for needs a scope: these-repos, all-repos or globally",
+              );
+
+            const lasting =
+              current.kind === "permission" && isLasting(input.choice)
+                ? input.choice
+                : undefined;
+
+            const source =
+              input.from === "dashboard" || input.from === "inbox"
+                ? input.from
+                : undefined;
+
+            if (
+              lasting !== undefined &&
+              (source === undefined ||
+                input.decidedBy !== undefined ||
+                input.recordedBy !== undefined)
+            )
+              return yield* invalid(
+                "Only the user's own answer can last: answer allow-once or deny",
+              );
+
+            const card =
+              current.kind === "review"
+                ? (yield* stored(current.id))?.pull
+                : undefined;
+
+            if (card !== undefined) {
+              const link = Option.match(config, {
+                onNone: () => "",
+                onSome: ({ publicUrl }) =>
+                  publicUrl === ""
+                    ? ""
+                    : `: ${publicUrl.replace(/\/$/, "")}/?sheet=review&held=${current.id}`,
+              });
+
+              if (
+                input.decidedBy !== undefined ||
+                input.recordedBy !== undefined
+              )
+                return yield* invalid(
+                  "Only the user's own answer counts for a pull request. To take it back, withdraw it",
+                );
+
+              if (input.from !== "dashboard")
+                return yield* invalid(
+                  `A pull request is answered on the dashboard or the phone app, never from the Inbox or a shell${link}`,
+                );
+
+              const ticked = input.ticked ?? [];
+
+              if (
+                new Set(ticked).size !== ticked.length ||
+                ticked.some(
+                  (line) => !card.boxes.some((box) => box.line === line),
+                )
+              )
+                return yield* invalid("A ticked line isn't one of the boxes");
+
+              if (
+                input.choice === "approve" &&
+                (input.seen !== seenOf(card) || input.ticked === undefined)
+              )
+                return yield* invalid(
+                  `Open the card to approve this: an approval carries what the card showed and the boxes ticked on it${link}`,
+                );
+            }
+
+            const at = yield* DateTime.now;
+
+            const answer: Mutable<Answer> = { from: input.from, at };
+
+            if (input.choice !== undefined) answer.choice = input.choice;
+
+            if (input.text !== undefined) answer.text = input.text;
+
+            if (input.scope !== undefined) answer.scope = input.scope;
+
+            if (card !== undefined && input.ticked !== undefined)
+              answer.ticked = input.ticked;
+
+            if (card !== undefined && input.notes !== undefined)
+              answer.notes = input.notes;
+
+            if (input.device !== undefined) answer.device = input.device;
+
+            if (input.from === "session" && input.recordedBy !== undefined)
+              answer.recordedBy = input.recordedBy;
+
+            if (input.decidedBy !== undefined)
+              answer.decidedBy = input.decidedBy;
+
+            if (current.kind === "permission" && input.note !== undefined)
+              answer.note = input.note;
+
+            // OpenCode, and a worker that knows no other, is told once
+            if (lasting !== undefined) {
+              answer.choice = "allow-once";
+              answer.picked = lasting;
+            }
+
+            const facts =
+              lasting === undefined ? undefined : yield* factsOf(current.id);
+
+            if (lasting !== undefined && facts === undefined)
+              return yield* invalid(
+                "Its request is no longer on record, so nothing can be saved: answer allow-once or deny",
+              );
+
+            const encoded = encodeAnswer(answer);
+
+            const rows = yield* sql<Row>`UPDATE held
+            SET state = 'answered', answer = ${JSON.stringify(encoded)},
+            settled_at = ${DateTime.formatIso(at)}
+            WHERE id = ${current.id} AND state = 'open' RETURNING *`.pipe(
+              Effect.catchTag("SqlError", Effect.die),
+            );
+
+            const row = rows[0];
+
+            if (row === undefined) {
+              const latest = yield* find(current.id);
+
+              if (latest === undefined)
+                return yield* new HeldNotFound({ held: current.id });
+
+              return yield* settled(latest);
+            }
+
+            const held = toHeld(row);
+
+            if (lasting !== undefined && source !== undefined)
+              yield* keep(held, lasting, source);
+
+            yield* PubSub.publish(changes, held);
+
+            return held;
+          }),
+        )
+        .pipe(Effect.tapError(() => (savedLate ? settleCovered : Effect.void)));
+
+      if (isLasting(answered.answer?.picked)) yield* settleCovered;
 
       const reply =
         answered.answer?.text !== undefined &&
@@ -757,8 +905,10 @@ export const layerSql = Layer.effectContext(
           : undefined;
 
       const label =
-        answered.choices.find((choice) => choice.id === answered.answer?.choice)
-          ?.label ??
+        answered.choices.find(
+          (choice) =>
+            choice.id === (answered.answer?.picked ?? answered.answer?.choice),
+        )?.label ??
         reply?.slice(0, 80) ??
         "";
 
@@ -1133,8 +1283,6 @@ export const layerSql = Layer.effectContext(
       Effect.forkScoped,
     );
 
-    const records = makeRecords(sql);
-
     const settledRequest = Effect.fn("Held.settled")(function* (
       input: SettledPermission,
     ) {
@@ -1145,7 +1293,23 @@ export const layerSql = Layer.effectContext(
 
       const card = rows[0] === undefined ? undefined : toHeld(rows[0]);
 
-      const ending = endingOf(input, card?.answer);
+      const covered = yield* records.byKey(
+        cardKey(input.session, input.request),
+      );
+
+      // Allowed by a lasting answer, unless someone answered its card first
+      const ending: Ending =
+        covered.standing !== undefined &&
+        input.reply === "once" &&
+        (card?.answer === undefined || card.answer.standing !== undefined)
+          ? {
+              event: "answered",
+              answer: "once",
+              answeredBy: "rule",
+              via: "upkeep",
+              standing: covered.standing,
+            }
+          : endingOf(input, card?.answer);
 
       yield* records.end(input.session, input.request, ending);
 
@@ -1256,10 +1420,27 @@ export const layerSql = Layer.effectContext(
       Effect.forkScoped,
     );
 
+    const askedRequest = Effect.fn("Held.asked")(function* (
+      input: RecordedPermission,
+    ) {
+      const lasting = yield* lastingOf(input);
+      const found = yield* standing.find(lasting);
+
+      yield* records.asked(input, lasting, found?.id);
+
+      if (found === undefined) return {};
+
+      yield* standing.used(found.id);
+
+      return { standing: found.id };
+    });
+
     const service = Service.of({
-      asked: records.asked,
+      asked: askedRequest,
       settled: settledRequest,
       records: records.list,
+      standing: standing.list,
+      removeStanding: (input) => standing.remove(input.standing),
       hold,
       get,
       list,

@@ -20,6 +20,8 @@ import type {
   NewHeld,
   PermissionRecord,
   PermissionRecordFilter,
+  StandingAnswer,
+  StandingAnswerRef,
   RecordedPermission,
   ReviewDetail,
   SettlePull,
@@ -77,6 +79,10 @@ export interface Interface {
   readonly records: (
     input: PermissionRecordFilter,
   ) => Effect.Effect<ReadonlyArray<PermissionRecord>>;
+  /** The lasting answers in force, newest first. */
+  readonly standing: () => Effect.Effect<ReadonlyArray<StandingAnswer>>;
+  /** Takes one back; one already gone is left as it is. */
+  readonly removeStanding: (input: StandingAnswerRef) => Effect.Effect<void>;
   /** Every change, for the dashboard's Decisions and the Inbox's withdraws. */
   readonly changes: () => Stream.Stream<Held>;
 }

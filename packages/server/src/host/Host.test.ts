@@ -2884,7 +2884,7 @@ test("the third request of a kind a worker reports is sent to Machines, once", a
   );
 
   expect(result.map((message) => message.kind)).toEqual(["ask"]);
-  expect(result[0]?.body).toContain("`shell git push *`");
+  expect(result[0]?.body).toContain("`shell git push`");
   expect(result[0]?.body).toContain("git push origin per_3");
 });
 
