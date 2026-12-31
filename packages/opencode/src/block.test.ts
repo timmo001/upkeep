@@ -49,6 +49,7 @@ test.skipIf(!canStart)(
       "touch /made 2>/dev/null || echo read-only",
       'stat -c "%a %u" "$TEMP"',
       'touch "$TEMP/made" && echo written',
+      'mkdir "$CHROME_CONFIG_HOME" && echo made',
       'echo "$TMPDIR"',
       'echo "$HUTCH_HOME"',
     ].join("\n");
@@ -66,6 +67,7 @@ test.skipIf(!canStart)(
       "read-only",
       `700 ${user}`,
       "written",
+      "made",
       "/tmp",
       expect.stringMatching(
         `^${home}/.cache/upkeep/run-state/repos/[0-9a-f]{32}/hutch$`,

@@ -1231,6 +1231,9 @@ export const bwrapOptions = (
     // `uvx` locks and writes here, even for a program it only runs once
     ["UV_TOOL_DIR", `${state}/uv-tools`],
     ["TEMP", hutchTemp],
+    // Chromium won't start without a config folder it can write, whatever
+    // profile it's given, and the user's is read-only here
+    ["CHROME_CONFIG_HOME", `${hutchTemp}/chrome`],
     // Or Python and the like would take TEMP, which is emptied after each command
     ...(env["TMPDIR"] ? [] : [["TMPDIR", "/tmp"]]),
     [
