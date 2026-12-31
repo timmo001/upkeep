@@ -1717,8 +1717,8 @@ export default areaTest<Server>({
     for (const item of chat.foot.items) {
       expect(
         item.answers,
-        "a-foot-permission-offers-the-three-allows-and-deny",
-      ).toEqual(["allow-always", "allow-for", "allow-once", "deny"]);
+        "a-foot-permission-offers-allow-once-and-deny",
+      ).toEqual(["allow-once", "deny"]);
 
       const asked = open.find((each) => each.id === item.id);
 
