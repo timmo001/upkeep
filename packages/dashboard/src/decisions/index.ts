@@ -70,7 +70,7 @@ import { type AnswerHost, HeldAnswers } from "./answers.ts";
 import { type CardAnswer, commandOf, HeldCard, whoHasIt } from "./card.ts";
 import "./card.ts";
 import { type HeldAction, heldActions } from "./menu.ts";
-import { permissionAnswers } from "./actions.ts";
+import { barredFrom, permissionAnswers } from "./actions.ts";
 import { openMenu, owns, presses } from "./cards.ts";
 import { leave } from "./leave.ts";
 import { followLink } from "./links.ts";
@@ -887,7 +887,7 @@ export class Decisions extends Sheet implements AnswerHost {
         item !== undefined &&
         permission &&
         whoHasIt(item, this.roster.nameOf) !== undefined
-          ? html`<div class="command">
+          ? html`<div class="command sentence" data-who>
               ${whoHasIt(item, this.roster.nameOf)}
             </div>`
           : nothing
@@ -972,6 +972,7 @@ export class Decisions extends Sheet implements AnswerHost {
       >
         ${permissionAnswers(item, {
           busy,
+          barred: barredFrom(item, this.needing?.signIn),
           answer: (answer) => this.answer(entry, answer),
         })}
       </div>`;

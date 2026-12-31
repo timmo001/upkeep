@@ -57,10 +57,14 @@ export const coordinatorOf = Effect.fnUntraced(function* (
   const from = yield* found(sessions, session);
   const has = item.withCoordinator?.coordinator ?? item.coordinator;
 
+  if (session === item.about.session)
+    return yield* new Unauthorized({
+      message: "This is your own request, so you can't answer it",
+    });
+
   if (
     Option.isNone(from) ||
     from.value.role !== "coordinator" ||
-    session === item.about.session ||
     (from.value.owner.coordinator !== has &&
       from.value.owner.coordinator !== generalCoordinator)
   )
@@ -77,17 +81,17 @@ export const agentAnswer = Effect.fnUntraced(function* (
   item: Held,
   input: AnswerHeld,
 ) {
+  if (item.permission?.required === true)
+    return yield* new Unauthorized({
+      message:
+        "This is on the user's list, so only they answer it, on the dashboard or in the Inbox",
+    });
+
   // With no session it would show as the user's, and an agent's shell can leave it out
   if (input.session === undefined)
     return yield* new Unauthorized({
       message:
         "Answer this one on the dashboard, in the Inbox or in OpenCode. From a shell, only the coordinator session that has it can answer",
-    });
-
-  if (item.permission?.required === true)
-    return yield* new Unauthorized({
-      message:
-        "This is on the user's list, so only they answer it, on the dashboard or in the Inbox",
     });
 
   if (input.choice !== "allow-once" && input.choice !== "deny")

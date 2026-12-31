@@ -4072,22 +4072,22 @@ export class Chat extends LitElement {
       open !== undefined &&
       (open.drawers.includes("right") || open.collapsed.includes("right"));
 
-    const within = away
-      ? undefined
-      : this.chain(
-          this.parents(this.view.family, this.adopter),
-          this.following,
-        );
+    const within = this.chain(
+      this.parents(this.view.family, this.adopter),
+      this.following,
+    );
 
     return html`${this.subtitle(coordinator)} ${this.banner(coordinator)}
       ${this.list()}
       <upkeep-permissions
         foot
         ?pinned=${away}
+        ?everywhere=${away}
         .names=${this.names(this.coordinators)}
         .within=${within}
       ></upkeep-permissions>
-      ${this.line(within)} ${this.form()} ${this.confirmView()}
+      ${this.line(away ? undefined : within)} ${this.form()}
+      ${this.confirmView()}
       <upkeep-rename-dialog ${ref(this.renamer)}></upkeep-rename-dialog>
       <upkeep-session-model menu ${ref(this.switcher)}></upkeep-session-model>
       <upkeep-move-dialog ${ref(this.mover)}></upkeep-move-dialog>

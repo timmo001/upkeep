@@ -42,7 +42,7 @@ import { DateTime } from "effect";
 import { heldContext } from "../shell/held.ts";
 import { askerOf } from "../needs/groups.ts";
 import { phDotsThreeVertical } from "../icons.ts";
-import { permissionAnswers } from "./actions.ts";
+import { barredFrom, permissionAnswers } from "./actions.ts";
 import type { Sending } from "./answers.ts";
 import { type HeldAction, heldActions } from "./menu.ts";
 import {
@@ -538,6 +538,7 @@ export class HeldCard extends LitElement {
   private permissionChoices(item: Held) {
     return permissionAnswers(item, {
       busy: this.busy,
+      barred: barredFrom(item, this.held.value?.signIn),
       answer: (answer) => this.answer(answer),
     });
   }
@@ -871,7 +872,7 @@ export class HeldCard extends LitElement {
         : nothing
     }
     ${
-      listed && me !== undefined && me.approves !== true
+      me !== undefined && barredFrom(item, me)
         ? html`<gw-alert tone="warning" data-sign-in>
             <strong>This sign-in can't answer this one.</strong>
             Upkeep can't tell that you made “${me.name}”, so an agent could
@@ -929,6 +930,7 @@ export class HeldCard extends LitElement {
             }
           </h4>
         </div>
+        ${item !== undefined && permission ? this.asked(item) : nothing}
         ${
           context !== undefined
             ? html`<upkeep-permission-details
@@ -941,7 +943,6 @@ export class HeldCard extends LitElement {
                 ? nothing
                 : html`<p class=${summaryClass} data-summary>${body}</p>`
         }
-        ${item !== undefined && permission ? this.asked(item) : nothing}
       </div>
       ${
         item === undefined

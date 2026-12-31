@@ -483,6 +483,7 @@ const escalate = ServerRpcs.toLayerHandler(
     const held = yield* Service;
     const asking = yield* Asking;
     const sessions = yield* Sessions;
+    const coordinators = yield* Coordinators;
 
     return Effect.fn("Held.handlers.escalate")(function* (input) {
       yield* requireScope(...writers);
@@ -502,11 +503,20 @@ const escalate = ServerRpcs.toLayerHandler(
 
       const by = yield* coordinatorOf(sessions, item, input.session);
 
+      // Named as the card names a coordinator, not by its session's title
+      const name = yield* sessions.get({ session: input.session }).pipe(
+        Effect.flatMap((from) =>
+          coordinators.get({ coordinator: from.owner.coordinator }),
+        ),
+        Effect.map((found) => found.name),
+        Effect.orElseSucceed(() => by.name),
+      );
+
       // Nothing changes for one that's answered, or the user already has
       return (
         (yield* asking.passOn(
           item.id,
-          `${by.name} passed it on: ${input.reason}`,
+          `${name} passed it on: ${input.reason}`,
           by,
         )) ?? (yield* held.get({ held: item.id }))
       );

@@ -2838,23 +2838,21 @@ test("a request on the user's list takes no agent's answer by any route; a coord
   );
   expect(result.agents).toEqual({
     coordinator: theirs,
-    cli: elsewhere,
-    cliDeny: elsewhere,
-    worker: elsewhere,
+    cli: theirs,
+    cliDeny: theirs,
+    worker: theirs,
     dashboard: expect.stringContaining("can't answer a request on your list"),
   });
   expect(result.rest).toEqual({
     lasting: expect.stringContaining("once at a time"),
     unnoted: expect.stringContaining("lasting rule"),
-    own: expect.stringContaining("Only upkeep's coordinator"),
-    escalateOwn: expect.stringContaining("Only upkeep's coordinator"),
+    own: expect.stringContaining("your own request"),
+    escalateOwn: expect.stringContaining("your own request"),
     escalate: "ok",
   });
   expect(result.passed.withCoordinator).toBeUndefined();
   // Its own reason, not a failed wake's
-  expect(result.passed.passedOn?.reason).toBe(
-    "Upkeep lead passed it on: Not sure",
-  );
+  expect(result.passed.passedOn?.reason).toBe("Upkeep passed it on: Not sure");
   expect(result.claimed).toBe("ok");
 });
 

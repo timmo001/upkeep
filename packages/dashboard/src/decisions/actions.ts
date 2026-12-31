@@ -6,14 +6,23 @@
 import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-menu-button.ts";
 import type { Choice, Held } from "@upkeep/api/held/Schema";
+import type { Whoami } from "@upkeep/api/infra/Schema";
 import { html } from "lit";
 import type { CardAnswer } from "./card.ts";
 import { permissionGroups, scopes } from "./view.ts";
 
 export interface PermissionHost {
   readonly busy: boolean;
+  /** This sign-in may not answer it, so the buttons can't be pressed. */
+  readonly barred: boolean;
   readonly answer: (answer: CardAnswer) => void;
 }
+
+/** A request on the user's list takes only a sign-in the user has said is theirs. */
+export const barredFrom = (item: Held, me: Whoami | undefined) =>
+  item.permission?.required === true &&
+  me !== undefined &&
+  me.approves !== true;
 
 const button = (choice: Choice, host: PermissionHost) =>
   html`<gw-button
@@ -22,6 +31,7 @@ const button = (choice: Choice, host: PermissionHost) =>
     variant="neutral"
     data-answer=${choice.id}
     ?loading=${host.busy}
+    ?disabled=${host.barred}
     @click=${() => host.answer({ choice: choice.id })}
     >${choice.label}</gw-button
   >`;
@@ -60,6 +70,7 @@ export const permissionAnswers = (item: Held, host: PermissionHost) => {
         variant="danger"
         data-answer=${choice.id}
         ?loading=${host.busy}
+        ?disabled=${host.barred}
         @click=${() => host.answer({ choice: choice.id })}
         >${choice.label}</gw-button
       >`,

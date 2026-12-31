@@ -21,8 +21,9 @@ import {
 import * as HeldService from "@upkeep/api/held/Service";
 import type { HeldId } from "@upkeep/api/ids";
 import * as Inbox from "@upkeep/api/inbox/Service";
+import { unauthorized } from "@upkeep/api/remote";
 import { toast } from "@timmo001/groundwork-ui/gw-toast.ts";
-import { Effect, Match, Predicate } from "effect";
+import { Effect, Match, Option, Predicate } from "effect";
 import type { ReactiveControllerHost } from "lit";
 import type { Services } from "../search/sheet.ts";
 
@@ -206,9 +207,17 @@ export class HeldAnswers {
               }),
             ),
         }),
-        Effect.catchCause(() =>
+        Effect.catchCause((cause) =>
           Effect.sync(() =>
-            this.refuse(item, "The server didn't answer. Try again."),
+            this.refuse(
+              item,
+              // A sign-in that may not answer this one: say why, not that the
+              // server is away
+              Option.match(unauthorized(cause), {
+                onNone: () => "The server didn't answer. Try again.",
+                onSome: (refused) => refused.message,
+              }),
+            ),
           ),
         ),
         Effect.ensuring(Effect.sync(() => this.flag(item.id, false))),

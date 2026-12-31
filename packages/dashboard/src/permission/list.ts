@@ -4,9 +4,10 @@
  * answered with `held.answer` through `HeldAnswers`, the same way Decisions
  * and the rail answer it. The Needs-you column draws it at its top. The chat
  * draws it as a band at the foot of the transcript, above the composer: with
- * `within` (the sessions of that chat and its agents), only their prompts, so
- * what a subagent asks is answered where he is reading it; with `pinned` as
- * well, every open prompt, while the Needs-you column is collapsed or a sheet.
+ * `within` (the sessions of that chat and its agents), their prompts, so
+ * what a subagent asks is answered where he is reading it; with `everywhere`
+ * as well, every open prompt that needs him, while the Needs-you column is
+ * collapsed or a sheet.
  * A prompt is in front of him at every width, and either answers the same
  * held item the same way; the first answer stands wherever it came from. A
  * new prompt fades in, an answered one fades, and what sits under it slides up.
@@ -39,6 +40,7 @@ export class Permissions extends Sheet implements AnswerHost {
     pinned: { type: Boolean, reflect: true },
     foot: { type: Boolean, reflect: true },
     within: { attribute: false },
+    everywhere: { type: Boolean },
     names: { attribute: false },
     needing: { state: true },
   };
@@ -96,6 +98,7 @@ export class Permissions extends Sheet implements AnswerHost {
   declare foot: boolean;
   /** The sessions whose prompts show; every prompt when unset. */
   declare within: ReadonlySet<SessionId> | undefined;
+  declare everywhere: boolean;
   /** The coordinators' names, from whoever draws the list: it follows no feed of its own. */
   declare names: ReadonlyMap<CoordinatorId, string>;
   declare private needing: OpenHeld;
@@ -111,6 +114,7 @@ export class Permissions extends Sheet implements AnswerHost {
     this.pinned = false;
     this.foot = false;
     this.within = undefined;
+    this.everywhere = false;
     this.names = new Map();
     this.needing = { items: [], connection: "unpaired" };
 
@@ -148,20 +152,26 @@ export class Permissions extends Sheet implements AnswerHost {
 
   /** The prompts shown: the open ones, answered-here ones kept until they've left, in the sessions asked for. */
   private shown() {
-    const { within } = this;
+    const { within, everywhere } = this;
     const items = this.answers.shown(this.needing.items);
 
-    // A session's own view shows what a coordinator has too; Needs you doesn't
-    if (within !== undefined)
-      return items.filter(
-        (item) =>
-          item.kind === "permission" &&
-          item.state === "open" &&
-          item.about.session !== undefined &&
-          within.has(item.about.session),
-      );
+    if (within === undefined) return needsOf(items).permissions;
 
-    return needsOf(items).permissions;
+    const here = items.filter(
+      (item) =>
+        item.kind === "permission" &&
+        item.state === "open" &&
+        item.about.session !== undefined &&
+        within.has(item.about.session),
+    );
+
+    // A session's own view shows what a coordinator has too; Needs you doesn't
+    return everywhere
+      ? [
+          ...needsOf(items).permissions,
+          ...here.filter((item) => item.withCoordinator !== undefined),
+        ]
+      : here;
   }
 
   override willUpdate() {
