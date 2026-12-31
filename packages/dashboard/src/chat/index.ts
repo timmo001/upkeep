@@ -81,6 +81,7 @@ import {
   type SessionEnded,
   type SessionNotFound,
   type SkillsRefused,
+  type TakesNoMessages,
   type TranscriptMessage,
   type TypedCommand,
   type WorkerOutdated,
@@ -424,7 +425,8 @@ type SendError =
   | Refused
   | WorkerOutdated
   | SkillsRefused
-  | CommandFailed;
+  | CommandFailed
+  | TakesNoMessages;
 
 const outboxKey = "upkeep.chat.outbox";
 
@@ -449,6 +451,7 @@ const refusal = (name: string, error: SendError | undefined) =>
               WorkerOutdated: (outdated) => outdated.message,
               SkillsRefused: (refused) => refused.message,
               CommandFailed: (failed) => failed.message,
+              TakesNoMessages: () => `${name}'s run takes no messages.`,
             }),
             Match.exhaustive,
           ),

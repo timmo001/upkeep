@@ -7983,3 +7983,201 @@ test("Start fresh on a worker's stuck script card starts that worker afresh, and
   expect(result.before).toContain("Carried on's script got stuck again");
   expect(result.after).not.toContain("Carried on's script got stuck again");
 });
+
+// ---- the user writing to an agent, and who ended it ------------------------
+
+const byAgent = (session: string) => ({
+  by: "agent" as const,
+  session: SessionId.make(session),
+  name: "General",
+});
+
+test("what the user writes to an agent goes to its coordinator once, in front of the next message, over a restart, and no agent ends it until it has answered", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const sessions = yield* Service;
+      const own = yield* coordinatorOf(upkeep);
+      const worker = yield* begin({ work: (yield* newWork(upkeep)).id });
+
+      yield* sessions.observe({ session: own.id, state: "idle" });
+      yield* sessions.say(
+        { key: "from-user", session: worker.id, text: "Keep it\nshort" },
+        true,
+      );
+      yield* sessions.say({
+        key: "from-agent",
+        session: worker.id,
+        text: "An agent's words",
+      });
+      yield* settle;
+
+      const told = () =>
+        Effect.map(fixture.delivered, (delivered) =>
+          delivered
+            .filter((each) => each.session === own.id)
+            .map((each) => each.message),
+        );
+
+      const unwoken = yield* told();
+
+      const refused = yield* Effect.flip(
+        sessions.end({ session: worker.id }, byAgent(own.id)),
+      );
+
+      yield* afterRestart(
+        Service.use((restarted) =>
+          Effect.all([
+            restarted.say({ key: "next", session: own.id, text: "Next" }),
+            restarted.say({ key: "later", session: own.id, text: "Later" }),
+          ]),
+        ),
+      );
+
+      yield* sessions.observe({ session: worker.id, state: "running" });
+      yield* sessions.observe({ session: worker.id, state: "idle" });
+      yield* sessions.end(
+        { session: worker.id },
+        { ...byAgent(own.id), reason: "done with it" },
+      );
+
+      return {
+        unwoken,
+        refused,
+        told: yield* told(),
+        worker: worker.id,
+        ended: (yield* sessions.get({ session: worker.id })).ended,
+        rows: (yield* (yield* Log.Service).read({
+          kinds: ["session"],
+          limit: 20,
+        })).entries,
+      };
+    }),
+  );
+
+  expect(result.unwoken).toEqual([]);
+  expect(result.refused._tag).toBe("UserUnanswered");
+  expect(result.refused).toHaveProperty(
+    "message",
+    expect.stringContaining("Keep it"),
+  );
+  // The third is the worker's idle
+  expect(result.told).toHaveLength(3);
+  expect(result.told[0]).toContain(
+    `To Worker (session ${result.worker}):\n> Keep it\n> short`,
+  );
+  expect(result.told[0]).not.toContain("An agent's words");
+  expect(result.told[0]).toEndWith("Next");
+  expect(result.told[1]).toBe("Later");
+  expect(result.told[2]).not.toContain("Keep it\n> short");
+  expect(result.ended).toMatchObject({
+    by: "agent",
+    name: "General",
+    reason: "done with it",
+  });
+
+  const row = result.rows.find((entry) => entry.text.startsWith("Ended "));
+
+  expect(row?.text).toBe(
+    "Ended builder Worker: General ended it, done with it",
+  );
+  expect(row?.data).toMatchObject({
+    session: result.worker,
+    ended: { by: "agent" },
+  });
+});
+
+test("an agent says who ended it: the user, or nobody when it's gone from OpenCode, and a run's own takes no messages", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      yield* ready;
+      const sessions = yield* Service;
+      const worker = yield* begin({ work: (yield* newWork(upkeep)).id });
+      const gone = yield* begin({ work: (yield* newWork(upkeep)).id });
+      const forRun = yield* begin({ run: (yield* queuedRun).id });
+
+      // The user's own archive is never refused
+      yield* sessions.say(
+        { key: "unanswered", session: worker.id, text: "Wait" },
+        true,
+      );
+      yield* sessions.end({ session: worker.id });
+      yield* sessions.observe({ session: gone.id, state: "ended" });
+
+      return {
+        user: (yield* sessions.get({ session: worker.id })).ended,
+        gone: (yield* sessions.get({ session: gone.id })).ended,
+        said: yield* Effect.flip(
+          sessions.say({ key: "run", session: forRun.id, text: "Hi" }, true),
+        ),
+        ran: yield* Effect.flip(
+          sessions.command({
+            key: "run-command",
+            session: forRun.id,
+            name: "init",
+            text: "",
+          }),
+        ),
+      };
+    }),
+  );
+
+  expect(result.user).toEqual({ by: "user" });
+  expect(result.gone).toEqual({ by: "gone" });
+  expect(result.said._tag).toBe("TakesNoMessages");
+  expect(result.ran._tag).toBe("TakesNoMessages");
+});
+
+test("Upkeep leaves a reviewer the user is talking to for an hour after the last message, then ends it", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const sessions = yield* Service;
+
+      yield* coordinatorOf(upkeep);
+
+      const reviewer = yield* begin({
+        role: "reviewer",
+        work: (yield* newWork(upkeep)).id,
+      });
+
+      const state = () =>
+        Effect.map(sessions.get({ session: reviewer.id }), (now) => now.state);
+
+      yield* sessions.say(
+        { key: "ask", session: reviewer.id, text: "Why?" },
+        true,
+      );
+      yield* Ref.set(fixture.transcript, [
+        {
+          id: "m",
+          role: "assistant",
+          text: "Because the lock is taken twice. Report: fixed.",
+          at: yield* DateTime.now,
+        },
+      ]);
+      yield* sessions.observe({ session: reviewer.id, state: "running" });
+      yield* sessions.observe({ session: reviewer.id, state: "idle" });
+
+      const answered = yield* state();
+
+      yield* TestClock.adjust("50 minutes");
+      yield* settle;
+
+      const within = yield* state();
+
+      yield* TestClock.adjust("15 minutes");
+      yield* settle;
+
+      return {
+        answered,
+        within,
+        after: (yield* sessions.get({ session: reviewer.id })).ended,
+      };
+    }),
+  );
+
+  expect(result.answered).toBe("idle");
+  expect(result.within).toBe("idle");
+  expect(result.after).toEqual({ by: "upkeep", reason: "its report is in" });
+});

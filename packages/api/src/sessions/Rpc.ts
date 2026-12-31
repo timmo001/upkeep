@@ -15,6 +15,7 @@ import {
   CatalogSource,
   CommandFailed,
   Commanded,
+  EndSession,
   Failed,
   NudgeFailed,
   ScriptStuck,
@@ -45,8 +46,10 @@ import {
   SubagentModels,
   SkillsRefused,
   StartSpec,
+  TakesNoMessages,
   Transcript,
   TranscriptMessage,
+  UserUnanswered,
   Wake,
   WorkerOutdated,
 } from "./Schema.ts";
@@ -99,7 +102,10 @@ export class Rpcs extends RpcGroup.make(
     success: Session,
     error: Schema.Union([SessionNotFound, NoRunner]),
   }),
-  Rpc.make("sessions.end", { payload: SessionRef, error: SessionNotFound }),
+  Rpc.make("sessions.end", {
+    payload: EndSession,
+    error: Schema.Union([SessionNotFound, UserUnanswered]),
+  }),
   /** Stops the turn that's running and leaves the session open (release-17: 2b). */
   Rpc.make("sessions.interrupt", {
     payload: SessionRef,
@@ -183,6 +189,7 @@ export class Rpcs extends RpcGroup.make(
     error: Schema.Union([
       SessionNotFound,
       SessionEnded,
+      TakesNoMessages,
       NoRunner,
       NotDelivered,
       WorkerOutdated,
@@ -213,6 +220,7 @@ export class Rpcs extends RpcGroup.make(
     error: Schema.Union([
       SessionNotFound,
       SessionEnded,
+      TakesNoMessages,
       NoRunner,
       NotDelivered,
       WorkerOutdated,

@@ -110,6 +110,9 @@ import {
   type SubagentModels,
   StartSpec,
   Stopped,
+  TakesNoMessages,
+  type Ended,
+  UserUnanswered,
   type TranscriptMessage,
   type Wake,
   WorkerOutdated,
@@ -153,6 +156,7 @@ import { canTakeWork } from "../machines/load.ts";
 import { place } from "../machines/place.ts";
 import { placedAs, whyNot } from "./runAgent.ts";
 import * as SignedOut from "./signedOut.ts";
+import { userWords } from "./userWords.ts";
 import { Files } from "../requests/Files.ts";
 import { deferredFixSubject } from "../runs/Sql.ts";
 import { ServerConfig } from "../store/Config.ts";
@@ -223,6 +227,7 @@ interface Row {
   readonly state: string;
   readonly started_at: string;
   readonly ended_at: string | null;
+  readonly ended: string | null;
   readonly replaces: string | null;
   readonly compacted_at: string | null;
   readonly activity: string | null;
@@ -373,6 +378,7 @@ const toSession = (row: Row): Session =>
       ["state", row.state],
       ["startedAt", row.started_at],
       ["endedAt", row.ended_at],
+      ["ended", row.ended === null ? null : decodeJson(row.ended)],
       ["replaces", row.replaces],
       ["activity", row.activity],
       ["contextPct", row.context_pct],
@@ -382,6 +388,31 @@ const toSession = (row: Row): Session =>
   );
 
 const toOwner = (row: Row): Owner => toSession(row).owner;
+
+/** Found gone rather than ended: it never takes the place of who did end it. */
+const gone: Ended = { by: "gone" };
+
+/** How the Log says who ended a session and why. */
+const endedWords = ({ by, name, reason }: Ended) =>
+  [
+    Match.value(by).pipe(
+      Match.when("user", () => "you archived it"),
+      Match.when("agent", () => `${name ?? "an agent"} ended it`),
+      Match.when("upkeep", () => "Upkeep ended it"),
+      Match.when("gone", () => "it was gone from OpenCode"),
+      Match.exhaustive,
+    ),
+    ...(reason === undefined ? [] : [reason]),
+  ].join(", ");
+
+/** An answer's session ends as whoever answered it. */
+const answerer = (
+  { decidedBy }: NonNullable<HeldItem["answer"]>,
+  reason: string,
+): Ended =>
+  decidedBy === undefined
+    ? { by: "user", reason }
+    : { by: "agent", ...decidedBy, reason };
 
 const ownerKey = (owner: Owner) =>
   [
@@ -451,6 +482,12 @@ const keptFor = Duration.days(7);
 
 /** How long a reviewer's or researcher's report has been out before the sweep ends it: a newer one is the idle event's, which tells the coordinator first. */
 const reportedFor = Duration.minutes(10);
+const talkingFor = Duration.hours(1);
+
+const startedFresh: Ended = {
+  by: "upkeep",
+  reason: "the coordinator started fresh",
+};
 
 /** How long a reviewer or researcher idles, with its worker out of reach, before the sweep ends it without reading its report. */
 const unreadableFor = Duration.hours(1);
@@ -535,6 +572,7 @@ const noRunner = (row: { readonly runner: string; readonly machine: string }) =>
 export const layerSql = Layer.effectContext(
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
+    const words = yield* userWords(sql);
     const log = yield* Log.Service;
     const coordinators = yield* Coordinators.Service;
     const hooks = yield* CoordinatorHooks;
@@ -837,6 +875,7 @@ export const layerSql = Layer.effectContext(
       row: Row,
       level: "info" | "warn" = "info",
       notable = true,
+      data?: { readonly session: string; readonly ended: Ended },
     ) => {
       const { work } = toOwner(row);
 
@@ -848,6 +887,7 @@ export const layerSql = Layer.effectContext(
         coordinator: decodeCoordinatorId(row.owner_coordinator),
         session: decodeSessionId(row.id),
         ...(work !== undefined && { work }),
+        ...(data !== undefined && { data }),
       } satisfies NewEntry);
     };
 
@@ -955,6 +995,7 @@ export const layerSql = Layer.effectContext(
       yield* sql`DELETE FROM session_says WHERE at < ${cutoff} AND message IS NOT ${waiting}`.pipe(
         Effect.orDie,
       );
+      yield* words.prune(cutoff);
     });
 
     /** Records a dedupe key; true when it wasn't there. */
@@ -1423,14 +1464,14 @@ export const layerSql = Layer.effectContext(
 
     const writeSession = (session: Session, compactedAt?: string) =>
       Effect.gen(function* () {
-        yield* sql`INSERT INTO sessions (id, title, role, owner, owner_coordinator, owner_work, owner_run, parent, why, until, profile, machine, runner, directory, state, started_at, ended_at, replaces, compacted_at, state_at, models, position, queued, model_at)
+        yield* sql`INSERT INTO sessions (id, title, role, owner, owner_coordinator, owner_work, owner_run, parent, why, until, profile, machine, runner, directory, state, started_at, ended_at, replaces, compacted_at, state_at, models, position, queued, model_at, ended)
           VALUES (${session.id}, ${session.title}, ${session.role}, ${encodeJson(session.owner)}, ${session.owner.coordinator},
             ${session.owner.work ?? null}, ${session.owner.run ?? null}, ${session.owner.parent ?? null}, ${session.why},
             ${session.until ?? null}, ${session.profile}, ${session.machine}, ${session.runner}, ${session.directory},
             ${session.state}, ${DateTime.formatIso(session.startedAt)}, ${session.endedAt === undefined ? null : DateTime.formatIso(session.endedAt)},
             ${session.replaces ?? null}, ${compactedAt ?? null}, ${DateTime.formatIso(session.startedAt)},
             ${session.models === undefined ? null : encodeJson(session.models)}, ${session.position ?? null}, ${session.queued === true ? 1 : null},
-            ${DateTime.formatIso(session.startedAt)})
+            ${DateTime.formatIso(session.startedAt)}, ${session.ended === undefined ? null : encodeJson(session.ended)})
           ON CONFLICT (id) DO NOTHING`;
 
         yield* sql`DELETE FROM sessions_search WHERE id = ${session.id}`;
@@ -1451,13 +1492,15 @@ export const layerSql = Layer.effectContext(
     /** Marks a session ended and settles the wakes waiting on it. */
     const markEnded = Effect.fnUntraced(function* (
       row: Row,
+      ended: Ended = gone,
     ): Effect.fn.Return<void> {
       if (row.state !== "ended") {
         const at = yield* nowIso;
+        const who = encodeJson(ended);
 
-        yield* sql`UPDATE sessions SET state = 'ended', ended_at = ${at}, state_at = ${at} WHERE id = ${row.id}`.pipe(
-          Effect.orDie,
-        );
+        yield* sql`UPDATE sessions SET state = 'ended', ended_at = ${at}, state_at = ${at},
+          ended = CASE WHEN ${ended.by === "gone" ? 1 : 0} THEN COALESCE(ended, ${who}) ELSE ${who} END
+          WHERE id = ${row.id}`.pipe(Effect.orDie);
       }
 
       const after = yield* rowOf(row.id);
@@ -1585,6 +1628,22 @@ export const layerSql = Layer.effectContext(
         }),
       );
 
+    /** A coordinator's message carries what it hasn't been told of the user's words. */
+    const telling = <A, E, R>(
+      row: Row,
+      key: string,
+      message: string,
+      send: (message: string) => Effect.Effect<A, E, R>,
+    ) =>
+      row.role === "coordinator"
+        ? words.inFront(
+            decodeCoordinatorId(row.owner_coordinator),
+            key,
+            message,
+            send,
+          )
+        : send(message);
+
     /** One try of a claimed message; none when it goes unanswered past its limit. */
     const transmit = Effect.fnUntraced(function* ({
       row,
@@ -1600,14 +1659,16 @@ export const layerSql = Layer.effectContext(
 
       return yield* (
         command === undefined
-          ? viaWorker(row.machine, (worker) =>
-              worker["worker.message"]({
-                key: opencode,
-                session,
-                message: wake.message,
-                ...(extra.skills !== undefined && { skills: extra.skills }),
-                ...files,
-              }),
+          ? telling(row, opencode, wake.message, (message: string) =>
+              viaWorker(row.machine, (worker) =>
+                worker["worker.message"]({
+                  key: opencode,
+                  session,
+                  message,
+                  ...(extra.skills !== undefined && { skills: extra.skills }),
+                  ...files,
+                }),
+              ),
             ).pipe(Effect.as(undefined))
           : client["worker.command"]({
               key: command.key,
@@ -2450,29 +2511,35 @@ export const layerSql = Layer.effectContext(
             Effect.orDie,
           );
 
-          const attempt = yield* viaWorker(placed, (worker) =>
-            worker["worker.startSession"]({
-              key,
-              spec: Object.assign({}, spec, { machine: placed }),
-              profile: pick.profile,
-              ...(brief !== undefined && { brief }),
-              ...files,
-            }),
-          ).pipe(
-            answeredAt(placed),
-            // The same key, so a link that comes back can't start two sessions
-            Effect.retry({
-              schedule: Schedule.spaced(retryEvery),
-              times: startWaits,
-              while: (error) =>
-                Predicate.isTagged(error, "MachineGone")
-                  ? Effect.flatMap(kindOf(spec), (kind) =>
-                      justAway({ kind, machine: placed }),
-                    )
-                  : Effect.succeed(false),
-            }),
-            Effect.result,
-          );
+          const send = (prompt: string) =>
+            viaWorker(placed, (worker) =>
+              worker["worker.startSession"]({
+                key,
+                spec: Object.assign({}, spec, { machine: placed, prompt }),
+                profile: pick.profile,
+                ...(brief !== undefined && { brief }),
+                ...files,
+              }),
+            ).pipe(
+              answeredAt(placed),
+              // The same key, so a link that comes back can't start two sessions
+              Effect.retry({
+                schedule: Schedule.spaced(retryEvery),
+                times: startWaits,
+                while: (error) =>
+                  Predicate.isTagged(error, "MachineGone")
+                    ? Effect.flatMap(kindOf(spec), (kind) =>
+                        justAway({ kind, machine: placed }),
+                      )
+                    : Effect.succeed(false),
+              }),
+            );
+
+          const attempt = yield* (
+            spec.role === "coordinator" && spec.prompt !== ""
+              ? words.inFront(coordinator, key, spec.prompt, send)
+              : send(spec.prompt)
+          ).pipe(Effect.result);
 
           if (Result.isSuccess(attempt)) {
             const started = attempt.success;
@@ -2708,6 +2775,7 @@ export const layerSql = Layer.effectContext(
     /** Takes a waiting start off the queue and ends it; false when it had already launched or ended. */
     const cancelQueued = Effect.fnUntraced(function* (
       row: Row,
+      ended: Ended,
     ): Effect.fn.Return<boolean> {
       const cancelled = yield* state.withPermits(1)(
         Effect.gen(function* () {
@@ -2730,7 +2798,7 @@ export const layerSql = Layer.effectContext(
 
       if (cancelled) {
         noModelFor.delete(row.id);
-        yield* markEnded(row);
+        yield* markEnded(row, ended);
       }
 
       return cancelled;
@@ -2738,7 +2806,13 @@ export const layerSql = Layer.effectContext(
 
     /** Ends a waiting start that can never launch, and tells its coordinator. */
     const giveUp = Effect.fnUntraced(function* (row: Row, why: string) {
-      if (!(yield* cancelQueued(row))) return;
+      if (
+        !(yield* cancelQueued(row, {
+          by: "upkeep",
+          reason: `it couldn't start: ${why}`,
+        }))
+      )
+        return;
 
       const coordinator = decodeCoordinatorId(row.owner_coordinator);
       const text = `Couldn't start ${row.role} ${row.title}, which was waiting for a machine: ${why}`;
@@ -3331,7 +3405,7 @@ export const layerSql = Layer.effectContext(
             Effect.gen(function* () {
               const at = yield* nowIso;
 
-              yield* sql`UPDATE sessions SET state = 'ended', ended_at = ${at}, state_at = ${at} WHERE id = ${old.id} AND state != 'ended'`;
+              yield* sql`UPDATE sessions SET state = 'ended', ended_at = ${at}, state_at = ${at}, ended = ${encodeJson(startedFresh)} WHERE id = ${old.id} AND state != 'ended'`;
               yield* moveWakes(old.id, successor.id);
             }),
           )
@@ -3451,7 +3525,7 @@ export const layerSql = Layer.effectContext(
 
         yield* inTime(
           row,
-          end({ session: decodeSessionId(row.id) }).pipe(
+          endTree(decodeSessionId(row.id), startedFresh).pipe(
             Effect.catchTag("SessionNotFound", () => Effect.void),
           ),
         );
@@ -3474,7 +3548,14 @@ export const layerSql = Layer.effectContext(
      * then archived.
      */
     const discardLate = Effect.fnUntraced(function* (session: Session) {
-      const ended = { state: "ended" as const, endedAt: yield* DateTime.now };
+      const ended = {
+        state: "ended" as const,
+        endedAt: yield* DateTime.now,
+        ended: {
+          by: "upkeep" as const,
+          reason: "it started after its fresh start gave up",
+        },
+      };
 
       yield* insertSession(Object.assign({}, session, ended));
 
@@ -3639,17 +3720,21 @@ export const layerSql = Layer.effectContext(
 
     const endOne = Effect.fnUntraced(function* (
       row: Row,
+      ended: Ended,
       notable: boolean,
     ): Effect.fn.Return<void> {
       if (row.state === "ended") return;
 
+      const data = { session: row.id, ended };
+
       if (row.queued === 1) {
-        if (yield* cancelQueued(row)) {
+        if (yield* cancelQueued(row, ended)) {
           yield* note(
-            `Cancelled waiting start for ${row.role} ${row.title}`,
+            `Cancelled waiting start for ${row.role} ${row.title}: ${endedWords(ended)}`,
             row,
             "info",
             notable,
+            data,
           );
 
           return;
@@ -3658,7 +3743,7 @@ export const layerSql = Layer.effectContext(
         // It launched while this waited, so what it became ends
         const successor = yield* liveSuccessor(row);
 
-        if (successor !== undefined) yield* endOne(successor, notable);
+        if (successor !== undefined) yield* endOne(successor, ended, notable);
 
         return;
       }
@@ -3667,24 +3752,60 @@ export const layerSql = Layer.effectContext(
         worker["worker.stopSession"]({ session: decodeSessionId(row.id) }),
       ).pipe(Effect.ignore);
 
-      yield* markEnded(row);
-      yield* note(`Ended ${row.role} ${row.title}`, row, "info", notable);
+      yield* markEnded(row, ended);
+      yield* note(
+        `Ended ${row.role} ${row.title}: ${endedWords(ended)}`,
+        row,
+        "info",
+        notable,
+        data,
+      );
+    });
+
+    /** The session a ref means: a waiting start's id means what it became. */
+    const meant = Effect.fnUntraced(function* (id: SessionId) {
+      const asked = yield* requireRow(id);
+
+      return waitingStart(asked.id) && asked.state === "ended"
+        ? ((yield* liveSuccessor(asked)) ?? asked)
+        : asked;
     });
 
     // A session's subagents go with it, deepest first, as archiving it always did
-    const end = Effect.fn("Sessions.end")(function* (input: SessionRef) {
-      const asked = yield* requireRow(input.session);
-
-      // A waiting start's id ends what it became
-      const row =
-        waitingStart(asked.id) && asked.state === "ended"
-          ? ((yield* liveSuccessor(asked)) ?? asked)
-          : asked;
+    const endTree = Effect.fnUntraced(function* (id: SessionId, ended: Ended) {
+      const row = yield* meant(id);
 
       for (const subagent of yield* subagentsOf(row))
-        yield* endOne(subagent, false);
+        yield* endOne(subagent, ended, false);
 
-      yield* endOne(row, true);
+      yield* endOne(row, ended, true);
+    });
+
+    const end = Effect.fn("Sessions.end")(function* (
+      input: SessionRef,
+      ended: Ended = { by: "user" },
+    ) {
+      if (ended.by === "agent") {
+        const row = yield* meant(input.session);
+        const waiting: Array<string> = [];
+
+        for (const each of [row, ...(yield* subagentsOf(row))])
+          if (each.state !== "ended")
+            for (const said of yield* words.unanswered(each.id))
+              waiting.push(`To ${said.title}: "${said.text}"`);
+
+        if (waiting.length > 0)
+          return yield* new UserUnanswered({
+            session: input.session,
+            message: [
+              `${row.title} isn't ended: the user wrote to it and hasn't had an answer yet. The user's words:`,
+              ...waiting,
+              "Leave it to answer.",
+            ].join("\n"),
+          });
+      }
+
+      yield* endTree(input.session, ended);
     });
 
     // Stops the turn through the worker's `interruptSession` and leaves the
@@ -5453,11 +5574,29 @@ export const layerSql = Layer.effectContext(
     const wasRead = (id: string, idleAt: string) => hasKey(readKey(id, idleAt));
 
     /** Ends a session nothing needs any more, saying why in the Log (not notable: the end itself is). */
+    /** How long Upkeep leaves an agent the user is talking to alone. */
+    const beingTalkedTo = Effect.fnUntraced(function* (row: Row) {
+      const since = DateTime.formatIso(
+        DateTime.subtractDuration(yield* DateTime.now, talkingFor),
+      );
+
+      for (const each of [row, ...(yield* subagentsOf(row))]) {
+        const last = yield* words.lastAt(each.id);
+
+        if (last !== undefined && last > since) return true;
+      }
+
+      return false;
+    });
+
+    /** Ends it for Upkeep's own reason, unless the user is talking to it: the sweep comes back. Whether it did. */
     const endFinished = Effect.fnUntraced(function* (row: Row, why: string) {
       const live = yield* rowOf(row.id);
 
       // Another path got there first, from the row it read earlier
-      if (live === undefined || live.state === "ended") return;
+      if (live === undefined || live.state === "ended") return false;
+
+      if (yield* beingTalkedTo(live)) return false;
 
       yield* note(
         `Ending ${row.role} ${row.title}: ${why}`,
@@ -5466,9 +5605,12 @@ export const layerSql = Layer.effectContext(
         false,
       );
 
-      yield* end({ session: decodeSessionId(row.id) }).pipe(
-        Effect.catchTag("SessionNotFound", () => Effect.void),
-      );
+      yield* endTree(decodeSessionId(row.id), {
+        by: "upkeep",
+        reason: why,
+      }).pipe(Effect.catchTag("SessionNotFound", () => Effect.void));
+
+      return true;
     });
 
     /** Ends the worker's session when the work it's on is done, unless something is still running below it, an open item is about it or, once it has started, a wake is stored for it. Whether it did. */
@@ -5494,9 +5636,7 @@ export const layerSql = Layer.effectContext(
       )
         return false;
 
-      yield* endFinished(row, "its work is done");
-
-      return true;
+      return yield* endFinished(row, "its work is done");
     });
 
     /** A work item reached done: its idle sessions end now, and any still busy when they next go idle. */
@@ -5580,12 +5720,25 @@ export const layerSql = Layer.effectContext(
 
       const stateAt = input.state === before.state ? before.state_at : at;
 
+      const foundGone =
+        input.state === "ended" && before.state !== "ended"
+          ? encodeJson(gone)
+          : null;
+
+      // A turn of its ended, so it has answered what the user wrote to it
+      if (
+        input.state === "idle" &&
+        ["starting", "running", "waiting"].includes(before.state)
+      )
+        yield* words.answered(before.id);
+
       yield* sql
         .withTransaction(
           Effect.gen(function* () {
             yield* sql`UPDATE sessions SET state = ${input.state}, until = ${input.until ?? null},
               title = ${title}, ended_at = ${endedAt}, state_at = ${stateAt},
-              activity = ${input.activity ?? null}, context_pct = ${input.contextPct ?? null}
+              activity = ${input.activity ?? null}, context_pct = ${input.contextPct ?? null},
+              ended = COALESCE(ended, ${foundGone})
               WHERE id = ${before.id}`;
 
             if (title !== before.title) {
@@ -5830,8 +5983,36 @@ export const layerSql = Layer.effectContext(
       return Option.isNone(client) && (yield* carryable(row));
     });
 
-    const say = Effect.fn("Sessions.say")(function* (input: Say) {
+    /** A run's own agent takes no messages, as Upkeep reads its answer. */
+    const takesMessages = Effect.fnUntraced(function* (row: Row) {
+      const { run } = toOwner(row);
+
+      if (run !== undefined)
+        return yield* new TakesNoMessages({
+          session: decodeSessionId(row.id),
+          run,
+        });
+    });
+
+    /** Keeps what the user wrote to an agent, for its coordinator to be told. */
+    const heard = (row: Row, key: string, text: string, fromUser: boolean) =>
+      fromUser && row.role !== "coordinator"
+        ? words.record({
+            key,
+            session: row.id,
+            coordinator: row.owner_coordinator,
+            title: row.title,
+            text: text === "" ? "(an attachment, with no words)" : text,
+          })
+        : Effect.void;
+
+    const say = Effect.fn("Sessions.say")(function* (
+      input: Say,
+      fromUser = false,
+    ) {
       const row = yield* requireRow(input.session);
+
+      yield* takesMessages(row);
 
       if (row.state === "ended")
         return yield* new SessionEnded({ session: input.session });
@@ -5856,6 +6037,7 @@ export const layerSql = Layer.effectContext(
           ),
         );
         yield* claimKey(input.key, row.id);
+        yield* heard(row, input.key, input.text, fromUser);
         // It may have come back while this was being kept
         yield* deliverStored(row.id, input.key);
 
@@ -5868,20 +6050,24 @@ export const layerSql = Layer.effectContext(
 
       yield* goBack(input.session);
 
-      yield* viaWorker(row.machine, (worker) =>
-        worker["worker.message"]({
-          key: input.key,
-          session: input.session,
-          message: input.text,
-          ...files,
-          ...(input.skills !== undefined && { skills: input.skills }),
-          ...(input.steer !== undefined && { steer: input.steer }),
-        }),
+      yield* telling(row, input.key, input.text, (message: string) =>
+        viaWorker(row.machine, (worker) =>
+          worker["worker.message"]({
+            key: input.key,
+            session: input.session,
+            message,
+            ...files,
+            ...(input.skills !== undefined && { skills: input.skills }),
+            ...(input.steer !== undefined && { steer: input.steer }),
+          }),
+        ).pipe(
+          Effect.timeoutOrElse({
+            duration: limitFor(input.files),
+            orElse: () =>
+              Effect.fail(new MachineGone({ machine: row.machine })),
+          }),
+        ),
       ).pipe(
-        Effect.timeoutOrElse({
-          duration: limitFor(input.files),
-          orElse: () => Effect.fail(new MachineGone({ machine: row.machine })),
-        }),
         Effect.catchTag("NotRunningHere", () =>
           markEnded(row).pipe(
             Effect.andThen(
@@ -5897,6 +6083,7 @@ export const layerSql = Layer.effectContext(
       );
 
       yield* claimKey(input.key, row.id);
+      yield* heard(row, input.key, input.text, fromUser);
       yield* pruneKeys;
     });
 
@@ -5991,8 +6178,11 @@ export const layerSql = Layer.effectContext(
 
     const command = Effect.fn("Sessions.command")(function* (
       input: RunCommand,
+      fromUser = false,
     ) {
       const row = yield* requireRow(input.session);
+
+      yield* takesMessages(row);
 
       if (row.state === "ended")
         return yield* new SessionEnded({ session: input.session });
@@ -6000,6 +6190,7 @@ export const layerSql = Layer.effectContext(
       yield* launched(row);
 
       const key = `command:${input.key}`;
+      const typed = `/${input.name}${input.text === "" ? "" : ` ${input.text}`}`;
 
       const run = yield* sql<{
         readonly message: string | null;
@@ -6038,6 +6229,7 @@ export const layerSql = Layer.effectContext(
           ),
         );
         yield* claimKey(key, row.id);
+        yield* heard(row, key, typed, fromUser);
         yield* deliverStored(row.id, key);
 
         return {};
@@ -6093,6 +6285,7 @@ export const layerSql = Layer.effectContext(
         yield* recordCommand(done.success.message, input);
 
       yield* claimKey(key, row.id, done.success.message);
+      yield* heard(row, key, typed, fromUser);
       yield* pruneKeys;
 
       return done.success;
@@ -6381,9 +6574,15 @@ export const layerSql = Layer.effectContext(
             (item.answer.choice === "drop" ||
               item.answer.choice === "revise-fresh")
           )
-            yield* end({ session: builder }).pipe(
-              Effect.catchTag("SessionNotFound", () => Effect.void),
-            );
+            yield* endTree(
+              builder,
+              answerer(
+                item.answer,
+                item.answer.choice === "drop"
+                  ? "its review was dropped"
+                  : "its review is to be revised from fresh",
+              ),
+            ).pipe(Effect.catchTag("SessionNotFound", () => Effect.void));
 
           return;
         }
@@ -6408,9 +6607,10 @@ export const layerSql = Layer.effectContext(
           );
 
         if (item.answer.choice === "end")
-          yield* end({ session }).pipe(
-            Effect.catchTag("SessionNotFound", () => Effect.void),
-          );
+          yield* endTree(
+            session,
+            answerer(item.answer, "it kept stopping without a report"),
+          ).pipe(Effect.catchTag("SessionNotFound", () => Effect.void));
 
         return;
       }

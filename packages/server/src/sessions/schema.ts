@@ -14,7 +14,8 @@
  * message a command made, as long as the session itself, which is never
  * removed: OpenCode keeps only what it expanded to. `session_media` holds what
  * became of each picture or video a reply points at, the file kept for one
- * named by its id in `request_files`. `session_queued` holds each start waiting for a
+ * named by its id in `request_files`. `session_user_words` holds what he wrote
+ * to an agent that isn't a coordinator (`userWords.ts`). `session_queued` holds each start waiting for a
  * machine with room: what it was asked with, and the key and machine of the
  * attempt under way, so one cut short by a restart isn't started twice. Its
  * `sessions` row has `queued` set till it launches or ends.
@@ -64,6 +65,17 @@ export const statements: ReadonlyArray<string> = [
     key TEXT PRIMARY KEY,
     session TEXT NOT NULL,
     at TEXT NOT NULL
+  ) STRICT`,
+  `CREATE TABLE IF NOT EXISTS session_user_words (
+    key TEXT PRIMARY KEY,
+    session TEXT NOT NULL,
+    coordinator TEXT NOT NULL,
+    title TEXT NOT NULL,
+    text TEXT NOT NULL,
+    at TEXT NOT NULL,
+    answered_at TEXT,
+    sent TEXT,
+    told_at TEXT
   ) STRICT`,
   `CREATE TABLE IF NOT EXISTS session_wakes (
     id TEXT PRIMARY KEY,
@@ -145,4 +157,6 @@ export const columns: ReadonlyArray<Column> = [
   { table: "sessions", name: "follow", type: "INTEGER" },
   /** When the server last set its model; empty on sessions from before this was kept. */
   { table: "sessions", name: "model_at", type: "TEXT" },
+  /** Who ended it and why (JSON); empty on sessions from before this was kept. */
+  { table: "sessions", name: "ended", type: "TEXT" },
 ];

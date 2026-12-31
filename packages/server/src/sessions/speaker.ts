@@ -6,9 +6,9 @@
  */
 import type { SessionId } from "@upkeep/api/ids";
 import { Unauthorized, type TokenScope } from "@upkeep/api/infra/Schema";
-import type { SessionState } from "@upkeep/api/sessions/Schema";
+import type { Ended, SessionState } from "@upkeep/api/sessions/Schema";
 import type { Interface as Sessions } from "@upkeep/api/sessions/Service";
-import { Effect } from "effect";
+import { Effect, Option } from "effect";
 
 export const live: ReadonlyArray<SessionState> = [
   "starting",
@@ -65,4 +65,41 @@ export const decider = Effect.fnUntraced(function* (
     });
 
   return undefined;
+});
+
+/**
+ * Who a `sessions.end` is from. Unlike `decider` it refuses no one: an agent
+ * whose session isn't known, or that names none, still ends what it could.
+ */
+export const ender = Effect.fnUntraced(function* (
+  sessions: Sessions,
+  caller: { readonly scope: TokenScope },
+  input: { readonly by?: SessionId; readonly reason?: string },
+): Effect.fn.Return<Ended> {
+  const why = input.reason === undefined ? {} : { reason: input.reason };
+
+  // A worker ends only what its own run started
+  if (caller.scope === "worker")
+    return { by: "upkeep", reason: input.reason ?? "its run is done with it" };
+
+  if (
+    caller.scope === "dashboard" ||
+    (caller.scope === "cli" && input.by === undefined)
+  )
+    return { by: "user", ...why };
+
+  if (input.by === undefined) return { by: "agent", ...why };
+
+  const found = yield* sessions
+    .get({ session: input.by })
+    .pipe(Effect.option, Effect.map(Option.getOrUndefined));
+
+  return {
+    by: "agent",
+    session: input.by,
+    ...(found !== undefined && {
+      name: found.title.trim() === "" ? found.owner.coordinator : found.title,
+    }),
+    ...why,
+  };
 });

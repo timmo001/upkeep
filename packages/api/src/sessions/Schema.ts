@@ -117,6 +117,21 @@ export interface SessionSnapshot extends Schema.Schema.Type<
   typeof SessionSnapshot
 > {}
 
+/**
+ * Who ended a session and why: the user, an agent, Upkeep itself, or nobody, as
+ * it was found gone from OpenCode. When is `endedAt`.
+ */
+export const Ended = Schema.Struct({
+  by: Schema.Literals(["user", "agent", "upkeep", "gone"]),
+  /** The agent's session and name, when `by` is `agent`. */
+  session: Schema.optionalKey(SessionId),
+  name: Schema.optionalKey(Schema.String),
+  /** A few words, where there are some. */
+  reason: Schema.optionalKey(Schema.String),
+});
+
+export interface Ended extends Schema.Schema.Type<typeof Ended> {}
+
 export const Session = Schema.Struct({
   id: SessionId,
   title: Schema.String,
@@ -141,6 +156,8 @@ export const Session = Schema.Struct({
   state: SessionState,
   startedAt: Instant,
   endedAt: Schema.optionalKey(Instant),
+  /** Absent on one that ended before this was kept. */
+  ended: Schema.optionalKey(Ended),
   /** The session this one replaced, after a fresh-session handover. */
   replaces: Schema.optionalKey(SessionId),
   /** The tool or step it's on now, from what the worker observed (release-17: 3b). */
@@ -185,6 +202,19 @@ export const isScratch = (directory: string) =>
 export const SessionRef = Schema.Struct({ session: SessionId });
 
 export interface SessionRef extends Schema.Schema.Type<typeof SessionRef> {}
+
+/** What `end` takes. */
+export const EndSession = Schema.Struct({
+  session: SessionId,
+  /** Why, in a few words. */
+  reason: Schema.optionalKey(
+    Schema.NonEmptyString.check(Schema.isMaxLength(200)),
+  ),
+  /** The session an agent ends it from, which the plugin and the CLI stamp. */
+  by: Schema.optionalKey(SessionId),
+});
+
+export interface EndSession extends Schema.Schema.Type<typeof EndSession> {}
 
 /** Renames a session; the title is trimmed and can't be empty. */
 export const Rename = Schema.Struct({
@@ -744,6 +774,18 @@ export class WorkerOutdated extends Schema.TaggedError<WorkerOutdated>()(
 export class SessionEnded extends Schema.TaggedError<SessionEnded>()(
   "SessionEnded",
   { session: SessionId },
+) {}
+
+/** A run's own agent takes no messages, as Upkeep reads its answer. Nothing was sent. */
+export class TakesNoMessages extends Schema.TaggedError<TakesNoMessages>()(
+  "TakesNoMessages",
+  { session: SessionId, run: RunId },
+) {}
+
+/** An agent asked to end one the user wrote to and hasn't had an answer from; `message` has the words. */
+export class UserUnanswered extends Schema.TaggedError<UserUnanswered>()(
+  "UserUnanswered",
+  { session: SessionId, message: Schema.String },
 ) {}
 
 /** A send attached a skill its session's catalogue didn't return, or one to `/compact`, so nothing was sent. */

@@ -21,7 +21,7 @@ import { DateTime, Effect, Layer, Option } from "effect";
 import { claiming, Files } from "../requests/Files.ts";
 import { threadFor } from "../requests/thread.ts";
 import { requireMachine, requireScope } from "../tokens/scope.ts";
-import { decider } from "./speaker.ts";
+import { decider, ender } from "./speaker.ts";
 
 const editors = ["dashboard", "cli", "plugin", "worker"] as const;
 
@@ -87,7 +87,7 @@ export const layer = Layer.unwrap(
     const requireEnd = Effect.fnUntraced(function* (input: SessionRef) {
       const caller = yield* requireScope(...editors);
 
-      if (caller.scope !== "worker") return;
+      if (caller.scope !== "worker") return caller;
 
       const session = yield* sessions.get({ session: input.session });
 
@@ -101,6 +101,8 @@ export const layer = Layer.unwrap(
         caller.machine,
         `Run ${session.owner.run} isn't there to end a session of`,
       );
+
+      return caller;
     });
 
     return Layer.mergeAll(
@@ -139,8 +141,16 @@ export const layer = Layer.unwrap(
       ServerRpcs.toLayerHandler("sessions.fresh", (input) =>
         requireScope(...editors).pipe(Effect.andThen(sessions.fresh(input))),
       ),
-      ServerRpcs.toLayerHandler("sessions.end", (input) =>
-        requireEnd(input).pipe(Effect.andThen(sessions.end(input))),
+      ServerRpcs.toLayerHandler("sessions.end", ({ by, reason, ...input }) =>
+        requireEnd(input).pipe(
+          Effect.flatMap((caller) =>
+            ender(sessions, caller, {
+              ...(by !== undefined && { by }),
+              ...(reason !== undefined && { reason }),
+            }),
+          ),
+          Effect.flatMap((ended) => sessions.end(input, ended)),
+        ),
       ),
       ServerRpcs.toLayerHandler("sessions.interrupt", (input) =>
         requireScope(...editors).pipe(
@@ -178,6 +188,7 @@ export const layer = Layer.unwrap(
                           .filter((part) => part !== "")
                           .join("\n\n"),
                       },
+                  caller.scope === "dashboard",
                 )
                 .pipe(
                   claiming(threadFor(caller), input.files, input.key),
@@ -209,7 +220,7 @@ export const layer = Layer.unwrap(
           ),
           Effect.flatMap((caller) =>
             sessions
-              .command(input)
+              .command(input, caller.scope === "dashboard")
               .pipe(
                 claiming(threadFor(caller), input.files, input.key),
                 provideFiles,

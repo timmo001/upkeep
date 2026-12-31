@@ -19,6 +19,7 @@ import type {
   CatalogSource,
   CommandFailed,
   Commanded,
+  Ended,
   Failed,
   NudgeFailed,
   ScriptStuck,
@@ -49,8 +50,10 @@ import type {
   SubagentModels,
   SkillsRefused,
   StartSpec,
+  TakesNoMessages,
   Transcript,
   TranscriptMessage,
+  UserUnanswered,
   Wake,
   WorkerOutdated,
 } from "./Schema.ts";
@@ -91,7 +94,14 @@ export interface Interface {
   readonly fresh: (
     input: Fresh,
   ) => Effect.Effect<Session, SessionNotFound | NoRunner>;
-  readonly end: (input: SessionRef) => Effect.Effect<void, SessionNotFound>;
+  /**
+   * `ended` is who ends it, the user when left out. An agent is refused while
+   * the user's message to it, or to one below it, has no answer.
+   */
+  readonly end: (
+    input: SessionRef,
+    ended?: Ended,
+  ) => Effect.Effect<void, SessionNotFound | UserUnanswered>;
   /** Stops the turn that's running and leaves the session open and idle. */
   readonly interrupt: (
     input: SessionRef,
@@ -140,13 +150,18 @@ export interface Interface {
   readonly follow: (
     input: FollowSession,
   ) => Stream.Stream<TranscriptMessage, SessionNotFound | NoRunner>;
-  /** Sends the session his message, through its machine to its runner. */
+  /**
+   * Sends the session his message, through its machine to its runner.
+   * `fromUser` is one he wrote on the dashboard: its coordinator is told.
+   */
   readonly say: (
     input: Say,
+    fromUser?: boolean,
   ) => Effect.Effect<
     void,
     | SessionNotFound
     | SessionEnded
+    | TakesNoMessages
     | NoRunner
     | NotDelivered
     | WorkerOutdated
@@ -166,10 +181,12 @@ export interface Interface {
   /** Runs a slash command in a live session, and answers with the message it made there. */
   readonly command: (
     input: RunCommand,
+    fromUser?: boolean,
   ) => Effect.Effect<
     Commanded,
     | SessionNotFound
     | SessionEnded
+    | TakesNoMessages
     | NoRunner
     | NotDelivered
     | WorkerOutdated
