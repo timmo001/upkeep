@@ -17,6 +17,7 @@ import {
 import * as Work from "@upkeep/api/work/Service";
 import { DateTime, Effect, type Layer, type Scope } from "effect";
 import { serverHooks } from "../machines/testing.ts";
+import { Asking } from "../held/Asking.ts";
 import {
   attachDoor,
   layer,
@@ -143,6 +144,31 @@ const working = (thread: string) =>
 
     return made.id;
   });
+
+test("a permission a coordinator has gets no Inbox card until it passes to the user, then one", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const door = yield* attachDoor(machineId("a"));
+      const asking = yield* Asking;
+      const item = yield* asking.hold(permission("git push"), home);
+
+      yield* settle;
+
+      const before = door.state.sends.length;
+
+      yield* asking.passOn(item.id, "Not sure");
+      yield* settle;
+      yield* asking.passOn(item.id, "Still not sure");
+      yield* settle;
+
+      return { before, bodies: door.state.sends.map((each) => each.send.body) };
+    }),
+  );
+
+  expect(result.before).toBe(0);
+  expect(result.bodies).toHaveLength(1);
+  expect(result.bodies[0]).toContain("Not sure");
+});
 
 test("a permission goes in its work's thread under the session's name, and answering it says nothing more there", async () => {
   const result = await run(

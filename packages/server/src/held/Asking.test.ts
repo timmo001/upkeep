@@ -124,12 +124,21 @@ test("the third request of a kind in a week is raised once, and the user's list 
             })
             .pipe(Effect.andThen(asking.often(session, request)));
 
-        return [
+        const week = [
           yield* ask("per_1"),
           yield* ask("per_listed", true),
           yield* ask("per_2"),
           yield* ask("per_3"),
           yield* ask("per_4"),
+        ];
+
+        yield* TestClock.adjust("8 days");
+
+        return [
+          ...week,
+          yield* ask("per_5"),
+          yield* ask("per_6"),
+          yield* ask("per_7"),
         ];
       }),
     ),
@@ -141,6 +150,9 @@ test("the third request of a kind in a week is raised once, and the user's list 
     undefined,
     3,
     undefined,
+    undefined,
+    undefined,
+    3,
   ]);
   expect(result[3]?.kind).toBe("shell git push *");
 });

@@ -63,6 +63,7 @@ import {
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { SqlClient } from "effect/sql";
 import { TestClock } from "effect/testing";
+import { Asking } from "../held/Asking.ts";
 import { layer as heldLayer } from "../held/testing.ts";
 import { Channel } from "../machines/Channel.ts";
 import * as Machines from "../machines/Sql.ts";
@@ -98,7 +99,7 @@ interface Options {
 
 const run = <A, E>(
   sent: Array<Sent>,
-  body: Effect.Effect<A, E, Notifier | Held | Infra | LiveFeed | Log>,
+  body: Effect.Effect<A, E, Notifier | Held | Asking | Infra | LiveFeed | Log>,
   options: Options = {},
 ) =>
   Effect.runPromise(
@@ -875,6 +876,48 @@ const settling: ReadonlyArray<
   ],
   ["superseded", (id) => permission("Replacement", [id])],
 ];
+
+test("a permission a coordinator has pushes nothing until it passes to the user, then once", async () => {
+  const sent: Array<Sent> = [];
+
+  const before = await run(
+    sent,
+    Effect.gen(function* () {
+      const notifier = yield* Notifier;
+      const asking = yield* Asking;
+      const general = CoordinatorId.make("general");
+
+      yield* notifier.subscribe(phone("https://push.example/a"));
+
+      const item = yield* asking.hold(
+        {
+          kind: "permission",
+          coordinator: general,
+          title: "Run it",
+          summary: "Run it wants to run a command",
+          choices: [],
+          about: {},
+          urgent: true,
+        },
+        general,
+      );
+
+      yield* ticks;
+
+      const early = sent.length;
+
+      yield* asking.passOn(item.id, "Not sure");
+      yield* ticks;
+      yield* asking.passOn(item.id, "Still not sure");
+      yield* ticks;
+
+      return early;
+    }),
+  );
+
+  expect(before).toBe(0);
+  expect(sent).toHaveLength(1);
+});
 
 for (const [how, settle] of settling) {
   test(`an urgent permission pushes with Allow once, Deny and an expiry, and is taken back when it's ${how}`, async () => {
