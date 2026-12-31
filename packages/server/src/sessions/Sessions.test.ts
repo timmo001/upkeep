@@ -8128,6 +8128,51 @@ test("an agent says who ended it: the user, or nobody when it's gone from OpenCo
   expect(result.ran._tag).toBe("TakesNoMessages");
 });
 
+test("an OpenCode subagent takes no messages, one Upkeep started under another does, and an agent ends it an hour after a message with no answer", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      yield* ready;
+      const sessions = yield* Service;
+      const sql = yield* SqlClient.SqlClient;
+      const own = yield* coordinatorOf(upkeep);
+      const worker = yield* begin({ parent: own.id });
+      const sub = yield* begin({ parent: worker.id });
+
+      // With no start of Upkeep's, it's one OpenCode made
+      yield* sql`DELETE FROM session_starts WHERE session = ${sub.id}`;
+
+      yield* sessions.say(
+        { key: "to-worker", session: worker.id, text: "Stop there" },
+        true,
+      );
+
+      const said = yield* Effect.flip(
+        sessions.say({ key: "to-sub", session: sub.id, text: "Hi" }, true),
+      );
+
+      const end = sessions.end({ session: worker.id }, byAgent(own.id));
+      const refused = yield* Effect.flip(end);
+
+      yield* TestClock.adjust("61 minutes");
+      yield* end;
+
+      return {
+        said,
+        refused,
+        parent: worker.id,
+        state: (yield* sessions.get({ session: worker.id })).state,
+      };
+    }),
+  );
+
+  expect(result.said).toMatchObject({
+    _tag: "TakesNoMessages",
+    parent: result.parent,
+  });
+  expect(result.refused._tag).toBe("UserUnanswered");
+  expect(result.state).toBe("ended");
+});
+
 test("Upkeep leaves a reviewer the user is talking to for an hour after the last message, then ends it", async () => {
   const result = await run(
     Effect.gen(function* () {

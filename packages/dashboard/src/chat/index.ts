@@ -451,7 +451,10 @@ const refusal = (name: string, error: SendError | undefined) =>
               WorkerOutdated: (outdated) => outdated.message,
               SkillsRefused: (refused) => refused.message,
               CommandFailed: (failed) => failed.message,
-              TakesNoMessages: () => `${name}'s run takes no messages.`,
+              TakesNoMessages: (refused) =>
+                refused.run === undefined
+                  ? `${name}'s subagent takes no messages.`
+                  : `${name}'s run takes no messages.`,
             }),
             Match.exhaustive,
           ),

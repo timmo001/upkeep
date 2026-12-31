@@ -482,6 +482,8 @@ const keptFor = Duration.days(7);
 
 /** How long a reviewer's or researcher's report has been out before the sweep ends it: a newer one is the idle event's, which tells the coordinator first. */
 const reportedFor = Duration.minutes(10);
+
+/** How long after a message between the user and an agent neither Upkeep nor, while it's unanswered, another agent ends it. */
 const talkingFor = Duration.hours(1);
 
 const startedFresh: Ended = {
@@ -3771,6 +3773,11 @@ export const layerSql = Layer.effectContext(
         : asked;
     });
 
+    /** A message of the user's to an agent after this is still being talked over. */
+    const talkingSince = Effect.map(DateTime.now, (now) =>
+      DateTime.formatIso(DateTime.subtractDuration(now, talkingFor)),
+    );
+
     // A session's subagents go with it, deepest first, as archiving it always did
     const endTree = Effect.fnUntraced(function* (id: SessionId, ended: Ended) {
       const row = yield* meant(id);
@@ -3787,19 +3794,21 @@ export const layerSql = Layer.effectContext(
     ) {
       if (ended.by === "agent") {
         const row = yield* meant(input.session);
-        const waiting: Array<string> = [];
+        const since = yield* talkingSince;
 
-        for (const each of [row, ...(yield* subagentsOf(row))])
-          if (each.state !== "ended")
-            for (const said of yield* words.unanswered(each.id))
-              waiting.push(`To ${said.title}: "${said.text}"`);
+        const waiting =
+          row.state === "ended"
+            ? []
+            : (yield* words.unanswered(row.id)).filter(
+                (said) => said.at > since,
+              );
 
         if (waiting.length > 0)
           return yield* new UserUnanswered({
             session: input.session,
             message: [
               `${row.title} isn't ended: the user wrote to it and hasn't had an answer yet. The user's words:`,
-              ...waiting,
+              ...waiting.map((said) => `To ${said.title}: "${said.text}"`),
               "Leave it to answer.",
             ].join("\n"),
           });
@@ -5574,21 +5583,6 @@ export const layerSql = Layer.effectContext(
     const wasRead = (id: string, idleAt: string) => hasKey(readKey(id, idleAt));
 
     /** Ends a session nothing needs any more, saying why in the Log (not notable: the end itself is). */
-    /** How long Upkeep leaves an agent the user is talking to alone. */
-    const beingTalkedTo = Effect.fnUntraced(function* (row: Row) {
-      const since = DateTime.formatIso(
-        DateTime.subtractDuration(yield* DateTime.now, talkingFor),
-      );
-
-      for (const each of [row, ...(yield* subagentsOf(row))]) {
-        const last = yield* words.lastAt(each.id);
-
-        if (last !== undefined && last > since) return true;
-      }
-
-      return false;
-    });
-
     /** Ends it for Upkeep's own reason, unless the user is talking to it: the sweep comes back. Whether it did. */
     const endFinished = Effect.fnUntraced(function* (row: Row, why: string) {
       const live = yield* rowOf(row.id);
@@ -5596,7 +5590,10 @@ export const layerSql = Layer.effectContext(
       // Another path got there first, from the row it read earlier
       if (live === undefined || live.state === "ended") return false;
 
-      if (yield* beingTalkedTo(live)) return false;
+      const last = yield* words.lastAt(live.id);
+
+      // Upkeep leaves an agent the user is talking to alone
+      if (last !== undefined && last > (yield* talkingSince)) return false;
 
       yield* note(
         `Ending ${row.role} ${row.title}: ${why}`,
@@ -5983,15 +5980,25 @@ export const layerSql = Layer.effectContext(
       return Option.isNone(client) && (yield* carryable(row));
     });
 
-    /** A run's own agent takes no messages, as Upkeep reads its answer. */
+    /** A run's own agent and an OpenCode subagent take no messages. */
     const takesMessages = Effect.fnUntraced(function* (row: Row) {
-      const { run } = toOwner(row);
+      const session = decodeSessionId(row.id);
+      const { run, parent } = toOwner(row);
 
       if (run !== undefined)
-        return yield* new TakesNoMessages({
-          session: decodeSessionId(row.id),
-          run,
-        });
+        return yield* new TakesNoMessages({ session, run });
+
+      // A subagent has a parent and no start of Upkeep's, which a waiting
+      // start's row has none of either
+      if (parent === undefined || waitingStart(row.id)) return;
+
+      const started =
+        yield* sql`SELECT 1 FROM session_starts WHERE session = ${row.id}`.pipe(
+          Effect.orDie,
+        );
+
+      if (started.length === 0)
+        return yield* new TakesNoMessages({ session, parent });
     });
 
     /** Keeps what the user wrote to an agent, for its coordinator to be told. */
@@ -6050,6 +6057,9 @@ export const layerSql = Layer.effectContext(
 
       yield* goBack(input.session);
 
+      // Before it's sent, as its turn can end before the send does
+      yield* heard(row, input.key, input.text, fromUser);
+
       yield* telling(row, input.key, input.text, (message: string) =>
         viaWorker(row.machine, (worker) =>
           worker["worker.message"]({
@@ -6080,10 +6090,10 @@ export const layerSql = Layer.effectContext(
           RpcClientError: () => Effect.fail(noRunner(row)),
           MachineGone: () => Effect.fail(noRunner(row)),
         }),
+        Effect.tapError(() => words.forget(input.key)),
       );
 
       yield* claimKey(input.key, row.id);
-      yield* heard(row, input.key, input.text, fromUser);
       yield* pruneKeys;
     });
 
@@ -6241,6 +6251,7 @@ export const layerSql = Layer.effectContext(
       const files = yield* attached(ids);
 
       yield* goBack(input.session);
+      yield* heard(row, key, typed, fromUser);
 
       const done = yield* viaNewerWorker(
         row.machine,
@@ -6263,6 +6274,8 @@ export const layerSql = Layer.effectContext(
       );
 
       if (Result.isFailure(done)) {
+        yield* words.forget(key);
+
         if (
           Predicate.isTagged(done.failure, "WorkerOutdated") ||
           Predicate.isTagged(done.failure, "CommandFailed")
@@ -6285,7 +6298,6 @@ export const layerSql = Layer.effectContext(
         yield* recordCommand(done.success.message, input);
 
       yield* claimKey(key, row.id, done.success.message);
-      yield* heard(row, key, typed, fromUser);
       yield* pruneKeys;
 
       return done.success;

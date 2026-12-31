@@ -12,6 +12,7 @@ interface Words {
   readonly session: string;
   readonly title: string;
   readonly text: string;
+  readonly at: string;
   readonly sent: string | null;
 }
 
@@ -53,6 +54,12 @@ export const userWords = Effect.fnUntraced(function* (
       VALUES (${input.key}, ${input.session}, ${input.coordinator}, ${input.title}, ${input.text}, ${yield* nowIso})
       ON CONFLICT (key) DO NOTHING`.pipe(Effect.orDie);
   });
+
+  /** Takes back a message that didn't go. */
+  const forget = (key: string) =>
+    sql`DELETE FROM session_user_words WHERE key = ${key} AND told_at IS NULL`.pipe(
+      Effect.orDie,
+    );
 
   /** A turn of its ended: it has answered all it was sent, bar what still waits for its machine. */
   const answered = Effect.fnUntraced(function* (session: string) {
@@ -142,5 +149,5 @@ export const userWords = Effect.fnUntraced(function* (
       Effect.orDie,
     );
 
-  return { record, answered, unanswered, lastAt, inFront, prune };
+  return { record, forget, answered, unanswered, lastAt, inFront, prune };
 });

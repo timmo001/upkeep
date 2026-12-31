@@ -776,10 +776,18 @@ export class SessionEnded extends Schema.TaggedError<SessionEnded>()(
   { session: SessionId },
 ) {}
 
-/** A run's own agent takes no messages, as Upkeep reads its answer. Nothing was sent. */
+/**
+ * A run's own agent takes no messages, as Upkeep reads its answer, and nor does
+ * an OpenCode subagent, as the reply would go to its parent in place of its
+ * answer. It names the `run` or the `parent`. Nothing was sent.
+ */
 export class TakesNoMessages extends Schema.TaggedError<TakesNoMessages>()(
   "TakesNoMessages",
-  { session: SessionId, run: RunId },
+  {
+    session: SessionId,
+    run: Schema.optionalKey(RunId),
+    parent: Schema.optionalKey(SessionId),
+  },
 ) {}
 
 /** An agent asked to end one the user wrote to and hasn't had an answer from; `message` has the words. */

@@ -165,9 +165,10 @@ answers nothing until it has.
   coordinator has been told. One that asks its coordinator something stays open
   for the answer.
 - **An agent you've written to** isn't ended by Upkeep for an hour after the
-  last message between you, and no other agent ends it until it has answered.
-  Its coordinator is told what you wrote, with the next thing it hears. An
-  ended agent keeps who ended it and why.
+  last message between you, and no other agent ends it in the hour after a
+  message of yours it hasn't answered. Its coordinator is told what you wrote,
+  with the next thing it hears. An ended agent keeps who ended it and why. A
+  run's own agent and an OpenCode subagent take no messages.
 - **A worker idle after a server restart**, on work still in progress and
   without a report, is told once to carry on, half an hour after the restart.
   If it stops again with no report, it's flagged to its coordinator as a
