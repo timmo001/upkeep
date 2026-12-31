@@ -403,7 +403,9 @@ const tasksIn = (text: string) =>
       const args = tokens
         .slice(at + 1)
         .filter((arg) => !arg.startsWith("-") && !arg.includes("/"));
+
       const run = args.findIndex((arg) => /^(?:run|run-script|r)$/.test(arg));
+
       const named =
         run >= 0
           ? args.slice(run + 1)

@@ -11,7 +11,7 @@ import {
 import { calledWith } from "@upkeep/api/held/permission-format";
 import { Service } from "@upkeep/api/held/Service";
 import { CoordinatorId, MachineId, RepoSlug, SessionId } from "@upkeep/api/ids";
-import { Effect, type Scope, Schema, Struct } from "effect";
+import { Effect, Predicate, type Scope, Schema, Struct } from "effect";
 import { TestClock } from "effect/testing";
 import { SqlClient } from "effect/sql";
 import { make as makeStanding } from "./standing.ts";
@@ -773,7 +773,7 @@ test("a lasting answer that arrives after a Deny saves and allows nothing", asyn
         .pipe(Effect.flip);
 
       return {
-        late: late._tag === "AlreadyAnswered" && late.answer.choice,
+        late: Predicate.isTagged(late, "AlreadyAnswered") && late.answer.choice,
         saved: yield* held.standing(),
         waiting: (yield* held.get({ held: waiting.card.id })).state,
       };

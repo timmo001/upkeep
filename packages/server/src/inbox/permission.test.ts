@@ -15,7 +15,7 @@ import {
   SessionId,
 } from "@upkeep/api/ids";
 import * as Work from "@upkeep/api/work/Service";
-import { DateTime, Effect, type Layer, type Scope } from "effect";
+import { DateTime, Effect, type Layer, type Scope, Struct } from "effect";
 import { serverHooks } from "../machines/testing.ts";
 import { Asking } from "../held/Asking.ts";
 import { onRecord } from "../held/testing.ts";
@@ -152,7 +152,11 @@ test("a permission a coordinator has gets no Inbox card until it passes to the u
       const door = yield* attachDoor(machineId("a"));
       const asking = yield* Asking;
       const key = yield* onRecord("ses_build", "per_push");
-      const item = yield* asking.hold({ ...permission("git push"), key }, home);
+
+      const item = yield* asking.hold(
+        Struct.assign(permission("git push"), { key }),
+        home,
+      );
 
       yield* settle;
 

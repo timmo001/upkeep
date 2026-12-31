@@ -259,6 +259,7 @@ export const choicesFor = (lasting: Lasting | undefined) => {
   const names = kinds && named(kinds);
   const what = names?.label;
   const folder = lasting.action === "external_directory";
+
   const also = folder
     ? "Access to that folder and all in it, whatever is run there."
     : names?.also;

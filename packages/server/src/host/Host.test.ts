@@ -2761,11 +2761,15 @@ test("only a machine's own worker holds a permission, and only the user answers 
 
       const hold = (input: Parameters<HeldService["Service"]["hold"]>[0]) =>
         Effect.flatMap(HeldService, (held) => held.hold(input));
+
       const held = (input: Parameters<typeof hold>[0]) =>
         outcomeValue(hold(input), scoped.worker);
+
       const refused = (input: Parameters<typeof hold>[0], token: string) =>
         outcome(hold(input), token);
+
       const squat = card(worker, "per_squat");
+
       const decision = {
         kind: "decision" as const,
         key: squat.key,
@@ -2798,6 +2802,7 @@ test("only a machine's own worker holds a permission, and only the user answers 
       const unmarked = yield* held(card(worker, "per_listed"));
 
       yield* recorded(scoped.worker, worker, "per_differs");
+
       const differs = yield* held(
         card(worker, "per_differs", { resources: ["git status"] }),
       );
@@ -2826,9 +2831,11 @@ test("only a machine's own worker holds a permission, and only the user answers 
         );
 
       const doubted = [unrecorded, unmarked, differs];
+
       const coordinator = yield* Effect.forEach(doubted, (item) =>
         answer(item.id, "session", scoped.plugin),
       );
+
       const uncounted = yield* Effect.forEach(doubted, (item) =>
         answer(item.id, "dashboard", scoped.dashboard),
       );
@@ -2856,6 +2863,7 @@ test("only a machine's own worker holds a permission, and only the user answers 
 
       // Neither taken back nor replaced by an agent
       const because = "Not needed";
+
       const pulled = {
         coordinator: yield* outcome(
           Effect.flatMap(HeldService, (service) =>
@@ -2881,6 +2889,7 @@ test("only a machine's own worker holds a permission, and only the user answers 
           scoped.plugin,
         ),
       };
+
       const kept = yield* outcomeValue(
         Effect.flatMap(HeldService, (service) =>
           service.get({ held: agrees.id }),
@@ -2934,7 +2943,6 @@ test("a request on the user's list takes no agent's answer by any route; a coord
   const result = await run(
     Effect.gen(function* () {
       const scoped = yield* tokens;
-      const upkeep = CoordinatorId.make("upkeep");
       const lead = SessionId.make("ses_upkeep_lead");
       const worker = SessionId.make("ses_upkeep_worker");
 
@@ -3177,6 +3185,7 @@ test("a session's answer to a permission is its own, applied once, and refused w
         ),
         scoped.worker,
       );
+
       const decision = yield* hold("Ship it?");
       const general = yield* hold("From General's chat");
 

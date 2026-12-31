@@ -3961,7 +3961,7 @@ const askedFirst = Effect.fnUntraced(function* (
   const key = yield* onRecord(session, title);
 
   return yield* (yield* Asking).hold(
-    { ...holdOf("permission", title, { about: { session } }), key },
+    holdOf("permission", title, { about: { session }, key }),
     upkeep,
   );
 });

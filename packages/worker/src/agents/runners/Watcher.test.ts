@@ -199,8 +199,10 @@ test("a request says where its checkout starts, from a session in a folder of it
 
 test("a request says where a push to origin goes only when it can go nowhere else", async () => {
   const checkout = `${realpathSync(root)}/pushes`;
+
   const git = (...args: Array<string>) =>
     execFileSync("git", ["-C", checkout, ...args]);
+
   const asked: Array<string | undefined> = [];
 
   mkdirSync(checkout, { recursive: true });
@@ -222,6 +224,7 @@ test("a request says where a push to origin goes only when it can go nowhere els
   recording.known.add(inside.id);
 
   const { pass } = await base.runPromise(relay);
+
   const settings: ReadonlyArray<ReadonlyArray<readonly [string, string]>> = [
     [],
     [["remote.origin.pushurl", "https://github.com/timmo001/app.git"]],
