@@ -8108,6 +8108,7 @@ test("a coordinator's transcript gives the user's words a message carried apart 
       const sent =
         (yield* fixture.delivered).find((each) => each.key === "msg_next")
           ?.message ?? "";
+
       const at = yield* DateTime.now;
 
       const read = Effect.fnUntraced(function* (text: string) {

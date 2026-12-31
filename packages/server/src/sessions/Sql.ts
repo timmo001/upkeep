@@ -474,6 +474,7 @@ const startWaits = 15;
 /** A machine away longer than this is taken to be off, and a start fails at once. */
 const awayBriefly = Duration.minutes(1);
 const keptFor = Duration.days(7);
+
 /** The user's words stay longer, as transcripts are split by them. */
 const toldKeptFor = Duration.days(90);
 

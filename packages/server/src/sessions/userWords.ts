@@ -189,6 +189,7 @@ export const userWords = Effect.fnUntraced(function* (
 
     return messages.map((message) => {
       const words = rows.filter((said) => said.sent === message.id);
+
       const text =
         words.length === 0 ? undefined : typedIn(words, message.text);
 
