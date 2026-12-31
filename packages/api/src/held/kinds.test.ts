@@ -734,10 +734,7 @@ test("a card or a tool with ha in its name isn't Home Assistant's, and its confi
       "cd ../core && docker compose down",
       "cd /home/someone/repos/home-assistant/core && docker compose down",
     ].filter(
-      at(
-        "/home/someone/repos/home-assistant/ha-bridge",
-        "someone/ha-bridge",
-      ),
+      at("/home/someone/repos/home-assistant/ha-bridge", "someone/ha-bridge"),
     ),
   ).toEqual([]);
 });

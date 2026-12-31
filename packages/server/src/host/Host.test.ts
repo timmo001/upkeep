@@ -3217,9 +3217,7 @@ test("an agent speaks for a permission only with the plugin's token, and only fr
       yield* recorded(scoped.worker, worker, "per_1");
 
       const request = yield* outcomeValue(
-        Effect.flatMap(HeldService, (held) =>
-          held.hold(card(worker, "per_1")),
-        ),
+        Effect.flatMap(HeldService, (held) => held.hold(card(worker, "per_1"))),
         scoped.worker,
       );
 

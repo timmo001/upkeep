@@ -290,7 +290,8 @@ export const choicesFor = (lasting: Lasting | undefined) => {
       before,
       "allow-exact",
       `Always allow only ${code(shortened(exact.shown))} in ${repository}`,
-      plain.get(lasting.action) ?? "Only these exact words, from the same folder.",
+      plain.get(lasting.action) ??
+        "Only these exact words, from the same folder.",
     );
 
   if (what === undefined) return { before, after };
@@ -404,13 +405,11 @@ export const make = (
 
   // One that can't be read covers nothing and stops no other
   const read = (row: Row) =>
-    Effect.try(
-      (): Saved => ({
-        hash: row.hash,
-        owner: row.owner,
-        answer: toStanding(row),
-      }),
-    ).pipe(
+    Effect.try((): Saved => ({
+      hash: row.hash,
+      owner: row.owner,
+      answer: toStanding(row),
+    })).pipe(
       Effect.catch(() => {
         if (reported.has(row.id)) return Effect.void;
 

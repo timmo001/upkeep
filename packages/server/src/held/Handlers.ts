@@ -279,9 +279,7 @@ const answer = ServerRpcs.toLayerHandler(
           asked,
           input,
           caller.scope,
-        ).pipe(
-          Effect.provideService(Asking, asking),
-        );
+        ).pipe(Effect.provideService(Asking, asking));
 
       // A shell that names a session is an agent's. The plugin's answer to a
       // permission or a wiki change is its own too; to anything else it

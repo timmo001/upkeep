@@ -796,10 +796,15 @@ test("writing or moving a note has no kind, as its path can be any repository's 
 });
 
 /** A request whose resource names what it's about, such as a file or an address. */
-const on = (action: string, resource: string): Asked => ({
+const on = (
+  action: string,
+  resource: string,
+  more?: { readonly input: Schema.Json },
+): Asked => ({
   ...Struct.omit(shell(""), ["command"]),
   action,
   resources: [resource],
+  ...more,
 });
 
 test("changing a file never lasts, as its name isn't what gets written, and a read or a fetch says what it covers", async () => {
@@ -808,10 +813,11 @@ test("changing a file never lasts, as its name isn't what gets written, and a re
       const changes = yield* Effect.forEach(
         ["edit", "write", "patch"],
         (action) =>
-          ask({
-            ...on(action, `${project}/src/app.ts`),
-            input: { path: `${project}/src/app.ts`, content: "one" },
-          }),
+          ask(
+            on(action, `${project}/src/app.ts`, {
+              input: { path: `${project}/src/app.ts`, content: "one" },
+            }),
+          ),
       );
 
       const read = yield* ask(on("read", `${project}/.env`));
@@ -867,8 +873,7 @@ test("a saved answer that can't be read covers nothing, stops no other and is on
 
   expect(
     entries
-      .filter((entry) => entry.level === "error")
-      .map((entry) => entry.text)
+      .flatMap((entry) => (entry.level === "error" ? [entry.text] : []))
       .toSorted(),
   ).toEqual([
     expect.stringContaining("git diff"),
