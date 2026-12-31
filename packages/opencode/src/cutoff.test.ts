@@ -5,7 +5,7 @@
  */
 /* oxlint-disable timmo-effect/prefer-platform-services -- reads and writes the same real files the guard does */
 import { expect, test } from "bun:test";
-import { Effect, Logger, Option, Stream } from "effect";
+import { Effect, Option, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -131,86 +131,26 @@ test("a failed parent lookup stops the agent, but only when cut off or something
   expect((await tried(kept({}), "ses_lost")).held).toBe(false);
 });
 
-/** Loads the guard over a made-up state folder, and gives back its marks and warnings. */
-const loaded = async (
-  env: Readonly<Record<string, string>>,
-  registration: { readonly pid: number; readonly id?: string } | undefined,
-) => {
+test("the machine's own service marks the guard by its pid", async () => {
   const state = await mkdtemp(join(tmpdir(), "upkeep-guard-"));
-  const warnings: Array<string> = [];
 
   try {
-    await mkdir(join(state, "upkeep"));
     await mkdir(join(state, "opencode"));
-    await writeFile(join(state, "upkeep", "plugin-guard.json"), "the user's");
-
-    if (registration !== undefined)
-      await writeFile(
-        join(state, "opencode", "service.json"),
-        JSON.stringify(registration),
-      );
-
+    await writeFile(
+      join(state, "opencode", "service.json"),
+      JSON.stringify({ pid: process.pid }),
+    );
     await Effect.runPromise(
-      make(hostOf([]), { XDG_STATE_HOME: state, ...env }).pipe(
-        Effect.scoped,
-        Effect.provide(
-          Logger.layer([
-            Logger.make(({ message }) => {
-              warnings.push(String(message));
-            }),
-          ]),
-        ),
-      ),
+      Effect.scoped(make(hostOf([]), { XDG_STATE_HOME: state })),
     );
 
-    const marks = await Promise.all(
-      (await readdir(join(state, "upkeep")))
-        .sort()
-        .map(async (name) => [
-          name,
-          await Bun.file(join(state, "upkeep", name)).text(),
-        ]),
-    );
-
-    return { marks: Object.fromEntries(marks), warnings };
+    expect(
+      await Bun.file(join(state, "upkeep", "plugin-guard.json")).text(),
+    ).toBe(JSON.stringify({ pid: process.pid }));
   } finally {
     await rm(state, { recursive: true, force: true });
   }
-};
-
-const registered = { pid: process.pid, id: "made-up-id" };
-
-test("the machine's own service marks the guard by its pid", async () => {
-  expect((await loaded({}, registered)).marks).toEqual({
-    "plugin-guard.json": JSON.stringify({ pid: process.pid }),
-  });
 });
-
-test("the runs server marks the guard apart, by its registration's id", async () => {
-  expect(await loaded({ UPKEEP_RUNS_SERVER: "1" }, registered)).toEqual({
-    marks: {
-      "plugin-guard-runs.json": JSON.stringify({ id: "made-up-id" }),
-      "plugin-guard.json": "the user's",
-    },
-    warnings: [],
-  });
-});
-
-test.each([
-  ["has no id", { pid: process.pid }],
-  ["has an empty id", { pid: process.pid, id: "" }],
-  ["can't be read", undefined],
-])(
-  "the runs server writes no mark, with a warning, when service.json %s",
-  async (_, registration) => {
-    const found = await loaded({ UPKEEP_RUNS_SERVER: "1" }, registration);
-
-    expect(found.marks).toEqual({ "plugin-guard.json": "the user's" });
-    expect(found.warnings).toEqual([
-      expect.stringContaining("couldn't mark the guard as loaded"),
-    ]);
-  },
-);
 
 test("a long tool call is interrupted without waiting for it to end", async () => {
   const state = await mkdtemp(join(tmpdir(), "upkeep-guard-"));

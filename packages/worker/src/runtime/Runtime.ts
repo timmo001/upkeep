@@ -54,8 +54,6 @@ import * as CheckRunner from "../agents/run/Checks.ts";
 import * as OpenCodeAccess from "../agents/run/OpenCodeAccess.ts";
 import * as Outages from "../agents/run/Outages.ts";
 import * as Attachments from "../agents/runners/Attachments.ts";
-import * as Herdr from "../agents/runners/Herdr.ts";
-import * as RunsServer from "../agents/runners/RunsServer.ts";
 import * as Runners from "../agents/runners/Runners.ts";
 import * as Media from "../agents/runners/Media.ts";
 import * as RunnersWatcher from "../agents/runners/Watcher.ts";
@@ -178,35 +176,6 @@ export const layerOn = <E, EL>(
 
   const base = Layer.merge(server, parts);
 
-  const runsRegistration = Effect.gen(function* () {
-    const worker = yield* WorkerConfig;
-    const runners = yield* worker.section("runners", Herdr.RunnersConfig);
-
-    return runners.runsServer?.registration;
-  });
-
-  // The client what starts and follows runs' agents uses: with a runs server,
-  // each call about a session goes to the server it belongs to
-  const runsClient = Layer.unwrap(
-    Effect.gen(function* () {
-      const registration = yield* runsRegistration;
-
-      return registration === undefined
-        ? RunSettings.layer
-        : RunsServer.layerCovered(registration);
-    }),
-  );
-
-  const runsServer = Layer.unwrap(
-    Effect.gen(function* () {
-      const registration = yield* runsRegistration;
-
-      return registration === undefined
-        ? Layer.empty
-        : RunsServer.layerRunsServer(registration);
-    }),
-  );
-
   // The runners need this machine's OpenCode and the door its Plannotator
   // Inbox: each runs, with its watcher, only where the tool is.
   const ports = Layer.unwrap(
@@ -215,20 +184,16 @@ export const layerOn = <E, EL>(
 
       const runner = tools.includes("opencode")
         ? Layer.mergeAll(
-            Runners.layer.pipe(
-              Layer.provide(runsClient),
-              Layer.provide(runsServer),
-            ),
-            Layer.mergeAll(
-              RunnersWatcher.layer.pipe(Layer.provide(runsServer)),
-              options.server === undefined
-                ? Layer.empty
-                : Media.layer({
-                    server: options.server,
-                    token: options.token,
-                  }),
-            ).pipe(Layer.provide(RunSettings.layer)),
+            Runners.layer,
+            RunnersWatcher.layer,
+            options.server === undefined
+              ? Layer.empty
+              : Media.layer({
+                  server: options.server,
+                  token: options.token,
+                }),
           ).pipe(
+            Layer.provide(RunSettings.layer),
             Layer.provide(
               options.server === undefined
                 ? Attachments.layerNone
@@ -293,8 +258,7 @@ export const layerOn = <E, EL>(
         ? AgentRun.layer.pipe(
             Layer.provide(Outages.layer),
             Layer.provide(OpenCodeAccess.layer),
-            Layer.provide(runsClient),
-            Layer.provide(runsServer),
+            Layer.provide(RunSettings.layer),
           )
         : AgentRun.layerNone;
     }),

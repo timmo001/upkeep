@@ -5,7 +5,7 @@
  * starts, even at the same address, so it is read again whenever a call
  * can't reach the service.
  */
-import { Config, Context, Effect, FileSystem, Path, Schema } from "effect";
+import { Config, Effect, FileSystem, Path, Schema } from "effect";
 import { OpenCodeUnavailable } from "./Errors.ts";
 
 export const Registration = Schema.Struct({
@@ -49,29 +49,9 @@ export const baseOf = (registration: Registration) =>
       }),
   });
 
-/** The registration in a service's file, read now; `missing` when there's none. */
-export const readFrom = (
-  file: string,
-  missing = "OpenCode's service isn't running here",
-) =>
-  Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem;
-
-    const text = yield* fs
-      .readFileString(file)
-      .pipe(
-        Effect.catch((error) =>
-          Effect.fail(
-            new OpenCodeUnavailable({ message: missing, cause: error }),
-          ),
-        ),
-      );
-
-    return yield* decode(text);
-  });
-
 /** The registration as the service wrote it, read now. */
 export const read = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const home = yield* Config.String("HOME").pipe(Config.withDefault(""));
 
@@ -79,15 +59,22 @@ export const read = Effect.gen(function* () {
     Config.withDefault(path.join(home, ".local", "state")),
   );
 
-  return yield* readFrom(path.join(stateHome, "opencode", "service.json"));
+  const file = path.join(stateHome, "opencode", "service.json");
+
+  const text = yield* fs.readFileString(file).pipe(
+    Effect.catch((error) =>
+      Effect.fail(
+        new OpenCodeUnavailable({
+          message: "OpenCode's service isn't running here",
+          cause: error,
+        }),
+      ),
+    ),
+  );
+
+  return yield* decode(text);
 }).pipe(
   Effect.catchTag("ConfigError", (error) =>
     Effect.fail(new OpenCodeUnavailable({ message: error.message })),
   ),
-);
-
-/** What a client reads its service's registration with: `read`, unless given another. */
-export const Source = Context.Reference<typeof read>(
-  "@upkeep/opencode-client/Registration/Source",
-  { defaultValue: () => read },
 );

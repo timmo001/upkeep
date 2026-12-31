@@ -27,12 +27,11 @@ import {
   Stream,
 } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
-import type { SessionId } from "@upkeep/api/ids";
 import { gitEnv } from "../../checkouts/Git.ts";
 import { GitHubAccess, tokenFailure } from "../../runtime/GitHub.ts";
 import { RunLog } from "../../runtime/RunLog.ts";
-import { CurrentRun } from "../../runtime/Steps.ts";
-import { OpenCodeAccess, Waiting } from "./OpenCodeAccess.ts";
+import type { CurrentRun } from "../../runtime/Steps.ts";
+import { OpenCodeAccess } from "./OpenCodeAccess.ts";
 
 export const parts = ["git", "rest", "graphql", "pulls"] as const;
 
@@ -163,13 +162,12 @@ export interface Interface {
   /** The first part that doesn't answer, checking them side by side. */
   readonly down: () => Effect.Effect<Option.Option<Outage>>;
   /**
-   * Waits out an outage of what an agent run uses, its session when it has
-   * one: `up` when nothing was down, `back` once what was is back, `down`
-   * when it's still down after two hours.
+   * Waits out an outage of what an agent run uses: `up` when nothing was
+   * down, `back` once what was is back, `down` when it's still down after
+   * two hours.
    */
   readonly waitOut: (
     what: string,
-    session?: SessionId,
   ) => Effect.Effect<"up" | "back" | "down", never, CurrentRun>;
 }
 
@@ -204,18 +202,8 @@ export const layerOf = (probes: Probes) =>
         );
       });
 
-      const waitOut = Effect.fn("Outages.waitOut")(function* (
-        what: string,
-        session?: SessionId,
-      ) {
-        const { run } = yield* CurrentRun;
-
-        const waiting = Effect.provideService(Waiting, {
-          run: run.id,
-          session,
-        });
-
-        const found = yield* waiting(down());
+      const waitOut = Effect.fn("Outages.waitOut")(function* (what: string) {
+        const found = yield* down();
 
         if (Option.isNone(found)) return "up" as const;
 
@@ -237,7 +225,7 @@ export const layerOf = (probes: Probes) =>
             Duration.min(checkEvery, Duration.millis(until - now)),
           );
 
-          if (yield* waiting(alive(outage))) {
+          if (yield* alive(outage)) {
             yield* runLog.info(`${nameOf(outage)} is back`);
 
             return "back" as const;

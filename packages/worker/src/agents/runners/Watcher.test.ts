@@ -25,12 +25,11 @@ import { CoordinatorId, SessionId } from "@upkeep/api/ids";
 import { Session } from "@upkeep/api/sessions/Schema";
 import { Service as SessionsService } from "@upkeep/api/sessions/Service";
 import { OpenCode } from "@upkeep/opencode-client/Client";
-import { layerRunsServer } from "./RunsServer.ts";
 import {
   FakeOpenCode,
   type FakeSession,
 } from "@upkeep/opencode-client/testing";
-import { Duration, Effect, Layer, ManagedRuntime, Schema } from "effect";
+import { Duration, Effect, ManagedRuntime, Schema } from "effect";
 import { TestClock } from "effect/testing";
 import {
   layer,
@@ -1215,72 +1214,6 @@ test("a pass still observes a session OpenCode lists when sessions.list fails", 
   expect(recording.observed.map((each) => `${each.session}`)).toEqual([
     session.id,
   ]);
-
-  await base.dispose();
-});
-
-/** A relay beside a runs server, and a pass at the next check. */
-const besideRuns = async (runs: FakeOpenCode, recording: Recording) => {
-  const base = ManagedRuntime.make(layer(fake, root, recording));
-  const registration = `${root}/runs.json`;
-
-  writeFileSync(
-    registration,
-    JSON.stringify({ url: "http://127.0.0.1:1", password: "secret" }),
-  );
-
-  const { pass } = await base.runPromise(
-    make.pipe(
-      Effect.provide(
-        layerRunsServer(registration).pipe(Layer.provide(runs.layer)),
-      ),
-    ),
-  );
-
-  const again = async () => {
-    await base.runPromise(TestClock.adjust(lookAgainEvery));
-    await base.runPromise(pass);
-  };
-
-  return { base, again };
-};
-
-test("a run's subagent on the runs server isn't ended by the user's watcher, away or not", async () => {
-  const runs = new FakeOpenCode("r");
-  const subagent = runs.seed({ title: "Sub", directory: "/d", metadata: {} });
-  const recording = serverHas(unlisted(subagent.id, "unknown/unknown", gone));
-  const { base, again } = await besideRuns(runs, recording);
-
-  await again();
-
-  runs.up = false;
-  await again();
-
-  expect(ends(recording)).toEqual([]);
-
-  // The control: once neither server has it, it's over
-  runs.up = true;
-  runs.sessions.delete(subagent.id);
-  await again();
-
-  expect(ends(recording)).toEqual([[subagent.id, "ended"]]);
-
-  await base.dispose();
-});
-
-test("an archived session of the user's is ended while the runs server is away", async () => {
-  const runs = new FakeOpenCode("r");
-  const session = fake.seed({ title: "t", directory: "/d", metadata: {} });
-  const recording = serverHas(unlisted(session.id, "unknown/unknown", gone));
-
-  session.archived = true;
-  runs.up = false;
-
-  const { base, again } = await besideRuns(runs, recording);
-
-  await again();
-
-  expect(ends(recording)).toEqual([[session.id, "ended"]]);
 
   await base.dispose();
 });

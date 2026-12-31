@@ -55,9 +55,7 @@ import * as Headless from "./Headless.ts";
 import { isCoverLock, isShellLock } from "./posting.ts";
 import * as Herdr from "./Herdr.ts";
 import { inert } from "./inert.ts";
-import { markingOfSession, onRunsServer, withTitle } from "./meta.ts";
-import { isMachineCare } from "./care.ts";
-import { RunsServer } from "./RunsServer.ts";
+import { markingOfSession, withTitle } from "./meta.ts";
 import { rankModels } from "./models.ts";
 import { messageOf, stillRunning } from "./script.ts";
 import { StuckStops } from "./StuckStops.ts";
@@ -106,7 +104,6 @@ export const layer = Layer.effect(
     const oc = yield* OpenCode;
     const guard = yield* Guard;
     const stops = yield* StuckStops;
-    const runsServer = yield* RunsServer;
     const scope = yield* Effect.scope;
     const identity = yield* Identity;
     const config = yield* WorkerConfig;
@@ -212,16 +209,7 @@ export const layer = Layer.effect(
     });
 
     const begin = Effect.fnUntraced(function* (input: RunSession) {
-      const toRuns =
-        runsServer.configured &&
-        input.spec.run !== undefined &&
-        !isMachineCare(input.spec.run);
-
-      // A terminal attaches through the user's server, which doesn't have a
-      // session on the runs server, so a run that goes there gets none
-      const runner: Runner = toRuns
-        ? "headless"
-        : (input.spec.runner ?? "headless");
+      const runner: Runner = input.spec.runner ?? "headless";
 
       if (runner === "herdr" && !(yield* terminals.available))
         return yield* new RunnerFailed({
@@ -233,28 +221,10 @@ export const layer = Layer.effect(
 
       if (cached !== undefined) return cached;
 
-      // A run's agent may be on either server, the user's from before there
-      // were two, so both are asked and one that's away fails the start
-      const lists: Pick<OpenCode["Service"], "list"> = toRuns
-        ? {
-            list: (options) =>
-              Effect.zipWith(
-                oc.list(options),
-                runsServer.list(options),
-                (mine, theirs) => [...mine, ...theirs],
-              ),
-          }
-        : oc;
-
-      const found = yield* onService(Headless.findByKey(lists, input.key));
+      const found = yield* onService(Headless.findByKey(oc, input.key));
 
       if (Option.isSome(found)) {
-        // The routed `active` takes a runs server that's away for idle
-        const active = yield* onService(
-          toRuns && onRunsServer(found.value.metadata)
-            ? runsServer.active()
-            : oc.active(),
-        );
+        const active = yield* onService(oc.active());
 
         const session = yield* Headless.existing(
           found.value,
@@ -369,33 +339,10 @@ export const layer = Layer.effect(
     // Folders that sessions ended before this start left loaded
     yield* Effect.forkIn(LoadedFolders.sweep(oc), scope);
 
-    // Whether the runs server being away has been logged since it last listed
-    let runsAway = false;
-
-    const runsSessions = runsServer.list().pipe(
-      Effect.tap(() =>
-        Effect.sync(() => {
-          runsAway = false;
-        }),
-      ),
-      Effect.catch((error) => {
-        if (runsAway) return Effect.succeed([]);
-
-        runsAway = true;
-
-        return Effect.logWarning(
-          `The runs server's sessions can't be listed: ${error.message}`,
-        ).pipe(Effect.as([]));
-      }),
-    );
-
     return SessionRunner.of({
       runners: () => available.pipe(Effect.map((list) => [...list])),
       sessions: () =>
-        Effect.zipWith(oc.list(), runsSessions, (mine, theirs) => [
-          ...mine,
-          ...theirs,
-        ]).pipe(
+        oc.list().pipe(
           Effect.map((all) =>
             all.flatMap((info) =>
               info.time.archived === undefined &&
@@ -690,17 +637,8 @@ export const layer = Layer.effect(
         Effect.gen(function* () {
           // Where it runs here, OpenCode says whether it's still there; from
           // another machine, hc is all that can be asked
-          if (input.machine.toLowerCase() === identity.machine.toLowerCase()) {
-            const info = yield* oc
-              .get(input.session)
-              .pipe(onSession(input.session));
-
-            if (onRunsServer(info.metadata))
-              return yield* new RunnerFailed({
-                message:
-                  "This run's agent is on the runs server, so it opens in the dashboard, not a terminal",
-              });
-          }
+          if (input.machine.toLowerCase() === identity.machine.toLowerCase())
+            yield* oc.get(input.session).pipe(onSession(input.session));
 
           return yield* terminals
             .focus({

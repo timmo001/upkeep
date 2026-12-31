@@ -65,7 +65,6 @@ import { Guard } from "../../cutoff/Guard.ts";
 import { archiveHere, whoseOf } from "../../cutoff/whose.ts";
 import { Identity } from "../../runtime/Hello.ts";
 import { markingOfSession } from "./meta.ts";
-import { RunsServer } from "./RunsServer.ts";
 import { failureOf } from "./failure.ts";
 import { look, type Scripts } from "./script.ts";
 import {
@@ -160,7 +159,6 @@ interface Hold {
 
 export const make = Effect.gen(function* () {
   const oc = yield* OpenCode;
-  const runsServer = yield* RunsServer;
   const guard = yield* Guard;
   const sessions = yield* SessionsService;
   const held = yield* HeldService;
@@ -866,23 +864,8 @@ export const make = Effect.gen(function* () {
         ...[...holds.values()].map((hold) => hold.session),
       ]);
 
-      // The user's server says a run's subagent is gone, which would end it.
-      // One it only leaves off its list, as an archived one is, it still has
-      const onRunsAlone = (id: string) =>
-        byId.has(id) || !runsServer.configured
-          ? Effect.succeed(false)
-          : oc.get(id).pipe(
-              Effect.as(false),
-              Effect.catchTag("SessionGone", () => runsServer.mayHave(id)),
-            );
-
       const look = (id: string) =>
-        onRunsAlone(id).pipe(
-          Effect.flatMap((theirs) =>
-            theirs
-              ? Effect.void
-              : watchOne(id, byId.get(id), running.has(id), now, restarted),
-          ),
+        watchOne(id, byId.get(id), running.has(id), now, restarted).pipe(
           Effect.catchTags({
             OpenCodeUnavailable: () =>
               Effect.sync(() => {

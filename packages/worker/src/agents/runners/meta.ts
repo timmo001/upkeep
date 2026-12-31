@@ -48,27 +48,6 @@ export const markingOfSession = (info: {
     ? markingOf(info.metadata)
     : Option.none();
 
-const decodeRunsMark = Schema.decodeUnknownOption(
-  Schema.Struct({
-    upkeep: Schema.Struct({ server: Schema.Literal("runs") }),
-  }),
-);
-
-/**
- * Whether a session was started on the runs server. A subagent's copied
- * metadata counts: it runs where its parent does.
- */
-export const onRunsServer = (metadata: Schema.Json | null | undefined) =>
-  Option.isSome(decodeRunsMark(metadata));
-
-/** The metadata with the runs server's mark, every other key as it was. */
-export const onRuns = (metadata: Schema.Json): Schema.JsonObject => {
-  const all = Option.getOrElse(decodeRecord(metadata), emptyRecord);
-  const upkeep = Option.getOrElse(decodeRecord(all.upkeep), emptyRecord);
-
-  return { ...all, upkeep: { ...upkeep, server: "runs" } };
-};
-
 /** The marking a new session starts with. */
 export const markingFor = (
   key: string,
@@ -93,8 +72,6 @@ export const markingFor = (
 const decodeRecord = Schema.decodeUnknownOption(
   Schema.Record(Schema.String, Schema.Json),
 );
-
-const emptyRecord = (): Readonly<Record<string, Schema.Json>> => ({});
 
 /**
  * The metadata a rename sends so the relay keeps the new title: the session's

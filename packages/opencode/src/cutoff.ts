@@ -14,7 +14,7 @@
 import { Clock, Effect, Option, Schedule, Schema, Stream } from "effect";
 import { mkdir, rename, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { ownRegistration } from "./service";
+import { isOwnService } from "./service";
 
 const decodeKept = Schema.decodeUnknownOption(
   Schema.fromJsonString(
@@ -32,8 +32,6 @@ const decodeKept = Schema.decodeUnknownOption(
 type Kept = Option.Option.Value<ReturnType<typeof decodeKept>>;
 
 type Env = Readonly<Record<string, string | undefined>>;
-
-const decodeId = Schema.decodeUnknownOption(Schema.NonEmptyString);
 
 /** `upkeep` under `XDG_STATE_HOME` or `~/.local/state`, as the worker has it. */
 const folderOf = (env: Env) => {
@@ -205,12 +203,7 @@ export const make = <Id extends string>(
       while (yield* stop(session)) yield* Effect.sleep("5 seconds");
     });
 
-    // The runs server's pid is from inside its sandbox, so it has a mark of its
-    // own, by the id its registration is given at each start
-    const runs = env.UPKEEP_RUNS_SERVER === "1";
-    const own = yield* Effect.promise(() => ownRegistration(env));
-
-    if (own !== undefined) {
+    if (yield* Effect.promise(() => isOwnService(env))) {
       yield* host.ended.pipe(
         Stream.runForEach((session) =>
           Effect.sync(() => {
@@ -237,36 +230,20 @@ export const make = <Id extends string>(
       );
 
       yield* Effect.tryPromise(async () => {
-        const file = join(
-          folder,
-          runs ? "plugin-guard-runs.json" : "plugin-guard.json",
-        );
-
+        const file = join(folder, "plugin-guard.json");
         const next = `${file}.${process.pid}`;
-        const id = decodeId(own.id);
-
-        if (runs && Option.isNone(id))
-          throw new Error("service.json has no id");
 
         await mkdir(folder, { recursive: true, mode: 0o700 });
 
-        await writeFile(
-          next,
-          JSON.stringify(
-            runs ? { id: Option.getOrThrow(id) } : { pid: process.pid },
-          ),
-          { mode: 0o600 },
-        );
+        await writeFile(next, JSON.stringify({ pid: process.pid }), {
+          mode: 0o600,
+        });
 
         await rename(next, file);
       }).pipe(
         Effect.catch((error) =>
           Effect.logWarning("upkeep: couldn't mark the guard as loaded", error),
         ),
-      );
-    } else if (runs) {
-      yield* Effect.logWarning(
-        "upkeep: couldn't mark the guard as loaded: service.json can't be read, or names another pid",
       );
     }
 
