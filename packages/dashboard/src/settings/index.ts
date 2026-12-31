@@ -92,7 +92,7 @@ import type { ShellPushState } from "@timmo001/groundwork-mobile/view";
 import { sheetQuery } from "@timmo001/groundwork-ui/adaptive.ts";
 import { withViewTransition } from "@timmo001/groundwork-ui/motion.ts";
 import { pairingLink } from "./pairing.ts";
-import { css, html, nothing, type TemplateResult } from "lit";
+import { css, html, LitElement, nothing, type TemplateResult } from "lit";
 import { live } from "lit/directives/live.js";
 import { repeat } from "lit/directives/repeat.js";
 import { ifDefined } from "lit/directives/if-defined.js";
@@ -4491,6 +4491,12 @@ export class SettingsSheet extends Sheet implements Guard {
 
         return;
       }
+
+      // Chat's rows are its own element's, which draws after this one
+      const chat = this.renderRoot.querySelector("upkeep-chat-settings");
+
+      if (chat instanceof LitElement && chat.isUpdatePending)
+        void chat.updateComplete.then(() => this.requestUpdate());
     }
 
     // The list was hidden behind a page: its scroll and its row come back with it
