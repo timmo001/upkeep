@@ -36,8 +36,9 @@ export interface KindRequest {
   readonly required?: boolean | undefined;
 }
 
-const isShell = (action: string) =>
-  action === "shell" || action === "shell.listed";
+/** A command's action, under every name it comes. */
+export const isShell = (action: string) =>
+  action === "shell" || action === "bash" || action === "shell.listed";
 
 /** A Code Mode request: its namespace, its tool and what the tool acts on. */
 const toolAction = /^([a-z0-9-]+)\.(write|bot) ([a-z0-9_]+)(?: (.*))?$/s;
@@ -316,20 +317,58 @@ export const countedKind = (request: KindRequest): string | undefined => {
 };
 
 // What never lasts
+//
+// Words, not phrases: a command, a task's name, a unit, a URL and a tool's
+// input are each split at everything that isn't a letter or a digit, so it
+// doesn't matter how they're spelled out. It may say no to something harmless,
+// which only means being asked again.
+
+const wordsIn = (text: string) =>
+  text
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((word) => word !== "");
+
+const wordSet = (words: string) => new Set(words.split(" "));
+
+/** Words for the machine's power, whichever machine. */
+const powerWords = wordSet("poweroff reboot halt shutdown kexec");
+
+const hasPowerWord = (words: ReadonlyArray<string>) =>
+  words.some(
+    (word, at) =>
+      powerWords.has(word) ||
+      (word === "init" && /^[06]$/.test(words[at + 1] ?? "")),
+  );
+
+/** Words for what stops something, or changes it under itself. */
+const stopWords = wordSet(
+  "stop stopped stopping restart down kill pkill killall reload disable " +
+    "remove delete rm uninstall purge destroy pause mask update upgrade " +
+    "restore rebuild recreate redeploy deploy teardown",
+);
+
+const hasStopWord = (words: ReadonlyArray<string>) =>
+  words.some((word) => stopWords.has(word) || powerWords.has(word));
 
 /** What Home Assistant, its host and its supervisor are called. */
-const homeAssistant =
-  /home[-_ ]?assistant|hassio|(?<![\w-])(?:hass|haos|supervisor|ha-bridge)(?![\w-])|(?<![\w./-])ha(?:[-_](?:core|os|supervisor))?(?![\w./-])/i;
+const homeAssistantWords = wordSet(
+  "ha hass hassio haos homeassistant supervisor spook",
+);
+
+const namesHomeAssistant = (text: string) =>
+  wordsIn(text).some(
+    (word, at, words) =>
+      homeAssistantWords.has(word) ||
+      (word === "home" && words[at + 1] === "assistant"),
+  );
 
 /**
- * What stops, restarts or changes something under itself, or runs an action by
- * name. A `$` is a verb that isn't written out.
+ * What stops Home Assistant without saying so: an action run by name, a verb
+ * that isn't written out, or an install.
  */
-const down =
-  /restart|stop|reboot|shutdown|poweroff|halt|rebuild|upgrade|restore|install|call_?(?:action|service)|fire_event|agent call|\$|(?<![a-z])down(?![a-z])|(?<!\w)(?:update|p?kill|killall|rm|pause|destroy|disable|mask)(?!\w)/i;
-
-/** Turning a machine off, whichever machine it is. */
-const power = /(?<![\w-])(?:reboot|poweroff|shutdown|halt)(?![\w.-])/;
+const unsaid =
+  /call_?(?:action|service)|fire_event|agent call|\$|(?<![a-z])install/i;
 
 /** Home Assistant's actions over its REST API. */
 const restApi = /api\/services\/(?:homeassistant|hassio|update|backup|\S*\$)/;
@@ -340,54 +379,39 @@ const remote = /(?<![\w-])(?:ssh|mosh)(?![\w-])/;
 const unquoted = (text: string) =>
   text.replace(/\\\r?\n|\$\{IFS\}|\$IFS/g, " ").replace(/["'\\]/g, "");
 
-/**
- * Whether a command might bring Home Assistant down. It reads the text with the
- * quoting taken off, so what's inside a wrapper or a string is read too.
- */
-const bringsDown = (text: string, folders: ReadonlyArray<string>) => {
-  const flat = unquoted(text);
+/** What runs a task or a script by name, with or without `run`. */
+const runners = wordSet("mise bun npm pnpm yarn aube make just");
 
-  if (power.test(flat) || restApi.test(flat)) return true;
+/** Those given several targets at once. */
+const manyTargets = wordSet("make just");
 
-  if (remote.test(flat) && (homeAssistant.test(flat) || down.test(flat)))
-    return true;
+/** The words naming each task or script a text runs. */
+const tasksIn = (text: string) =>
+  text.split(/[;&|()`\n]/).flatMap((segment) => {
+    const tokens = segment.trim().split(/\s+/);
 
-  // Where a command goes does no harm: a repository may be called home-assistant
-  let said = flat.replace(/(?<![\w-])cd [^\s;&|]+/g, "cd");
+    return tokens.flatMap((token, at) => {
+      const runner =
+        token
+          .split("/")
+          .at(-1)
+          ?.replace(/\.write$/, "") ?? "";
 
-  for (const folder of folders)
-    said = said.replace(
-      new RegExp(`(?<![\\w./])${RegExp.escape(folder)}(?![\\w-])`, "g"),
-      ".",
-    );
+      if (!runners.has(runner)) return [];
 
-  // Compose names nothing: the folder it runs in says what it's for
-  const compose = flat.includes("compose") ? folders.join(" ") : "";
+      // A flag or a folder names no task
+      const args = tokens
+        .slice(at + 1)
+        .filter((arg) => !arg.startsWith("-") && !arg.includes("/"));
+      const run = args.findIndex((arg) => /^(?:run|run-script|r)$/.test(arg));
+      const named =
+        run >= 0
+          ? args.slice(run + 1)
+          : args.slice(0, manyTargets.has(runner) ? args.length : 1);
 
-  return down.test(said) && homeAssistant.test(`${said} ${compose}`);
-};
-
-/** A checkout of Home Assistant or of something of its, by folder or name. */
-const homeAssistantProject =
-  /home[-_ ]?assistant|hassio|(?<![a-z])(?:hass|haos|ha)(?![a-z])/i;
-
-/** A task or script run by name, and what follows it. */
-const taskRun =
-  /(?<![\w.-])(?:mise|bun)(?:\.write)?(?:[ \t]+-\S+)*[ \t]+(?:run|r)(?![\w-])([^;&|\n]*)/g;
-
-const stoppingTask =
-  /restart|stop|reboot|shutdown|halt|deploy|rebuild|upgrade|update|restore|kill|(?<!mark)down(?![a-z])/i;
-
-/** Whether it runs a task that may stop something, in a Home Assistant project. */
-const stopsByTask = (text: string, project: string) => {
-  const flat = unquoted(text);
-  const goes = flat.match(/(?<![\w-])cd [^\s;&|]+/g) ?? [];
-
-  return (
-    homeAssistantProject.test([project, ...goes].join(" ")) &&
-    [...flat.matchAll(taskRun)].some((run) => stoppingTask.test(run[1] ?? ""))
-  );
-};
+      return named.flatMap(wordsIn);
+    });
+  });
 
 /** An MCP tool's name that stops, installs or restores, or runs what's given. */
 const mcpBringsDown =
@@ -458,6 +482,71 @@ const pushesElsewhere = (request: KindRequest) => {
   );
 };
 
+/** A tool that runs a task or script by name, as a runner's command. */
+const runTool = (
+  namespace: string | undefined,
+  tool: string | undefined,
+  rest: string,
+  input: Schema.Json | undefined,
+) => {
+  if (tool !== "run" || namespace === undefined) return "";
+
+  const fields = fieldsOf(input);
+
+  return `${namespace} run ${rest} ${spoken(fields?.["tasks"] ?? "")} ${spoken(fields?.["script"] ?? "")}`;
+};
+
+/**
+ * Whether a command or a tool might turn a machine off, stop something of Home
+ * Assistant's, or run a task named for stopping something. It reads the text
+ * with the quoting taken off, so what's inside a wrapper or a string is read too.
+ */
+const bringsDown = (request: KindRequest) => {
+  const { action, resources, input, directory, workdir, repository } = request;
+  const [, namespace, , tool, rest = ""] = toolAction.exec(action) ?? [];
+
+  const texts =
+    namespace === undefined
+      ? [request.command ?? "", ...resources]
+      : [`${action}\n${resources.join("\n")}\n${spoken(input ?? "")}`];
+
+  const folders = [directory, workdir].flatMap((folder) =>
+    folder?.startsWith("/") && folder.length > 1 ? folder : [],
+  );
+
+  const there = namesHomeAssistant([...folders, repository ?? ""].join(" "));
+
+  return (
+    tasksIn(runTool(namespace, tool, rest, input)).some((word) =>
+      stopWords.has(word),
+    ) ||
+    texts.some((text) => {
+      const flat = unquoted(text);
+
+      // Where a command goes does nothing by itself, whatever it's called
+      let said = flat.replace(/(?<![\w-])cd [^\s;&|]+/g, "cd");
+
+      for (const folder of folders)
+        said = said.replace(
+          new RegExp(`(?<![\\w./])${RegExp.escape(folder)}(?![\\w-])`, "g"),
+          ".",
+        );
+
+      const words = wordsIn(said);
+      const ours = there || namesHomeAssistant(flat);
+      const stops = hasStopWord(words) || unsaid.test(said);
+
+      return (
+        hasPowerWord(words) ||
+        restApi.test(flat) ||
+        (remote.test(flat) && (ours || stops)) ||
+        (ours && stops) ||
+        tasksIn(said).some((word) => stopWords.has(word))
+      );
+    })
+  );
+};
+
 /**
  * Whether any lasting answer may be offered or matched for a request, the exact
  * one included. Not for what's on the user's list, nor for what might bring Home
@@ -477,35 +566,24 @@ export const mayLast = (request: KindRequest) => {
 
   const [, server, mcp = ""] = mcpAction.exec(action) ?? [];
 
-  if (server !== undefined)
+  if (server !== undefined) {
+    const said = `${mcp} ${spoken(request.input ?? "")}`;
+
     return !(
-      /^(?:home-assistant|homeassistant|spook|ha)$/.test(server) &&
-      mcpBringsDown.test(mcp)
+      hasPowerWord(wordsIn(said)) ||
+      (namesHomeAssistant(server) &&
+        (mcpBringsDown.test(mcp) || hasStopWord(wordsIn(said))))
     );
+  }
 
   const namespace = toolAction.exec(action)?.[1];
 
   // Only a command or a tool brings anything down, and a repository is neither
-  if (action !== "shell" && namespace === undefined) return true;
+  if (!isShell(action) && namespace === undefined) return true;
 
   if (namespace === "gh" || namespace === "git") return true;
 
-  const texts =
-    namespace === undefined
-      ? [request.command ?? "", ...resources]
-      : [`${action}\n${resources.join("\n")}\n${spoken(request.input ?? "")}`];
-
-  const folders = [request.directory, request.workdir].flatMap((folder) =>
-    folder?.startsWith("/") && folder.length > 1 ? folder : [],
-  );
-
-  const project = [request.directory, request.workdir, request.repository].join(
-    " ",
-  );
-
-  return !texts.some(
-    (text) => bringsDown(text, folders) || stopsByTask(text, project),
-  );
+  return !bringsDown(request);
 };
 
 // Lasting answers

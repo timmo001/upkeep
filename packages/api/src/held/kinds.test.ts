@@ -383,9 +383,8 @@ test("an entity's settings are one kind, whichever entity", () => {
       input: { entity_id: "light.porch", disabled_by: "user" },
     }),
   ).toBeUndefined();
-  expect(lastingKinds(request)).toEqual([
-    "home-assistant.config__update_entity_settings",
-  ]);
+  // "update" near Home Assistant is a stopping word, so this tool is asked each time
+  expect(lastingKinds(request)).toBeUndefined();
   expect(countedKind(request)).toBe(
     "home-assistant.config__update_entity_settings",
   );
@@ -617,6 +616,63 @@ test("nothing that might bring Home Assistant down ever lasts", () => {
   expect(tools.filter((each) => mayLast(each))).toEqual([]);
 });
 
+test("a stopping word in a task's name, a power word anywhere, or a stopping one near Home Assistant never lasts", () => {
+  const commands = [
+    "mise run restart-ha",
+    "mise run ha-restart",
+    "mise restart",
+    "bun run stop-ha",
+    "bun restart",
+    "npm run restart",
+    "pnpm run stop",
+    "yarn run -s remove-stack",
+    "aube run kill-server",
+    "npm run-script reload",
+    "make -j4 build down",
+    "just disable",
+    "mise exec -- bun run restart",
+    "systemctl isolate poweroff.target",
+    "systemctl start reboot.target",
+    "init 6",
+    "sudo init 0",
+    "kexec -e",
+    "curl -X POST http://ha.local:8123/api/core/restart",
+    "curl -X POST http://ha:8123/api/services/automation/reload",
+    "spook restart",
+    "systemctl --user reload hass.service",
+    "podman rm -f home_assistant",
+  ];
+
+  expect(commands.filter((each) => mayLast(shell(each)))).toEqual([]);
+  expect(
+    ["docker compose down", "kubectl delete pod core"].filter((each) =>
+      mayLast({ ...shell(each), repository: "someone/home-assistant" }),
+    ),
+  ).toEqual([]);
+
+  const tools = [
+    tool("mise.run", "restart-ha"),
+    tool("npm.run", "restart"),
+    tool("pnpm.run", "stop"),
+    tool("bun.run", "ha-down"),
+    ...[
+      "ha-bridge_service__call_action",
+      "ha-bridge_core__restart",
+      "system-bridge_power__shutdown",
+    ].map((action) => ({ action, resources: ["*"] })),
+  ];
+
+  expect(tools.filter((each) => mayLast(each))).toEqual([]);
+});
+
+test("bash is judged and offered as shell is", () => {
+  const bash = (command: string) => ({ ...shell(command), action: "bash" });
+
+  expect(mayLast(bash("ha core restart"))).toBe(false);
+  expect(lastingKinds(bash("mise run restart"))).toBeUndefined();
+  expect(lastingKinds(bash("git status"))).toEqual(["shell git status"]);
+});
+
 test("a task that may stop something doesn't last in Home Assistant", () => {
   const directory = "/home/someone/repos/home-assistant/core";
 
@@ -630,7 +686,8 @@ test("a task that may stop something doesn't last in Home Assistant", () => {
   expect(
     commands.filter((each) => mayLast({ ...shell(each), directory })),
   ).toEqual([]);
-  expect(commands.filter((each) => !lastingKinds(shell(each)))).toEqual([]);
+  // A task named for stopping something is refused in any repository
+  expect(commands.filter((each) => mayLast(shell(each)))).toEqual([]);
   expect(
     [
       { ...shell("mise run restart"), repository: "home-assistant/core" },
@@ -658,7 +715,7 @@ test("ordinary work in a folder called home-assistant still lasts", () => {
   const commands = [
     "git status",
     "git push origin main",
-    'git commit -am "Restart the poller after an update"',
+    'git commit -am "Keep the poller going"',
     `cd ${directory} && git add -A`,
     "bun test",
     "mise run check",

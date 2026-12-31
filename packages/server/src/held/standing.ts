@@ -9,7 +9,12 @@ import {
   type RecordedPermission,
   StandingAnswer,
 } from "@upkeep/api/held/Schema";
-import { lastingKinds, mayLast, namedRepository } from "@upkeep/api/held/kinds";
+import {
+  isShell,
+  lastingKinds,
+  mayLast,
+  namedRepository,
+} from "@upkeep/api/held/kinds";
 import { redactSecrets } from "@upkeep/api/held/redact";
 import { DateTime, Effect, Predicate, Schema } from "effect";
 import type { SqlClient } from "effect/sql";
@@ -97,7 +102,7 @@ const mapped = (
 
 const exactOf = Effect.fnUntraced(function* (input: RecordedPermission) {
   const { action, resources, command, directory, workdir } = input;
-  const isShell = action === "shell" || action === "bash";
+  const shell = isShell(action);
   const [, namespace, tool, server, mcp] = call.exec(action) ?? [];
 
   const name = namespace
@@ -107,9 +112,9 @@ const exactOf = Effect.fnUntraced(function* (input: RecordedPermission) {
   // No text or input, no telling what it does
   if (
     directory === undefined ||
-    (isShell && command === undefined) ||
+    (shell && command === undefined) ||
     (name !== undefined && input.input === undefined) ||
-    (!isShell && name === undefined && !plain.test(action)) ||
+    (!shell && name === undefined && !plain.test(action)) ||
     JSON.stringify([action, command, resources, workdir, input.input]).includes(
       "\\u0000",
     )
@@ -130,7 +135,7 @@ const exactOf = Effect.fnUntraced(function* (input: RecordedPermission) {
 
   const given = input.input ?? null;
 
-  const text = isShell
+  const text = shell
     ? command
     : name === undefined
       ? ""
@@ -154,7 +159,7 @@ const exactOf = Effect.fnUntraced(function* (input: RecordedPermission) {
       ),
     );
 
-  const shown = isShell
+  const shown = shell
     ? (command ?? "")
     : name === undefined
       ? `${action} ${resources.join(" ")}`

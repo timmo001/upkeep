@@ -461,7 +461,12 @@ every machine, with no card. The permission log records each time one did. It
 never offers one for a request on your list, one that would bring down Home
 Assistant, one reaching into a folder that holds sign-ins, a whole home folder,
 `/`, `/etc`, `/proc` or `/run`, or a call it can't read whole, and if Upkeep
-can't be reached the prompt asks. Nor for a push, unless every address `origin` pushes to is the
+can't be reached the prompt asks. It reads a command, a task, a unit, a URL or a
+tool's input as words, and offers none for a word for the machine's power, a
+task or script named for stopping something (`mise run restart`, `bun run
+deploy`, `make down`), or a word that stops something beside one for Home
+Assistant, in the request, its folder or its repository. That refuses some
+harmless ones too, which only means being asked again. Nor for a push, unless every address `origin` pushes to is the
 repository the answer names and Git's config picks neither what's pushed nor
 another remote. Only you can give one, from the dashboard (a sign-in you've said
 is yours) or the Inbox: a coordinator's answer is always for once. An
