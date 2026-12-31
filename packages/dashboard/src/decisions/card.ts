@@ -54,6 +54,8 @@ import {
   heldOf,
   type Link,
   linksOf,
+  coordinatorHas,
+  marksUrgent,
   reviewOf,
   settleOf,
   shortTitle,
@@ -93,7 +95,7 @@ export const whoHasIt = (
   item: Held,
   nameOf: (coordinator: CoordinatorId) => string,
 ) => {
-  const { withCoordinator, passedOn } = item;
+  const withCoordinator = coordinatorHas(item);
 
   if (withCoordinator !== undefined) {
     const until = new Date(
@@ -103,7 +105,7 @@ export const whoHasIt = (
     return `${nameOf(withCoordinator.coordinator)} has this until ${until}. You can answer it now.`;
   }
 
-  return passedOn?.reason;
+  return item.passedOn?.reason;
 };
 
 export class HeldCard extends LitElement {
@@ -1000,7 +1002,7 @@ export class HeldCard extends LitElement {
             <span>${this.name}</span>
             <span>${this.age}</span>
             ${
-              item?.urgent === true
+              item !== undefined && marksUrgent(item)
                 ? html`<gw-chip size="xs" tone="danger">Urgent</gw-chip>`
                 : nothing
             }

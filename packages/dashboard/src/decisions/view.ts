@@ -45,6 +45,15 @@ export const scopes: ReadonlyArray<{
   { id: "globally", label: "Everywhere" },
 ];
 
+/** The coordinator that has a permission before the user, while one does. */
+export const coordinatorHas = (item: Held) => item.withCoordinator;
+
+/** Urgent is for the user's own: not while a coordinator has it. */
+export const marksUrgent = (item: {
+  readonly urgent: boolean;
+  readonly withCoordinator?: unknown;
+}) => item.urgent && item.withCoordinator === undefined;
+
 /** A label where there's no code type, such as a menu or a toast. */
 export const plainLabel = (text: string) => text.replace(codeSpans, "$2");
 

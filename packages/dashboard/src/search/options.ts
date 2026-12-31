@@ -35,6 +35,7 @@ import {
 } from "../icons.ts";
 import { capitalised } from "../sessions/title.ts";
 import { sheetName } from "@upkeep/api/pull-requests";
+import { marksUrgent } from "../decisions/view.ts";
 import { keyOf, shortRef } from "../commits/view.ts";
 import { githubTargetOf, repoLinkOf } from "../shell/github-link.ts";
 
@@ -228,6 +229,7 @@ export interface SearchData {
     readonly title: string;
     readonly summary: string;
     readonly urgent: boolean;
+    readonly withCoordinator?: unknown;
     readonly about: {
       readonly repo?: string | undefined;
       readonly number?: number | undefined;
@@ -425,10 +427,13 @@ export const searchOptions = (data: SearchData): ReadonlyArray<OptionItem> => {
           label: item.title,
           icon: phTray,
           description: `${item.kind} · ${nameOf(item.coordinator)}`,
-          ...(item.urgent && { chip: "urgent", chipTone: "danger" as const }),
+          ...(marksUrgent(item) && {
+            chip: "urgent",
+            chipTone: "danger" as const,
+          }),
           keywords: [item.summary, "held, waiting on you, decide"],
         },
-        1.2 * (item.urgent ? needsYouWeight : 1),
+        1.2 * (marksUrgent(item) ? needsYouWeight : 1),
       ),
     ),
 

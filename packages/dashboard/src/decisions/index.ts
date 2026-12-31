@@ -100,6 +100,7 @@ import {
   shortTitle,
   splitOf,
   titleOfEntry,
+  marksUrgent,
 } from "./view.ts";
 
 const problems: Partial<Record<OpenHeld["connection"], string>> = {
@@ -850,7 +851,7 @@ export class Decisions extends Sheet implements AnswerHost {
       data-held=${entry.id}
       data-kind=${item?.kind ?? "handover"}
       data-area=${item?.area ?? ""}
-      ?data-urgent=${item?.urgent === true}
+      ?data-urgent=${item !== undefined && marksUrgent(item)}
       ?data-target=${this.targeted === entry.id}
       ?data-busy=${item !== undefined && this.answers.busy.has(item.id)}
       aria-current=${this.picked.selected === entry.id ? "true" : "false"}
@@ -865,7 +866,7 @@ export class Decisions extends Sheet implements AnswerHost {
         <span>${name}</span>
         <span>${ageText(now, createdOf(entry))}</span>
         ${
-          item?.urgent === true
+          item !== undefined && marksUrgent(item)
             ? html`<gw-chip size="xs" tone="danger">Urgent</gw-chip>`
             : nothing
         }
@@ -1028,7 +1029,7 @@ export class Decisions extends Sheet implements AnswerHost {
         detail
         expanded
         data-held=${entry.id}
-        ?data-urgent=${item?.urgent === true}
+        ?data-urgent=${item !== undefined && marksUrgent(item)}
         .entry=${entry}
         .name=${name}
         .age=${ageText(Date.now(), createdOf(entry))}
