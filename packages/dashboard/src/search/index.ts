@@ -98,6 +98,7 @@ export class SearchMenu extends Sheet {
     held: { type: Number },
     loaded: { state: true },
     log: { state: true },
+    ended: { state: true },
     link: { state: true },
   };
 
@@ -135,6 +136,8 @@ export class SearchMenu extends Sheet {
   declare held: number;
   declare private loaded: Loaded;
   declare private log: SearchData["log"];
+  /** The ended agents the typed query found: too many to list before anything is typed. */
+  declare private ended: SearchData["sessions"];
   /** A pasted GitHub link the menu shows the places of, or empty. */
   declare private link: string;
 
@@ -152,6 +155,15 @@ export class SearchMenu extends Sheet {
       inOrder(coordinators, home),
   );
 
+  /** The live agents and the ended ones found; one that has ended since the list loaded is only the latter. */
+  private readonly agents = memoised(
+    (live: SearchData["sessions"], ended: SearchData["sessions"]) => {
+      const found = new Set(ended.map((each) => each.id));
+
+      return [...live.filter((each) => !found.has(each.id)), ...ended];
+    },
+  );
+
   private sought: string | undefined;
 
   constructor() {
@@ -166,6 +178,7 @@ export class SearchMenu extends Sheet {
       automations: [],
     };
     this.log = [];
+    this.ended = [];
     this.link = "";
   }
 
@@ -234,8 +247,8 @@ export class SearchMenu extends Sheet {
     );
   }
 
-  /** Asks the Log for the rows the text matches, after a short pause so typing doesn't ask for every letter. */
-  private askLog(text: string) {
+  /** Asks for the Log rows and the ended agents the text matches, after a short pause so typing doesn't ask for every letter. */
+  private askTyped(text: string) {
     const remote = this.remote.value;
 
     this.logging?.interruptUnsafe();
@@ -244,6 +257,8 @@ export class SearchMenu extends Sheet {
     if (remote === undefined || text.trim().length < 2) {
       if (this.log.length > 0) this.log = [];
 
+      if (this.ended.length > 0) this.ended = [];
+
       return;
     }
 
@@ -251,15 +266,32 @@ export class SearchMenu extends Sheet {
       remote,
       Effect.sleep("250 millis").pipe(
         Effect.andThen(
-          quietly(
-            Effect.flatMap(Log.Service, (service) =>
-              service.search({ text: text.trim(), limit: 8 }),
-            ),
+          Effect.all(
+            {
+              log: quietly(
+                Effect.flatMap(Log.Service, (service) =>
+                  service.search({ text: text.trim(), limit: 8 }),
+                ),
+              ),
+              sessions: quietly(
+                Effect.flatMap(Sessions.Service, (service) =>
+                  service.search({ text: text.trim(), limit: 50 }),
+                ),
+              ),
+            },
+            { concurrency: "unbounded" },
           ),
         ),
-        Effect.tap((rows) =>
+        Effect.tap(({ log, sessions }) =>
           Effect.sync(() => {
-            this.log = rows;
+            this.log = log;
+            // A coordinator's earlier sessions are its chat, and a start that never ran is no agent
+            this.ended = sessions.filter(
+              (each) =>
+                each.state === "ended" &&
+                each.role !== "coordinator" &&
+                each.queued !== true,
+            );
           }),
         ),
       ),
@@ -277,7 +309,7 @@ export class SearchMenu extends Sheet {
     // Plain typing leaves the pinned places be; only a link coming or going changes them
     if (link !== this.link) this.link = link;
 
-    this.askLog(text);
+    this.askTyped(text);
   };
 
   private readonly onPick = (event: Event) => {
@@ -292,6 +324,9 @@ export class SearchMenu extends Sheet {
     this.log = [];
 
     if (command !== undefined) this.run(command);
+
+    // After the run, which looks the picked agent up
+    this.ended = [];
   };
 
   private say(message: string, tone: "success" | "warning" | "danger") {
@@ -359,7 +394,7 @@ export class SearchMenu extends Sheet {
       }
 
       case "session": {
-        const session = this.loaded.sessions.find(
+        const session = this.agents(this.loaded.sessions, this.ended).find(
           (found) => found.id === command.id,
         );
 
@@ -549,6 +584,7 @@ export class SearchMenu extends Sheet {
       here: { sheet: open?.sheet, coordinator: selected },
       needs: this.held,
       ...this.loaded,
+      sessions: this.agents(this.loaded.sessions, this.ended),
       coordinators: this.ordered(
         this.loaded.coordinators,
         this.homeCoordinator.value,

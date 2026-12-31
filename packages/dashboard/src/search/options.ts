@@ -317,10 +317,14 @@ const modes = [
 const aboutWeight = 1.6;
 const needsYouWeight = 1.3;
 
+// Low enough that a live agent whose name holds the words always comes first
+const endedWeight = 0.7;
+
 /**
  * The menu's options: every group in a fixed order, Sheets first, with what
  * the page is on first in each group, as the list shows before anything is
- * typed. Ended sessions and finished work aren't offered.
+ * typed. Ended agents come after the live ones, and finished work isn't
+ * offered.
  */
 export const searchOptions = (data: SearchData): ReadonlyArray<OptionItem> => {
   const names = new Map(
@@ -390,26 +394,28 @@ export const searchOptions = (data: SearchData): ReadonlyArray<OptionItem> => {
       ),
     ),
 
-    ...data.sessions
-      .filter((session) => session.state !== "ended")
-      .map((session) =>
-        optionOf(
-          { kind: "session", id: session.id },
-          "agents",
-          {
-            label: capitalised(session.title),
-            icon: phRobot,
-            description: `${session.role} · ${nameOf(session.owner.coordinator)}`,
-            chip: session.state,
-            chipTone: sessionTone.get(session.state) ?? "neutral",
-            keywords: [session.id, session.role, "agent, session, worker"],
-          },
-          1.1 *
-            (session.owner.coordinator === data.here.coordinator
-              ? aboutWeight
-              : 1),
-        ),
-      ),
+    ...data.sessions.map((session) => {
+      const ended = session.state === "ended";
+
+      return optionOf(
+        { kind: "session", id: session.id },
+        "agents",
+        {
+          label: capitalised(session.title),
+          icon: phRobot,
+          description: `${session.role} · ${nameOf(session.owner.coordinator)}`,
+          chip: session.state,
+          chipTone: sessionTone.get(session.state) ?? "neutral",
+          keywords: [session.id, session.role, "agent, session, worker"],
+        },
+        ended
+          ? endedWeight
+          : 1.1 *
+              (session.owner.coordinator === data.here.coordinator
+                ? aboutWeight
+                : 1),
+      );
+    }),
 
     ...data.held.map((item) =>
       optionOf(

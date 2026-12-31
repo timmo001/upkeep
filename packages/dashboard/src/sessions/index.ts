@@ -63,7 +63,15 @@ import type { Session, SessionState } from "@upkeep/api/sessions/Schema";
 import * as SessionsService from "@upkeep/api/sessions/Service";
 import type { Work } from "@upkeep/api/work/Schema";
 import * as WorkService from "@upkeep/api/work/Service";
-import { type Cause, Effect, Fiber, Option, Predicate, Stream } from "effect";
+import {
+  type Cause,
+  DateTime,
+  Effect,
+  Fiber,
+  Option,
+  Predicate,
+  Stream,
+} from "effect";
 import { css, html, LitElement, nothing, unsafeCSS } from "lit";
 import { createRef, ref } from "lit/directives/ref.js";
 import { androidApp } from "../android-app.ts";
@@ -109,6 +117,7 @@ import {
   emptyTree,
   openWork,
   type Row,
+  rowOf,
   type Tree,
   without,
   withCoordinators,
@@ -926,18 +935,32 @@ export class Sessions extends LitElement {
   };
 
   private readonly openTranscript = () => {
-    if (this.peek !== undefined) this.openRow(this.peek.row);
+    if (this.peek !== undefined) this.openRow(this.peekedRow(this.peek));
   };
+
+  /** The agent the popover is about, as it is now: the tree drops one that has ended, so its record says so. */
+  private peekedRow({ row, session }: Peek): Row {
+    if (session?.state !== "ended") return this.tree.rows.get(row.id) ?? row;
+
+    const ended = rowOf(session);
+
+    return session.endedAt === undefined
+      ? ended
+      : { ...ended, stateSince: DateTime.toEpochMillis(session.endedAt) };
+  }
 
   /** Opens a session's chat: its coordinator's first when another's is open, then the session. */
   private openRow(row: Row) {
     const selected = this.selectedConsumer.value;
-    const branch = branchOf(this.tree, row.id);
 
-    if (selected === undefined || branch === undefined) return;
+    // An ended one has no branch, and its row names its coordinator
+    const coordinator =
+      branchOf(this.tree, row.id)?.coordinator.id ??
+      (row.state === "ended" ? row.coordinator : undefined);
 
-    if (branch.coordinator.id !== selected.coordinator)
-      selected.select(branch.coordinator.id);
+    if (selected === undefined || coordinator === undefined) return;
+
+    if (coordinator !== selected.coordinator) selected.select(coordinator);
 
     selected.selectSession(row.id);
   }
@@ -1626,6 +1649,9 @@ export class Sessions extends LitElement {
   private readonly sheets = memoised(sheetsNav);
 
   override render() {
+    const peeked =
+      this.peek === undefined ? undefined : this.peekedRow(this.peek);
+
     const note = noteFor(this.connection);
     const selected = this.selectedConsumer.value;
     const tree = this.drawn(this.tree, this.hiding);
@@ -1773,14 +1799,14 @@ export class Sessions extends LitElement {
       ></upkeep-add-coordinator-dialog>
       <upkeep-focus-dialog ${ref(this.focuser)}></upkeep-focus-dialog>
       <gw-popover
-        heading=${capitalised(this.peek?.row.title ?? "")}
+        heading=${capitalised(peeked?.title ?? "")}
         data-peek
         ${ref(this.panel)}
         @close=${() => this.peeking.stop()}
       >
         <div class="peek">
           <gw-facts
-            .items=${this.peek === undefined ? [] : peekFacts(this.peek.row, this.peek.session, Date.now(), this.peekRepository(this.peek.row), this.namesFor(this.movingConsumer.value?.machines ?? noMachines), this.movingConsumer.value?.keeper)}
+            .items=${peeked === undefined ? [] : peekFacts(peeked, this.peek?.session, Date.now(), this.peekRepository(peeked), this.namesFor(this.movingConsumer.value?.machines ?? noMachines), this.movingConsumer.value?.keeper)}
           ></gw-facts>
         </div>
         <gw-button

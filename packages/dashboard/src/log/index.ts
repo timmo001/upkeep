@@ -910,8 +910,10 @@ export class LogPanel extends LitElement {
 
   /** What a row can do: its detail's buttons and its menu's entries. */
   private actionsFor(entry: Entry): ReadonlyArray<RowAction> {
-    const { held, session } = linksOf(entry.data);
+    const { held, session: named } = linksOf(entry.data);
     const { automation, work, coordinator } = entry;
+    // A row about a session has it even where its data names none
+    const session = named ?? entry.session;
     const landing = decodeLanding(entry.data);
     const undone = decodeUndone(entry.data);
     const acted = this.acted?.entry === entry.id ? this.acted : undefined;

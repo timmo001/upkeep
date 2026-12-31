@@ -28,10 +28,13 @@ export const peekFacts = (
   keeper?: string,
 ): ReadonlyArray<Fact> => {
   const elapsed = since(row.stateSince, now);
-  const until = session?.until ?? row.until;
 
   const named = row.stopped === true ? "stopped with an error" : row.state;
   const state = elapsed === "now" ? named : `${named} for ${elapsed}`;
+
+  const until =
+    row.state === "ended" ? undefined : (session?.until ?? row.until);
+
   const { activity, contextPct } = row;
 
   return [

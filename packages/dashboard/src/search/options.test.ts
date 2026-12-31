@@ -179,17 +179,25 @@ propTest(
 );
 
 propTest(
-  "ended agents and finished work are never offered",
+  "ended agents come after the live ones, marked ended, and finished work is never offered",
   property(dataGen, (data) => {
-    const values = new Set(searchOptions(data).map((option) => option.value));
+    const options = searchOptions(data);
+    const values = options.map((option) => option.value);
 
-    for (const session of data.sessions)
-      expect(values.has(`session:${session.id}`)).toBe(
-        session.state !== "ended",
+    const at = (ended: boolean) =>
+      data.sessions.flatMap((session) =>
+        (session.state === "ended") === ended
+          ? [values.indexOf(`session:${session.id}`)]
+          : [],
       );
 
+    expect(at(true)).not.toContain(-1);
+    expect(Math.min(...at(true))).toBeGreaterThan(Math.max(...at(false)));
+
+    for (const index of at(true)) expect(options[index]?.chip).toEqual("ended");
+
     for (const item of data.work)
-      expect(values.has(`work:${item.id}`)).toBe(item.state !== "done");
+      expect(values.includes(`work:${item.id}`)).toBe(item.state !== "done");
   }),
 );
 
