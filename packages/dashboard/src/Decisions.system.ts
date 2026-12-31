@@ -16,6 +16,9 @@
  * its row focused, that a permission offers the server's answers in its
  * order with Deny set apart, and that a card an older server left still shows
  * and takes Allow always and Allow for (both pressed first in every run),
+ * that a sign-in that isn't the user's can't press a lasting answer, that a
+ * coordinator's request shows in its session's own view on a phone and isn't
+ * marked Urgent until it's passed on,
  * that a chip says what an item is, that the
  * card lists exactly the server's choices as radios with the recommended one
  * marked and the Answer button, that only a decision that asks gets a text
@@ -112,6 +115,35 @@ const oldAnswers = [
   { title: "Old card, for", choice: "allow-for", scope: "all-repos" },
 ] as const;
 
+/** The session asking the seeded requests, and the one its coordinator has. */
+const asking = "ses_asking";
+const withCoordinator = "Coordinator has this";
+
+/** Cards with lasting answers: all seven, and only the exact one. */
+const asks = [
+  { request: "per_all", title: "Every answer", command: "git push origin main" },
+  { request: "per_exact", title: "Only exact", command: "git add src/*.ts" },
+];
+
+/** What each card is to offer, so comparing with the server can't pass on nothing. */
+const offers = new Map([
+  [
+    "Every answer",
+    [
+      "allow-once",
+      "allow-project",
+      "allow-exact",
+      "allow-work",
+      "deny",
+      "allow-owner",
+      "allow-everywhere",
+    ],
+  ],
+  ["Only exact", ["allow-once", "allow-exact", "deny"]],
+  ["Run the migration", ["allow-once", "deny"]],
+  ["Old card, always", oldChoices.map((choice) => choice.id)],
+]);
+
 const seed = Effect.gen(function* () {
   const held = yield* Held.Service;
   const sessions = yield* Sessions.Service;
@@ -130,6 +162,30 @@ const seed = Effect.gen(function* () {
   yield* held.hold(
     item("permission", "permission", "Run the migration", { area: "work" }),
   );
+
+  // As a worker tells the server and then holds it
+  const demo = RepoSlug.make("example/demo");
+
+  for (const { request, title, command } of asks) {
+    yield* held.asked({
+      request,
+      session: SessionId.make(asking),
+      machine: MachineId.make("worker-a"),
+      directory: "/tmp/demo",
+      root: "/tmp/demo",
+      repository: demo,
+      workRepos: [demo, RepoSlug.make("example/other")],
+      action: "shell",
+      resources: [command],
+      command,
+      workdir: "/tmp/demo",
+    });
+    yield* held.hold(
+      Object.assign(item(title, "permission", title), {
+        key: `permission:${asking}:${request}`,
+      }),
+    );
+  }
 
   // Cards an older server left, with answers nothing offers now
   const sql = yield* SqlClient.SqlClient;
@@ -236,12 +292,34 @@ const seed = Effect.gen(function* () {
     directory: "/tmp/stray",
     title: "Stray session",
   });
+
+  yield* sessions.link({
+    session: SessionId.make(asking),
+    machine: MachineId.make("worker-a"),
+    runner: "headless",
+    directory: "/tmp/demo",
+    title: "Asking session",
+  });
+
+  // Its coordinator has this one, as the RPC handler would leave it
+  const waiting = yield* held.hold(
+    Object.assign(
+      item("with-coordinator", "permission", withCoordinator, {
+        urgent: true,
+        about: { session: SessionId.make(asking) },
+      }),
+    ),
+  );
+
+  yield* sql`UPDATE held SET with_coordinator = 'general',
+    ask_user_at = '2099-01-01T00:00:00.000Z' WHERE id = ${waiting.id}`;
 });
 
 type Act =
   | { readonly answer: string }
   | { readonly hold: number }
   | { readonly withdraw: string }
+  | { readonly pass: string }
   | { readonly sent: string };
 
 const byTitle = (title: string) =>
@@ -252,6 +330,7 @@ const byTitle = (title: string) =>
 const titleOf = Match.type<Act>().pipe(
   Match.when({ answer: Match.string }, (action) => action.answer),
   Match.when({ withdraw: Match.string }, (action) => action.withdraw),
+  Match.when({ pass: Match.string }, (action) => action.pass),
   Match.when({ sent: Match.string }, (action) => action.sent),
   Match.orElse(() => ""),
 );
@@ -272,6 +351,20 @@ const act = (action: Act) =>
     if (found === undefined) return;
 
     if ("withdraw" in action) return yield* held.withdraw({ held: found.id });
+
+    // As passing it on leaves it; marking it sent is what tells the page
+    if ("pass" in action) {
+      const sql = yield* SqlClient.SqlClient;
+
+      yield* sql`UPDATE held SET with_coordinator = NULL, ask_user_at = NULL
+        WHERE id = ${found.id}`;
+
+      return yield* held.markSent({
+        held: found.id,
+        thread: InboxThreadId.make("t_suite"),
+        message: InboxMessageId.make("m_suite"),
+      });
+    }
 
     if ("sent" in action)
       return yield* held.markSent({
@@ -337,6 +430,11 @@ const CardSchema = Schema.Struct({
   denyApart: Schema.Boolean,
   textField: Schema.Boolean,
   dismiss: Schema.Boolean,
+  /** Whether it's marked Urgent. */
+  urgent: Schema.Boolean,
+  busy: Schema.Boolean,
+  /** The answers that can be pressed. */
+  pressable: Schema.Array(Schema.String),
   /** Open on GitHub, offered by an item that points at an issue or pull request. */
   openGitHub: Schema.Boolean,
   sendIdle: Schema.Boolean,
@@ -369,8 +467,13 @@ const ViewSchema = Schema.Struct({
       kind: Schema.String,
       /** Marked as the one picked. */
       current: Schema.Boolean,
+      urgent: Schema.Boolean,
       /** The one-press answers on the row: a permission's buttons, or the recommended choice as do-it. */
       quick: Schema.Array(Schema.String),
+      /** What the row's "Always allow…" menu holds, in order. */
+      menu: Schema.Array(
+        Schema.Struct({ value: Schema.String, disabled: Schema.Boolean }),
+      ),
     }),
   ),
   detail: Schema.NullOr(CardSchema),
@@ -472,6 +575,7 @@ const ViewSchema = Schema.Struct({
       Schema.Struct({
         id: Schema.String,
         answers: Schema.Array(Schema.String),
+        pressable: Schema.Array(Schema.String),
         scopeMenu: Schema.Boolean,
         command: Schema.String,
       }),
@@ -479,11 +583,15 @@ const ViewSchema = Schema.Struct({
   }),
   /** Whether the Needs-you column is out of sight (collapsed, or a sheet). */
   away: Schema.Boolean,
+  /** The session whose own view the address names, and whether the run has been there. */
+  session: Schema.NullOr(Schema.String),
+  visited: Schema.Boolean,
   /** The permission prompts pinned over the chat, the same component as the column's. */
   pinned: Schema.Array(
     Schema.Struct({
       id: Schema.String,
       answers: Schema.Array(Schema.String),
+      pressable: Schema.Array(Schema.String),
       scopeMenu: Schema.Boolean,
       command: Schema.String,
     }),
@@ -516,6 +624,7 @@ type DriveAct =
   | { readonly kind: "pick"; readonly held: string; readonly choice: string }
   | { readonly kind: "answer"; readonly held: string; readonly answer: string }
   | { readonly kind: "scope"; readonly held: string; readonly scope: string }
+  | { readonly kind: "session"; readonly session: string }
   | {
       readonly kind: "old";
       readonly held: string;
@@ -571,7 +680,7 @@ const chips = new Map([
 
 export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
   id: "decisions",
-  maxSteps: 16,
+  maxSteps: 22,
   sheet: "decisions",
   seed,
   act,
@@ -632,6 +741,9 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
             answers: [...(card?.querySelectorAll("[data-answer]") ?? [])].map(
               (each) => each.getAttribute("data-answer") ?? "",
             ),
+            pressable: [...(card?.querySelectorAll("[data-answer]") ?? [])]
+              .filter((each) => !each.hasAttribute("disabled"))
+              .map((each) => each.getAttribute("data-answer") ?? ""),
             scopeMenu:
               card?.querySelector("gw-menu-button[data-answer=allow-for]") !=
               null,
@@ -724,6 +836,11 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
               ?.classList.contains("apart") ?? false,
           textField: card.querySelector("[data-text-for]") != null,
           dismiss: card.querySelector("[data-dismiss]") != null,
+          urgent: host.hasAttribute("data-urgent"),
+          busy: "busy" in host && host.busy === true,
+          pressable: [...card.querySelectorAll("[data-answer]")]
+            .filter((each) => !each.hasAttribute("disabled"))
+            .map((each) => each.getAttribute("data-answer") ?? ""),
           openGitHub: card.querySelector('[data-open="github"]') != null,
           sendIdle: menuValues(menu).includes("send"),
           sendPanel: card.querySelector("[data-send-panel]") != null,
@@ -775,6 +892,23 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
           chip: text(li.querySelector("gw-chip")) ?? "",
           kind: li.getAttribute("data-kind") ?? "",
           current: li.getAttribute("aria-current") === "true",
+          urgent: li.hasAttribute("data-urgent"),
+          menu: (() => {
+            const menu = li.querySelector(
+              ".quick gw-menu-button[data-answer=always]",
+            );
+
+            return menu !== null &&
+              "items" in menu &&
+              Array.isArray(menu.items)
+              ? menu.items.map(
+                  (each: { value?: unknown; disabled?: unknown }) => ({
+                    value: String(each.value),
+                    disabled: each.disabled === true,
+                  }),
+                )
+              : [];
+          })(),
           quick: [
             ...li.querySelectorAll(".quick [data-answer], .quick [data-do-it]"),
           ].map((each) =>
@@ -904,6 +1038,8 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
           permissions: rows(needs?.querySelector("upkeep-permissions")),
         },
         away,
+        session: new URL(location.href).searchParams.get("session"),
+        visited: sessionStorage.getItem("tear.visited") !== null,
         pinned: rows(
           app?.shadowRoot
             ?.querySelector("upkeep-chat")
@@ -958,6 +1094,16 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
     });
 
     switch (action.kind) {
+      case "session":
+        // As a link to the session does: the sheet goes and its own view is there
+        return page.evaluate((session) => {
+          const url = new URL(location.href);
+
+          url.search = `?session=${session}`;
+          history.pushState(history.state, "", url);
+          dispatchEvent(new PopStateEvent("popstate", { state: history.state }));
+          sessionStorage.setItem("tear.visited", "yes");
+        }, action.session);
       case "key-j":
         return page.evaluate(() => {
           const root = document
@@ -1434,6 +1580,31 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
   choices: (w, _snap, view) => {
     const server = serverView(w, ServerView);
 
+    // Every run first goes through what a random walk would rarely reach. A
+    // coordinator's request is seen in its session's own view on a phone, then
+    // on its card, and passed on
+    const theirs = server.held.find(
+      (held) => held.state === "open" && held.withCoordinator !== undefined,
+    );
+
+    if (theirs !== undefined) {
+      if (!view.visited)
+        return [
+          view.rightDrawer
+            ? step(drive<DriveAct, Act>({ kind: "session", session: asking }))
+            : step({ page: { kind: "resize", to: "phone" } }),
+        ];
+
+      if (view.rightDrawer)
+        return [step({ page: { kind: "resize", to: "wide" } })];
+
+      return [
+        view.detail?.id === theirs.id
+          ? step({ server: { pass: theirs.title } })
+          : step(drive<DriveAct, Act>({ kind: "jump", held: theirs.id })),
+      ];
+    }
+
     // The old cards are answered before anything else, so every run does it.
     // At the width the page opened at: a jump on a phone opens the card as a page
     for (const { title, choice, ...rest } of oldAnswers) {
@@ -1645,6 +1816,17 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
         "a-wiki-change-is-never-approved-from-a-card",
       ).toEqual(false);
 
+    // A session's own view on a phone, the column shut, shows what its coordinator has
+    const theirs = server.held.find(
+      (held) => held.state === "open" && held.withCoordinator !== undefined,
+    );
+
+    if (theirs !== undefined && view.session === asking && view.rightDrawer)
+      expect(
+        view.pinned.some((card) => card.id === theirs.id),
+        "a-session's-view-shows-what-its-coordinator-has",
+      ).toEqual(true);
+
     if (!view.present) return;
 
     // Dismiss takes an item back, so no item was ever "answered" with the word Dismissed (release-17: 3g)
@@ -1681,6 +1863,55 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
           isSkillsSubject(stateOf.get(row.id)?.about.subject)
           ? "Skill change"
           : (chips.get(row.kind) ?? row.chip),
+      );
+
+    // Urgent is for the user's own: not while a coordinator has it
+    const urgent = (id: string) => {
+      const found = stateOf.get(id);
+
+      return found?.urgent === true && found.withCoordinator === undefined;
+    };
+
+    for (const row of view.rows)
+      expect(row.urgent, "urgent-is-marked-once-its-the-user's").toEqual(
+        urgent(row.id),
+      );
+
+    if (view.detail !== null && stateOf.has(view.detail.id))
+      expect(view.detail.urgent, "the-card's-urgent-mark-too").toEqual(
+        urgent(view.detail.id),
+      );
+
+    for (const held of server.held) {
+      const wanted = offers.get(held.title);
+
+      if (wanted !== undefined)
+        expect(
+          held.choices.map((choice) => choice.id),
+          "the-seeded-cards-offer-what-they're-for",
+        ).toEqual(wanted);
+    }
+
+    // The seeded sign-in isn't known to be the user's: it can't press a lasting answer, and can press the others
+    const pressable = (answers: ReadonlyArray<string>) =>
+      answers.filter((id) => !isLasting(id));
+
+    for (const card of [...view.needs.permissions, ...view.pinned])
+      expect(card.pressable, "a-lasting-answer-needs-a-sign-in").toEqual(
+        pressable(card.answers),
+      );
+
+    if (view.detail !== null && !view.detail.busy)
+      expect(
+        view.detail.pressable,
+        "a-card's-lasting-answer-needs-a-sign-in",
+      ).toEqual(pressable(view.detail.answers));
+
+    for (const row of view.rows)
+      expect(row.menu, "a-row's-menu-holds-the-lasting-answers").toEqual(
+        (stateOf.get(row.id)?.choices ?? [])
+          .filter((choice) => isLasting(choice.id))
+          .map((choice) => ({ value: choice.id, disabled: true })),
       );
 
     // A row offers its one press: a permission its own answers (never chosen for the user), any other item with a recommended choice that choice, except a wiki change, which is approved only in Review
@@ -2016,15 +2247,15 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
       ).flatMap((group) => group.entries.map((entry) => entry.id)),
     );
     expect(view.count, "count-is-the-rows-shown").toEqual(view.rows.length);
-    expect(snap.heldCount, "header-counts-every-open-item").toEqual(
-      open.length,
-    );
+    // A coordinator's request isn't in Needs you, only in its session's own view
+    const own = open.filter((held) => held.withCoordinator === undefined);
 
+    expect(snap.heldCount, "header-counts-every-open-item").toEqual(own.length);
     expect(
       view.needs.permissions.map((card) => card.id).toSorted(),
       "needs-shows-exactly-the-open-permissions",
     ).toEqual(
-      open
+      own
         .filter((held) => held.kind === "permission")
         .map((held) => held.id)
         .toSorted(),
@@ -2034,7 +2265,7 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
         view.needs.elsewhere +
         view.needs.permissions.length,
       "needs-counts-every-open-item",
-    ).toEqual(open.length);
+    ).toEqual(own.length);
     // Out of sight, the Needs-you column's permissions are pinned over the
     // chat, the same ones; in sight, nothing is repeated there
     expect(
@@ -2042,7 +2273,7 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
       "pinned-permissions-are-the-open-ones-when-the-column-is-away",
     ).toEqual(
       view.away
-        ? open
+        ? (view.session === asking ? open : own)
             .filter((held) => held.kind === "permission")
             .map((held) => held.id)
             .toSorted()
