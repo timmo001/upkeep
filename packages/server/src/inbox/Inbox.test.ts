@@ -2072,6 +2072,61 @@ test("a late choice narrower than the one that stood is only late, and wakes no 
   );
 });
 
+test("a lasting answer in the Inbox after a Deny is told it was already denied, and passes nothing on", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const inbox = yield* Inbox;
+      const held = yield* Held.Service;
+      const sessions = yield* SessionLog;
+      const coordinators = yield* Coordinators.Service;
+      const door = yield* attachDoor(machineId("a"));
+
+      yield* coordinators.attachSession({
+        coordinator: homeAssistant,
+        session: SessionId.make("ses_ha"),
+      });
+
+      const one = yield* held.hold(
+        permission("Build asks: rm -rf dist", homeAssistant, "ses_one"),
+      );
+
+      yield* until(
+        Effect.sync(() => door.state.sends.length),
+        (count) => count >= 1,
+      );
+      yield* settle;
+
+      const sent = (yield* held.get({ held: one.id })).sent;
+
+      yield* held.answer({ held: one.id, from: "cli", choice: "deny" });
+      yield* settle;
+
+      yield* inbox.ingest(
+        incoming("a", sent?.thread ?? "", "r1", {
+          ...(sent !== undefined && { inReplyTo: sent.message }),
+          answers: { [`${sent?.message}/q-a`]: "Allow always" },
+        }),
+      );
+      yield* settle;
+
+      return {
+        lines: door.state.sends.flatMap((each) =>
+          "thread" in each.send ? [each.send.body] : [],
+        ),
+        wakes: sessions.wakes.map((wake) => wake.message ?? ""),
+      };
+    }),
+  );
+
+  expect(result.lines).toContainEqual(
+    expect.stringMatching(/^Already answered .*: Deny\. .*came after it/),
+  );
+  expect(result.lines.filter((line) => line.includes("passed on"))).toEqual([]);
+  expect(result.wakes.filter((text) => text.includes("standing rule"))).toEqual(
+    [],
+  );
+});
+
 test("a later reply fills in the work a thread's session gained after the first, and never moves it to another coordinator", async () => {
   const result = await run(
     Effect.gen(function* () {
