@@ -313,6 +313,9 @@ export const secrets = (env: Environment) => {
     ...linkedFolders(env),
     ...data.linked.filter(isFolder),
     env["GH_CONFIG_DIR"],
+    // Upkeep's database, with its push key and token hashes, and its backups.
+    // The plugin and the worker use it from outside
+    env["UPKEEP_STATE_DIR"],
     ...under(configs, [
       "gh",
       "github-bot",
@@ -327,6 +330,9 @@ export const secrets = (env: Environment) => {
       "authelia",
       "kestrel",
       "sunshine/credentials",
+      "cloudflare",
+      // What was on the user's terminals
+      "herdr/session-snapshots",
       // Browsers, signed in to GitHub or not
       "chromium",
       "chromium-headless",
@@ -363,6 +369,8 @@ export const secrets = (env: Environment) => {
       // Copies of services' keys and databases, staged for a backup
       "kopia-backup",
       "robotgo",
+      "upkeep",
+      "herdr-core",
     ]),
     ...under(
       [home],
@@ -401,6 +409,10 @@ export const secrets = (env: Environment) => {
       "authelia",
       "forgejo",
       "music-assistant",
+      "seerr",
+      "immich",
+      "immich-before-4",
+      "forgejo-runner",
     ]),
     // The session bus (keyring, systemd) and what else is running keeps there
     env["XDG_RUNTIME_DIR"],
@@ -447,7 +459,7 @@ export const secrets = (env: Environment) => {
         "esphome/secrets.yaml",
         "esphome/.device-builder-peer-link-key.bin",
       ]),
-      ...under(states, ["kestrel/owner.token"]),
+      ...under(states, ["kestrel/owner.token", "herdr/client/endpoints.json"]),
       ...under(configs, [
         "git/credentials",
         "hub",
@@ -461,6 +473,7 @@ export const secrets = (env: Environment) => {
         "environment.d/70-upkeep-plugin.conf",
         "pulse/cookie",
         "kdeconnect/privateKey.pem",
+        "dot/brief/workers-ai.yml",
       ]),
     ]),
     // A data folder that's a link to the home isn't covered, so by name too

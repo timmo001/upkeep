@@ -254,7 +254,14 @@ test.skipIf(!canStart)(
       ".local/state/kopia-backup/made/private_key.pem",
       ".claude.json",
       ".claude.json.tmp.1",
+      ".local/state/upkeep/server.db",
+      "server-state/server.db",
+      ".local/share/immich-before-4/postgres/made",
+      ".config/dot/brief/workers-ai.yml",
+      ".local/state/herdr/client/endpoints.json",
     ];
+
+    const from = { HOME: own, UPKEEP_STATE_DIR: join(own, "server-state") };
 
     for (const file of logins) {
       mkdirSync(dirname(join(own, file)), { recursive: true });
@@ -263,10 +270,10 @@ test.skipIf(!canStart)(
 
     const script = `cd "$HOME"; for file in ${logins.join(" ")}; do [ "$(cat $file 2>/dev/null)" = made-up ] && echo "$file"; done; echo looked`;
 
-    expect(run(script, undefined, { HOME: own })).toBe("looked");
+    expect(run(script, undefined, from)).toBe("looked");
 
     const refused = await Promise.all(
-      logins.map((file) => tried(own, "read", join(own, file), { HOME: own })),
+      logins.map((file) => tried(own, "read", join(own, file), from)),
     );
 
     expect(refused).toEqual(logins.map(() => readRefusal));
