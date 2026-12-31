@@ -107,5 +107,5 @@ Decisions.
 
 The links the server sends are relative to the app's address, such as `./` or
 `./?sheet=decisions`, so the app resolves them against the address it holds. A
-tap, and each button, opens the one page, with a sheet over it when the link
-names one. That's why the same server works at an address or under a path.
+tap opens the one page, with a sheet over it when the link names one. That's
+why the same server works at an address or under a path.
