@@ -44,7 +44,12 @@ import { DateTime } from "effect";
 import { heldContext } from "../shell/held.ts";
 import { askerOf } from "../needs/groups.ts";
 import { phDotsThreeVertical } from "../icons.ts";
-import { hasLasting, lastingAnswers, permissionAnswers } from "./actions.ts";
+import {
+  barredFrom,
+  hasLasting,
+  lastingAnswers,
+  permissionAnswers,
+} from "./actions.ts";
 import type { Sending } from "./answers.ts";
 import { type HeldAction, heldActions } from "./menu.ts";
 import {
@@ -592,7 +597,8 @@ export class HeldCard extends LitElement {
     const [before, after] = lastingScope.split("Settings");
 
     const warning =
-      me !== undefined && me.approves !== true && (listed || widening)
+      me !== undefined &&
+      item.choices.some((choice) => barredFrom(item, me, choice))
         ? html`<gw-alert tone="warning" data-sign-in>
             <strong
               >${

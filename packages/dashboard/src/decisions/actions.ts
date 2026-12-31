@@ -7,7 +7,12 @@ import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-divider.ts";
 import "@timmo001/groundwork-ui/define/gw-menu-button.ts";
 import type { MenuItem } from "@timmo001/groundwork-ui/gw-menu-button.ts";
-import { type Choice, type Held, isLasting } from "@upkeep/api/held/Schema";
+import {
+  type Choice,
+  type Held,
+  isLasting,
+  replyFor,
+} from "@upkeep/api/held/Schema";
 import type { Whoami } from "@upkeep/api/infra/Schema";
 import { html, nothing, type TemplateResult } from "lit";
 import { spans } from "../permission/details.ts";
@@ -28,7 +33,8 @@ export const hasLasting = (item: Held) =>
 
 /**
  * A request on the user's list, and any lasting answer, takes only a sign-in
- * the user has said is theirs.
+ * the user has said is theirs. An older card's lasting answers are the ones
+ * OpenCode is told to keep.
  */
 export const barredFrom = (
   item: Held,
@@ -37,7 +43,9 @@ export const barredFrom = (
 ) =>
   me !== undefined &&
   me.approves !== true &&
-  (item.permission?.required === true || isLasting(choice?.id));
+  (item.permission?.required === true ||
+    isLasting(choice?.id) ||
+    replyFor(choice?.id) === "always");
 
 const loading = (choice: Choice, host: PermissionHost) =>
   host.busy && host.pressed === choice.id;
