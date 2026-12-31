@@ -177,6 +177,7 @@ const seed = Effect.gen(function* () {
       root: "/tmp/demo",
       repository: demo,
       workRepos: [demo, RepoSlug.make("example/other")],
+      pushRepository: demo,
       action: "shell",
       resources: [command],
       command,
