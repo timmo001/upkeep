@@ -268,6 +268,7 @@ const observe = Effect.gen(function* () {
   const infra = yield* Infra.Service;
   const held = yield* Held.Service;
   const sql = yield* SqlClient.SqlClient;
+
   const refusal = yield* sql`SELECT name FROM sqlite_master
     WHERE type = 'trigger' AND name = 'refuse_remove'`;
 
@@ -1911,11 +1912,14 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
     // Saved answers by repository, then everywhere, and a removed one is gone
     if (view.answers !== null) {
       const { standing } = serverView(w, ServerView);
-      const listed = [
-        ["example/demo", "standing_demo"],
-        ["example/other", "standing_other"],
-        ["Everywhere", "standing_all"],
-      ].filter(([, id]) => standing.includes(id ?? ""));
+
+      const listed = (
+        [
+          ["example/demo", "standing_demo"],
+          ["example/other", "standing_other"],
+          ["Everywhere", "standing_all"],
+        ] as const
+      ).filter(([, id]) => standing.includes(id));
 
       expect(
         [view.answers.headings, view.answers.rows],

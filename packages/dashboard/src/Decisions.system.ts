@@ -192,9 +192,9 @@ const seed = Effect.gen(function* () {
   // Cards an older server left, with answers nothing offers now
   const sql = yield* SqlClient.SqlClient;
 
-  const old = yield* held.hold(item(oldCard, "permission", oldCard));
+  const older = yield* held.hold(item(oldCard, "permission", oldCard));
 
-  yield* sql`UPDATE held SET choices = ${JSON.stringify(oldChoices)} WHERE id = ${old.id}`;
+  yield* sql`UPDATE held SET choices = ${JSON.stringify(oldChoices)} WHERE id = ${older.id}`;
 
   yield* held.hold(
     item("review", "review", "Review the plan", {
@@ -1890,6 +1890,7 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
 
     // The seeded sign-in isn't known to be the user's: it can't press a lasting answer, an older card's included, and can press the others
     const lasting = (id: string) => isLasting(id) || replyFor(id) === "always";
+
     const pressable = (answers: ReadonlyArray<string>) =>
       answers.filter((id) => !lasting(id));
 
