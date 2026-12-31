@@ -11,7 +11,7 @@ import { Effect, Layer } from "effect";
 import { TestClock } from "effect/testing";
 import { Asking } from "./Asking.ts";
 import { layerSql } from "./Sql.ts";
-import { beneath } from "./testing.ts";
+import { beneath, onRecord } from "./testing.ts";
 
 const upkeep = CoordinatorId.make("upkeep");
 const session = SessionId.make("ses_worker");
@@ -56,6 +56,8 @@ test("a permission a coordinator has goes to the user after 5 minutes, counted a
     Effect.gen(function* () {
       const held = yield* server(
         Effect.gen(function* () {
+          yield* onRecord(session, "per_false");
+
           const item = yield* (yield* Asking).hold(permission(false), upkeep);
 
           yield* TestClock.adjust("3 minutes");

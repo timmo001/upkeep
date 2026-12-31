@@ -57,6 +57,7 @@ import { Fixture as RunsFixture, definitionOf } from "../runs/testing.ts";
 import { CoordinatorHooks } from "../coordinators/Hooks.ts";
 import { Files } from "../requests/Files.ts";
 import { Asking } from "../held/Asking.ts";
+import { onRecord } from "../held/testing.ts";
 import { Fixture, layer, withoutSessions, type Options } from "./testing.ts";
 import { layerSql } from "./Sql.ts";
 import { ListChanges } from "./ListChanges.ts";
@@ -3953,10 +3954,17 @@ test("a failure that repeats an earlier open item on its subject says so, and th
 });
 
 /** A permission of a session, asked of `upkeep`'s coordinator first. */
-const askedFirst = (session: SessionId, title: string) =>
-  Asking.use((asking) =>
-    asking.hold(holdOf("permission", title, { about: { session } }), upkeep),
+const askedFirst = Effect.fnUntraced(function* (
+  session: SessionId,
+  title: string,
+) {
+  const key = yield* onRecord(session, title);
+
+  return yield* (yield* Asking).hold(
+    { ...holdOf("permission", title, { about: { session } }), key },
+    upkeep,
   );
+});
 
 test("a permission wakes the coordinator that has it at once, one wake each with its id, and the session waiting on it sends none of its own", async () => {
   const result = await run(

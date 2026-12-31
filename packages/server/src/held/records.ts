@@ -5,6 +5,7 @@
  */
 import {
   type Answer,
+  type PermissionContext,
   type PermissionEnding,
   PermissionRecord,
   type PermissionRecordFilter,
@@ -44,6 +45,24 @@ const masked = (text: string) =>
     );
 
 const decodeRecord = Schema.decodeUnknownSync(PermissionRecord);
+
+/**
+ * Whether a request's record bears its card out, so someone besides the user
+ * may answer it: on record, off their list, and asking what the card shows.
+ */
+export const vouches = (
+  record: RecordedPermission | undefined,
+  card: PermissionContext | undefined,
+) =>
+  record !== undefined &&
+  record.required !== true &&
+  card?.required !== true &&
+  (card?.action === undefined || masked(card.action) === record.action) &&
+  (card?.resources === undefined ||
+    (card.resources.length === record.resources.length &&
+      card.resources.every(
+        (each, index) => masked(each) === record.resources[index],
+      )));
 
 /** The key a session's card for a request is held under. */
 export const cardKey = (session: string, request: string) =>
@@ -186,18 +205,22 @@ export const make = (sql: SqlClient.SqlClient) => {
     yield* sql`DELETE FROM permission_records WHERE asked_at < ${yield* cutoff}`;
   }, Effect.orDie);
 
-  /** A request's lasting facts and the answer that covers it, by its card's key. */
+  /** A request's record, its lasting facts and the answer that covers it, by its card's key. */
   const byKey = Effect.fnUntraced(function* (key: string) {
     const [row] = yield* sql<{
+      readonly asked: string;
       readonly lasting: string | null;
       readonly standing: string | null;
-    }>`SELECT lasting, standing FROM permission_records
+    }>`SELECT asked, lasting, standing FROM permission_records
       WHERE 'permission:' || session || ':' || request = ${key}`;
+
+    const record: RecordedPermission | undefined =
+      row === undefined ? undefined : JSON.parse(row.asked);
 
     const lasting: Lasting | undefined =
       row?.lasting == null ? undefined : JSON.parse(row.lasting);
 
-    return { lasting, standing: row?.standing ?? undefined };
+    return { record, lasting, standing: row?.standing ?? undefined };
   }, Effect.orDie);
 
   /** The open requests a lasting answer could cover, by their cards' keys. */

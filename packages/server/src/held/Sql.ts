@@ -69,6 +69,7 @@ import {
   type Ending,
   endingOf,
   make as makeRecords,
+  vouches,
 } from "./records.ts";
 import { choicesFor, lastingOf, make as makeStanding } from "./standing.ts";
 import { takesWords } from "./stopped.ts";
@@ -341,6 +342,16 @@ export const layerSql = Layer.effectContext(
         Effect.orDie,
       );
 
+    const theirs = Effect.fn("Held.theirs")(function* (id: HeldId) {
+      const item = yield* find(id).pipe(Effect.orDie);
+
+      if (item?.kind !== "permission") return false;
+
+      const { record } = yield* records.byKey(yield* keyOf(id));
+
+      return !vouches(record, item.permission);
+    });
+
     const note = (
       held: Held,
       text: string,
@@ -445,14 +456,19 @@ export const layerSql = Layer.effectContext(
                 const permission =
                   input.kind === "permission" && input.choices.length === 0;
 
+                // Its record says whose it is, never the card: with none, or
+                // one that disagrees, it's the user's alone
+                const request =
+                  input.kind === "permission" && input.key !== undefined
+                    ? yield* records.byKey(input.key)
+                    : undefined;
+
+                const vouched = vouches(request?.record, input.permission);
+
                 // A request on the user's list, and one nothing lasting may
                 // cover, offers once and deny alone
                 const lasting =
-                  permission &&
-                  input.permission?.required !== true &&
-                  input.key !== undefined
-                    ? (yield* records.byKey(input.key)).lasting
-                    : undefined;
+                  permission && vouched ? request?.lasting : undefined;
 
                 const { before, after } = choicesFor(lasting);
 
@@ -460,11 +476,7 @@ export const layerSql = Layer.effectContext(
                   ? input.choices
                   : [allowOnce, ...before, deny, ...after];
 
-                const asked =
-                  input.kind === "permission" &&
-                  input.permission?.required !== true
-                    ? first
-                    : undefined;
+                const asked = vouched ? first : undefined;
 
                 // An older worker's prompt is the command as it came, so a
                 // permission's secrets are hidden here too
@@ -1465,7 +1477,13 @@ export const layerSql = Layer.effectContext(
     });
 
     return Context.make(Service, service).pipe(
-      Context.add(Asking, { hold, passOn, handOn, often: records.often }),
+      Context.add(Asking, {
+        hold,
+        passOn,
+        handOn,
+        theirs,
+        often: records.often,
+      }),
     );
   }),
 );

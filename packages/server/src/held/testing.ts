@@ -5,7 +5,14 @@
  * `recording`). `Pieces` are two pieces of work made through Work, one with
  * an Inbox thread.
  */
-import { CoordinatorId, InboxThreadId, type WorkId } from "@upkeep/api/ids";
+import * as Held from "@upkeep/api/held/Service";
+import {
+  CoordinatorId,
+  InboxThreadId,
+  MachineId,
+  SessionId,
+  type WorkId,
+} from "@upkeep/api/ids";
 import type { NewEntry } from "@upkeep/api/log/Schema";
 import * as Work from "@upkeep/api/work/Service";
 import { Context, Effect, Layer, Schema } from "effect";
@@ -71,6 +78,23 @@ export const layer = (
   layerSql.pipe(
     Layer.provide(recording(entries)),
     Layer.provideMerge(beneath(config)),
+  );
+
+/**
+ * Puts a request on record as a session's worker does before it holds it, so
+ * its card may be asked of a coordinator. Gives the card's key.
+ */
+export const onRecord = (session: string, request: string) =>
+  Held.Service.use((held) =>
+    held
+      .asked({
+        session: SessionId.make(session),
+        request,
+        machine: MachineId.make("box"),
+        action: "shell",
+        resources: ["git push"],
+      })
+      .pipe(Effect.as(`permission:${session}:${request}`)),
   );
 
 /** `layer` with the two `Pieces` of work made, for the tests. */

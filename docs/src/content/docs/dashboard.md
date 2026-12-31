@@ -426,7 +426,11 @@ straight to you, offers only **Allow once** and **Deny**, and no agent can
 answer it. From the dashboard it takes a sign-in you've said is yours, as
 approving a pull request does. In the Inbox you answer it as usual. A push for
 it has those two buttons only on a device whose sign-in can answer it; on any
-other, tap it to open the card, which says why.
+other, tap it to open the card, which says why. A request Upkeep has no matching
+record of (an older worker records none) is treated the same way: it comes
+straight to you, with only **Allow once** and **Deny**, and only you answer it.
+Only a machine's worker holds a permission request, for a session on that
+machine.
 
 A coordinator's answer comes with a note for the weekly audit: whether a lasting
 rule makes sense, which one and why. The third request of a kind in 7 days also

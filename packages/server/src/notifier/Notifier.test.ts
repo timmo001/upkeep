@@ -64,7 +64,7 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { SqlClient } from "effect/sql";
 import { TestClock } from "effect/testing";
 import { Asking } from "../held/Asking.ts";
-import { layer as heldLayer } from "../held/testing.ts";
+import { layer as heldLayer, onRecord } from "../held/testing.ts";
 import { Channel } from "../machines/Channel.ts";
 import * as Machines from "../machines/Sql.ts";
 import { layerSql as infraLayer } from "../settings/Sql.ts";
@@ -892,6 +892,7 @@ test("a permission a coordinator has pushes nothing until it passes to the user,
       const item = yield* asking.hold(
         {
           kind: "permission",
+          key: yield* onRecord("ses_run", "per_run"),
           coordinator: general,
           title: "Run it",
           summary: "Run it wants to run a command",

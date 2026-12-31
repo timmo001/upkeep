@@ -32,6 +32,11 @@ export class Asking extends Context.Service<
       held: HeldId,
       coordinator: CoordinatorId,
     ) => Effect.Effect<Held | undefined>;
+    /**
+     * Whether only the user may answer a permission: its record is what says
+     * so, or there's none that bears its card out.
+     */
+    readonly theirs: (held: HeldId) => Effect.Effect<boolean>;
     readonly often: ReturnType<typeof makeRecords>["often"];
   }
 >()("upkeep/server/held/Asking") {}

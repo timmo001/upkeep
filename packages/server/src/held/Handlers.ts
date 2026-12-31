@@ -12,9 +12,9 @@
  * with a reason, from a live session of the item's own coordinator, and only a
  * coordinator's session takes back an item with choices; one already answered
  * or closed is refused with the answer that stood, never an ok for an item
- * left as it was. The worker takes back a permission whose prompt left a
- * session on its own machine. The server's own withdrawals (supersede,
- * refresh) call the service, not this.
+ * left as it was. A permission is the worker's on its session's machine alone
+ * to hold, replace or take back, once its prompt left the session. The
+ * server's own withdrawals (supersede, refresh) call the service, not this.
  */
 import {
   AlreadyAnswered,
@@ -22,11 +22,12 @@ import {
   HeldClosed,
   InvalidAnswer,
   isLasting,
+  type NewHeld,
 } from "@upkeep/api/held/Schema";
 import { Service as Coordinators } from "@upkeep/api/coordinators/Service";
 import { Service } from "@upkeep/api/held/Service";
 import { Service as Work } from "@upkeep/api/work/Service";
-import type { SessionId } from "@upkeep/api/ids";
+import type { MachineId, SessionId } from "@upkeep/api/ids";
 import { Unauthorized } from "@upkeep/api/infra/Schema";
 import * as Infra from "@upkeep/api/infra/Service";
 import { ServerRpcs } from "@upkeep/api/server";
@@ -38,6 +39,7 @@ import { Asking } from "./Asking.ts";
 import { agentAnswer, coordinatorOf, firstAsked, raiseOften } from "./first.ts";
 import { place } from "./place.ts";
 import { announce, handIn, sayDropped, threadUrl } from "./pull.ts";
+import { cardKey } from "./records.ts";
 
 const writers = ["worker", "plugin", "cli"] as const;
 
@@ -50,6 +52,29 @@ const answerSource = {
   "home-assistant": undefined,
 } as const;
 
+const sessionOf = (sessions: Sessions["Service"], session: SessionId) =>
+  sessions
+    .get({ session })
+    .pipe(
+      Effect.catchTag("SessionNotFound", () =>
+        Effect.fail(
+          new Unauthorized({ message: `No session ${session} is known` }),
+        ),
+      ),
+    );
+
+/** Refuses a session this worker's machine doesn't have. */
+const onItsMachine = Effect.fnUntraced(function* (
+  sessions: Sessions["Service"],
+  session: SessionId,
+  machine: MachineId | undefined,
+) {
+  if ((yield* sessionOf(sessions, session)).machine !== machine)
+    return yield* new Unauthorized({
+      message: `Session ${session} isn't on this worker's machine`,
+    });
+});
+
 const hold = ServerRpcs.toLayerHandler(
   "held.hold",
   Effect.gen(function* () {
@@ -60,8 +85,55 @@ const hold = ServerRpcs.toLayerHandler(
     const pull = yield* handIn;
     const waiting = yield* announce;
 
+    // A permission is the worker's to hold, under its own key: anyone else's
+    // card could stand in for the real one, or close it
+    const permissions = Effect.fnUntraced(function* (
+      input: NewHeld,
+      caller: { readonly scope: string; readonly machine?: MachineId },
+    ) {
+      const refuse = new Unauthorized({
+        message:
+          "Only the worker on its session's machine holds or replaces a permission request",
+      });
+
+      const theirs = (kind: string, session: SessionId | undefined) =>
+        caller.scope !== "worker" ||
+        kind !== "permission" ||
+        session === undefined
+          ? Effect.fail(refuse)
+          : onItsMachine(sessions, session, caller.machine);
+
+      if (
+        input.kind === "permission" ||
+        input.key?.startsWith("permission:") === true
+      ) {
+        const { session } = input.about;
+
+        yield* theirs(input.kind, session);
+
+        if (
+          session !== undefined &&
+          input.key?.startsWith(cardKey(session, "")) === false
+        )
+          return yield* refuse;
+      }
+
+      for (const older of input.supersedes ?? []) {
+        const item = yield* held
+          .get({ held: older })
+          .pipe(
+            Effect.catchTag("HeldNotFound", () => Effect.succeed(undefined)),
+          );
+
+        if (item?.kind === "permission")
+          yield* theirs(item.kind, item.about.session);
+      }
+    });
+
     return Effect.fn("Held.handlers.hold")(function* (input) {
       const caller = yield* requireScope(...writers);
+
+      yield* permissions(input, caller);
 
       // Upkeep writes a pull request's card itself, from what it read
       if (input.detail?.pull !== undefined || input.detail?.handler === "pull")
@@ -115,6 +187,7 @@ const answer = ServerRpcs.toLayerHandler(
   "held.answer",
   Effect.gen(function* () {
     const held = yield* Service;
+    const asking = yield* Asking;
     const sessions = yield* Sessions;
     const infra = yield* Infra.Service;
 
@@ -140,16 +213,15 @@ const answer = ServerRpcs.toLayerHandler(
       } = input;
 
       if (caller.scope === "dashboard") {
-        const item = yield* held.get({ held: input.held });
-
-        // An agent can make a dashboard sign-in, so the user's list takes only
-        // one the user has said is theirs, as approving a pull request does
-        if (item.permission?.required === true) {
+        // An agent can make a dashboard sign-in, so the user's list, and a
+        // request with no record to say it's off it, take only one the user
+        // has said is theirs, as approving a pull request does
+        if (yield* asking.theirs(input.held)) {
           const me = yield* infra.whoami();
 
           if (me.approves !== true)
             return yield* new Unauthorized({
-              message: `This sign-in (“${me.name}”) can't answer a request on your list: it isn't one you've made or said is yours, so an agent could have made it. ${me.claims === true ? "Say which sign-ins are yours, once, from here" : "From a sign-in that can, such as your phone's, make this one count"}`,
+              message: `This sign-in (“${me.name}”) can't answer a request on your list, or one Upkeep has no matching record of: it isn't one you've made or said is yours, so an agent could have made it. ${me.claims === true ? "Say which sign-ins are yours, once, from here" : "From a sign-in that can, such as your phone's, make this one count"}`,
             });
         }
 
@@ -193,7 +265,9 @@ const answer = ServerRpcs.toLayerHandler(
       const asked = yield* held.get({ held: input.held });
 
       if (asked.kind === "permission" && asked.state === "open")
-        yield* agentAnswer(sessions, asked, input);
+        yield* agentAnswer(sessions, asked, input).pipe(
+          Effect.provideService(Asking, asking),
+        );
 
       // A shell that names a session is an agent's. The plugin's answer to a
       // permission or a wiki change is its own too; to anything else it
@@ -239,15 +313,6 @@ const withdraw = ServerRpcs.toLayerHandler(
           : new HeldClosed({ held: item.id, state: item.state }),
       );
 
-    const sessionOf = (session: SessionId) =>
-      sessions
-        .get({ session })
-        .pipe(
-          Effect.catchTag("SessionNotFound", () =>
-            Effect.fail(refuse(`No session ${session} is known`)),
-          ),
-        );
-
     return Effect.fn("Held.handlers.withdraw")(function* (input) {
       const caller = yield* requireScope("dashboard", ...writers);
       const item = yield* held.get({ held: input.held });
@@ -263,20 +328,20 @@ const withdraw = ServerRpcs.toLayerHandler(
         return yield* held.withdraw({ held: input.held, by: "him" });
       }
 
-      // The worker's watcher takes back a permission whose prompt left a
-      // session on its own machine: answered there, or the session ended
-      if (
-        caller.scope === "worker" &&
-        input.reason === undefined &&
-        item.kind === "permission" &&
-        item.about.session !== undefined
-      ) {
-        const session = yield* sessionOf(item.about.session);
-
-        if (session.machine !== caller.machine)
+      // A permission's prompt is in its session, so only the worker there takes
+      // it back, once it's gone: answered there, or the session ended. Anyone
+      // else would make a request still waiting look ended
+      if (item.kind === "permission") {
+        if (
+          caller.scope !== "worker" ||
+          input.reason !== undefined ||
+          item.about.session === undefined
+        )
           return yield* refuse(
-            `Session ${session.id} isn't on this worker's machine`,
+            "Only the worker on its session's machine takes a permission back: answer it, or pass it on with held.escalate",
           );
+
+        yield* onItsMachine(sessions, item.about.session, caller.machine);
 
         return yield* held.withdraw({ held: input.held, by: "system" });
       }
@@ -295,7 +360,7 @@ const withdraw = ServerRpcs.toLayerHandler(
       // with the plugin token can name another session, a coordinator's
       // included. Session-bound tokens would close that; until then the
       // pull-back is always shown with who and why
-      const session = yield* sessionOf(input.session);
+      const session = yield* sessionOf(sessions, input.session);
 
       if (!live.includes(session.state))
         return yield* refuse(`Session ${session.id} isn't running`);

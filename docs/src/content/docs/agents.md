@@ -54,7 +54,9 @@ dashboard, in the Inbox or in OpenCode. `upkeep_held_withdraw`
 pulls an item back, never
 answers it: it needs a `reason`, and the plugin stamps the session it was called
 from. A session may pull back only its own coordinator's items, and only a
-coordinator's session may pull back one with choices, such as a permission.
+coordinator's session may pull back one with choices. A permission request is
+never pulled back, replaced or held by an agent: that's the worker's, on its
+session's machine, once the prompt is gone.
 Decisions, the Log and the Inbox show it as `Pulled back by <coordinator>:
 <reason>`, never as dismissed by you. An item you've already answered, or one
 already closed, can't be pulled back: the tool fails with `AlreadyAnswered`

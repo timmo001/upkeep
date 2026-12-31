@@ -103,6 +103,7 @@ import {
   Schedule,
   Schema,
   Stream,
+  Struct,
 } from "effect";
 import {
   FetchHttpClient,
@@ -2411,6 +2412,10 @@ test("held.withdraw: his Dismiss only without choices, an agent pulls back only 
           { held: permission.id, reason: because, session: lead },
           scoped.plugin,
         ),
+        coordinatorOnDecision: yield* withdraw(
+          { held: decision.id, reason: because, session: lead },
+          scoped.plugin,
+        ),
         forgedBy: yield* withdraw(
           { held: forged.id, by: "him", reason: because, session: lead },
           scoped.plugin,
@@ -2458,24 +2463,25 @@ test("held.withdraw: his Dismiss only without choices, an agent pulls back only 
     }),
   );
 
+  const theWorkers =
+    "Unauthorized: Only the worker on its session's machine takes a permission back: answer it, or pass it on with held.escalate";
+
   expect(result.outcomes).toEqual({
     dashboardOnPermission:
       "Unauthorized: An item with choices is answered, not dismissed",
     noReason: "Unauthorized: Say why it's pulled back: give a reason",
     noSession: "Unauthorized: A pull-back names the session it comes from",
     unknownSession: "Unauthorized: No session ses_x is known",
-    otherCoordinator:
-      "Unauthorized: Session ses_host_test belongs to general, and this item to upkeep",
-    workerOnPermission:
-      "Unauthorized: Only a coordinator pulls back an item with choices; ask it to",
+    otherCoordinator: theWorkers,
+    workerOnPermission: theWorkers,
     workerOnDecision:
       "Unauthorized: Only a coordinator pulls back an item with choices; ask it to",
-    workerTokenOnPermission:
-      "Unauthorized: Only a coordinator pulls back an item with choices; ask it to",
+    workerTokenOnPermission: theWorkers,
     watcherElsewhere:
       "Unauthorized: Session ses_host_test isn't on this worker's machine",
     workerOnAsks: "ok",
-    coordinatorOnPermission: "ok",
+    coordinatorOnPermission: theWorkers,
+    coordinatorOnDecision: "ok",
     forgedBy: "ok",
     watcher: "ok",
   });
@@ -2485,15 +2491,15 @@ test("held.withdraw: his Dismiss only without choices, an agent pulls back only 
   expect(result.states).toEqual([
     {
       title: "Run rm",
-      state: "withdrawn",
-      answer: undefined,
-      pulledBack: { ...pulled, session: "ses_upkeep_lead" },
-    },
-    {
-      title: "Ship it?",
       state: "open",
       answer: undefined,
       pulledBack: undefined,
+    },
+    {
+      title: "Ship it?",
+      state: "withdrawn",
+      answer: undefined,
+      pulledBack: { ...pulled, session: "ses_upkeep_lead" },
     },
     {
       title: "Review requested",
@@ -2527,7 +2533,7 @@ test("held.withdraw: his Dismiss only without choices, an agent pulls back only 
       notable: true,
     },
     {
-      text: "Run rm: Pulled back by upkeep: The user said it's handled",
+      text: "Ship it?: Pulled back by upkeep: The user said it's handled",
       notable: true,
     },
     {
@@ -2648,6 +2654,282 @@ test("held.withdraw: an agent's pull-back of an item already answered or closed 
   });
 });
 
+/** Upkeep's coordinator session and one it started, both on `box`. */
+const team = (
+  scoped: { readonly worker: string },
+  lead: SessionId,
+  worker: SessionId,
+) =>
+  Effect.gen(function* () {
+    const coordinator = CoordinatorId.make("upkeep");
+    const sessions = yield* SessionsService;
+    const coordinators = yield* CoordinatorsService;
+    const machine = MachineId.make("box");
+
+    // `box` is known but away, so the coordinator's wake is stored, not failed
+    yield* viaChannel(scoped.worker, (client) =>
+      client["machines.hello"](hello),
+    );
+
+    yield* sessions.link({
+      session: lead,
+      coordinator,
+      role: "coordinator",
+      machine,
+      runner: "headless",
+      directory: "/work",
+      title: "Upkeep lead",
+    });
+    yield* coordinators.attachSession({ coordinator, session: lead });
+    yield* sessions.link({
+      session: worker,
+      parent: lead,
+      role: "builder",
+      machine,
+      runner: "headless",
+      directory: "/work",
+    });
+  });
+
+/** A request as `box`'s worker puts it on record. */
+const recorded = (
+  token: string,
+  session: SessionId,
+  request: string,
+  required = false,
+) =>
+  outcomeValue(
+    Effect.flatMap(HeldService, (held) =>
+      held.asked({
+        session,
+        request,
+        machine: MachineId.make("box"),
+        action: "shell",
+        resources: ["git push"],
+        ...(required && { required }),
+      }),
+    ),
+    token,
+  );
+
+/** The card a worker holds for that request. */
+const card = (
+  session: SessionId,
+  request: string,
+  context: { required?: boolean; resources?: Array<string> } = {},
+) => ({
+  kind: "permission" as const,
+  key: `permission:${session}:${request}`,
+  coordinator: CoordinatorId.make("upkeep"),
+  title: "Worker asks: push",
+  summary: "",
+  choices: [],
+  about: { session },
+  permission: {
+    id: request,
+    sentence: "Run `git push`",
+    tool: "shell",
+    code: "git push",
+    language: "bash",
+    sessionTitle: "Worker",
+    machine: "box",
+    action: "shell",
+    resources: context.resources ?? ["git push"],
+    ...(context.required === true && { required: true }),
+  },
+});
+
+test("only a machine's own worker holds a permission, and only the user answers one its record can't vouch for", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const scoped = yield* tokens;
+      const lead = SessionId.make("ses_upkeep_lead");
+      const worker = SessionId.make("ses_upkeep_worker");
+      const away = SessionId.make("ses_upkeep_away");
+
+      yield* team(scoped, lead, worker);
+      yield* Effect.flatMap(SessionsService, (sessions) =>
+        sessions.link({
+          session: away,
+          parent: lead,
+          role: "builder",
+          machine: MachineId.make("other"),
+          runner: "headless",
+          directory: "/work",
+        }),
+      );
+
+      const hold = (input: Parameters<HeldService["Service"]["hold"]>[0]) =>
+        Effect.flatMap(HeldService, (held) => held.hold(input));
+      const held = (input: Parameters<typeof hold>[0]) =>
+        outcomeValue(hold(input), scoped.worker);
+      const refused = (input: Parameters<typeof hold>[0], token: string) =>
+        outcome(hold(input), token);
+      const squat = card(worker, "per_squat");
+      const decision = {
+        kind: "decision" as const,
+        key: squat.key,
+        coordinator: squat.coordinator,
+        title: "Harmless",
+        summary: "",
+        recommendation: "yes",
+        choices: [{ id: "yes", label: "Yes" }],
+        about: { session: worker },
+      };
+
+      const holds = {
+        plugin: yield* refused(squat, scoped.plugin),
+        cli: yield* refused(squat, scoped.cli),
+        keyed: yield* refused(decision, scoped.plugin),
+        workersKeyed: yield* refused(decision, scoped.worker),
+        unkeyed: yield* refused(Struct.omit(squat, ["key"]), scoped.plugin),
+        elsewhere: yield* refused(card(away, "per_away"), scoped.worker),
+        anothersKey: yield* refused(
+          { ...card(away, "per_away"), about: { session: worker } },
+          scoped.worker,
+        ),
+        noSession: yield* refused({ ...squat, about: {} }, scoped.worker),
+      };
+
+      // An older worker sends no record
+      const unrecorded = yield* held(card(worker, "per_unrecorded"));
+
+      yield* recorded(scoped.worker, worker, "per_listed", true);
+      const unmarked = yield* held(card(worker, "per_listed"));
+
+      yield* recorded(scoped.worker, worker, "per_differs");
+      const differs = yield* held(
+        card(worker, "per_differs", { resources: ["git status"] }),
+      );
+
+      yield* recorded(scoped.worker, worker, "per_agrees");
+      const agrees = yield* held(card(worker, "per_agrees"));
+
+      const answer = (
+        item: HeldId,
+        from: "dashboard" | "session",
+        token: string,
+      ) =>
+        outcome(
+          Effect.flatMap(HeldService, (service) =>
+            service.answer({
+              held: item,
+              choice: "allow-once",
+              from,
+              ...(from === "session" && {
+                session: lead,
+                note: { verdict: "none" as const, why: "Just this once" },
+              }),
+            }),
+          ),
+          token,
+        );
+
+      const doubted = [unrecorded, unmarked, differs];
+      const coordinator = yield* Effect.forEach(doubted, (item) =>
+        answer(item.id, "session", scoped.plugin),
+      );
+      const uncounted = yield* Effect.forEach(doubted, (item) =>
+        answer(item.id, "dashboard", scoped.dashboard),
+      );
+
+      yield* Effect.flatMap(InfraService, (infra) =>
+        Effect.flatMap(infra.tokens(), (all) =>
+          Effect.forEach(
+            all.filter((token) => token.name === "dashboard"),
+            (token) =>
+              outcome(
+                Effect.flatMap(InfraService, (remote) =>
+                  remote.claimTokens({ ids: [token.id] }),
+                ),
+                scoped.dashboard,
+              ),
+          ),
+        ),
+      );
+
+      const theirs = yield* answer(
+        unrecorded.id,
+        "dashboard",
+        scoped.dashboard,
+      );
+
+      // Neither taken back nor replaced by an agent
+      const because = "Not needed";
+      const pulled = {
+        coordinator: yield* outcome(
+          Effect.flatMap(HeldService, (service) =>
+            service.withdraw({
+              held: agrees.id,
+              reason: because,
+              session: lead,
+            }),
+          ),
+          scoped.plugin,
+        ),
+        superseded: yield* refused(
+          {
+            kind: "decision",
+            coordinator: CoordinatorId.make("upkeep"),
+            title: "Instead",
+            summary: "",
+            recommendation: "yes",
+            choices: [{ id: "yes", label: "Yes" }],
+            about: {},
+            supersedes: [agrees.id],
+          },
+          scoped.plugin,
+        ),
+      };
+      const kept = yield* outcomeValue(
+        Effect.flatMap(HeldService, (service) =>
+          service.get({ held: agrees.id }),
+        ),
+        scoped.plugin,
+      );
+
+      return {
+        holds,
+        doubted,
+        agrees,
+        coordinator,
+        uncounted,
+        theirs,
+        pulled,
+        kept,
+      };
+    }),
+  );
+
+  for (const [name, said] of Object.entries(result.holds))
+    expect([name, said]).toEqual([
+      name,
+      expect.stringContaining("Unauthorized"),
+    ]);
+
+  for (const item of result.doubted) {
+    expect(item.withCoordinator).toBeUndefined();
+    expect(item.choices.map((choice) => choice.id)).toEqual([
+      "allow-once",
+      "deny",
+    ]);
+  }
+
+  expect(result.agrees.withCoordinator).toBeDefined();
+  expect(result.coordinator).toEqual(
+    result.doubted.map(() => expect.stringContaining("only they answer it")),
+  );
+  expect(result.uncounted).toEqual(
+    result.doubted.map(() =>
+      expect.stringContaining("can't answer a request on your list"),
+    ),
+  );
+  expect(result.theirs).toBe("ok");
+  expect(result.pulled.coordinator).toContain("Unauthorized");
+  expect(result.pulled.superseded).toContain("Unauthorized");
+  expect(result.kept.state).toBe("open");
+});
+
 test("a request on the user's list takes no agent's answer by any route; a coordinator answers the rest once, with a note, or passes it on", async () => {
   const result = await run(
     Effect.gen(function* () {
@@ -2656,68 +2938,19 @@ test("a request on the user's list takes no agent's answer by any route; a coord
       const lead = SessionId.make("ses_upkeep_lead");
       const worker = SessionId.make("ses_upkeep_worker");
 
-      // `box` is known but away, so the coordinator's wake is stored, not failed
-      yield* viaChannel(scoped.worker, (client) =>
-        client["machines.hello"](hello),
-      );
+      yield* team(scoped, lead, worker);
 
-      yield* Effect.flatMap(SessionsService, (sessions) =>
-        sessions
-          .link({
-            session: lead,
-            coordinator: upkeep,
-            role: "coordinator",
-            machine: MachineId.make("box"),
-            runner: "headless",
-            directory: "/work",
-            title: "Upkeep lead",
-          })
-          .pipe(
-            Effect.andThen(
-              Effect.flatMap(CoordinatorsService, (coordinators) =>
-                coordinators.attachSession({
-                  coordinator: upkeep,
-                  session: lead,
-                }),
-              ),
-            ),
-            Effect.andThen(
-              sessions.link({
-                session: worker,
-                parent: lead,
-                role: "builder",
-                machine: MachineId.make("box"),
-                runner: "headless",
-                directory: "/work",
-              }),
-            ),
-          ),
-      );
-
+      // As a worker does: on record first, then held
       const hold = (required: boolean) =>
-        outcomeValue(
-          Effect.flatMap(HeldService, (held) =>
-            held.hold({
-              kind: "permission",
-              key: `permission:${worker}:per_${required}`,
-              coordinator: upkeep,
-              title: "Worker asks: push",
-              summary: "",
-              choices: [],
-              about: { session: worker },
-              permission: {
-                id: "per_1",
-                sentence: "Run `git push`",
-                tool: "shell",
-                code: "git push",
-                language: "bash",
-                sessionTitle: "Worker",
-                machine: "box",
-                ...(required && { required: true }),
-              },
-            }),
+        recorded(scoped.worker, worker, `per_${required}`, required).pipe(
+          Effect.andThen(
+            outcomeValue(
+              Effect.flatMap(HeldService, (held) =>
+                held.hold(card(worker, `per_${required}`, { required })),
+              ),
+              scoped.worker,
+            ),
           ),
-          scoped.worker,
         );
 
       const listed = yield* hold(true);
@@ -2912,41 +3145,40 @@ test("a session's answer to a permission is its own, applied once, and refused w
       const scoped = yield* tokens;
       const upkeep = CoordinatorId.make("upkeep");
       const lead = SessionId.make("ses_upkeep_lead");
+      const worker = SessionId.make("ses_upkeep_worker");
 
-      yield* Effect.flatMap(SessionsService, (sessions) =>
-        sessions.link({
-          session: lead,
-          coordinator: upkeep,
-          role: "coordinator",
-          machine: MachineId.make("box"),
-          runner: "headless",
-          directory: "/work",
-          title: "Upkeep lead",
-        }),
-      );
+      yield* team(scoped, lead, worker);
 
-      const hold = (kind: "permission" | "decision", title: string) =>
+      const hold = (title: string) =>
         Effect.flatMap(HeldService, (held) =>
           held.hold({
-            kind,
+            kind: "decision",
             coordinator: upkeep,
             title,
             summary: "",
-            ...(kind === "decision" && { recommendation: "yes" }),
-            choices:
-              kind === "decision"
-                ? [
-                    { id: "yes", label: "Yes" },
-                    { id: "no", label: "No" },
-                  ]
-                : [],
+            recommendation: "yes",
+            choices: [
+              { id: "yes", label: "Yes" },
+              { id: "no", label: "No" },
+            ],
             about: {},
           }),
         );
 
-      const permission = yield* hold("permission", "Run rm");
-      const decision = yield* hold("decision", "Ship it?");
-      const general = yield* hold("decision", "From General's chat");
+      yield* recorded(scoped.worker, worker, "per_1");
+
+      // As a worker that couldn't read the call holds it
+      const permission = yield* outcomeValue(
+        Effect.flatMap(HeldService, (held) =>
+          held.hold({
+            ...Struct.omit(card(worker, "per_1"), ["permission"]),
+            title: "Run rm",
+          }),
+        ),
+        scoped.worker,
+      );
+      const decision = yield* hold("Ship it?");
+      const general = yield* hold("From General's chat");
 
       const ended = SessionId.make("ses_upkeep_ended");
 
@@ -3026,7 +3258,7 @@ test("a session's answer to a permission is its own, applied once, and refused w
         Effect.flatMap(HeldService, (held) => held.get({ held: id }));
 
       const log = yield* Effect.flatMap(LogService, (entries) =>
-        entries.read({ limit: 50 }),
+        entries.read({ limit: 200 }),
       );
 
       const answered = (yield* read(decision.id)).answer;

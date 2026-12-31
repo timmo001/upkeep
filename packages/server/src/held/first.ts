@@ -19,7 +19,7 @@ import { Unauthorized } from "@upkeep/api/infra/Schema";
 import type { Interface as Sessions } from "@upkeep/api/sessions/Service";
 import { Effect, Option } from "effect";
 import { speaker } from "../sessions/speaker.ts";
-import type { Asking } from "./Asking.ts";
+import { Asking } from "./Asking.ts";
 
 const found = (sessions: Sessions, session: SessionId) =>
   sessions.get({ session }).pipe(Effect.option);
@@ -75,16 +75,18 @@ export const coordinatorOf = Effect.fnUntraced(function* (
   return by;
 });
 
-/** What a shell or an agent may answer a permission with: once or not at all, only from the session that answers, and never one on the user's list. */
+/** What a shell or an agent may answer a permission with: once or not at all, only from the session that answers, and never one that's the user's alone. */
 export const agentAnswer = Effect.fnUntraced(function* (
   sessions: Sessions,
   item: Held,
   input: AnswerHeld,
 ) {
-  if (item.permission?.required === true)
+  const asking = yield* Asking;
+
+  if (yield* asking.theirs(item.id))
     return yield* new Unauthorized({
       message:
-        "This is on the user's list, so only they answer it, on the dashboard or in the Inbox",
+        "This is on the user's list, or its record can't vouch for its card, so only they answer it, on the dashboard or in the Inbox",
     });
 
   // With no session it would show as the user's, and an agent's shell can leave it out
