@@ -60,6 +60,10 @@ export const within = (path: string, folders: ReadonlyArray<string>) =>
       path.startsWith(folder === "/" ? folder : `${folder}/`),
   );
 
+/** Whether a path is in one of `places`, or is a folder that holds one. */
+const overlaps = (path: string, places: ReadonlyArray<string>) =>
+  places.some((place) => within(path, [place]) || within(place, [path]));
+
 /** Whether a path is itself a folder, not a link to one. */
 const isFolder = (path: string) => {
   try {
@@ -154,8 +158,7 @@ export const openCodeData = (env: Environment) => {
 
       // A link may lead elsewhere, but never back over what's hidden
       return source !== undefined &&
-        (source === at ||
-          (!within(source, [folder]) && !within(folder, [source])))
+        (source === at || !overlaps(source, folders))
         ? [{ source, at }]
         : [];
     }),
@@ -234,17 +237,17 @@ const holders = (sockets: ReadonlySet<string>) => {
 const agentOwned = new Map<string, boolean>();
 
 /**
- * The user's sockets an agent or an open SSH connection listens on, outside the
- * `hidden` folders. `ssh-agent` and `sshd` don't let their files be read, so a
+ * The user's sockets an agent or an open SSH connection listens on, but for the
+ * `covered` ones. `ssh-agent` and `sshd` don't let their files be read, so a
  * socket is left only when a program that isn't one of theirs is seen holding
  * it, as a dev server's is.
  */
-const agentSockets = (env: Environment, hidden: ReadonlyArray<string>) => {
+const agentSockets = (env: Environment, covered: (path: string) => boolean) => {
   const user = process.getuid?.();
 
   const outside = (paths: ReadonlyArray<string>) =>
     existing(paths.filter((path) => ownSocket(path, user))).filter(
-      (path) => !within(path, hidden),
+      (path) => !covered(path),
     );
 
   try {
@@ -414,6 +417,16 @@ export const secrets = (env: Environment) => {
         "triage/admin.env",
       ]),
     ]),
+    // A data folder that's a link to the home isn't covered, so by name too
+    ...existing(
+      under(shares, [
+        "opencode/auth.json",
+        "opencode/mcp-auth.json",
+        "opencode/opencode.db",
+        "opencode/opencode.db-wal",
+        "opencode/opencode.db-shm",
+      ]),
+    ).filter((file) => !within(file, data.folders)),
     // A shim's link ends at mise itself, which a run needs
     ...existing(under([`${home}/.local/bin`], programs)).filter(
       (file) => basename(file) !== "mise",
@@ -422,7 +435,21 @@ export const secrets = (env: Environment) => {
     ...data.linked.filter((path) => !isFolder(path)),
   ].filter((file) => !within(file, folders));
 
-  return { folders, sockets, files, data };
+  const hidden = [...folders, ...sockets, ...files];
+
+  return {
+    folders,
+    sockets,
+    files,
+    // Shared folders are bound before these are covered, so a link to one of
+    // them, bound from it, would show what's really there
+    data: {
+      ...data,
+      shared: data.shared.filter(
+        ({ source, at }) => source === at || !overlaps(source, hidden),
+      ),
+    },
+  };
 };
 
 const canWrite = (path: string) => {
@@ -703,7 +730,11 @@ export const reach = (env: Environment, directory: string | undefined) => {
       (within(resolve(directory ?? "/"), homes) || !within(folder, roots)),
   );
 
-  const git = own === undefined ? undefined : repository(own, home);
+  const found = own === undefined ? undefined : repository(own, home);
+
+  // Nor is a hidden git folder bound, for the same reason
+  const git = found && !inOpenCodeData(found.common, data) ? found : undefined;
+
   const stuck = new Set<string>();
 
   // The hooks folder and both `config.worktree` files, empty, where a run could
@@ -753,19 +784,20 @@ export const reach = (env: Environment, directory: string | undefined) => {
     // never sealed
     ...existing([own, git?.common, worktrees]).filter((path) => !open(path)),
     ...existing([...stuck]),
-    ...existing(
-      git
+    ...existing([
+      ...(git
         ? [
             ...["config", "config.worktree", "hooks", "modules"].map(
               (name) => `${git.common}/${name}`,
             ),
-            git.file,
             ...["commondir", "gitdir", "config.worktree"].map(
               (name) => git.own && `${git.own}/${name}`,
             ),
           ]
-        : [],
-    ).filter((path) => bindable(path, roots)),
+        : []),
+      // Even with its git folder hidden, so it can't be pointed elsewhere
+      found?.file,
+    ]).filter((path) => bindable(path, roots)),
     // Other worktrees of the repository, whose own git reads these
     ...(crowded ? [] : existing(others)),
     ...reached(env, roots),
@@ -898,10 +930,22 @@ export const bwrapOptions = (
 
   const state = keptFolder(env, keptBy);
 
+  const agents = agentSockets(
+    env,
+    (path) =>
+      within(path, [...folders, ...sockets]) || inOpenCodeData(path, data),
+  );
+
   // Not in `secrets`, or `grep` would refuse a folder for a socket it can't print
   const masked = new Set([
     ...files,
-    ...agentSockets(env, [...folders, ...sockets, ...data.folders]),
+    ...agents,
+    // A shared folder that's a link shows its sockets under its own name too
+    ...data.shared.flatMap(({ source, at }) =>
+      agents
+        .filter((path) => within(path, [source]))
+        .map((path) => `${at}${path.slice(source.length)}`),
+    ),
   ]);
 
   const unset = [

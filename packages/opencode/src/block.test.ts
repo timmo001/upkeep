@@ -5,8 +5,10 @@
 import { expect, test } from "bun:test";
 /* oxlint-disable timmo-effect/prefer-platform-services -- the test lays out a home on disk for bwrap to look at */
 import {
+  closeSync,
   existsSync,
   mkdirSync,
+  openSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -69,7 +71,11 @@ test.skipIf(!canStart)(
 );
 
 /** Runs a command in the block, as a run's session in `directory` would. */
-const run = (script: string, directory?: string, from = env) =>
+const run = (
+  script: string,
+  directory?: string,
+  from: { HOME: string; XDG_DATA_HOME?: string } = env,
+) =>
   Bun.spawnSync(
     [
       "/usr/bin/bwrap",
@@ -357,6 +363,91 @@ test.skipIf(!canStart)(
     expect(
       run(script, join(data, "worktree", "tree"), { HOME: own }).split("\n"),
     ).toEqual(["cloned", "hidden", "written"]);
+  },
+);
+
+test.skipIf(!canStart)(
+  "a shared folder that's a link gives nothing hidden back",
+  () => {
+    const { own, data } = openCodeHome("crossed", ["opencode.db"]);
+    const xdg = join(own, "xdg");
+    const other = join(xdg, "opencode");
+    const gh = join(own, ".config", "gh");
+    const claude = join(own, ".claude");
+
+    mkdirSync(other, { recursive: true });
+    mkdirSync(join(gh, "inside"), { recursive: true });
+    mkdirSync(claude, { recursive: true });
+    writeFileSync(join(gh, "hosts.yml"), "made-up");
+    writeFileSync(join(gh, "inside", "made"), "made-up");
+    writeFileSync(join(claude, ".credentials.json"), "made-up");
+
+    // Another data folder, a hidden folder, one that holds a hidden file, and
+    // one inside a hidden folder
+    symlinkSync(data, join(other, "tool-output"));
+    symlinkSync(gh, join(data, "shell"));
+    symlinkSync(claude, join(data, "repos"));
+    symlinkSync(join(gh, "inside"), join(data, "worktree"));
+
+    const script = [
+      `for file in ${other}/tool-output/opencode.db ${data}/shell/hosts.yml`,
+      `${data}/repos/.credentials.json ${data}/worktree/made;`,
+      "do cat $file 2>/dev/null || echo hidden; done",
+    ].join(" ");
+
+    expect(
+      run(script, undefined, { HOME: own, XDG_DATA_HOME: xdg }).split("\n"),
+    ).toEqual(["hidden", "hidden", "hidden", "hidden"]);
+  },
+);
+
+test.skipIf(!canStart || !existsSync("/usr/bin/ssh-agent"))(
+  "a run can't reach an agent in a shared folder, or in one that's a link",
+  async () => {
+    const { own, data } = openCodeHome("agents", []);
+    const linked = join(own, "cloned");
+    const folders = [join(data, "tool-output"), linked];
+
+    for (const folder of folders) mkdirSync(folder, { recursive: true });
+
+    symlinkSync(linked, join(data, "repos"));
+
+    // A socket's name holds 107 bytes, too few for these paths, so each is bound
+    // through its open folder
+    const opened = folders.map((folder) => openSync(folder, "r"));
+
+    const agents = opened.map((folder) =>
+      Bun.spawn(
+        [
+          "/usr/bin/ssh-agent",
+          "-D",
+          "-a",
+          `/proc/${process.pid}/fd/${folder}/agent`,
+        ],
+        { stdout: "ignore", stderr: "ignore" },
+      ),
+    );
+
+    try {
+      for (const folder of folders)
+        while (!existsSync(join(folder, "agent"))) await Bun.sleep(10);
+
+      // `ssh-add` ends with 2 when it reaches no agent
+      const script = [data + "/tool-output", data + "/repos", linked]
+        .map(
+          (folder) =>
+            `cd ${folder}; SSH_AUTH_SOCK=agent ssh-add -l >/dev/null 2>&1; echo $?`,
+        )
+        .join("; ");
+
+      const out = run(script, undefined, { HOME: own });
+
+      expect(out.split("\n")).toEqual(["2", "2", "2"]);
+    } finally {
+      for (const agent of agents) agent.kill();
+
+      for (const folder of opened) closeSync(folder);
+    }
   },
 );
 
