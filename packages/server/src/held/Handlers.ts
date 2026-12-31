@@ -23,6 +23,7 @@ import {
   InvalidAnswer,
   isLasting,
   type NewHeld,
+  replyFor,
   StoreFailed,
 } from "@upkeep/api/held/Schema";
 import { Service as Coordinators } from "@upkeep/api/coordinators/Service";
@@ -255,8 +256,8 @@ const answer = ServerRpcs.toLayerHandler(
         }
 
         // A lasting answer is the user's alone, so it takes a sign-in that
-        // counts as theirs
-        if (isLasting(input.choice)) {
+        // counts as theirs; so do an older card's, which OpenCode keeps
+        if (isLasting(input.choice) || replyFor(input.choice) === "always") {
           const me = yield* infra.whoami();
 
           if (me.approves !== true)

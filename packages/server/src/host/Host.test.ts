@@ -2893,6 +2893,99 @@ test("a database failure is a typed error on the calls a permission adds, so the
   });
 });
 
+test("a card from before the update takes allow-always and allow-for only from a sign-in that counts, even once its request is on record", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const scoped = yield* tokens;
+      const lead = SessionId.make("ses_upkeep_lead");
+      const worker = SessionId.make("ses_upkeep_worker");
+
+      yield* team(scoped, lead, worker);
+
+      const sql = yield* SqlClient.SqlClient;
+
+      // As the older server left one: the older choices, on a card that says
+      // nothing of the action or resources
+      const older = (request: string) =>
+        Effect.gen(function* () {
+          const fresh = card(worker, request);
+
+          const held = yield* outcomeValue(
+            Effect.flatMap(HeldService, (service) =>
+              service.hold({
+                ...fresh,
+                permission: Struct.omit(fresh.permission, [
+                  "action",
+                  "resources",
+                ]),
+              }),
+            ),
+            scoped.worker,
+          );
+
+          yield* sql`UPDATE held SET choices = '[
+              {"id":"allow-once","label":"Allow once"},
+              {"id":"allow-always","label":"Allow always"},
+              {"id":"allow-for","label":"Allow for"},
+              {"id":"deny","label":"Deny"}]' WHERE id = ${held.id}`;
+
+          // The newer worker finds the prompt still open and records it
+          yield* recorded(scoped.worker, worker, request);
+
+          return held.id;
+        });
+
+      const always = yield* older("per_always");
+      const forRepos = yield* older("per_for");
+
+      const answer = (held: HeldId, choice: string) =>
+        outcome(
+          Effect.flatMap(HeldService, (service) =>
+            service.answer({
+              held,
+              choice,
+              from: "dashboard",
+              ...(choice === "allow-for" && { scope: "these-repos" as const }),
+            }),
+          ),
+          scoped.dashboard,
+        );
+
+      const unclaimed = {
+        always: yield* answer(always, "allow-always"),
+        forRepos: yield* answer(forRepos, "allow-for"),
+      };
+
+      yield* Effect.flatMap(InfraService, (infra) =>
+        Effect.flatMap(infra.tokens(), (all) =>
+          Effect.forEach(
+            all.filter((token) => token.name === "dashboard"),
+            (token) =>
+              outcome(
+                Effect.flatMap(InfraService, (remote) =>
+                  remote.claimTokens({ ids: [token.id] }),
+                ),
+                scoped.dashboard,
+              ),
+          ),
+        ),
+      );
+
+      const claimed = {
+        always: yield* answer(always, "allow-always"),
+        forRepos: yield* answer(forRepos, "allow-for"),
+      };
+
+      return { unclaimed, claimed };
+    }),
+  );
+
+  const refused = expect.stringContaining("can't save a lasting answer");
+
+  expect(result.unclaimed).toEqual({ always: refused, forRepos: refused });
+  expect(result.claimed).toEqual({ always: "ok", forRepos: "ok" });
+});
+
 test("only a machine's own worker holds a permission, and only the user answers one its record can't vouch for", async () => {
   const result = await run(
     Effect.gen(function* () {
