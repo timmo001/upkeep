@@ -24,6 +24,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { basename, dirname, isAbsolute, resolve } from "node:path";
+import { madeGitConfig } from "./git-config";
 import { heldSettings } from "./settings";
 
 /** The user's own login, which OpenCode's launcher sets for its GitHub server. */
@@ -79,6 +80,94 @@ const entriesOf = (folder: string): Array<Dirent> => {
   } catch {
     return [];
   }
+};
+
+/**
+ * The config folders, where they really are. A run sees each empty but for what
+ * `givenBack` names. Not one that holds the home, which would hide its work.
+ */
+export const configFolders = (env: Environment) => {
+  const { home, configs } = places(env);
+  const [own = home] = existing([home]);
+
+  return existing(configs).filter(
+    (path) => isFolder(path) && !within(own, [path]),
+  );
+};
+
+/** What's in them that's given by name. */
+const namedConfigs = ["mise/config.toml", "mise/mise.lock", "aube/config.toml"];
+
+const linksIn = (folder: string, deeper: boolean): Array<string> =>
+  entriesOf(folder).flatMap((entry) => {
+    const path = `${folder}/${entry.name}`;
+
+    if (entry.isSymbolicLink()) return [path];
+
+    return deeper && entry.isDirectory() ? linksIn(path, deeper) : [];
+  });
+
+/** Where a link says it goes, with a config folder written as it really is. */
+const pointsAt = (link: string, env: Environment) =>
+  places(env).configs.reduce<string>(
+    (path, folder) => {
+      const [real] = existing([folder]);
+
+      return folder && real && within(path, [folder])
+        ? `${real}${path.slice(folder.length)}`
+        : path;
+    },
+    resolve(dirname(link), readlinkSync(link)),
+  );
+
+/**
+ * What a run still reads of the config folders, from where it really is: the
+ * files named above, and what a link to a program in `~/.local/bin`, or in a
+ * skill, leads to in one. A link with another on the way is left out, as is
+ * one in a `writable` folder, so a run can't point one at a login.
+ */
+export const givenBack = (
+  env: Environment,
+  writable: ReadonlyArray<string>,
+) => {
+  const { home } = places(env);
+  const configs = configFolders(env);
+
+  const named = configs.flatMap((folder) =>
+    namedConfigs.flatMap((name) => {
+      const [source] = existing([`${folder}/${name}`]);
+
+      // Only a file of that name, as its own link could lead anywhere
+      return source?.endsWith(`/${name}`) && !isFolder(source)
+        ? [{ source, at: `${folder}/${name}` }]
+        : [];
+    }),
+  );
+
+  const links = [
+    ...existing([`${home}/.local/bin`]).flatMap((folder) =>
+      linksIn(folder, false),
+    ),
+    // Each skill is a folder, and what's linked is in it
+    ...existing([`${home}/.agents/skills`]).flatMap((folder) =>
+      linksIn(folder, true),
+    ),
+  ];
+
+  const linked = links.flatMap((link) => {
+    if (within(dirname(link), writable)) return [];
+
+    const [target] = existing([link]);
+
+    return target !== undefined &&
+      target === pointsAt(link, env) &&
+      within(target, configs) &&
+      !configs.some((folder) => within(folder, [target]))
+      ? [{ source: target, at: target }]
+      : [];
+  });
+
+  return [...named, ...linked];
 };
 
 /** What of `~/.ssh` a run still reads: no private key is among these. */
@@ -303,7 +392,8 @@ const programs = ["plannotator", "browse"];
  * OpenCode's data is apart, in `data`, as some of it is shared.
  */
 export const secrets = (env: Environment) => {
-  const { home, configs } = places(env);
+  const { home } = places(env);
+  const configs = configFolders(env);
   const shares = [env["XDG_DATA_HOME"], `${home}/.local/share`];
   const states = [env["XDG_STATE_HOME"], `${home}/.local/state`];
   const user = process.getuid?.();
@@ -324,52 +414,6 @@ export const secrets = (env: Environment) => {
     claude,
     // Its login by name too, as a folder that holds the home isn't covered
     ...under([claude], [".credentials.json"]),
-    ...under(configs, [
-      "anthropic",
-      "gh",
-      "github-bot",
-      "github-copilot",
-      "kopia",
-      "1Password",
-      // Home Assistant's address and token
-      "ha-bridge",
-      // Services' own tokens, keys and passwords
-      "triage",
-      "cloudflare-ddns",
-      "authelia",
-      "kestrel",
-      "sunshine/credentials",
-      "cloudflare",
-      // What was on the user's terminals
-      "herdr/session-snapshots",
-      // A token may be in its variables. Whole, as its system-wide files set
-      // them again, noisily where that one file is shut
-      "fish",
-      // Browsers, signed in to GitHub or not
-      "chromium",
-      "chromium-headless",
-      "google-chrome",
-      "google-chrome-beta",
-      "google-chrome-for-testing",
-      "google-chrome-unstable",
-      "BraveSoftware",
-      "vivaldi",
-      "vivaldi-snapshot",
-      "microsoft-edge",
-      "microsoft-edge-beta",
-      "microsoft-edge-dev",
-      "mozilla",
-      "librewolf",
-      "zen",
-      "opera",
-      "thorium",
-      "net.imput.helium",
-      // The Inbox, which starts and messages agents, and the browser relay
-      "plannotator",
-      "browse",
-      // Upkeep's tokens, the server's GitHub token and App key among them
-      "upkeep",
-    ]),
     // OpenCode's server password, and what's left over from writing it
     ...under(states, [
       "opencode",
@@ -455,21 +499,6 @@ export const secrets = (env: Environment) => {
       "esphome/.device-builder-peer-link-key.bin",
     ]),
     ...under(states, ["kestrel/owner.token", "herdr/client/endpoints.json"]),
-    ...under(configs, [
-      "git/credentials",
-      "hub",
-      "opencode/service.json",
-      // What OpenCode's launcher loads for its MCP servers
-      "music-assistant/mcp.env",
-      "figma/mcp.env",
-      // In a hidden folder, but by name too, as it may be a link out of it
-      "triage/admin.env",
-      "files/cli.env",
-      "environment.d/70-upkeep-plugin.conf",
-      "pulse/cookie",
-      "kdeconnect/privateKey.pem",
-      "dot/brief/workers-ai.yml",
-    ]),
     // A data folder that's a link to the home isn't covered, so by name too
     ...existing(
       under(shares, [
@@ -508,9 +537,11 @@ export const secrets = (env: Environment) => {
     ].filter(isFolder),
   );
 
-  const hidden = [...folders, ...sockets, ...files];
+  const hidden = [...configs, ...folders, ...sockets, ...files];
 
   return {
+    // Apart, as the run's own folder and what's given back go in them
+    configs,
     folders,
     sockets,
     files,
@@ -974,6 +1005,12 @@ const gitSettings = (env: Environment) => {
   ];
 };
 
+/** `nix.conf` can hold tokens, so a run gets what its tasks need of it instead. */
+const nixSettings = (configs: ReadonlyArray<string>) =>
+  configs.some((folder) => existsSync(`${folder}/nix/nix.conf`))
+    ? [["NIX_CONFIG", "experimental-features = nix-command flakes"]]
+    : [];
+
 /** Outside the home, where a run's file tools may still write. */
 export const scratch = ["/tmp", "/var/tmp"];
 
@@ -1022,21 +1059,35 @@ const resolverFile = () =>
 /** What `hutch` unpacks into, which every folder above must be the user's for. */
 const hutchTemp = "/hutch-tmp";
 
+/** The git settings made for a run, at each config folder that has some. */
+const gitConfigs = (env: Environment) =>
+  configFolders(env).flatMap((folder) => {
+    const made = madeGitConfig(
+      `${folder}/git/config`,
+      `${runState(env)}/git-config`,
+      env,
+    );
+
+    return made ? [["--ro-bind", made, `${folder}/git/config`]] : [];
+  });
+
 /**
  * bwrap's options, for the places that exist now. Makes the places a run caches
- * in, so they can be opened for writing.
+ * in, so they can be opened for writing. `more` goes in while the config folders
+ * can still be mounted on.
  */
 export const bwrapOptions = (
   marker: string,
   env: Environment,
   directory?: string,
+  more: ReadonlyArray<string> = [],
 ) => {
   const cache = runCache(env);
 
   mkdirSync(cache, { recursive: true });
   mkdirSync(runState(env), { recursive: true });
 
-  const { folders, sockets, files, data } = secrets(env);
+  const { configs, folders, sockets, files, data } = secrets(env);
 
   const { roots, writable, sealed, crowded, gitDir, keptBy } = reach(
     env,
@@ -1129,6 +1180,15 @@ export const bwrapOptions = (
     // writable places, as a session may be in one of the shared folders
     ...data.folders.map((folder) => ["--tmpfs", folder]),
     ...data.shared.map(({ source, at }) => ["--ro-bind", source, at]),
+    // Empty but for what's named, ahead of the run's own folder in one, and of
+    // what's hidden, so nothing given back shows that
+    ...configs.map((folder) => ["--tmpfs", folder]),
+    ...givenBack(env, writable).map(({ source, at }) => [
+      "--ro-bind",
+      source,
+      at,
+    ]),
+    ...gitConfigs(env),
     ...writable.map((path) => ["--bind", path, path]),
     // All of them at once, but the session's own
     ...(crowded ? [["--ro-bind", crowded, crowded]] : []),
@@ -1154,13 +1214,13 @@ export const bwrapOptions = (
     ...[...masked].map((file) => ["--ro-bind", "/dev/null", file]),
     ...sshRestored(env),
     ...[...new Set(unset)].map((name) => ["--unsetenv", name]),
-    ...[...caches, ...gitSettings(env)].map(([name = "", value = ""]) => [
-      "--setenv",
-      name,
-      value,
-    ]),
+    ...[...caches, ...gitSettings(env), ...nixSettings(configs)].map(
+      ([name = "", value = ""]) => ["--setenv", name, value],
+    ),
+    more,
     // Read-only, as the real ones are to the user. Last, after what's made in
     // them
+    ...configs.map((folder) => ["--remount-ro", folder]),
     ["--remount-ro", "/run"],
     ["--remount-ro", "/"],
   ].flat();

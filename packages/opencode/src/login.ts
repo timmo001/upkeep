@@ -34,6 +34,7 @@ import {
   inOpenCodeData,
   type Environment,
   launcherToken,
+  givenBack,
   places,
   reach,
   scratch,
@@ -118,6 +119,9 @@ const landing = (path: string) => {
 
 export const readRefusal = "Refused: a run can't read where a login is kept.";
 
+export const configRefusal =
+  "Refused: a run sees almost nothing in ~/.config; read a file of the dotfiles from GitHub with `gh`'s `repo_read_file`.";
+
 export const writeRefusal =
   "Refused: a run can't change where a login is kept, or anything but its own folder, its repository's git folder (not git's config or hooks) and ~/.cache/upkeep/run-cache; /tmp and /var/tmp are open.";
 
@@ -161,11 +165,11 @@ const fileRefusal = (
 
   if (named.length === 0) return undefined;
 
-  const { folders, files, data } = secrets(env);
+  const { configs, folders, files, data } = secrets(env);
   const kept = [...folders, ...files];
 
   // What a tool given a folder above would reach into
-  const inside = [...kept, ...data.folders];
+  const inside = [...configs, ...kept, ...data.folders];
 
   const hidden = (target: string) =>
     within(target, kept) || inOpenCodeData(target, data);
@@ -187,6 +191,23 @@ const fileRefusal = (
 
   if (!writes) {
     if (targets.some(hidden)) return readRefusal;
+
+    // Of the config folders, only what the shell sees. It has a git config of
+    // its own, so the user's isn't among that
+    const configured = targets.filter((target) => within(target, configs));
+
+    if (configured.length > 0) {
+      const { writable, sealed } = reach(env, directory);
+
+      const shown = [
+        ...writable,
+        ...sealed,
+        ...givenBack(env, writable).map(({ source }) => source),
+      ];
+
+      if (configured.some((target) => !within(target, shown)))
+        return configRefusal;
+    }
 
     // `grep` prints what's anywhere under its folder. Names alone, as `glob`
     // and `read` give, are fine

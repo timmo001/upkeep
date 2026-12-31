@@ -17,12 +17,13 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { Effect } from "effect";
 import { bwrapOptions, unlisted } from "./block";
 import {
   hiding,
   make,
+  configRefusal,
   readRefusal,
   refusal,
   searchRefusal,
@@ -159,13 +160,11 @@ test("what holds a login is hidden where it exists, and tokens are unset", () =>
     UPKEEP_MACHINE: "station",
   }).join(" ");
 
-  expect(options).toContain(`--tmpfs ${join(home, ".config", "gh")}`);
-  expect(options).toContain(`--tmpfs ${join(home, ".config", "upkeep")}`);
+  expect(options).toContain(`--tmpfs ${join(home, ".config")} `);
+  expect(options).toContain(`--remount-ro ${join(home, ".config")} `);
+  expect(options).not.toContain(join(home, ".config", "gh"));
   expect(options).toContain(
     `--tmpfs ${join(home, ".local", "state", "opencode")}`,
-  );
-  expect(options).toContain(
-    `/dev/null ${join(home, ".config", "opencode", "service.json")}`,
   );
 
   expect(options).toContain(`--ro-bind ${home} ${home}`);
@@ -342,9 +341,9 @@ test("a run's file tools can't read a login, or write outside its folder", async
 
   const token = join(home, ".config", "upkeep", "cli.token");
 
-  expect(await tried("fix", "read", { path: token })).toBe(readRefusal);
+  expect(await tried("fix", "read", { path: token })).toBe(configRefusal);
   expect(await tried("subagent", "grep", { path: "~/.config/upkeep" })).toBe(
-    readRefusal,
+    configRefusal,
   );
 
   for (const [tool, input] of [
@@ -383,11 +382,16 @@ test("a run's file tools can't search above a login, and the NAS skips only bwra
       ),
     );
 
-  for (const path of [join(home, ".config"), home, "/"])
+  for (const path of [home, "/"])
     expect(await tried("grep", { path })).toBe(searchRefusal);
 
   expect(await tried("grep", { path: join(home, "work") })).toBe("ran");
-  expect(await tried("glob", { path: join(home, ".config") })).toBe("ran");
+
+  for (const tool of ["grep", "glob"])
+    expect(await tried(tool, { path: join(home, ".config") })).toBe(
+      configRefusal,
+    );
+
   expect(await tried("opencode_worktree_create", {})).toBe(worktreeRefusal);
 
   // A run's own command can't turn the hiding off
@@ -503,11 +507,6 @@ test("what a run leaves in its repository opens nothing and stops nothing", () =
 test("browsers, the Inbox and the relay are hidden", async () => {
   const folders = [
     ".plannotator",
-    ".config/plannotator",
-    ".config/browse",
-    ".config/mozilla",
-    ".config/1Password",
-    ".config/vivaldi",
     ".local/state/plannotator",
     ".local/state/plannotator-inbox",
     ".local/state/browse",
@@ -790,6 +789,44 @@ test("a run's command that names the login or clears the environment is refused"
     withoutLogin(folder, "mise run check"),
   ])
     expect([command, await tried(command)]).toEqual([command, "ran"]);
+});
+
+test("a run's file tools reach in ~/.config only what its shell does", async () => {
+  const { login } = open();
+  const skill = join(home, ".config", "dotfiles", "skill.md");
+  const fresh = join(home, ".config", "newthing", "login");
+  const real = join(home, ".config", "git", "config");
+
+  for (const path of [skill, fresh, real]) {
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, "");
+  }
+
+  mkdirSync(join(home, ".agents", "skills", "made"), { recursive: true });
+  rmSync(join(home, ".agents", "skills", "made", "SKILL.md"), { force: true });
+  symlinkSync(skill, join(home, ".agents", "skills", "made", "SKILL.md"));
+
+  const tried = (
+    sessionID: string,
+    tool: string,
+    input: { readonly path: string },
+  ) =>
+    Effect.runPromise(
+      login.beforeTool({ tool, sessionID, input }).pipe(
+        Effect.as("ran"),
+        Effect.catch((error) => Effect.succeed(error.message)),
+      ),
+    );
+
+  for (const tool of ["read", "grep", "glob"])
+    expect(await tried("fix", tool, { path: fresh })).toBe(configRefusal);
+
+  expect(await tried("fix", "read", { path: real })).toBe(configRefusal);
+  expect(await tried("fix", "grep", { path: "~" })).toBe(searchRefusal);
+  expect(
+    await tried("fix", "read", { path: "~/.agents/skills/made/SKILL.md" }),
+  ).toBe("ran");
+  expect(await tried("mine", "read", { path: fresh })).toBe("ran");
 });
 
 test("only a run's session has its shell lock lifted", async () => {

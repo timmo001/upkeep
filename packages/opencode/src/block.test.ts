@@ -12,6 +12,7 @@ import {
   realpathSync,
   readlinkSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -20,6 +21,7 @@ import { Effect } from "effect";
 import { bindable, bwrapOptions } from "./block";
 import {
   make,
+  configRefusal,
   readRefusal,
   searchRefusal,
   withoutLogin,
@@ -276,7 +278,11 @@ test.skipIf(!canStart)(
       await Promise.all(
         read.map((file) => tried(own, "read", join(own, file), from)),
       ),
-    ).toEqual(read.map(() => readRefusal));
+    ).toEqual(
+      read.map((file) =>
+        file.startsWith(".config/") ? configRefusal : readRefusal,
+      ),
+    );
   },
 );
 
@@ -357,7 +363,11 @@ test.skipIf(!canStart)(
       logins.map((file) => tried(own, "read", join(own, file), from)),
     );
 
-    expect(refused).toEqual(logins.map(() => readRefusal));
+    expect(refused).toEqual(
+      logins.map((file) =>
+        file.startsWith(".config/") ? configRefusal : readRefusal,
+      ),
+    );
   },
 );
 
@@ -741,3 +751,107 @@ test("a run's file tools read none of OpenCode's data but its shared folders", a
   );
   expect(await tried("grep", join(data, "tool-output"))).toBe("allowed");
 });
+
+test.skipIf(!canStart)(
+  "a run sees nothing in ~/.config but what's named or linked to",
+  () => {
+    const own = join(home, "configs");
+    const config = join(own, ".config");
+    const skill = join(own, ".agents", "skills", "made");
+    const bin = join(own, ".local", "bin");
+
+    rmSync(own, { recursive: true, force: true });
+
+    const put = (path: string, text: string) => {
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, text);
+    };
+
+    const link = (to: string, from: string) => {
+      mkdirSync(dirname(from), { recursive: true });
+      symlinkSync(to, from);
+    };
+
+    put(`${config}/newthing/login`, "made-up-login");
+    put(`${config}/dotfiles/bin/tool`, "tool");
+    put(`${config}/dotfiles/skill.md`, "skill");
+    put(`${config}/dotfiles/mise.toml.d/mise/config.toml`, "tools");
+    put(`${config}/mise/mise.lock`, "lock");
+    put(`${config}/mise/github_tokens.toml`, "made-up-login");
+    put(`${config}/aube/config.toml`, "aube");
+    put(`${config}/nix/nix.conf`, "access-tokens = made-up-login");
+    link(
+      "../dotfiles/mise.toml.d/mise/config.toml",
+      `${config}/mise/config.toml`,
+    );
+    link("../../.config/dotfiles/bin/tool", `${bin}/tool`);
+    link("../../.config", `${bin}/all`);
+    link("../../../.config/dotfiles/skill.md", `${skill}/SKILL.md`);
+    put(
+      `${config}/git/config`,
+      [
+        "[include]",
+        "path = more",
+        '[hook "hk-pre-commit"]',
+        "command = true",
+        "event = pre-commit",
+        '[http "https://example.com"]',
+        "extraHeader = Authorization: made-up-login",
+        "[credential]",
+        "helper = made-up-login",
+        '[url "https://made-up-login@example.com/"]',
+        "insteadOf = example:",
+        "[dot]",
+        "fork = https://made-up-login@example.com/fork",
+        "",
+      ].join("\n"),
+    );
+    put(`${config}/git/more`, '[user]\nname = Made \\"Up\\"\n');
+
+    const seen = () =>
+      run(
+        [
+          'cat "$HOME/.config/newthing/login" "$HOME/.local/bin/all/newthing/login"',
+          'grep -R made-up-login "$HOME/.config" "$HOME/.local" "$HOME/.agents"',
+          "for file in .local/bin/tool .agents/skills/made/SKILL.md .config/mise/config.toml .config/mise/mise.lock .config/aube/config.toml .config/git/config; do",
+          '  echo x 2>/dev/null >>"$HOME/$file" && echo "written $file"',
+          "done",
+          'cd "$HOME/.config" && cat ../.local/bin/tool ../.agents/skills/made/SKILL.md mise/config.toml mise/mise.lock aube/config.toml',
+          'echo; echo "$NIX_CONFIG"',
+          "git config --global --list",
+        ].join("\n"),
+        undefined,
+        { HOME: own },
+      );
+
+    const given = seen();
+
+    expect(given).not.toContain("made-up-login");
+    expect(given).not.toContain("written");
+    expect(given.split("\n")).toEqual([
+      "toolskilltoolslockaube",
+      "experimental-features = nix-command flakes",
+      'user.name=Made "Up"',
+      "hook.hk-pre-commit.command=true",
+      "hook.hk-pre-commit.event=pre-commit",
+    ]);
+
+    // Made again only once what it's made from has changed
+    const made = () =>
+      bwrapOptions(marker, { HOME: own }).find((option) =>
+        option.includes("/run-state/git-config/"),
+      ) ?? "";
+
+    const before = statSync(made()).ino;
+
+    expect(statSync(made()).ino).toBe(before);
+    put(`${config}/git/more`, "[user]\nname = Other\n");
+    expect(seen()).toContain("user.name=Other");
+
+    // A link where a script was opens nothing
+    rmSync(`${config}/dotfiles/bin/tool`);
+    symlinkSync("../../newthing/login", `${config}/dotfiles/bin/tool`);
+
+    expect(seen()).not.toContain("made-up-login");
+  },
+);

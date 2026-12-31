@@ -392,16 +392,20 @@ const options = (
     ...Object.entries({ GH_CONFIG_DIR: empty, ...env }).flatMap(
       ([name, value]) => ["--setenv", name, value],
     ),
-    ...bwrapOptions(empty, all, folder),
-    ...others.flatMap((path) => [
-      "--bind",
-      path,
-      path,
-      // What says which repository it is, as the block seals its own folder's
-      ...(lstatSync(`${path}/.git`, { throwIfNoEntry: false })?.isFile()
-        ? ["--ro-bind", `${path}/.git`, `${path}/.git`]
-        : []),
-    ]),
+    ...bwrapOptions(
+      empty,
+      all,
+      folder,
+      others.flatMap((path) => [
+        "--bind",
+        path,
+        path,
+        // What says which repository it is, as the block seals its own folder's
+        ...(lstatSync(`${path}/.git`, { throwIfNoEntry: false })?.isFile()
+          ? ["--ro-bind", `${path}/.git`, `${path}/.git`]
+          : []),
+      ]),
+    ),
     "--unshare-pid",
     "--proc",
     "/proc",
