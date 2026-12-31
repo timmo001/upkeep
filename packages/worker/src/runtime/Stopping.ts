@@ -9,6 +9,9 @@
  * (`systemctl --user list-jobs`). None of it is certain, so each answer is
  * left out rather than guessed, and what's left out reads as a restart.
  */
+/* oxlint-disable timmo-effect/prefer-platform-services -- Effect's FileSystem has no `O_NOFOLLOW`, so it would follow a link put where the reason goes */
+import { constants } from "node:fs";
+import { open } from "node:fs/promises";
 import type { Stopping } from "@upkeep/api/machines/Schema";
 import {
   Clock,
@@ -120,12 +123,32 @@ const printed = (command: string, args: ReadonlyArray<string>) =>
     Effect.orElseSucceed(() => undefined),
   );
 
+const { O_NOFOLLOW, O_NONBLOCK, O_RDONLY } = constants;
+
+/** The first 4 KiB of a file written in the last minute; it closes what it opened even once nothing waits for it. */
+const startOf = async (path: string, now: number) => {
+  // A pipe would otherwise wait for a writer
+  const handle = await open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+
+  try {
+    const info = await handle.stat();
+
+    if (!info.isFile() || now - info.mtimeMs > 60_000) return undefined;
+
+    const { buffer, bytesRead } = await handle.read(Buffer.alloc(4096));
+
+    return buffer.toString("utf8", 0, bytesRead);
+  } finally {
+    await handle.close();
+  }
+};
+
 /**
  * The line what stops the worker may write first, saying what the stop is for,
  * in `upkeep/stopping` under the runtime folder. Reading it deletes it, so it
  * labels one stop only; one older than a minute is left over from an earlier
- * one. Any program of the user's can write it, so nothing about it may hold up
- * or fail the stop.
+ * one. Any program of the user's can write it, so a link there is never
+ * followed and nothing about it may hold up or fail the stop.
  */
 export const takePausedFor = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
@@ -138,20 +161,11 @@ export const takePausedFor = Effect.gen(function* () {
 
   const file = `${runtime}/upkeep/stopping`;
 
-  const read = Effect.gen(function* () {
-    const info = yield* fs.stat(file);
+  const now = yield* Clock.currentTimeMillis;
 
-    // A pipe would never finish reading
-    if (info.type !== "File") return undefined;
-
-    const age =
-      (yield* Clock.currentTimeMillis) -
-      Option.getOrThrow(info.mtime).getTime();
-
-    return age > 60_000 ? undefined : yield* fs.readFileString(file);
-  }).pipe(Effect.catchCause(() => Effect.undefined));
-
-  const text = yield* read;
+  const text = yield* Effect.tryPromise(() => startOf(file, now)).pipe(
+    Effect.orElseSucceed(() => undefined),
+  );
 
   yield* fs.remove(file).pipe(Effect.ignore);
 

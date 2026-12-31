@@ -48,21 +48,71 @@ test("a stop or restart job on the worker's own unit says stopped or restarting,
   expect(stoppingFor({})).toBeUndefined();
 });
 
+/** A real runtime folder of its own, and the reason taken from it. */
+const runtimeFolder = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem;
+  const runtime = yield* fs.makeTempDirectoryScoped();
+
+  yield* fs.makeDirectory(`${runtime}/upkeep`);
+
+  const take = takePausedFor.pipe(
+    Effect.provide(
+      ConfigProvider.layer(
+        ConfigProvider.fromUnknown({ XDG_RUNTIME_DIR: runtime }),
+      ),
+    ),
+  );
+
+  return { runtime, file: `${runtime}/upkeep/stopping`, take };
+});
+
+test("a link in the reason's place gives nothing and is removed, leaving what it points to", async () => {
+  const taken = await Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const { runtime, file, take } = yield* runtimeFolder;
+    const target = `${runtime}/secret`;
+
+    yield* fs.writeFileString(target, "a secret\n");
+    yield* fs.symlink(target, file);
+
+    return {
+      reason: yield* take,
+      // exists follows a link, and the target is still there
+      left: yield* fs.exists(file),
+      target: yield* fs.readFileString(target),
+    };
+  }).pipe(Effect.scoped, Effect.provide(BunServices.layer), Effect.runPromise);
+
+  expect(taken).toEqual({
+    reason: undefined,
+    left: false,
+    target: "a secret\n",
+  });
+});
+
+test("only the start of a reason's file is read, however large the file or long its first line", async () => {
+  const taken = await Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const { file, take } = yield* runtimeFolder;
+
+    yield* fs.writeFileString(file, "a game\n");
+    yield* fs.truncate(file, 4 * 1024 ** 3);
+
+    const sparse = yield* take;
+
+    // The 4 KiB end falls inside a character
+    yield* fs.writeFileString(file, `x${"é".repeat(3_000)}`);
+
+    return { sparse, long: yield* take };
+  }).pipe(Effect.scoped, Effect.provide(BunServices.layer), Effect.runPromise);
+
+  expect(taken).toEqual({ sparse: "a game", long: `x${"é".repeat(79)}` });
+});
+
 test("a reason written for the stop is used once, and an old, empty or missing one gives nothing", async () => {
   const taken = await Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
-    const runtime = yield* fs.makeTempDirectoryScoped();
-    const file = `${runtime}/upkeep/stopping`;
-
-    yield* fs.makeDirectory(`${runtime}/upkeep`);
-
-    const take = takePausedFor.pipe(
-      Effect.provide(
-        ConfigProvider.layer(
-          ConfigProvider.fromUnknown({ XDG_RUNTIME_DIR: runtime }),
-        ),
-      ),
-    );
+    const { file, take } = yield* runtimeFolder;
 
     const written = (text: string) =>
       fs.writeFileString(file, text).pipe(Effect.andThen(take));
