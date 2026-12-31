@@ -72,8 +72,8 @@ title, labels, branches, check names and anything else other people wrote stay
 out: the coordinator reads those on GitHub.
 
 Open permissions are never out of sight: when the Needs you column is collapsed,
-or is a drawer, every one is pinned at the top of the chat with its command and
-**Allow once**, **Allow always**, **Allow for…** and **Deny** on the row.
+or is a drawer, every one is pinned at the top of the chat, as its card with its
+command and answers.
 
 ## The composer
 
@@ -288,9 +288,10 @@ offline or a move holds it.
 ### Needs you
 
 Every open permission prompt sits at the very top of the right column, with the
-command and the answers on it: **Allow once**, **Allow always**, **Allow for…**
-and **Deny**. One a coordinator has isn't there, or in the count, until it
-comes to you. Under them are the other held items, in groups, and unread
+command and the answers on it: **Allow once**, **Always allow…** (a menu of the
+lasting answers, when there are any) and **Deny**. One a coordinator has isn't
+there, or in the count, until it comes to you, and it isn't marked **Urgent**
+while the coordinator has it. Under them are the other held items, in groups, and unread
 handovers between coordinators. The count shows on the header's jump button.
 
 ### Machines
@@ -442,6 +443,13 @@ what it covers before you give it:
   than one.
 - Below **Deny**, the kind in all of the owner's repositories, or everywhere.
 
+On the card, **Allow once** and **Deny** share one row right under the command,
+which stays at the foot while it would be out of view; the lasting answers
+follow, the two widest last. A row in **Decisions** and the menus keep them in
+**Always allow…**. A sign-in that isn't yours can't press a lasting answer, and
+the card says why. **Settings**, then **Saved answers**, lists what you've
+saved, when each was given and last used, with **Remove**.
+
 Upkeep keeps these answers itself and allows a covered request at once, on
 every machine, with no card. The permission log records each time one did. It
 never offers one for a request on your list, one that would bring down Home
@@ -573,6 +581,8 @@ in a toast.
 
 - **Times and rules**, the settings in [Running it](/running#settings).
 - **Models**, the model for each role.
+- **Saved answers**: the lasting answers to permission requests, each with
+  **Remove**.
 - **Tokens and pairing**: issue a token (its secret shows once), and **Start
   pairing** a phone or machine.
 - **Machines**, a card for each machine: its load, the agents and runs on it,
