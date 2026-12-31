@@ -622,7 +622,7 @@ export class HeldCard extends LitElement {
     return html`<div class="answering" role="group" aria-label="Answer this">
       ${listed ? warning : nothing}
       <gw-row class="answers foot">
-        ${permissionAnswers(item, host)} ${this.overflow("outlined")}
+        ${permissionAnswers(item, host)} ${this.overflow()}
       </gw-row>
       ${listed ? nothing : warning}
       ${
@@ -759,11 +759,11 @@ export class HeldCard extends LitElement {
   }
 
   /** Send to Inbox, and Dismiss where the server takes one (an item with no choices); an item with choices is dismissed by none of them. */
-  private overflow(appearance: "plain" | "outlined" = "plain") {
+  private overflow() {
     return html`<gw-button
       class="apart"
       size="small"
-      appearance=${appearance}
+      appearance="outlined"
       variant="neutral"
       labels="hide"
       label="More actions"
