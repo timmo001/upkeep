@@ -78,7 +78,8 @@ export default Plugin.define({
         hold(event.sessionID),
       );
 
-      // A run's shell gets no GitHub login, whatever else here fails to load
+      // A run's shell gets no GitHub login, and a run uses only what's listed,
+      // whatever else here fails to load
       const login = Login.make<Session.ID, unknown>(
         {
           get: (sessionID) => context.session.get({ sessionID }),
@@ -91,6 +92,10 @@ export default Plugin.define({
       yield* context.tool.hook("execute.before", (event) =>
         login.beforeTool(event),
       );
+      yield* context.tool.hook("execute.before", (event) =>
+        login.onlyListed(event),
+      );
+      yield* context.permission.hook("evaluate", (event) => login.judge(event));
       yield* context.session.hook("prompt", (event) =>
         login.onPrompt(event.sessionID),
       );

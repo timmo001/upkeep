@@ -28,6 +28,7 @@ import {
 import { dirname, join, resolve } from "node:path";
 import { Tool } from "@opencode/schema/tool";
 import { Effect, Option, Schema } from "effect";
+import { allowsAction, allowsTool, refusal as offList } from "./allowed";
 import {
   bwrapOptions,
   inOpenCodeData,
@@ -126,6 +127,9 @@ export const downloadRefusal =
 export const searchRefusal =
   "Refused: a run can't search a folder a login is kept in, as that prints it; search a narrower one.";
 
+export const tagRefusal =
+  "Refused: a run can't give a release tag that starts with `-`, as `gh` reads it as a flag.";
+
 const patched = /^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+?)\s*$/gm;
 
 /** Kept by the worker until this lifts it, once the run's folder is covered. */
@@ -144,6 +148,9 @@ const fileRefusal = (
 ) => {
   const downloads = downloadTool.test(tool);
   const writes = writeTools.has(tool) || downloads;
+
+  // `gh release download` takes the tag where a flag such as `--output` fits
+  if (downloads && input.tag?.startsWith("-")) return tagRefusal;
   const unnamed = tool === "grep" || downloads ? "." : undefined;
 
   const named = [
@@ -169,10 +176,13 @@ const fileRefusal = (
   const targets = named.flatMap((path) => {
     const full = path.replace(/^~(?=\/|$)/, home);
 
-    return [
-      landing(resolve(directory, full)),
-      landing(full.startsWith("/") ? full : `${directory}/${full}`),
-    ];
+    // `gh` leaves a `~` as it's written, a folder of that name in the run's
+    const spellings = downloads && full !== path ? [full, path] : [full];
+
+    return spellings.flatMap((spelled) => [
+      landing(resolve(directory, spelled)),
+      landing(spelled.startsWith("/") ? spelled : `${directory}/${spelled}`),
+    ]);
   });
 
   if (!writes) {
@@ -289,6 +299,7 @@ const FileInput = Schema.Struct({
   path: Schema.optionalKey(Schema.String),
   patchText: Schema.optionalKey(Schema.String),
   directory: Schema.optionalKey(Schema.String),
+  tag: Schema.optionalKey(Schema.String),
 });
 
 type FileInput = typeof FileInput.Type;
@@ -342,26 +353,63 @@ export const make = <Id, E>(
   env: Environment = process.env,
 ) => {
   // A session that can't be read, or has too many above it, counts as a run's
-  const ofRun = (
+  const runOf = (
     sessionID: Id,
     above = 0,
-  ): Effect.Effect<"none" | "hidden" | "care"> =>
-    sessions.get(sessionID).pipe(
+  ): Effect.Effect<{
+    readonly kind: "none" | "hidden" | "care";
+    readonly run: string;
+  }> => {
+    const unread = { kind: "hidden", run: String(sessionID) } as const;
+
+    return sessions.get(sessionID).pipe(
       Effect.flatMap((session) => {
         if (isMarked(session.metadata))
-          return Effect.succeed(
-            isCare(session.metadata) ? ("care" as const) : ("hidden" as const),
-          );
+          return Effect.succeed({
+            kind: isCare(session.metadata)
+              ? ("care" as const)
+              : ("hidden" as const),
+            run: session.metadata.upkeep.run,
+          });
 
         if (session.parentID === undefined)
-          return Effect.succeed("none" as const);
+          return Effect.succeed({ kind: "none" as const, run: "" });
 
         return above === 8
-          ? Effect.succeed("hidden" as const)
-          : ofRun(session.parentID, above + 1);
+          ? Effect.succeed(unread)
+          : runOf(session.parentID, above + 1);
       }),
-      Effect.catchCause(() => Effect.succeed("hidden" as const)),
+      Effect.catchCause(() => Effect.succeed(unread)),
     );
+  };
+
+  const ofRun = (sessionID: Id) =>
+    Effect.map(runOf(sessionID), (found) => found.kind);
+
+  /** Each refusal off the list is logged once per run, so a gap in it shows. */
+  const logged = new Set<string>();
+
+  const notListed = (
+    sessionID: Id,
+    name: string,
+    listed: (name: string, care: boolean) => boolean,
+  ) =>
+    Effect.gen(function* () {
+      if (listed(name, false)) return undefined;
+
+      const { kind, run } = yield* runOf(sessionID);
+
+      if (kind === "none" || listed(name, kind === "care")) return undefined;
+
+      const message = offList(name);
+
+      if (!logged.has(`${run} ${name}`)) {
+        logged.add(`${run} ${name}`);
+        yield* Effect.logWarning(`upkeep: run ${run}: ${message}`);
+      }
+
+      return message;
+    });
 
   let warned = false;
 
@@ -405,6 +453,37 @@ export const make = <Id, E>(
     });
 
   return {
+    /** Refuses a run any tool that isn't listed, before the tool sees the call. */
+    onlyListed: (event: { readonly tool: string; readonly sessionID: Id }) =>
+      Effect.gen(function* () {
+        const message = yield* notListed(
+          event.sessionID,
+          event.tool,
+          allowsTool,
+        );
+
+        if (message !== undefined)
+          return yield* Effect.fail(new Tool.Error({ message }));
+      }),
+    /** The same for what asks permission and is no tool. It only ever refuses. */
+    judge: (event: {
+      readonly action: string;
+      readonly sessionID: Id;
+      effect: Rule["effect"];
+      message?: string | undefined;
+    }) =>
+      Effect.gen(function* () {
+        const message = yield* notListed(
+          event.sessionID,
+          event.action,
+          allowsAction,
+        );
+
+        if (message === undefined) return;
+
+        event.effect = "deny";
+        event.message = message;
+      }),
     /** Gives a run's shell command no login, and refuses one that reaches for it. */
     beforeTool: (event: {
       readonly tool: string;

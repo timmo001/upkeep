@@ -26,6 +26,8 @@ import {
   readRefusal,
   refusal,
   searchRefusal,
+  tagRefusal,
+  downloadRefusal,
   shellLock,
   withoutLogin,
   worktreeRefusal,
@@ -52,6 +54,7 @@ const sessions = {
   care: { metadata: care },
   helper: { parentID: "care" },
   unclear: { metadata: { upkeep: { run: "run_3", machineCare: "yes" } } },
+  mine: { location },
   coordinated: {
     metadata: { upkeep: { coordinator: "upkeep" } },
     permissions: [shellLock],
@@ -227,6 +230,94 @@ test("a run writes only its folder and git's, not what git reads to run a progra
   // Nor does a session in a folder that holds more than its work
   for (const broad of [home, join(home, ".config"), "/"])
     expect(options(broad)).not.toContain(`--bind ${broad} ${broad} `);
+});
+
+test("a run, and its subagents, use only what's listed", async () => {
+  const { login } = open();
+
+  const tried = (
+    sessionID: string,
+    tool: string,
+    input: Readonly<Record<string, string>> = {},
+  ) =>
+    Effect.runPromise(
+      login.beforeTool({ tool, sessionID, input }).pipe(
+        Effect.andThen(login.onlyListed({ tool, sessionID })),
+        Effect.as("ran"),
+        Effect.catch((error) => Effect.succeed(error.message)),
+      ),
+    );
+
+  const judged = async (sessionID: string, action: string) => {
+    const event: Parameters<typeof login.judge>[0] = {
+      action,
+      sessionID,
+      effect: "allow",
+    };
+
+    await Effect.runPromise(login.judge(event));
+
+    return event.effect;
+  };
+
+  for (const tool of ["read", "gh.pr_view", "gh_api", "triage_get_issue"])
+    expect(await tried("fix", tool)).toBe("ran");
+
+  // Refused before the tool, which would read the file before it asks
+  expect(
+    await tried("fix", "gh_pr_create", { bodyFile: "~/.config/gh/hosts.yml" }),
+  ).toStartWith("Refused: a run can't use `gh_pr_create`;");
+
+  for (const sessionID of ["fix", "subagent", "gone"])
+    expect(await tried(sessionID, "made_up_thing")).toStartWith("Refused");
+
+  expect(await tried("mine", "made_up_thing")).toBe("ran");
+
+  expect(await tried("fix", "systemd_logs")).toStartWith("Refused");
+  expect(await tried("helper", "systemd_logs")).toBe("ran");
+  expect(await tried("helper", "git_status")).toStartWith("Refused");
+
+  expect(await judged("fix", "made.up")).toBe("deny");
+  expect(await judged("fix", "gh.write pr_create")).toBe("deny");
+
+  for (const action of [
+    "gh.write run_download",
+    "gh.write run_download acme/widgets",
+    "gh.write release_download acme/widgets",
+  ])
+    expect(await judged("fix", action)).toBe("allow");
+
+  expect(await judged("fix", "gh.write run_downloads")).toBe("deny");
+  expect(await judged("fix", "gh.write pr_edit acme/run_download")).toBe(
+    "deny",
+  );
+  expect(await judged("fix", "external_directory")).toBe("allow");
+  expect(await judged("mine", "made.up")).toBe("allow");
+});
+
+test("a run's download can't slip past the folder check", async () => {
+  const { login } = open();
+
+  mkdirSync(join(work, "~"), { recursive: true });
+  rmSync(join(work, "~", "out"), { force: true });
+  symlinkSync(join(home, ".config"), join(work, "~", "out"));
+
+  const tried = (input: { readonly tag: string; readonly directory: string }) =>
+    Effect.runPromise(
+      login
+        .beforeTool({ tool: "gh.release_download", sessionID: "fix", input })
+        .pipe(
+          Effect.as("ran"),
+          Effect.catch((error) => Effect.succeed(error.message)),
+        ),
+    );
+
+  expect(await tried({ tag: "--output=/x", directory: "." })).toBe(tagRefusal);
+
+  // `gh` takes `~` as a folder's name, so what that leads to counts too
+  expect(await tried({ tag: "v1", directory: "~/out" })).toBe(downloadRefusal);
+
+  rmSync(join(work, "~"), { recursive: true });
 });
 
 test("a run's file tools can't read a login, or write outside its folder", async () => {

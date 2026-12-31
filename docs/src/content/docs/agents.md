@@ -251,6 +251,10 @@ GitHub but not write to it, and nothing about that asks you:
   speak for a coordinator or hand a pull request to Shepherd. The only `dot`
   tool that writes there is the commit.
 - It can't publish: no artifacts, and no writes by the `files` tools.
+- It has only the tools on a list: OpenCode's file, shell and web tools, `gh`'s
+  reads and downloads, and a few reads of Upkeep's and Triage's (a machine care
+  run has some of `systemd`, `dot`, `pacman` and System Bridge's too). Anything
+  else, a plugin or MCP server added later included, is refused by name.
 - Its shell starts with only the variables a list names: the shell's basics,
   the locale, `XDG_*`, git's, colour and `CI`, proxies, and what mise, Bun,
   pnpm, npm, uv, Go, Rust and Playwright need. So no token your OpenCode server
