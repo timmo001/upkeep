@@ -1143,8 +1143,6 @@ const lastingTools = new Map(
     "triage.add_issue_note": "issue text",
     "triage.label_issue": "issue label",
     "notes.create": "name content description kind",
-    "notes.write": "path content expectedHash",
-    "notes.move": "path to",
     "notes.priority": "path value",
     "opencode2.service_restart": "delaySeconds",
     "skill-maintenance.consumers_sync": "repository dryRun",

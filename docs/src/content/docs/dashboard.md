@@ -443,6 +443,8 @@ what it covers before you give it:
 - **Always allow** that kind of command in this repository. A kind is the words,
   not what's behind them: `mise run check` means whatever the checkout's own
   `mise.toml` says, so anything that can change that file changes what it runs.
+  Writing or moving a note has no kind, as its path can be any repository's
+  notes.
 - **Always allow only** this exact command or call in this repository, from the
   same folder of it: nothing longer and nothing different.
 - **Always allow** the kind in every repository of the work, when it spans more

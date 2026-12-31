@@ -755,6 +755,42 @@ test("a folder no kind may cover gets no lasting answer at all, and any other sa
   ).toBe("Access to that folder and all in it, whatever is run there.");
 });
 
+test("writing or moving a note has no kind, as its path can be any repository's notes: only that exact call lasts", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const calls = (vault: string) => [
+        tool("notes.write", "", {
+          path: `/home/someone/notes/${vault}/plan.md`,
+          content: "Next",
+        }),
+        tool("notes.move", "", {
+          path: `/home/someone/notes/${vault}/plan.md`,
+          to: `/home/someone/notes/${vault}/done.md`,
+        }),
+      ];
+
+      const own = yield* Effect.forEach(calls("app"), (call) =>
+        ask(call).pipe(Effect.map(({ card }) => ids(card))),
+      );
+
+      yield* Effect.forEach(calls("app"), (call) => save(call, "allow-exact"));
+
+      return {
+        own,
+        again: yield* covering(calls("app")),
+        another: yield* covering(calls("lib")),
+      };
+    }),
+  );
+
+  expect(result.own).toEqual([
+    ["allow-once", "allow-exact", "deny"],
+    ["allow-once", "allow-exact", "deny"],
+  ]);
+  expect(result.again.every((each) => each !== undefined)).toBe(true);
+  expect(result.another).toEqual([undefined, undefined]);
+});
+
 test("a lasting answer that arrives after a Deny saves and allows nothing", async () => {
   const result = await run(
     Effect.gen(function* () {
