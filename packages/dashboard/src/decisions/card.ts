@@ -361,35 +361,12 @@ export class HeldCard extends LitElement {
       flex-basis: 100%;
     }
 
-    .answers .lasting {
-      flex: 1 0 100%;
-    }
-
-    /* Groundwork gap: gw-button can't wrap its label or start it at the edge, so
-       a lasting answer restyles its parts. Take both rules out once it can. */
-    .answers .lasting::part(button) {
-      justify-content: flex-start;
-      width: 100%;
-      padding-block: var(--gw-space-2, 0.5rem);
-      border-color: var(--gw-color-border-quiet);
-      border-radius: var(--gw-radius-control, 0.375rem);
-      line-height: 1.35;
-      text-align: start;
-      text-transform: none;
-      white-space: normal;
-    }
-
-    .answers .lasting::part(text) {
-      display: grid;
-      min-width: 0;
-      overflow-wrap: anywhere;
-    }
-
-    .lasting code {
+    /* gw-button gives the theme's monospace to code put straight inside it, not
+       to code within a description's markup */
+    .answers [slot="description"] code {
       font-family: var(--gw-font-mono, monospace);
     }
 
-    .choice-detail,
     .scope {
       color: var(--gw-color-text-secondary);
       font-size: var(--gw-font-size-xs, 0.75rem);

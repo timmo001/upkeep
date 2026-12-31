@@ -90,7 +90,7 @@ const deny = (item: Held, choice: Choice, host: PermissionHost) =>
 /** A lasting answer, on a line of its own, with what its label leaves out. */
 const lasting = (item: Held, choice: Choice, host: PermissionHost) =>
   html`<gw-button
-    class="lasting"
+    wrap
     size="small"
     appearance="outlined"
     variant="neutral"
@@ -98,10 +98,10 @@ const lasting = (item: Held, choice: Choice, host: PermissionHost) =>
     ?loading=${loading(choice, host)}
     ?disabled=${disabled(item, choice, host)}
     @click=${() => host.answer({ choice: choice.id })}
-    ><span class="label">${spans(choice.label)}</span>${
+    >${spans(choice.label)}${
       choice.detail === undefined
         ? nothing
-        : html`<span class="choice-detail">${spans(choice.detail)}</span>`
+        : html`<span slot="description">${spans(choice.detail)}</span>`
     }</gw-button
   >`;
 
