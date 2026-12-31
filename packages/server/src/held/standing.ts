@@ -52,8 +52,16 @@ export interface Lasting {
 const call =
   /^(?:([a-z0-9-]+)\.(?:write|bot) ([a-z0-9_]+)|([a-z0-9-]+)_([a-z0-9_]*?__[a-z0-9_]+)$)/;
 
-/** The other actions whose resources say all they do. */
-const plain = /^(?:external_directory|read|edit|webfetch)$/;
+/**
+ * The other actions whose resources say all they do, and what the exact answer
+ * covers. An `edit`, `write` or `patch` names a file and not what's written, so
+ * none of them is one.
+ */
+const plain = new Map([
+  ["external_directory", undefined],
+  ["read", "Reading that path and no other, from the same folder."],
+  ["webfetch", "Fetching that address and no other, from the same folder."],
+]);
 
 const secretName = /passw|secret|token|api_?key|authorization|cookie/i;
 
@@ -114,7 +122,7 @@ const exactOf = Effect.fnUntraced(function* (input: RecordedPermission) {
     directory === undefined ||
     (shell && command === undefined) ||
     (name !== undefined && input.input === undefined) ||
-    (!shell && name === undefined && !plain.test(action)) ||
+    (!shell && name === undefined && !plain.has(action)) ||
     JSON.stringify([action, command, resources, workdir, input.input]).includes(
       "\\u0000",
     )
@@ -281,7 +289,7 @@ export const choicesFor = (lasting: Lasting | undefined) => {
       before,
       "allow-exact",
       `Always allow only ${code(shortened(exact.shown))} in ${repository}`,
-      "Only these exact words, from the same folder.",
+      plain.get(lasting.action) ?? "Only these exact words, from the same folder.",
     );
 
   if (what === undefined) return { before, after };

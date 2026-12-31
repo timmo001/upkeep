@@ -791,6 +791,46 @@ test("writing or moving a note has no kind, as its path can be any repository's 
   expect(result.another).toEqual([undefined, undefined]);
 });
 
+/** A request whose resource names what it's about, such as a file or an address. */
+const on = (action: string, resource: string): Asked => ({
+  ...Struct.omit(shell(""), ["command"]),
+  action,
+  resources: [resource],
+});
+
+test("changing a file never lasts, as its name isn't what gets written, and a read or a fetch says what it covers", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const changes = yield* Effect.forEach(
+        ["edit", "write", "patch"],
+        (action) =>
+          ask({
+            ...on(action, `${project}/src/app.ts`),
+            input: { path: `${project}/src/app.ts`, content: "one" },
+          }),
+      );
+
+      const read = yield* ask(on("read", `${project}/.env`));
+      const fetched = yield* ask(on("webfetch", "https://example.com/a"));
+
+      return { changes, read, fetched };
+    }),
+  );
+
+  const exact = (card: typeof result.read.card) =>
+    card.choices.find((each) => each.id === "allow-exact")?.detail;
+
+  expect(result.changes.map((each) => ids(each.card))).toEqual(
+    result.changes.map(() => ["allow-once", "deny"]),
+  );
+  expect(exact(result.read.card)).toBe(
+    "Reading that path and no other, from the same folder.",
+  );
+  expect(exact(result.fetched.card)).toBe(
+    "Fetching that address and no other, from the same folder.",
+  );
+});
+
 test("a lasting answer that arrives after a Deny saves and allows nothing", async () => {
   const result = await run(
     Effect.gen(function* () {

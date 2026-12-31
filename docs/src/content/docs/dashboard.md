@@ -444,7 +444,8 @@ what it covers before you give it:
   not what's behind them: `mise run check` means whatever the checkout's own
   `mise.toml` says, so anything that can change that file changes what it runs.
   Writing or moving a note has no kind, as its path can be any repository's
-  notes.
+  notes. Changing a file never has a lasting answer, as the file's name isn't
+  what gets written.
 - **Always allow only** this exact command or call in this repository, from the
   same folder of it: nothing longer and nothing different.
 - **Always allow** the kind in every repository of the work, when it spans more
