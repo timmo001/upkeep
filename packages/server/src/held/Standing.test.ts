@@ -893,14 +893,18 @@ test("a saved answer that can't be read covers nothing, stops no other and is on
   expect(ids(result.card)).toContain("allow-project");
   expect(result.listed).toEqual([expect.stringContaining("git status")]);
 
-  expect(
-    entries
-      .flatMap((entry) => (entry.level === "error" ? [entry.text] : []))
-      .toSorted(),
-  ).toEqual([
-    expect.stringContaining("git diff"),
-    expect.stringContaining("mise run check"),
-  ]);
+  // Their order goes by random ids
+  const errors = entries.flatMap((entry) =>
+    entry.level === "error" ? [entry.text] : [],
+  );
+
+  expect(errors).toHaveLength(2);
+  expect(errors).toEqual(
+    expect.arrayContaining([
+      expect.stringContaining("git diff"),
+      expect.stringContaining("mise run check"),
+    ]),
+  );
 });
 
 test("a lasting answer that arrives after a Deny saves and allows nothing", async () => {
