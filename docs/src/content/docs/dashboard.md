@@ -431,11 +431,29 @@ A coordinator's answer comes with a note for the weekly audit: whether a lasting
 rule makes sense, which one and why. The third request of a kind in 7 days also
 goes to the Machines coordinator, once a week for each kind.
 
-Once it's yours, a request off your list offers its three allows, **Allow for**
-with its scopes (these repositories, all repositories, or globally), and
-**Deny**, set apart. A request that blocks a running session is urgent, so it
-pushes to your phone and desktops. A request answered in OpenCode's own terminal
-or app shows as answered there, with that answer.
+Once it's yours, a request off your list offers **Allow once** and **Deny**,
+and, where Upkeep can tell exactly what was asked, lasting answers, each saying
+what it covers before you give it:
+
+- **Always allow** that kind of command in this repository.
+- **Always allow only** this exact command or call in this repository: nothing
+  longer and nothing different.
+- **Always allow** the kind in every repository of the work, when it spans more
+  than one.
+- Below **Deny**, the kind in all of the owner's repositories, or everywhere.
+
+Upkeep keeps these answers itself and allows a covered request at once, on
+every machine, with no card. The permission log records each time one did. It
+never offers one for a request on your list, one that would bring down Home
+Assistant, or a call it can't read whole, and if Upkeep can't be reached the
+prompt asks. Only you can give one, from the dashboard (a sign-in you've said
+is yours) or the Inbox: a coordinator's answer is always for once. An
+**everywhere** answer also goes to the Machines coordinator, to put in the
+global rules. `held.standing` lists the saved answers, and
+`held.removeStanding`, from the dashboard only, takes one back. A request that
+blocks a running session is urgent, so it pushes to your phone and desktops. A
+request answered in OpenCode's own terminal or app shows as answered there,
+with that answer.
 
 Every permission request is also kept for 90 days, including a subagent's and
 one of a session Upkeep doesn't own, which get no card: what was asked, who
