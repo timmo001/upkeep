@@ -13,7 +13,7 @@
     "typecheck": "tsc"
   },
   "dependencies": {
-    "@timmo001/groundwork-pages": "0.119.0",
+    "@timmo001/groundwork-pages": "0.119.1",
     "@upkeep/api": "workspace:*",
     "effect": "4.2.3",
     "marked": "18.4.5",
