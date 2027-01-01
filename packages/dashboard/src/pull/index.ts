@@ -58,6 +58,7 @@ import {
   plainOf,
   referencesOf,
   stepsOf,
+  unpictured,
 } from "./view.ts";
 
 interface Read {
@@ -548,7 +549,10 @@ export class Pull extends Sheet {
 
     const markdown = (text: string) =>
       githubText(
-        references === "" ? text : `${text}\n\n${references}`,
+        unpictured(
+          references === "" ? text : `${text}\n\n${references}`,
+          card.call?.attachments ?? [],
+        ),
         card.repo,
         card.blanks,
       );

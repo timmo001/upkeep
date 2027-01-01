@@ -7,6 +7,7 @@
 import { misleadingLinks, sentBack } from "@upkeep/api/held/pull";
 import type {
   Held,
+  PullAttachment,
   PullBlank,
   PullBox,
   PullCall,
@@ -277,6 +278,22 @@ export const stepsOf = (card: PullCard) => {
     { id: "told", label: "Told the agent", at: card.steps?.told },
   ];
 };
+
+/**
+ * The drawn text with no picture of a local file the call attaches: the card
+ * draws no previews, and the path is nothing here to load. Source keeps it.
+ */
+export const unpictured = (
+  text: string,
+  attachments: ReadonlyArray<PullAttachment>,
+) =>
+  text.replace(
+    /!\[[^\]]*\]\(\s*<?([^)\s>]+)[^)]*\)/g,
+    (picture: string, target: string) =>
+      attachments.some(({ path }) => path === target)
+        ? `\`attached file: ${target.split("/").at(-1)}\``
+        : picture,
+  );
 
 /** The labels and people an agent's own call also sends, adds or removes: each list that has any, named. */
 export const alsoOf = (call: PullCall) =>
