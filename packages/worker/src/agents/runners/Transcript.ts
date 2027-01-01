@@ -397,25 +397,39 @@ const newer = Effect.fnUntraced(function* (
 
 /**
  * The newest message with nothing unfinished at or before it, which is where
- * a follow given no `after` starts.
+ * a follow given no `after` starts. Only a reply is ever open, so it looks
+ * back past the newest one, however many other messages have landed since, as
+ * far as a look reads.
  */
 const lastFinished = Effect.fnUntraced(function* (
   oc: OpenCode["Service"],
   session: string,
 ): Effect.fn.Return<string | undefined, SessionError> {
-  const page = yield* oc.messages(session, { order: "desc", limit: 8 });
   let later = false;
   let mark: string | undefined;
+  let cursor: string | undefined;
 
-  for (const message of page.messages) {
-    if (!isFinal(message, later)) mark = undefined;
-    else {
-      mark ??= message.id;
+  for (let pages = 0; pages < followPages; pages++) {
+    const page = yield* oc.messages(session, {
+      order: "desc",
+      limit: pages === 0 ? 8 : pageSize,
+      cursor,
+    });
 
-      if (later) break;
+    for (const message of page.messages) {
+      if (!isFinal(message, later)) mark = undefined;
+      else {
+        mark ??= message.id;
+
+        if (later) return mark;
+      }
+
+      later ||= isReply(message);
     }
 
-    later ||= isReply(message);
+    cursor = page.next;
+
+    if (cursor === undefined || page.messages.length === 0) break;
   }
 
   return mark;

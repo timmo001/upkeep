@@ -433,6 +433,19 @@ test("a notice landing after an unfinished reply doesn't end it", async () => {
   expect(said(follower.held.get(reply))).toEqual(["Writing, now whole", false]);
 });
 
+test("a follow given no after looks back to a reply still open, however much has landed since", async () => {
+  write("user", "q");
+  const reply = write("assistant", "Half", { open: true });
+
+  for (let n = 0; n < 60; n++) write("synthetic", `a result ${n}`);
+
+  const follower = await followed();
+
+  finish(reply, "Half, now whole");
+
+  await until(() => follower.held.get(reply)?.text === "Half, now whole");
+});
+
 test("a later reply ends a reply left unfinished, and a user's message doesn't", async () => {
   const reply = write("assistant", "cut off", { open: true });
 
