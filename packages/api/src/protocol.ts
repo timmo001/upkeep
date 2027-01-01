@@ -33,6 +33,11 @@
  * its report. Nor did `worker.stopScript`, which the server only asks of a
  * worker that reported a stuck script. `sessions.start`'s `hint` didn't: an
  * older client ignores it, and an older server never sends it.
+ * `sessions.follow`'s `after`, a transcript message's `unfinished` and the
+ * follow's `AfterNotFound` didn't: an older server or worker drops `after`, so
+ * it never answers that error and follows as it did; an older server or
+ * dashboard drops `unfinished`, an older worker never sends it, and an older
+ * dashboard sends no `after` and takes a message sent again in its place.
  * 32: attached files upload over plain HTTP, and messages carry them by id.
  * 33: workers report every permission request and how it ended, and held items
  * carry who has a permission and answers from OpenCode.

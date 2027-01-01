@@ -328,13 +328,16 @@ export const Focused = Schema.Struct({
 export interface Focused extends Schema.Schema.Type<typeof Focused> {}
 
 /**
- * Follows a session's transcript. `live` also streams the reply as it is
- * written, as rewrites of one message under its id; left out, a message
- * arrives once, when it's complete (release-17: 3a).
+ * Follows a session's transcript. A message arrives as it lands, and again
+ * under its id whenever it changes, until it's finished. `after` is the newest
+ * message the caller holds with nothing unfinished before it: the follow sends
+ * what came later, and left out it starts where the transcript stands. `live`
+ * also streams the reply as it is written, as rewrites of it (release-17: 3a).
  */
 export const FollowSession = Schema.Struct({
   session: SessionId,
   live: Schema.optionalKey(Schema.Boolean),
+  after: Schema.optionalKey(Schema.NonEmptyString),
 });
 
 export interface FollowSession extends Schema.Schema.Type<
@@ -538,6 +541,8 @@ export const TranscriptMessage = Schema.Struct({
   error: Schema.optionalKey(
     Schema.Struct({ type: Schema.String, message: Schema.String }),
   ),
+  /** A reply still being written, which will arrive again. A finished message has no such field. */
+  unfinished: Schema.optionalKey(Schema.Literal(true)),
   at: Instant,
 });
 
@@ -758,6 +763,15 @@ export interface Fresh extends Schema.Schema.Type<typeof Fresh> {}
 export class SessionNotFound extends Schema.TaggedError<SessionNotFound>()(
   "SessionNotFound",
   { session: SessionId },
+) {}
+
+/**
+ * A follow's `after` is further back than it reads, or no longer in the
+ * session: the caller reads a fresh page and follows from that.
+ */
+export class AfterNotFound extends Schema.TaggedError<AfterNotFound>()(
+  "AfterNotFound",
+  { session: SessionId, after: Schema.NonEmptyString },
 ) {}
 
 /** A link call that couldn't place the session. It fails loudly; nothing is guessed. */

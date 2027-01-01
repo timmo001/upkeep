@@ -85,6 +85,7 @@ import {
   type ScriptStuck,
   type Fresh,
   type FollowSession,
+  type AfterNotFound,
   type Link,
   LinkFailed,
   type ModelSource,
@@ -6206,7 +6207,10 @@ export const layerSql = Layer.effectContext(
 
     const follow = (
       input: FollowSession,
-    ): Stream.Stream<TranscriptMessage, SessionNotFound | NoRunner> =>
+    ): Stream.Stream<
+      TranscriptMessage,
+      SessionNotFound | NoRunner | AfterNotFound
+    > =>
       Stream.unwrap(
         requireRow(input.session).pipe(
           Effect.flatMap(readable),
@@ -6226,7 +6230,13 @@ export const layerSql = Layer.effectContext(
                               session: decodeSessionId(row.id),
                             }),
                           ),
-                        ).pipe(Stream.mapError(() => noRunner(row))),
+                        ).pipe(
+                          Stream.mapError((error) =>
+                            Predicate.isTagged(error, "AfterNotFound")
+                              ? error
+                              : noRunner(row),
+                          ),
+                        ),
                     }),
                   ),
                 ),

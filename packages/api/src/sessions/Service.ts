@@ -24,6 +24,7 @@ import type {
   NudgeFailed,
   ScriptStuck,
   Fresh,
+  AfterNotFound,
   FocusFailed,
   Focus,
   Focused,
@@ -147,10 +148,16 @@ export interface Interface {
   readonly transcript: (
     input: ReadTranscript,
   ) => Effect.Effect<Transcript, SessionNotFound | NoRunner>;
-  /** New transcript messages as they're written, from its machine. */
+  /**
+   * New and changed transcript messages as they're written, from its
+   * machine. Fails `AfterNotFound` when the caller's `after` can't be found.
+   */
   readonly follow: (
     input: FollowSession,
-  ) => Stream.Stream<TranscriptMessage, SessionNotFound | NoRunner>;
+  ) => Stream.Stream<
+    TranscriptMessage,
+    SessionNotFound | NoRunner | AfterNotFound
+  >;
   /**
    * Sends the session his message, through its machine to its runner.
    * `fromUser` is one he wrote on the dashboard: its coordinator is told.

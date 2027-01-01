@@ -43,6 +43,7 @@ import {
 } from "./moves/Schema.ts";
 import { Notification } from "./notifier/Schema.ts";
 import {
+  AfterNotFound,
   Commanded,
   FollowSession,
   Listed,
@@ -319,7 +320,7 @@ export class WorkerRpcs extends RpcGroup.make(
   Rpc.make("worker.followSession", {
     payload: FollowSession,
     success: TranscriptMessage,
-    error: Schema.Union([NotRunningHere, RunnerFailed]),
+    error: Schema.Union([NotRunningHere, RunnerFailed, AfterNotFound]),
     stream: true,
   }),
   Rpc.make("worker.compact", {

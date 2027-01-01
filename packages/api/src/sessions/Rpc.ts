@@ -11,6 +11,7 @@ import { NotDelivered } from "../requests/Schema.ts";
 import { SearchQuery } from "../search.ts";
 import { WorkNotFound } from "../work/Schema.ts";
 import {
+  AfterNotFound,
   Catalog,
   CatalogSource,
   CommandFailed,
@@ -156,7 +157,7 @@ export class Rpcs extends RpcGroup.make(
   Rpc.make("sessions.follow", {
     payload: FollowSession,
     success: TranscriptMessage,
-    error: Schema.Union([SessionNotFound, NoRunner]),
+    error: Schema.Union([SessionNotFound, NoRunner, AfterNotFound]),
     stream: true,
   }),
   /**
