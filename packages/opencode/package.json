@@ -27,7 +27,7 @@
   },
   "devDependencies": {
     "@anomaly/tear": "0.4.0",
-    "@effect/tsgo": "0.78.0",
+    "@effect/tsgo": "0.81.1",
     "@opentui/core": "0.9.19",
     "@opentui/solid": "0.9.19",
     "@oxlint/plugins": "1.100.0",
