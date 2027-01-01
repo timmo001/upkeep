@@ -2992,7 +2992,9 @@ test("a card from before the update takes allow-always and allow-for only from a
   expect(result.unclaimed).toEqual({
     always: refused,
     forRepos: refused,
-    forScript: refused,
+    forScript: expect.stringContaining(
+      "can't allow a tool for the rest of a script",
+    ),
   });
   expect(result.claimed).toEqual({ always: "ok", forRepos: "ok" });
 });

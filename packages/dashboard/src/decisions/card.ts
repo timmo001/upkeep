@@ -51,6 +51,7 @@ import {
   hasLasting,
   lastingAnswers,
   permissionAnswers,
+  scriptAnswer,
 } from "./actions.ts";
 import type { Sending } from "./answers.ts";
 import { type HeldAction, heldActions } from "./menu.ts";
@@ -365,7 +366,7 @@ export class HeldCard extends LitElement {
     }
 
     /* Allow once and Deny stay in reach when their row would be out of view.
-       Only they: the lasting answers scroll with the card. */
+       Only they: the script's answer and the lasting ones scroll with the card. */
     :host([data-permission]) .answers.foot {
       position: sticky;
       inset-block-end: var(--upkeep-held-sticky-end, 0px);
@@ -613,6 +614,7 @@ export class HeldCard extends LitElement {
     const me = this.held.value?.signIn;
     const listed = item.permission?.required === true;
     const widening = hasLasting(item);
+    const scripted = item.choices.some((choice) => choice.id === scriptChoice);
 
     const host = {
       busy: this.busy,
@@ -631,7 +633,9 @@ export class HeldCard extends LitElement {
               >${
                 listed
                   ? "This sign-in can't answer this one."
-                  : "This sign-in can't give a lasting answer."
+                  : widening
+                    ? "This sign-in can't give a lasting answer."
+                    : "This sign-in can't allow a tool for the rest of a script."
               }</strong
             >
             Upkeep can't tell that you made “${me.name}”, so an agent could
@@ -653,13 +657,19 @@ export class HeldCard extends LitElement {
       </gw-row>
       ${listed ? nothing : warning}
       ${
-        widening
+        widening || scripted
           ? html`<gw-row class="answers">
-              ${lastingAnswers(item, host)}
-              <p class="scope">
-                ${before}<a href="/?sheet=settings&section=answers">Settings</a
-                >${after}
-              </p>
+              ${scriptAnswer(item, host)}
+              ${
+                widening
+                  ? html`${lastingAnswers(item, host)}
+                      <p class="scope">
+                        ${before}<a href="/?sheet=settings&section=answers"
+                          >Settings</a
+                        >${after}
+                      </p>`
+                  : nothing
+              }
             </gw-row>`
           : nothing
       }

@@ -159,8 +159,8 @@ const scoped = (item: Held, choice: Choice, host: PermissionHost) =>
   ></gw-menu-button>`;
 
 /**
- * The answers that sit on one row: every one but the lasting ones, in the
- * server's order. `before` goes before Deny.
+ * The answers that sit on one row: every one but the lasting ones and the
+ * script's, in the server's order. `before` goes before Deny.
  */
 export const permissionAnswers = (
   item: Held,
@@ -168,17 +168,21 @@ export const permissionAnswers = (
   before: TemplateResult | typeof nothing = nothing,
 ) =>
   item.choices
-    .filter((choice) => !isLasting(choice.id))
+    .filter((choice) => !isLasting(choice.id) && choice.id !== scriptChoice)
     .map((choice) => {
       if (choice.id === "deny")
         return html`${before} ${deny(item, choice, host)}`;
-
-      if (choice.id === scriptChoice) return lasting(item, choice, host);
 
       return choice.id === "allow-for"
         ? scoped(item, choice, host)
         : button(item, choice, host);
     });
+
+/** The answer for the rest of a script, on a line of its own below the script. */
+export const scriptAnswer = (item: Held, host: PermissionHost) =>
+  item.choices
+    .filter((choice) => choice.id === scriptChoice)
+    .map((choice) => lasting(item, choice, host));
 
 /** Where the script can't be read first, its answer isn't offered. */
 export const withoutScript = (item: Held): Held =>
@@ -189,7 +193,7 @@ export const withoutScript = (item: Held): Held =>
 /** A row has no room for the lasting answers' words, so one menu holds them. */
 export const rowAnswers = (item: Held, host: PermissionHost) =>
   permissionAnswers(
-    withoutScript(item),
+    item,
     host,
     hasLasting(item)
       ? html`<gw-menu-button

@@ -233,7 +233,7 @@ const allowScript = (tool: string): Choice => ({
   id: scriptChoice,
   label: `Allow \`${tool}\` until this script ends`,
   detail:
-    "Later calls to it won't ask, whatever their values. Anything only you can answer still asks.",
+    "Later calls won't ask, whatever values they use. Anything only you can answer still asks.",
 });
 
 /** The error for an item that can't be answered because it isn't open. */
@@ -923,7 +923,9 @@ export const layerSql = Layer.effectContext(
                 input.recordedBy !== undefined)
             )
               return yield* invalid(
-                "Only the user's own answer can last: answer allow-once or deny",
+                forScript
+                  ? "Only the user's own answer can allow a tool for the rest of a script: answer allow-once or deny"
+                  : "Only the user's own answer can last: answer allow-once or deny",
               );
 
             const card =
