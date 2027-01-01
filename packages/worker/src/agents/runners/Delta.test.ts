@@ -2,14 +2,15 @@
  * Properties of a reply assembled from OpenCode's text events: the deltas of
  * a started part add up to what it wrote whatever way they were cut, an
  * ended part takes its full text over, parts read in ordinal order joined by
- * newlines, text for a part whose start wasn't seen changes nothing and names
- * its message, and replies in one message id don't mix with another's.
+ * newlines, text for a part whose start wasn't seen isn't shown and names
+ * its message until it's read, from where the deltas carry it on, and replies
+ * in one message id don't mix with another's.
  */
 import { gen, property } from "@anomaly/tear/pbt";
 import { propTest } from "@anomaly/tear/pbt/bun";
 import type * as Wire from "@upkeep/opencode-client/Schema";
 import { expect } from "bun:test";
-import { type Assembly, apply, empty, textOf, whole } from "./Delta.ts";
+import { type Assembly, apply, empty, seed, textOf, whole } from "./Delta.ts";
 
 const started = (message: string, ordinal: number): Wire.Event => ({
   type: "session.text.started",
@@ -83,13 +84,14 @@ propTest(
 );
 
 propTest(
-  "text for a part whose start wasn't seen changes nothing and names its message, and replies in different messages don't mix",
+  "text for a part whose start wasn't seen isn't its message's text and names it, and replies in different messages don't mix",
   property(words, (cuts) => {
     const text = cuts.join("");
 
     const unseen = run([delta("m", 0, "lost"), ended("m", 1, "lost")]);
 
-    expect(unseen.size).toBe(0);
+    expect(textOf(unseen, "m")).toBe("");
+    expect(whole(unseen, "m")).toBe(false);
     expect(apply(empty, delta("m", 0, "x")).message).toBeUndefined();
     expect(apply(empty, delta("m", 0, "x")).missed).toBe("m");
     expect(apply(empty, ended("m", 0, "x")).missed).toBe("m");
@@ -109,6 +111,36 @@ propTest(
     expect(textOf(state, "one")).toBe(text);
     expect(textOf(state, "two")).toBe("other");
   }),
+);
+
+propTest(
+  "a part joined midway, read at any point, goes on from the deltas without losing or doubling a word",
+  property(
+    gen.int({ min: 1, max: 12 }),
+    gen.int({ min: 0, max: 11 }),
+    gen.int({ min: 0, max: 11 }),
+    gen.int({ min: 0, max: 12 }),
+    (count, join, heard, read) => {
+      // Words that don't repeat, so there's one place each could be
+      const cuts = Array.from({ length: count }, (_, n) => `(${n}) `);
+      const text = cuts.join("");
+      const from = join % count;
+      const before = from + 1 + (heard % (count - from));
+      const upTo = from + (read % (count - from + 1));
+      const events = cuts.map((cut) => delta("m", 0, cut));
+
+      let state = seed(run(events.slice(from, before)), "m", [
+        cuts.slice(0, upTo).join(""),
+      ]);
+
+      for (const event of events.slice(before)) {
+        expect(text.startsWith(textOf(state, "m"))).toBe(true);
+        state = apply(state, event).state;
+      }
+
+      expect(textOf(state, "m")).toBe(text);
+    },
+  ),
 );
 
 propTest(

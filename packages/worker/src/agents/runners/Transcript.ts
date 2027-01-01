@@ -552,6 +552,16 @@ const landed = (
   );
 };
 
+/** A message's text parts, in the order their events number them. */
+const textsOf = (message: Wire.MessageInfo): ReadonlyArray<string> =>
+  message.type !== "assistant"
+    ? []
+    : (message.content ?? []).flatMap((part) =>
+        Predicate.hasProperty(part, "type") && part.type === "text"
+          ? [textOfParts([part])]
+          : [],
+      );
+
 /** How often a reply being written is sent again, at most. */
 export const rewriteEvery = "200 millis";
 
@@ -559,8 +569,8 @@ export const rewriteEvery = "200 millis";
  * A reply as it is written: each batch of text events (a window of
  * `rewriteEvery`) leaves one rewrite per message it touched, under the
  * message's own id, holding the text so far and never less than was sent.
- * A message joined midway is read instead, as OpenCode's own copy has the
- * words from before. A message sent finished is left alone and forgotten.
+ * A message joined midway is read once, as OpenCode's own copy has the words
+ * from before. A message sent finished is left alone and forgotten.
  */
 const writing = (
   oc: OpenCode["Service"],
@@ -575,9 +585,8 @@ const writing = (
 
       const readWhole = (id: string) =>
         oc.message(session, id).pipe(
-          Effect.map((message) => shownAs(message, false)),
           // The next words, or the look at its end, bring it anyway
-          Effect.orElseSucceed(() => Option.none<TranscriptMessage>()),
+          Effect.option,
         );
 
       return oc.events(session, Delta.textEvents).pipe(
@@ -592,8 +601,11 @@ const writing = (
 
             for (const event of batch) {
               // A stream opened again may have lost words
-              if (event.type === "connected")
+              if (event.type === "connected") {
+                state = Delta.lapse(state);
+
                 for (const id of state.keys()) joined.add(id);
+              }
 
               const next = Delta.apply(state, event);
               const id = next.message ?? next.missed;
@@ -615,8 +627,23 @@ const writing = (
 
             const read = new Map<string, Option.Option<TranscriptMessage>>();
 
-            for (const id of open)
-              if (joined.has(id)) read.set(id, yield* readWhole(id));
+            for (const id of open) {
+              if (!joined.has(id)) continue;
+
+              const message = yield* readWhole(id);
+
+              if (Option.isSome(message)) {
+                state = Delta.seed(state, id, textsOf(message.value));
+
+                // Read once: from here the deltas carry it
+                if (Delta.whole(state, id)) joined.delete(id);
+              }
+
+              read.set(
+                id,
+                Option.flatMap(message, (found) => shownAs(found, false)),
+              );
+            }
 
             // A look may have sent one finished while it was being read
             for (const id of touched)
@@ -638,7 +665,17 @@ const writing = (
                   onNone: () => [],
                   // Finished ones are the look's to send
                   onSome: (message) =>
-                    message.unfinished === true ? send(follower, message) : [],
+                    message.unfinished === true
+                      ? send(
+                          follower,
+                          // The deltas heard can be past what was read
+                          Delta.whole(state, id)
+                            ? Object.assign({}, message, {
+                                text: Delta.textOf(state, id),
+                              })
+                            : message,
+                        )
+                      : [],
                 });
 
               const text = Delta.textOf(state, id);

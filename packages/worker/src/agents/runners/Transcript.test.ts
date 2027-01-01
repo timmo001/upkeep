@@ -562,9 +562,10 @@ test("one message read by its id says when it's unfinished, or that it isn't the
   expect(await read(reply)).toEqual(["Half", false]);
 });
 
-test("a live follower who joins midway has the words from before, and never fewer than it was sent", async () => {
+test("a live follower who joins midway has the words from before, never fewer than it was sent, reading the reply once", async () => {
   write("user", "q");
   const reply = write("assistant", "One", { open: true });
+  const reads = fake.count("GET api/session/:id/message/:id");
   const follower = await followed({ live: true });
 
   const delta = (ordinal: number, text: string) =>
@@ -594,6 +595,13 @@ test("a live follower who joins midway has the words from before, and never fewe
   rewrite(reply, words("One two three"), words("four"));
   delta(1, "four");
   await until(() => follower.held.get(reply)?.text === "One two three\nfour");
+
+  // From here only the deltas carry it: the reply isn't read again
+  delta(1, " five");
+  await until(
+    () => follower.held.get(reply)?.text === "One two three\nfour five",
+  );
+  expect(fake.count("GET api/session/:id/message/:id") - reads).toBe(1);
 
   rewrite(reply, words("One two three"), words("four five"));
   fake.complete(session, reply);
