@@ -201,11 +201,26 @@ export const cardOf = (
   asking: number,
   below: number,
   now: number,
+  answerer?: string,
 ): Card => {
   const row = rowOf(session);
   const { badge, title } = agentName(row, coordinator, repositories, slugs);
   const ended = session.state === "ended";
-  const chip = chipOf(row, ended ? 0 : asking, now);
+
+  const chip = chipOf(
+    row,
+    ended ? 0 : asking,
+    now,
+    undefined,
+    undefined,
+    answerer,
+  );
+
+  // What it waits on is its coordinator's to answer, so the card doesn't name it
+  const until =
+    answerer !== undefined && session.state === "waiting"
+      ? undefined
+      : session.until;
 
   return {
     id: session.id,
@@ -217,7 +232,7 @@ export const cardOf = (
     tone: ended ? "neutral" : chip.tone,
     asking: ended ? 0 : asking,
     below,
-    doing: (session.until ?? session.why).trim(),
+    doing: (until ?? session.why).trim(),
     ran:
       ended && session.endedAt !== undefined
         ? clock(

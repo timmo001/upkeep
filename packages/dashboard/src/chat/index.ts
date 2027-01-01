@@ -146,7 +146,7 @@ import {
 } from "../shell/share.ts";
 import { homeContext } from "../shell/home.ts";
 import { uuid } from "../shell/uuid.ts";
-import { askingBy } from "../sessions/nav.ts";
+import { answeringBy, askingBy, waitingFor } from "../sessions/nav.ts";
 import { fetchRepositories } from "../sessions/repositories.ts";
 import { noteFor, reconnecting, type Connection } from "../sessions/watch.ts";
 import { capitalised } from "../sessions/title.ts";
@@ -901,6 +901,10 @@ export class Chat extends LitElement {
   );
 
   private readonly asking = memoised((held: OpenHeld) => askingBy(held.items));
+
+  private readonly answeringOf = memoised((held: OpenHeld) =>
+    answeringBy(held.items),
+  );
 
   /** The coordinators' names the permission prompts say who is asking by. */
   private readonly names = memoised(
@@ -3476,9 +3480,19 @@ export class Chat extends LitElement {
               asking.get(id) ?? 0,
               askingUnder(id, parents, family, asking),
               now,
+              this.answererOf(id),
             ),
           ];
     });
+  }
+
+  /** The name of the coordinator answering a session's permission, when one is. */
+  private answererOf(session: SessionId) {
+    const id = this.answeringOf(this.held).get(session);
+
+    return id === undefined
+      ? undefined
+      : (this.coordinators.get(id)?.name ?? id);
   }
 
   /** The agents the session started where one of them did: a card each, or a fold when there are many. */
@@ -4208,9 +4222,14 @@ export class Chat extends LitElement {
           this.view.family?.get(coordinator.session)?.state === "ended"));
 
     // The card shows only Stop, so assistive technology is told the rest
+    const answerer =
+      session?.state === "waiting" ? this.answererOf(session.id) : undefined;
+
     const sessionState =
       own && session !== undefined
-        ? stateWords(session.state, session.until)
+        ? answerer === undefined
+          ? stateWords(session.state, session.until)
+          : capitalised(waitingFor(answerer))
         : starts
           ? "Not running"
           : "";

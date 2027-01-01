@@ -22,6 +22,7 @@ import {
 } from "@upkeep/api/ids";
 import type { Repository } from "@upkeep/api/repositories";
 import type { Work } from "@upkeep/api/work/Schema";
+import { answering } from "@upkeep/api/held/order";
 import type { Held } from "@upkeep/api/held/Schema";
 import type { Move } from "@upkeep/api/moves/Schema";
 import { since } from "../live/support.ts";
@@ -80,6 +81,7 @@ export const chipOf = (
   now: number,
   move?: Move,
   names?: Names,
+  answerer?: string,
 ) => {
   if (asks > 0)
     return {
@@ -95,6 +97,9 @@ export const chipOf = (
 
   if (row.stopped === true)
     return { chip: "stopped with an error", tone: "danger" as const };
+
+  if (answerer !== undefined && row.state === "waiting")
+    return { chip: waitingFor(answerer), tone: "neutral" as const };
 
   const elapsed = since(row.stateSince, now);
   const words = stateWords(row);
@@ -114,6 +119,8 @@ export interface NavInput {
   readonly unread: ReadonlyMap<CoordinatorId, ReadonlySet<MessageId>>;
   /** How many open permission prompts each session has asked. */
   readonly asking: ReadonlyMap<SessionId, number>;
+  /** The sessions waiting on a permission their coordinator is answering, by that coordinator. */
+  readonly answering?: ReadonlyMap<SessionId, CoordinatorId>;
   /** The repositories the server lists, which agent rows are named after; none when it lists none. */
   readonly repositories: ReadonlyArray<Repository>;
   /** The open work, for the repository a session's work touches. */
@@ -163,7 +170,7 @@ export const shown = (title: string, coordinator: Branch["coordinator"]) => {
 const labelWith = (badge: string | undefined, topic: string) =>
   badge === undefined ? topic : `${badge}\n${topic}`;
 
-/** How many open permission prompts each session has asked, from the open held items. */
+/** How many open permission prompts of the user's each session has asked, from the open held items. */
 export const askingBy = (
   items: ReadonlyArray<Held>,
 ): ReadonlyMap<SessionId, number> => {
@@ -172,12 +179,37 @@ export const askingBy = (
   for (const item of items) {
     const session = item.about.session;
 
-    if (item.kind === "permission" && session !== undefined)
+    if (item.kind === "permission" && !answering(item) && session !== undefined)
       asking.set(session, (asking.get(session) ?? 0) + 1);
   }
 
   return asking;
 };
+
+/** The sessions waiting only on a permission their coordinator is answering, by that coordinator: one that also asks the user says that instead. */
+export const answeringBy = (
+  items: ReadonlyArray<Held>,
+): ReadonlyMap<SessionId, CoordinatorId> => {
+  const asking = askingBy(items);
+  const answerers = new Map<SessionId, CoordinatorId>();
+
+  for (const item of items) {
+    const session = item.about.session;
+
+    if (
+      answering(item) &&
+      item.withCoordinator !== undefined &&
+      session !== undefined &&
+      !asking.has(session)
+    )
+      answerers.set(session, item.withCoordinator.coordinator);
+  }
+
+  return answerers;
+};
+
+/** What a session's state reads while its coordinator answers its permission. */
+export const waitingFor = (name: string) => `waiting for ${name}`;
 
 /**
  * What an agent is called wherever it's listed: its topic, and the name of
@@ -202,6 +234,16 @@ export const agentName = (
   };
 };
 
+/** The name of the coordinator answering a session's permission, when one is. */
+const answererOf = (input: NavInput, session: SessionId) => {
+  const id = input.answering?.get(session);
+
+  return id === undefined
+    ? undefined
+    : (input.branches.find((branch) => branch.coordinator.id === id)
+        ?.coordinator.name ?? id);
+};
+
 const rowItem = (
   node: Node,
   input: NavInput,
@@ -216,6 +258,7 @@ const rowItem = (
     input.now,
     input.moving?.get(row.id),
     input.names,
+    answererOf(input, row.id),
   );
 
   const { badge, title } = agentName(
@@ -304,6 +347,7 @@ export const navOf = (input: NavInput): NavItem[] => {
             input.now,
             input.moving?.get(own.row.id),
             input.names,
+            answererOf(input, own.row.id),
           );
 
     // The coordinator's own session gives its row the state; its agents come under the row

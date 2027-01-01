@@ -7,7 +7,7 @@
  * the Inbox is a number only.
  */
 import * as Coordinators from "@upkeep/api/coordinators/Service";
-import { firstShown } from "@upkeep/api/held/order";
+import { answering, firstShown } from "@upkeep/api/held/order";
 import * as Held from "@upkeep/api/held/Service";
 import { Waiting } from "@upkeep/api/inbox/Schema";
 import * as Inbox from "@upkeep/api/inbox/Service";
@@ -46,7 +46,11 @@ export const reader = Effect.gen(function* () {
   const version = yield* Guard.RunningVersion;
 
   return Effect.gen(function* () {
-    const open = yield* held.list({ states: ["open"] });
+    // A permission a coordinator is answering isn't anything the user is waited on for
+    const open = (yield* held.list({ states: ["open"] })).filter(
+      (item) => !answering(item),
+    );
+
     const items = yield* live.snapshot({});
     const records = yield* coordinators.list();
     const top = firstShown(open);

@@ -97,6 +97,7 @@ import type { Remote } from "../shell/remote.ts";
 import { storedToken, tokenKey } from "../shell/token.ts";
 import { repositoryOf } from "./names.ts";
 import {
+  answeringBy,
   askingBy,
   coordinatorKey,
   navOf,
@@ -1593,6 +1594,24 @@ export class Sessions extends LitElement {
     askingBy(held.items),
   );
 
+  /** The sessions waiting on a permission their coordinator is answering. */
+  private readonly answeringOf = memoised((held: OpenHeld) =>
+    answeringBy(held.items),
+  );
+
+  /** The name of the coordinator answering a row's permission, while the row waits on it. */
+  private answererOf(row: Row) {
+    const id =
+      row.state === "waiting"
+        ? this.answeringOf(this.held).get(row.id)
+        : undefined;
+
+    return id === undefined
+      ? undefined
+      : (this.tree?.branches.find((branch) => branch.coordinator.id === id)
+          ?.coordinator.name ?? id);
+  }
+
   /** The open moves by each session they hold, one slot memoised on the moves list. */
   private readonly movingOf = memoised(heldBy);
 
@@ -1606,6 +1625,7 @@ export class Sessions extends LitElement {
       work: Tree["work"],
       unread: Unread,
       asking: ReadonlyMap<SessionId, number>,
+      answering: ReadonlyMap<SessionId, CoordinatorId>,
       moving: ReadonlyMap<SessionId, Move>,
       names: Names,
       repositories: ReadonlyArray<Repository>,
@@ -1618,6 +1638,7 @@ export class Sessions extends LitElement {
         work,
         unread,
         asking,
+        answering,
         moving,
         names,
         repositories,
@@ -1676,6 +1697,7 @@ export class Sessions extends LitElement {
         tree.work,
         this.unread,
         this.askingOf(this.held),
+        this.answeringOf(this.held),
         this.movingOf(this.movingConsumer.value?.moves ?? noMoves),
         this.namesFor(this.movingConsumer.value?.machines ?? noMachines),
         this.repositories,
@@ -1806,7 +1828,7 @@ export class Sessions extends LitElement {
       >
         <div class="peek">
           <gw-facts
-            .items=${peeked === undefined ? [] : peekFacts(peeked, this.peek?.session, Date.now(), this.peekRepository(peeked), this.namesFor(this.movingConsumer.value?.machines ?? noMachines), this.movingConsumer.value?.keeper)}
+            .items=${peeked === undefined ? [] : peekFacts(peeked, this.peek?.session, Date.now(), this.peekRepository(peeked), this.namesFor(this.movingConsumer.value?.machines ?? noMachines), this.movingConsumer.value?.keeper, this.answererOf(peeked))}
           ></gw-facts>
         </div>
         <gw-button

@@ -6,6 +6,7 @@
  * never overrules a sign of life, and when unsure the calmer status wins.
  */
 import { RequestId } from "@upkeep/api/ids";
+import { answering } from "@upkeep/api/held/order";
 import type { Held } from "@upkeep/api/held/Schema";
 import type { MessageStatus } from "@upkeep/api/requests/Schema";
 import type {
@@ -445,7 +446,9 @@ export const statusOf = (
  */
 export const workStatus = (
   work: Pick<Work, "state" | "updatedAt">,
-  held: ReadonlyArray<Pick<Held, "kind" | "state" | "answer">>,
+  held: ReadonlyArray<
+    Pick<Held, "kind" | "state" | "answer" | "withCoordinator">
+  >,
   owner: boolean,
   now: number,
 ): MessageStatus | undefined => {
@@ -463,7 +466,9 @@ export const workStatus = (
 
   if (owner) {
     const open = new Set(
-      held.flatMap((item) => (item.state === "open" ? [item.kind] : [])),
+      held.flatMap((item) =>
+        item.state === "open" && !answering(item) ? [item.kind] : [],
+      ),
     );
 
     if (work.state === "review" && (open.has("review") || open.has("decision")))

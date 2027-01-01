@@ -34,6 +34,7 @@ import {
   phUser,
 } from "../icons.ts";
 import { capitalised } from "../sessions/title.ts";
+import { answering } from "@upkeep/api/held/order";
 import { sheetName } from "@upkeep/api/pull-requests";
 import { marksUrgent } from "../decisions/view.ts";
 import { keyOf, shortRef } from "../commits/view.ts";
@@ -419,23 +420,25 @@ export const searchOptions = (data: SearchData): ReadonlyArray<OptionItem> => {
       );
     }),
 
-    ...data.held.map((item) =>
-      optionOf(
-        { kind: "held", id: item.id },
-        "decisions",
-        {
-          label: item.title,
-          icon: phTray,
-          description: `${item.kind} · ${nameOf(item.coordinator)}`,
-          ...(marksUrgent(item) && {
-            chip: "urgent",
-            chipTone: "danger" as const,
-          }),
-          keywords: [item.summary, "held, waiting on you, decide"],
-        },
-        1.2 * (marksUrgent(item) ? needsYouWeight : 1),
+    ...data.held
+      .filter((item) => !answering(item))
+      .map((item) =>
+        optionOf(
+          { kind: "held", id: item.id },
+          "decisions",
+          {
+            label: item.title,
+            icon: phTray,
+            description: `${item.kind} · ${nameOf(item.coordinator)}`,
+            ...(marksUrgent(item) && {
+              chip: "urgent",
+              chipTone: "danger" as const,
+            }),
+            keywords: [item.summary, "held, waiting on you, decide"],
+          },
+          1.2 * (marksUrgent(item) ? needsYouWeight : 1),
+        ),
       ),
-    ),
 
     ...data.work
       .filter((item) => item.state !== "done")
@@ -640,6 +643,7 @@ export const linkOptions = (
     ...data.held
       .filter(
         (item) =>
+          !answering(item) &&
           item.about.repo?.toLowerCase() === repo &&
           (number === undefined || item.about.number === Number(number)),
       )

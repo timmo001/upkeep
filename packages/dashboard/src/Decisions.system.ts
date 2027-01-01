@@ -595,6 +595,8 @@ const ViewSchema = Schema.Struct({
   /** The session whose own view the address names, and whether the run has been there. */
   session: Schema.NullOr(Schema.String),
   visited: Schema.Boolean,
+  /** The chat's line for the permissions a coordinator is answering, empty when there's none. */
+  line: Schema.String,
   /** The permission prompts pinned over the chat, the same component as the column's. */
   pinned: Schema.Array(
     Schema.Struct({
@@ -1066,6 +1068,12 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
             ?.querySelector("upkeep-chat")
             ?.shadowRoot?.querySelector("upkeep-permissions[pinned]"),
         ),
+        line:
+          app?.shadowRoot
+            ?.querySelector("upkeep-chat")
+            ?.shadowRoot?.querySelector("upkeep-permissions")
+            ?.shadowRoot?.querySelector("[data-answering]")
+            ?.textContent?.trim() ?? "",
       };
     }),
   drive: async (page, action) => {
@@ -1592,8 +1600,8 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
     const server = serverView(w, ServerView);
 
     // Every run first goes through what a random walk would rarely reach. A
-    // coordinator's request is seen in its session's own view on a phone, then
-    // on its card, and passed on
+    // coordinator's request is a line in its session's own view on a phone,
+    // with no card anywhere, and is then passed on
     const theirs = server.held.find(
       (held) => held.state === "open" && held.withCoordinator !== undefined,
     );
@@ -1609,11 +1617,7 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
       if (view.rightDrawer)
         return [step({ page: { kind: "resize", to: "wide" } })];
 
-      return [
-        view.detail?.id === theirs.id
-          ? step({ server: { pass: theirs.title } })
-          : step(drive<DriveAct, Act>({ kind: "jump", held: theirs.id })),
-      ];
+      return [step({ server: { pass: theirs.title } })];
     }
 
     // The old card is looked at before anything else, so every run sees what it offers this sign-in, then it's answered for it.
@@ -1850,16 +1854,26 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
         "a-wiki-change-is-never-approved-from-a-card",
       ).toEqual(false);
 
-    // A session's own view on a phone, the column shut, shows what its coordinator has
+    // A coordinator's request has no card to be seen anywhere: its session's
+    // own view says so in a line
     const theirs = server.held.find(
       (held) => held.state === "open" && held.withCoordinator !== undefined,
     );
 
-    if (theirs !== undefined && view.session === asking && view.rightDrawer)
+    if (theirs !== undefined) {
       expect(
-        view.pinned.some((card) => card.id === theirs.id),
-        "a-session's-view-shows-what-its-coordinator-has",
-      ).toEqual(true);
+        [...view.rows, ...view.needs.permissions, ...view.pinned].some(
+          (card) => card.id === theirs.id,
+        ) || view.detail?.id === theirs.id,
+        "no-card-while-a-coordinator-has-it",
+      ).toEqual(false);
+
+      if (view.session === asking && view.rightDrawer)
+        expect(
+          view.line,
+          "a-session's-view-says-its-coordinator-is-answering",
+        ).toEqual("General is answering a permission");
+    }
 
     if (!view.present) return;
 
@@ -2262,7 +2276,7 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
       groupsOf(
         entriesOf(
           visible(
-            server.held,
+            server.held.filter((held) => held.withCoordinator === undefined),
             {
               split: splits.find((each) => each === view.split),
               coordinator: undefined,
@@ -2274,7 +2288,7 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
       ).flatMap((group) => group.entries.map((entry) => entry.id)),
     );
     expect(view.count, "count-is-the-rows-shown").toEqual(view.rows.length);
-    // A coordinator's request isn't in Needs you, only in its session's own view
+    // A coordinator's request isn't the user's to be shown or counted
     const own = open.filter((held) => held.withCoordinator === undefined);
 
     expect(snap.heldCount, "header-counts-every-open-item").toEqual(own.length);
@@ -2300,7 +2314,7 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
       "pinned-permissions-are-the-open-ones-when-the-column-is-away",
     ).toEqual(
       view.away
-        ? (view.session === asking ? open : own)
+        ? own
             .filter((held) => held.kind === "permission")
             .map((held) => held.id)
             .toSorted()

@@ -29,8 +29,10 @@ import { createRef, ref } from "lit/directives/ref.js";
 import { phInfo } from "../icons.ts";
 import { modelOf, watchModels } from "../models/picked.ts";
 import { Sheet } from "../search/sheet.ts";
+import { heldContext } from "../shell/held.ts";
 import { movingContext } from "../shell/moves.ts";
 import { namesOf, savedFacts } from "../sessions/moves.ts";
+import { answeringBy, waitingFor } from "../sessions/nav.ts";
 import { capitalised } from "../sessions/title.ts";
 
 /** The remit's non-empty parts, as facts. */
@@ -109,6 +111,11 @@ export class About extends Sheet {
     context: movingContext,
     subscribe: true,
   });
+
+  private readonly held = new ContextConsumer(this, {
+    context: heldContext,
+    subscribe: true,
+  });
   constructor() {
     super();
     this.messages = [];
@@ -182,15 +189,26 @@ export class About extends Sheet {
   }
 
   private agentFacts(session: Session): ReadonlyArray<Fact> {
+    const answerer =
+      session.state === "waiting"
+        ? answeringBy(this.held.value?.items ?? []).get(session.id)
+        : undefined;
+
     return [
       {
         label: "State",
         value:
-          session.state === "idle" && session.stopped !== undefined
-            ? `stopped with an error: ${session.stopped.message}`
-            : session.until === undefined
-              ? session.state
-              : `${session.state}: ${session.until}`,
+          answerer !== undefined
+            ? waitingFor(
+                this.coordinator?.id === answerer
+                  ? this.coordinator.name
+                  : answerer,
+              )
+            : session.state === "idle" && session.stopped !== undefined
+              ? `stopped with an error: ${session.stopped.message}`
+              : session.until === undefined
+                ? session.state
+                : `${session.state}: ${session.until}`,
       },
       { label: "Doing", value: session.why },
       { label: "Role", value: session.role },

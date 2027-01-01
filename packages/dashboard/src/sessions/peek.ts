@@ -14,6 +14,7 @@ import { movedText } from "@upkeep/api/sessions/moved";
 import { modelOf } from "../models/picked.ts";
 import { since } from "../live/support.ts";
 import { type Names, savedFacts } from "./moves.ts";
+import { waitingFor } from "./nav.ts";
 import type { Row } from "./tree.ts";
 
 const pending = "…";
@@ -26,14 +27,24 @@ export const peekFacts = (
   names?: Names,
   /** The machine that holds the session copies. */
   keeper?: string,
+  /** The coordinator answering the session's permission, by name. */
+  answerer?: string,
 ): ReadonlyArray<Fact> => {
   const elapsed = since(row.stateSince, now);
 
-  const named = row.stopped === true ? "stopped with an error" : row.state;
+  const named =
+    answerer !== undefined
+      ? waitingFor(answerer)
+      : row.stopped === true
+        ? "stopped with an error"
+        : row.state;
+
   const state = elapsed === "now" ? named : `${named} for ${elapsed}`;
 
   const until =
-    row.state === "ended" ? undefined : (session?.until ?? row.until);
+    row.state === "ended" || answerer !== undefined
+      ? undefined
+      : (session?.until ?? row.until);
 
   const { activity, contextPct } = row;
 

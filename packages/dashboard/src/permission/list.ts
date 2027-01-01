@@ -7,7 +7,8 @@
  * `within` (the sessions of that chat and its agents), their prompts, so
  * what a subagent asks is answered where he is reading it; with `everywhere`
  * as well, every open prompt that needs him, while the Needs-you column is
- * collapsed or a sheet.
+ * collapsed or a sheet. What a coordinator is answering isn't a card yet: those
+ * chats say so in one quiet line, which shows the card if it's asked for.
  * A prompt is in front of him at every width, and either answers the same
  * held item the same way; the first answer stands wherever it came from. A
  * new prompt fades in, an answered one fades, and what sits under it slides up.
@@ -28,9 +29,10 @@ import "../decisions/card.ts";
 import { leave } from "../decisions/leave.ts";
 import { followLink } from "../decisions/links.ts";
 import { ageText, Entry, type Link } from "../decisions/view.ts";
-import { needsOf } from "../needs/groups.ts";
+import { phCaretDown, phCaretUp } from "../icons.ts";
 import { Sheet, type Services } from "../search/sheet.ts";
 import { type OpenHeld, heldContext } from "../shell/held.ts";
+import { promptsOf } from "./prompts.ts";
 
 /** What sits beside the prompts in the column slides with them: the shadow root they're in. */
 const outerOf = (root: Node) => (root instanceof ShadowRoot ? root : undefined);
@@ -43,6 +45,7 @@ export class Permissions extends Sheet implements AnswerHost {
     everywhere: { type: Boolean },
     names: { attribute: false },
     needing: { state: true },
+    peeked: { state: true },
   };
 
   static override readonly styles = css`
@@ -57,6 +60,45 @@ export class Permissions extends Sheet implements AnswerHost {
       margin: 0;
       padding: 0;
       list-style: none;
+    }
+
+    /* A coordinator has it: one quiet line, and nothing here looks as if it needs the user */
+    .answering {
+      margin: 0;
+      border-block-start: 1px solid var(--gw-color-border-quiet, GrayText);
+      background: var(
+        --gw-color-surface-lower,
+        var(--gw-color-surface-default)
+      );
+    }
+
+    .answering button {
+      display: flex;
+      gap: var(--gw-space-2, 0.5rem);
+      align-items: center;
+      box-sizing: border-box;
+      width: 100%;
+      min-block-size: var(--gw-target-min, 2.75rem);
+      padding: var(--gw-space-1, 0.25rem) var(--gw-space-3, 0.75rem);
+      border: 0;
+      background: none;
+      color: var(--gw-color-text-secondary, GrayText);
+      font: inherit;
+      font-size: var(--gw-font-size-s, 0.875rem);
+      text-align: start;
+      cursor: pointer;
+    }
+
+    .answering button:focus-visible {
+      outline: 2px solid var(--gw-color-focus, Highlight);
+      outline-offset: -2px;
+    }
+
+    .answering svg {
+      flex: none;
+      inline-size: 1rem;
+      block-size: 1rem;
+      fill: currentColor;
     }
 
     li {
@@ -102,11 +144,15 @@ export class Permissions extends Sheet implements AnswerHost {
   /** The coordinators' names, from whoever draws the list: it follows no feed of its own. */
   declare names: ReadonlyMap<CoordinatorId, string>;
   declare private needing: OpenHeld;
+  /** The prompts a coordinator is answering whose cards were asked for from their line. */
+  declare private peeked: ReadonlySet<HeldId>;
 
   private readonly answers = new HeldAnswers(this);
   /** The prompts drawn last, so one that arrives later fades in and the rest slide to make room. */
   private drawn: ReadonlySet<HeldId> | undefined;
   private visible: ReadonlyArray<Held> = [];
+  /** The prompts here that a coordinator is answering: a line, not cards, until asked for. */
+  private answering: ReadonlyArray<Held> = [];
   private slide: (() => void) | undefined;
 
   constructor() {
@@ -117,6 +163,7 @@ export class Permissions extends Sheet implements AnswerHost {
     this.everywhere = false;
     this.names = new Map();
     this.needing = { items: [], connection: "unpaired" };
+    this.peeked = new Set();
 
     new ContextConsumer(this, {
       context: heldContext,
@@ -150,32 +197,17 @@ export class Permissions extends Sheet implements AnswerHost {
     );
   }
 
-  /** The prompts shown: the open ones, answered-here ones kept until they've left, in the sessions asked for. */
-  private shown() {
-    const { within, everywhere } = this;
-    const items = this.answers.shown(this.needing.items);
-
-    if (within === undefined) return needsOf(items).permissions;
-
-    const here = items.filter(
-      (item) =>
-        item.kind === "permission" &&
-        item.state === "open" &&
-        item.about.session !== undefined &&
-        within.has(item.about.session),
-    );
-
-    // A session's own view shows what a coordinator has too; Needs you doesn't
-    return everywhere
-      ? [
-          ...needsOf(items).permissions,
-          ...here.filter((item) => item.withCoordinator !== undefined),
-        ]
-      : here;
-  }
-
   override willUpdate() {
-    this.visible = this.shown();
+    const { within, everywhere, peeked } = this;
+
+    const prompts = promptsOf(this.answers.shown(this.needing.items), {
+      within,
+      everywhere,
+      peeked,
+    });
+
+    this.answering = prompts.held;
+    this.visible = prompts.cards;
 
     const list = this.renderRoot.querySelector("ul");
 
@@ -209,60 +241,100 @@ export class Permissions extends Sheet implements AnswerHost {
       }
   }
 
+  /** The one quiet line for what a coordinator is answering, which shows and hides its cards. */
+  private answeringLine() {
+    const held = this.answering;
+
+    if (held.length === 0) return nothing;
+
+    const names = new Set(
+      held.flatMap((item) => {
+        const id = item.withCoordinator?.coordinator;
+
+        return id === undefined ? [] : [this.names.get(id) ?? id];
+      }),
+    );
+
+    const who = names.size === 1 ? `${[...names][0]} is` : "Coordinators are";
+
+    const what =
+      held.length === 1 ? "a permission" : `${held.length} permissions`;
+
+    const open = held.every((item) => this.peeked.has(item.id));
+
+    return html`<p class="answering" role="status">
+      <button
+        type="button"
+        data-answering
+        aria-expanded=${open ? "true" : "false"}
+        @click=${() => {
+          this.peeked = new Set(open ? [] : held.map((item) => item.id));
+        }}
+      >
+        ${who} answering ${what}
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d=${open ? phCaretUp : phCaretDown}></path>
+        </svg>
+      </button>
+    </p>`;
+  }
+
   override render() {
     const permissions = this.visible;
+    const line = this.answeringLine();
 
-    if (permissions.length === 0) return nothing;
+    if (permissions.length === 0) return line;
 
     const now = Date.now();
 
-    return html`<ul data-permissions aria-label="Permissions">
-      ${repeat(
-        permissions,
-        (item) => item.id,
-        (item) => {
-          const entry = Entry.Held({ id: item.id, item });
+    return html`${line}
+      <ul data-permissions aria-label="Permissions">
+        ${repeat(
+          permissions,
+          (item) => item.id,
+          (item) => {
+            const entry = Entry.Held({ id: item.id, item });
 
-          return html`<li
-            data-key=${item.id}
-            data-held=${item.id}
-            data-kind="permission"
-          >
-            <upkeep-held-card
-              .entry=${entry}
-              .name=${this.names.get(item.coordinator) ?? item.coordinator}
-              .age=${ageText(now, DateTime.toEpochMillis(item.createdAt))}
-              .expanded=${true}
-              .busy=${this.answers.busy.has(item.id)}
-              .failed=${this.answers.failures.get(item.id)}
-              .sending=${this.answers.sending.get(item.id)}
-              .sent=${this.answers.sent.get(item.id)}
-              @answer=${(event: CustomEvent<CardAnswer>) =>
-                this.answers.answer(item, event.detail)}
-              @preview=${() => this.answers.preview(item)}
-              @send=${(event: CustomEvent<InboxPayload>) =>
-                this.answers.send(item, event.detail)}
-              @cancel-send=${() => this.answers.cancelSending(item.id)}
-              @open-link=${(event: CustomEvent<Link>) =>
-                followLink(
-                  event.detail,
-                  item.coordinator,
-                  this.open.value,
-                  this.selected.value,
-                )}
-              @open-chat=${() => {
-                const open = this.open.value;
+            return html`<li
+              data-key=${item.id}
+              data-held=${item.id}
+              data-kind="permission"
+            >
+              <upkeep-held-card
+                .entry=${entry}
+                .name=${this.names.get(item.coordinator) ?? item.coordinator}
+                .age=${ageText(now, DateTime.toEpochMillis(item.createdAt))}
+                .expanded=${true}
+                .busy=${this.answers.busy.has(item.id)}
+                .failed=${this.answers.failures.get(item.id)}
+                .sending=${this.answers.sending.get(item.id)}
+                .sent=${this.answers.sent.get(item.id)}
+                @answer=${(event: CustomEvent<CardAnswer>) =>
+                  this.answers.answer(item, event.detail)}
+                @preview=${() => this.answers.preview(item)}
+                @send=${(event: CustomEvent<InboxPayload>) =>
+                  this.answers.send(item, event.detail)}
+                @cancel-send=${() => this.answers.cancelSending(item.id)}
+                @open-link=${(event: CustomEvent<Link>) =>
+                  followLink(
+                    event.detail,
+                    item.coordinator,
+                    this.open.value,
+                    this.selected.value,
+                  )}
+                @open-chat=${() => {
+                  const open = this.open.value;
 
-                open?.leaveThen(() => {
-                  this.selected.value?.select(item.coordinator);
-                  open.open("chat");
-                });
-              }}
-            ></upkeep-held-card>
-          </li>`;
-        },
-      )}
-    </ul>`;
+                  open?.leaveThen(() => {
+                    this.selected.value?.select(item.coordinator);
+                    open.open("chat");
+                  });
+                }}
+              ></upkeep-held-card>
+            </li>`;
+          },
+        )}
+      </ul>`;
   }
 }
 

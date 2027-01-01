@@ -267,7 +267,9 @@ about it.
 
 The left column loads once, then each change touches one row. A session nothing
 owned shows under General with a mark. A row's chip says what its agent is
-doing and for how long; an agent waiting on a permission says so in red.
+doing and for how long; an agent waiting on a permission of yours says so in
+red, and one waiting while a coordinator answers says it's waiting for that
+coordinator.
 
 An agent's row says its topic: the session's title without its prefix, with a
 capital. Where the agent works in a repository, found from its folder (a
@@ -417,11 +419,14 @@ so repeats don't pile up.
 
 A permission request is asked of the session's coordinator first: General for
 a coordinator's own, and General again when the owning coordinator can't be
-woken. It may allow it once, deny it or pass it on, saying why. Until then the
-request is in Decisions and in the session's own view, with who has it and until
-when, and you can answer it there, but it isn't in Needs you or the Inbox and
-nothing notifies you. After 5 minutes, or at once when no coordinator can be
-woken, it comes to you, saying why. General's own requests come straight to you.
+woken. It may allow it once, deny it or pass it on, saying why. Until then it
+isn't yours: there's no card in Decisions or a chat, no count, no "permission"
+label and no notification. The chat it belongs to has one line, "General is
+answering a permission", which shows the card, with who has it and until when,
+if you want to answer it now. After 5 minutes, when the coordinator passes it
+on, or at once when no coordinator can be woken, it comes to you, saying why.
+The server decides when, not the clock of the device you're looking at.
+General's own requests come straight to you.
 
 Some requests are yours alone, however they're asked: one on your always-ask
 list (one OpenCode marks as required), anything that could bring down Home

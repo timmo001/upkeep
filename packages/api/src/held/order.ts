@@ -76,6 +76,12 @@ export const categoryOf = (item: Held): Exclude<Category, "handover"> => {
   }
 };
 
+/** A permission its coordinator is still answering: nothing says it needs the user until the server passes it on. */
+export const answering = (item: {
+  readonly kind: string;
+  readonly withCoordinator?: unknown;
+}) => item.kind === "permission" && item.withCoordinator !== undefined;
+
 /** The open item Decisions shows first: the first, in `heldOrder`, of the first group that has one. */
 export const firstShown = (items: ReadonlyArray<Held>): Held | undefined => {
   const open = heldOrder(items).filter((item) => item.state === "open");

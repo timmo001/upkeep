@@ -46,6 +46,7 @@ import type { Segment } from "@timmo001/groundwork-ui/gw-segmented.ts";
 import { GwSheet } from "@timmo001/groundwork-ui/gw-sheet.ts";
 import * as Infra from "@upkeep/api/infra/Service";
 import * as HeldService from "@upkeep/api/held/Service";
+import { answering } from "@upkeep/api/held/order";
 import type { Held, InboxPayload } from "@upkeep/api/held/Schema";
 import { type CoordinatorId, HeldId } from "@upkeep/api/ids";
 import { defaultScope, type Scope } from "@upkeep/api/pull-requests";
@@ -618,10 +619,10 @@ export class Decisions extends Sheet implements AnswerHost {
     }).pipe(Effect.ignore);
   }
 
-  /** Everything open and unread, minus what was just answered here. */
+  /** Everything open and unread, minus what was just answered here and the permissions a coordinator is answering. */
   private all() {
     return this.entries(
-      this.answers.shown(this.needing.items),
+      this.answers.shown(this.needing.items).filter((item) => !answering(item)),
       this.roster.handovers,
     );
   }
