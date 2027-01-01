@@ -1794,6 +1794,15 @@ export class Chat extends LitElement {
 
     const badges = () => this.followRepos();
 
+    const coordinatorSession = (coordinator: CoordinatorId) =>
+      this.coordinators.get(coordinator)?.session;
+
+    /** Where the sessions listed have to reach back to: the oldest message shown, or the session's start. */
+    const oldest = (session: Session) =>
+      (this.following === id
+        ? this.view.transcript.messages[0]?.at
+        : undefined) ?? session.startedAt;
+
     return Effect.gen(function* () {
       const sessions = yield* SessionsService.Service;
       const works = yield* WorkService.Service;
@@ -1918,11 +1927,21 @@ export class Chat extends LitElement {
 
       // The coordinator's sessions, which the agents this one started are among; what changed while they loaded goes over them
       const kindred = Effect.gen(function* () {
+        // Only those still going, and those that lasted into what's shown
         const all = yield* sessions.list({
           coordinator: session.owner.coordinator,
+          since: oldest(session),
         });
 
-        family(all);
+        // The coordinator's own may have ended before that, and the box asks whether it has
+        const own = coordinatorSession(session.owner.coordinator);
+
+        const ownSession =
+          own === undefined || own === id || all.some((each) => each.id === own)
+            ? Option.none<Session>()
+            : yield* Effect.option(sessions.get({ session: own }));
+
+        family([...all, ...Option.toArray(ownSession)]);
 
         // What a waiting start became is asked for by its own id: it's under another coordinator when its own retired
         next = (
@@ -1938,7 +1957,8 @@ export class Chat extends LitElement {
         earlyKin.length = 0;
       });
 
-      yield* Effect.all([older, ownWork, kindred], {
+      // Which sessions to list goes by the oldest message, so the older are read first
+      yield* Effect.all([Effect.andThen(older, kindred), ownWork], {
         concurrency: "unbounded",
         discard: true,
       });
@@ -1983,6 +2003,9 @@ export class Chat extends LitElement {
           onSuccess: (page) => page,
         }),
         Effect.tap((page) => Effect.sync(() => this.prependOlder(id, page))),
+        Effect.tap((page) =>
+          page === undefined ? Effect.void : this.olderKin(id),
+        ),
         Effect.ensuring(
           Effect.sync(() => {
             if (this.following === id) this.loadingOlder = false;
@@ -1990,6 +2013,45 @@ export class Chat extends LitElement {
         ),
       ),
     );
+  }
+
+  /** Lists the sessions again, back to the oldest message shown: older messages can name agents that ended before the last listing reached. */
+  private olderKin(id: SessionId) {
+    return Effect.gen({ self: this }, function* () {
+      const { session, transcript, family } = this.view;
+      const since = transcript.messages[0]?.at;
+
+      if (
+        this.following !== id ||
+        session === undefined ||
+        family === undefined ||
+        since === undefined
+      )
+        return;
+
+      const sessions = yield* SessionsService.Service;
+
+      const all = yield* sessions.list({
+        coordinator: session.owner.coordinator,
+        since,
+      });
+
+      this.revise(id, (view) => {
+        const known = view.family ?? new Map<SessionId, Session>();
+        const found = all.filter((each) => !known.has(each.id));
+
+        // They're older ones, not agents started since the chat was opened
+        for (const each of found) this.knownAgents?.add(each.id);
+
+        return {
+          ...view,
+          family: new Map([
+            ...known,
+            ...found.map((each) => [each.id, each] as const),
+          ]),
+        };
+      });
+    }).pipe(Effect.ignore);
   }
 
   /** Puts an older page, when one was read, in front of what's shown, keeping what's being read where it is. */

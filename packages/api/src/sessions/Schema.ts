@@ -358,6 +358,8 @@ export const SessionFilter = Schema.Struct({
   run: Schema.optionalKey(RunId),
   /** The sessions that took over from this one. */
   replaces: Schema.optionalKey(SessionId),
+  /** Every session still going, and those that ended at this moment or after it. */
+  since: Schema.optionalKey(Instant),
 });
 
 export interface SessionFilter extends Schema.Schema.Type<

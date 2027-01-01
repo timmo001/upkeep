@@ -4630,6 +4630,38 @@ test("list filters, search finds by title and why for one coordinator, and chang
   expect(result.one).toHaveLength(1);
 });
 
+test("a list's since keeps those still going and those ended at it or later", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      yield* ready;
+
+      const sessions = yield* Service;
+      const over = yield* begin({ title: "Over" });
+      const going = yield* begin({ title: "Going" });
+
+      yield* sessions.observe({ session: over.id, state: "ended" });
+
+      const at = (yield* sessions.get({ session: over.id })).endedAt;
+
+      if (at === undefined) return yield* Effect.die("not ended");
+
+      return {
+        over,
+        going,
+        atEnd: yield* sessions.list({ since: at }),
+        after: yield* sessions.list({
+          since: DateTime.add(at, { milliseconds: 1 }),
+        }),
+      };
+    }),
+  );
+
+  expect(result.atEnd.map((session) => session.id).toSorted()).toEqual(
+    [result.over.id, result.going.id].toSorted(),
+  );
+  expect(result.after.map((session) => session.id)).toEqual([result.going.id]);
+});
+
 const reviewOf = (session: SessionId, title: string) =>
   Held.Service.use((held) =>
     held.hold({

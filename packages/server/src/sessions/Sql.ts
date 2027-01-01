@@ -3931,6 +3931,11 @@ export const layerSql = Layer.effectContext(
         ...(input.replaces === undefined
           ? []
           : [sql`replaces = ${input.replaces}`]),
+        ...(input.since === undefined
+          ? []
+          : [
+              sql`(state != 'ended' OR ended_at IS NULL OR ended_at >= ${DateTime.formatIso(input.since)})`,
+            ]),
       ];
 
       const rows =
