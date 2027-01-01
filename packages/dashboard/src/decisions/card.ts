@@ -98,6 +98,22 @@ const answerFirst = [
   "gw-input",
 ];
 
+/** Why a permission is the user's alone, as its card finishes the sentence. */
+const reasons: Record<TheirReason, string> = {
+  listed: "it's on your list",
+  "home-assistant": "it could bring down Home Assistant",
+  machine: "it could turn a machine off",
+  stops: "it could stop something that's running",
+  comment: "it posts a comment, reply or review",
+  "pull-request": "it opens or edits a pull request",
+  unrecorded: "it isn't on record",
+};
+
+const onlyYou = (reason: TheirReason | undefined) =>
+  reason === undefined
+    ? `Only you can answer this, so there's no "Always allow".`
+    : `Only you can answer this, with no "Always allow": ${reasons[reason]}.`;
+
 /** Who has a permission before the user and until when, or why it reached them. */
 export const whoHasIt = (
   item: Held,
@@ -953,22 +969,7 @@ export class HeldCard extends LitElement {
       </gw-row>`;
   }
 
-  /** Why a permission is the user's alone, as its card finishes the sentence. */
-  reasons: Record<TheirReason, string> = {
-    listed: "it's on your list",
-    "home-assistant": "it could bring down Home Assistant",
-    machine: "it could turn a machine off",
-    stops: "it could stop something that's running",
-    comment: "it posts a comment, reply or review",
-    "pull-request": "it opens or edits a pull request",
-    unrecorded: "it isn't on record",
-  };
-
-  onlyYou = (reason: TheirReason | undefined) =>
-    reason === undefined
-      ? `Only you can answer this, so there's no "Always allow".`
-      : `Only you can answer this, with no "Always allow": ${reasons[reason]}.`;
-
+  /** Who has a permission, and why one is the user's alone, before they press. */
   private asked(item: Held) {
     // It's the item's own coordinator, or General
     const who = whoHasIt(item, (id) =>

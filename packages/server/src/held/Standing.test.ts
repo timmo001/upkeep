@@ -164,7 +164,7 @@ test("limit 1: what's on the list, and what brings Home Assistant down, never ge
 
 test("a card says why it's the user's alone, whatever the worker says", async () => {
   /** What a worker sends, with a reason it has no business giving. */
-  const prompt = (asked: Asked): NewHeld["permission"] => ({
+  const prompt = (asked: Asked): NonNullable<NewHeld["permission"]> => ({
     id: asked.request,
     sentence: "Do it",
     tool: "shell",
@@ -177,6 +177,14 @@ test("a card says why it's the user's alone, whatever the worker says", async ()
     ...(asked.required === true && { required: true }),
     reason: "listed",
   });
+
+  /** A tool of Home Assistant's server, marked by OpenCode's side. */
+  const marked = (action: string) =>
+    Struct.assign(tool("home-assistant.tool", "", {}, { required: true }), {
+      action,
+      resources: ["*"],
+      input: { entry_id: "hue:8K2M" },
+    });
 
   const ways: ReadonlyArray<readonly [TheirReason | undefined, Asked]> = [
     [undefined, shell("ha-bridge automation reload")],
@@ -197,11 +205,10 @@ test("a card says why it's the user's alone, whatever the worker says", async ()
     ],
     [
       "home-assistant",
-      {
-        ...tool("home-assistant.restart", "", {}),
+      Struct.assign(tool("home-assistant.restart", "", {}), {
         action: "home-assistant_homeassistant__restart",
         resources: ["*"],
-      },
+      }),
     ],
     [
       "home-assistant",
@@ -210,32 +217,9 @@ test("a card says why it's the user's alone, whatever the worker says", async ()
     ["machine", shell("sudo reboot")],
     ["stops", shell("mise run stop")],
     // Marked by OpenCode's side: its list, unless it's Home Assistant's too
-    [
-      "listed",
-      {
-        ...tool("home-assistant.diagnostics", "", {}, { required: true }),
-        action: "home-assistant_diagnostics__get_diagnostics",
-        resources: ["*"],
-      },
-    ],
-    [
-      "listed",
-      {
-        ...tool("home-assistant.reload", "", {}, { required: true }),
-        action: "home-assistant_config__reload_config_entry",
-        resources: ["*"],
-        input: { entry_id: "hue:8K2M" },
-      },
-    ],
-    [
-      "home-assistant",
-      {
-        ...tool("home-assistant.delete", "", {}, { required: true }),
-        action: "home-assistant_config__delete_config_entry",
-        resources: ["*"],
-        input: { entry_id: "hue:8K2M" },
-      },
-    ],
+    ["listed", marked("home-assistant_diagnostics__get_diagnostics")],
+    ["listed", marked("home-assistant_config__reload_config_entry")],
+    ["home-assistant", marked("home-assistant_config__delete_config_entry")],
     [
       "home-assistant",
       shell("ha-bridge homeassistant restart", { required: true }),
@@ -256,7 +240,7 @@ test("a card says why it's the user's alone, whatever the worker says", async ()
       yield* held.asked(other);
 
       const unrecorded = yield* Effect.forEach(
-        [unseen, { ...other, resources: ["git log"] }],
+        [unseen, Struct.assign(other, { resources: ["git log"] })],
         (asked) =>
           held.hold({
             key: `permission:${asked.session}:${asked.request}`,
