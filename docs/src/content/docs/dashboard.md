@@ -480,43 +480,46 @@ what it covers before you give it:
 Where every command in a line can be named, and for a tool or a folder, two
 answers end by themselves:
 
-- **Allow every** `ffmpeg` and `grep` **from this agent until it ends**. A fresh
+- **Allow every** `cat` and `grep` **from this agent until it ends**. A fresh
   session of a coordinator is another agent.
 - Below **Deny**, the same **on this work until it's done**, for any agent on it.
 
 A command is named as:
 
-- A plainly named program, with any files and options, so it can overwrite
-  files. Never one that runs what it's given, such as a shell, an interpreter,
-  `env`, `sudo`, `ssh`, `xargs`, `docker`, a script by path, `gh` or `curl`, nor
-  one that removes, moves or stops, such as `rm`, `mv`, `chmod` or `kill`.
-  `find` and `sed` are covered only without what would make them run or write
-  something else.
+- A program on a short list of ones that only read, print or render: `cat`,
+  `head`, `tail`, `wc`, `ls`, `stat`, `du`, `df`, `cut`, `tr`, `grep` and `jq`
+  with any options, and `file`, `diff`, `sort`, `uniq`, `rg`, `find`, `sed -n`
+  and `ffprobe` only with options known to write, delete and run nothing. An
+  option that isn't known, or a shortened long one, means the exact answer only.
+  So does every other program, `ffmpeg` among them, and a program given by path.
 - The everyday `git`, `bun` and `mise` commands a saved answer names, such as
   `git commit`, without needing a repository. Never one that forces or deletes.
-  `bun` and `mise` run what a folder holds, so outside the agent's own folder
-  only in a repository Upkeep tracks. A push publishes, so `git push` and
-  `dot git commit --push` count only in a repository Upkeep tracks or the work
-  names, or in the agent's own folder when `origin` is your own repository and no
-  fork. Elsewhere it's the exact answer only, and the card says why.
+  Each can run what its folder's files or settings say, so they count only in
+  the agent's own folder or a repository Upkeep tracks or the work names. A push
+  publishes, so `git push` and `dot git commit --push` count only in a tracked or
+  work-named repository, or in the agent's own folder when `origin` is your own
+  repository and no fork. Elsewhere it's the exact answer only, and the card says
+  why.
 - The commands of a program that only read or render: `termctrl markers`,
   `show`, `video` and `list`, never `start`, `send` or keys sent with `show`.
-- `--help` or `--version` on its own, `which` and `command -v`. Every such answer
-  covers these too. A program Upkeep's lists don't name is asked this way only
-  as the whole line, as a script that reads no flags would just run.
+  `video` writes over the file it's told to, so only one named as a video.
+- `--help` or `--version` on its own, for a program named above, and `which` and
+  `command -v`. Every such answer covers these too.
 
 `timeout`, `nice`, `ionice`, `nohup` and `time` are looked through to the command
 inside.
 
 A tool's answer covers only a few Code Mode tools, each placed by what it does,
 and a new one is refused until it's placed: cloning, forking and creating a
-private repository with `gh`, cancelling a workflow run, and local `git` that
-loses nothing (`pr_checkout`, `add`, `clone`, `fetch`, `switch`, `worktree_add`,
-`stash_push`, `stash_apply` and `dot git_commit`). Never a call that forces,
-deletes, amends or pushes, and never a tool that merges, publishes, releases,
-touches secrets, access or visibility, archives, edits or deletes a repository,
-restarts or stops anything, or clicks, types or runs something in an app or
-browser.
+private repository with `gh`, cancelling a workflow run in your own repository,
+and local `git` that loses nothing (`pr_checkout`, `add`, `clone`, `fetch`,
+`switch`, `worktree_add`, `stash_push`, `stash_apply` and `dot git_commit`).
+`add`, `switch`, `stash_push`, `stash_apply` and `dot git_commit` count only in
+the agent's own folder or a tracked or work-named repository. Never a call that
+forces, deletes, amends, pushes or prunes, and never a tool that merges,
+publishes, releases, touches secrets, access or visibility, archives, edits or
+deletes a repository, restarts or stops anything, or clicks, types or runs
+something in an app or browser.
 
 Each later request is still read afresh: it asks again when any command in it
 isn't covered, or when it's yours alone.

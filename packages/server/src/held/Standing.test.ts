@@ -31,10 +31,10 @@ const lib = repoSlug("timmo001/lib");
 
 /** An answer for a while's detail, and what every one of them covers too. */
 const forAWhile =
-  "Any files and options, so it can overwrite files. What's always yours still asks.";
+  "Any files, but not to force, delete, write over one or run something else. What's always yours still asks.";
 
 const asksToo =
-  "Like every answer that ends, it also covers `which`, `command -v` and asking a program for `--help` or `--version`.";
+  "Like every answer that ends, it also covers `which`, `command -v` and asking a program on Upkeep's list for `--help` or `--version`.";
 
 const run = <A, E>(
   body: Effect.Effect<
@@ -1083,8 +1083,7 @@ test("no secret is written to the database or shown on a label", async () => {
 /** An agent in a scratch folder, which no repository is known for. */
 const folder = "/tmp/opencode/music-four/bs";
 
-const piped =
-  "ffmpeg -hide_banner -i a.wav -af astats -f null - 2>&1 | grep -E 'RMS|Peak'";
+const piped = "cat -n a.log 2>&1 | grep -E 'RMS|Peak'";
 
 const scratch = (command: string, extra: Partial<Asked> = {}): Asked => ({
   ...Struct.omit(shell(command), ["root", "repository", "pushRepository"]),
@@ -1129,7 +1128,7 @@ test("with no repository, the exact command lasts for that folder on that machin
 
   const choice = result.card.choices.find((each) => each.id === "allow-folder");
 
-  expect(choice?.label).toStartWith("Always allow only `ffmpeg ");
+  expect(choice?.label).toStartWith("Always allow only `cat ");
   expect(choice?.label).toEndWith("` in this folder");
   expect(choice?.detail).toBe(
     `Only these exact words, from \`${folder}\` on desk.`,
@@ -1187,22 +1186,20 @@ test("allow for covers every call of those programs from that agent, and a line 
         card,
         saved,
         covered: yield* covering([
-          scratch("ffmpeg -y -i b.wav c.flac | grep -c x"),
+          scratch("cat b.log c.log | grep -c x"),
           scratch("grep -r x ."),
-          shell("ffmpeg -version"),
-          scratch("timeout 5 ffmpeg -version", {
-            machine: machine("laptop"),
-          }),
+          shell("cat -v a"),
+          scratch("timeout 5 cat a", { machine: machine("laptop") }),
         ]),
         asks: yield* covering([
-          scratch("ffmpeg -version | rm a"),
-          scratch("ffmpeg -i $(ls) b.wav"),
-          scratch("sudo ffmpeg -version"),
-          scratch("ffmpeg -version\nrm a"),
-          scratch("ffmpeg -version | sort"),
-          scratch("ffmpeg -version", { required: true }),
+          scratch("cat a | rm a"),
+          scratch("cat $(ls)"),
+          scratch("sudo cat a"),
+          scratch("cat a\nrm a"),
+          scratch("cat a | sort"),
+          scratch("cat a", { required: true }),
           scratch("git push origin main"),
-          scratch("ffmpeg -version", other),
+          scratch("cat a", other),
           scratch("", {
             action: "external_directory",
             resources: ["/srv/data/*"],
@@ -1222,10 +1219,10 @@ test("allow for covers every call of those programs from that agent, and a line 
     "allow-until-done",
   ]);
   expect(result.card.choices[2]?.label).toBe(
-    "Allow every `ffmpeg` and `grep` from this agent until it ends",
+    "Allow every `cat` and `grep` from this agent until it ends",
   );
   expect(result.card.choices[4]?.label).toBe(
-    "Allow every `ffmpeg` and `grep` on this work until it's done",
+    "Allow every `cat` and `grep` on this work until it's done",
   );
   expect(result.card.choices[2]?.detail).toBe(`${forAWhile} ${asksToo}`);
   expect(result.saved.session).toBe(session);
@@ -1344,7 +1341,7 @@ test("only the user's own answer allows for an agent or a work", async () => {
 test("a line that only asks about a program offers that, and any answer for a while covers asking", async () => {
   const result = await run(
     Effect.gen(function* () {
-      const help = scratch("rm --help");
+      const help = scratch("sed --help");
       const { card } = yield* ask(help);
       const saved = yield* save(yield* onWork(), "allow-agent");
 
@@ -1352,19 +1349,23 @@ test("a line that only asks about a program offers that, and any answer for a wh
         card,
         saved,
         covered: yield* covering([
-          scratch("rm --help; which sh"),
-          scratch("ssh --version | grep -c x"),
+          scratch("sed --help; which sh"),
+          scratch("ffprobe --version | grep -c x"),
         ]),
-        asks: yield* covering([scratch("rm a --help"), scratch("rm --help x")]),
+        asks: yield* covering([
+          scratch("my-deploy --help"),
+          scratch("sed a --help"),
+          scratch("sed --help x"),
+        ]),
       };
     }),
   );
 
   expect(result.card.choices.map((each) => each.label)).toContain(
-    "Allow asking `rm` for `--help` or `--version` from this agent until it ends",
+    "Allow asking `sed` for `--help` or `--version` from this agent until it ends",
   );
   expect(result.covered).toEqual([result.saved.id, result.saved.id]);
-  expect(result.asks).toEqual([undefined, undefined]);
+  expect(result.asks).toEqual([undefined, undefined, undefined]);
 });
 
 test("a card with a lasting answer and no allow for says why not", async () => {

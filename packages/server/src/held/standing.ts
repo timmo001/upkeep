@@ -310,7 +310,7 @@ const folderDetail = (action: string, folder: string, machine: string) =>
 
 /** What every answer for a while covers beside what its label names. */
 const asksToo =
-  "Like every answer that ends, it also covers `which`, `command -v` and asking a program for `--help` or `--version`.";
+  "Like every answer that ends, it also covers `which`, `command -v` and asking a program on Upkeep's list for `--help` or `--version`.";
 
 /** Where a tool's answer covers less than every call of it. */
 const narrowed = new Map([
@@ -383,9 +383,13 @@ const limitedWords = (kinds: ReadonlyArray<string>) => {
     ? " Pushes only to your own repository, or one Upkeep tracks or the work names."
     : "";
 
+  const renders = main.includes("shell termctrl")
+    ? " `termctrl video` writes the video it names."
+    : "";
+
   return {
     what: `every ${label}`,
-    detail: `Any files and options, so it can overwrite files. ${theirs}${also === undefined ? "" : ` ${also}`}${pushing} ${asksToo}`,
+    detail: `Any files, but not to force, delete, write over one or run something else. ${theirs}${also === undefined ? "" : ` ${also}`}${pushing}${renders} ${asksToo}`,
   };
 };
 

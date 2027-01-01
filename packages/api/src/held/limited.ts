@@ -1,10 +1,12 @@
 /**
  * What an answer that ends with its agent or its work may cover: every call of
- * a program, a tool or a folder, whatever it's given. Each later request is
- * read afresh by the same rules, and it says no when it can't tell.
+ * a program, a tool or a folder that it's known to be safe for. Each later
+ * request is read afresh by the same rules, and it says no when it can't tell.
  */
-import { Predicate } from "effect";
+import type { Schema } from "effect";
+
 import {
+  fieldsOf,
   isShell,
   type KindRequest,
   lastingCommand,
@@ -18,163 +20,249 @@ import { commandsOf, unwrap } from "./shell.ts";
 
 const words = (text: string) => new Set(text.split(" "));
 
+type Reads = (args: ReadonlyArray<string>) => boolean;
+
+/** No option of it writes, deletes or runs anything. */
+const whatever: Reads = () => true;
+
 /**
- * Programs no such answer covers: they run whatever they're given, change or
- * stop things, act as the user somewhere, or aren't well enough known to say.
- * Anything doubtful goes here.
+ * For a program with options that do more than read: only these, written out in
+ * full, as GNU takes any start of a long option's name.
  */
-const never = words(
-  // Shells and interpreters
-  "sh bash zsh dash fish ksh csh tcsh nu pwsh busybox toybox " +
-    "python pypy node nodejs deno bun bunx ruby irb perl php lua luajit " +
-    "julia r rscript tclsh wish expect guile racket scheme sbcl ghci runghc " +
-    "runhaskell scala kotlin groovy java jshell jar osascript blood ocaml " +
-    "elixir iex erl escript clojure bb swift dart " +
-    // Builds, package managers and task runners
-    "go cargo rustc rustup zig nim v gcc g++ cc c++ clang tcc as ld make " +
-    "gmake just task ninja meson cmake ctest scons rake gradle gradlew mvn " +
-    "ant bazel mise asdf direnv npm npx pnpm pnpx yarn corepack aube pip pipx " +
-    "uv uvx poetry conda gem bundle bundler composer nuget dotnet msbuild tsc " +
-    "tsx esbuild vite vitest jest pytest tox nox playwright turbo nx lerna " +
-    "bunfig hatch pdm rye brew " +
-    // What runs another command, here or elsewhere
-    "env sudo su doas pkexec run0 runuser setpriv ssh sshpass scp sftp rsync " +
-    "mosh telnet nc ncat netcat socat xargs parallel watch timeout nice " +
-    "nohup time stdbuf ionice chrt taskset setsid unshare nsenter chroot " +
-    "flock script unbuffer strace ltrace gdb lldb perf valgrind fakeroot " +
-    "firejail bwrap flatpak snap systemd dbus-send busctl gdbus qdbus at " +
-    "batch crontab fd fdfind entr watchexec inotifywait chronic ifne " +
-    // The shell's own words, which change what the rest of a line means
-    "source eval exec command builtin export set unset alias unalias hash " +
-    "enable trap shopt setopt unsetopt declare typeset local readonly read " +
-    "mapfile readarray getopts shift exit return break continue wait jobs fg " +
-    "bg disown coproc function select if then else elif fi for while until " +
-    "do done case esac in let pushd popd umask ulimit noglob nocorrect repeat " +
-    "foreach end integer float zmodload autoload sched zpty emulate vared " +
-    "zle compinit compdef complete compgen bind history fc logout suspend " +
-    "always print " +
-    // Containers and machines elsewhere
-    "docker podman kubectl helm k9s nerdctl lxc incus distrobox toolbox " +
-    "vagrant terraform tofu ansible pulumi " +
-    // The network as the user
-    "curl wget http https xh aria2c gh glab hub openssl gpg gpg2 age op pass " +
-    "secret-tool aws gcloud az wrangler rclone sendmail mail mutt " +
-    // Changing and removing
-    "rm rmdir unlink mv cp ln install dd truncate shred tee chmod chown chgrp " +
-    "chattr setfacl kill pkill killall xkill fuser mkfs fdisk parted mount " +
-    "umount swapon swapoff losetup wipefs blkdiscard sysctl modprobe insmod " +
-    "rmmod useradd usermod userdel groupadd passwd tar bsdtar zip unzip 7z " +
-    "7za cpio ar pax split patch trash " +
-    // The system and the desktop
-    "systemctl journalctl loginctl hostnamectl timedatectl localectl " +
-    "networkctl resolvectl nmcli bluetoothctl ip iptables nft ufw " +
-    "firewall-cmd shutdown reboot poweroff halt init telinit service pacman " +
-    "yay paru makepkg apt apt-get dnf pkg hyprctl swaymsg wtype ydotool " +
-    "xdotool wl-copy wl-paste xclip xdg-open gio open xdg-mime " +
-    // Editors, pagers and what can open a shell
-    "vi vim nvim emacs emacsclient nano ed ex less more most man info view " +
-    "pico micro hx helix kak tmux screen zellij sqlite psql mysql mariadb " +
-    "redis-cli mongosh bq " +
-    // Programs that run others through their options, and the agents' own
-    "git svn hg jj awk gawk mawk nawk m4 diff3 sdiff magick convert mogrify " +
-    "gs pandoc latex pdflatex xelatex lualatex tex dot hc herdr opencode " +
-    "opencode2 claude codex pi upkeep ha ha-bridge system-bridge plannotator " +
-    "omarchy browse ba termctrl android adb fastboot emulator " +
-    // Others that run a command, a script or a config through their options
-    "ash hush yash mksh oksh elvish xonsh rc sg newgrp login setarch prlimit " +
-    "numactl cgexec capsh ssh-agent xvfb-run dbus-run-session run-parts " +
-    "uwsm sem hyperfine bfs gsed gfind gsort grm gcp gmv gtimeout ag ack ug " +
-    "ugrep rga bat delta fzf sk lesspipe nmap tcpdump ssh-keygen exiftool " +
-    "identify montage composite display import stream compare inkscape " +
-    "blender gimp libreoffice soffice chromium chromium-browser " +
-    "google-chrome firefox brave code cursor zed kitty alacritty foot " +
-    "ghostty wezterm xterm walker rofi wofi fuzzel ipython jupyter ollama " +
-    "llm mono wine qemu virsh mpv vlc obs lftp ftp smbclient pre-commit " +
-    "eslint prettier oxlint oxfmt stylelint biome mypy webpack rollup parcel " +
-    "tailwindcss blume astro next mix lein stack cabal dune flutter bw sops " +
-    "chezmoi stow watchman nodemon pm2 supervisorctl pitchfork overmind " +
-    "foreman bazelisk earthly dagger act nix guix mamba micromamba pixi " +
-    "volta fnm nvm rbenv pyenv strobe hex superwhisper kestrel triage notes " +
-    "tear cua cua-driver hutch bloodshot upnext skill-maintenance",
-);
+const only = (known: {
+  /** Short options that take no value. */
+  readonly letters: string;
+  /** Short options that take one, which may be the rest of the word. */
+  readonly valued: string;
+  readonly long: string;
+}): Reads => {
+  const long = words(known.long);
 
-/** The first part of a name whose whole family is never covered. */
-const neverFamilies = words(
-  "omarchy dot upkeep git docker podman kubectl systemd mkfs pacman ansible " +
-    "ssh plannotator opencode herdr nix python pip npm mise hypr xdg ld cargo " +
-    "qemu",
-);
+  const reads = (arg: string) => {
+    if (!arg.startsWith("-") || arg === "-" || arg === "--") return true;
 
-const plainName = /^[A-Za-z0-9][A-Za-z0-9_.+-]*$/;
+    if (arg.startsWith("--")) return long.has(arg.replace(/=.*$/s, ""));
 
-/** A script on the `PATH`, which is whatever was written in it. */
-const scriptName = /\.(?:sh|bash|zsh|fish|py|js|mjs|cjs|ts|rb|pl|lua|php)$/i;
+    for (const letter of arg.slice(1)) {
+      if (known.valued.includes(letter)) return true;
 
-const neverNamed = (name: string) => {
-  const lower = name.toLowerCase();
-  // `python3.12` and `gcc-14` are their programs under a version
-  const unversioned = lower.replace(/[-.]?\d+(?:\.\d+)*$/, "");
+      if (!known.letters.includes(letter)) return false;
+    }
 
-  return (
-    !plainName.test(name) ||
-    scriptName.test(name) ||
-    never.has(lower) ||
-    never.has(unversioned) ||
-    neverFamilies.has(lower.split(/[-.]/)[0] ?? "")
-  );
+    return true;
+  };
+
+  return (args) => args.every(reads);
 };
 
-/** `s`, `p`, `d`, `q` and `=` alone, which neither write a file nor run. */
+/** `p`, `d`, `q`, `=` and `s`, which neither write a file nor run. */
 const sedScript =
   /^(?:(?:\d+|\$|\/[^/\\\n;]*\/)(?:,(?:\d+|\$|\/[^/\\\n;]*\/))?)?(?:[pdq=]|s([/|#,])(?:(?!\1)[^\\\n]|\\[^\n])*\1(?:(?!\1)[^\\\n]|\\[^\n])*\1[gIip0-9]*)$/;
 
-const sedFlag = /^(?:-[nErsz]+|-i|--quiet|--silent|--regexp-extended)$/;
-
-const plainSed = (args: ReadonlyArray<string>) => {
+/** Only `sed -n`, and never `-i` or `-f`. */
+const plainSed: Reads = (args) => {
   const scripts: Array<string> = [];
   const operands: Array<string> = [];
+  let quiet = false;
 
   for (let at = 0; at < args.length; at++) {
     const arg = args[at] ?? "";
 
-    if (arg === "-e") scripts.push(args[++at] ?? "");
-    else if (arg.startsWith("-") && arg !== "-") {
-      if (!sedFlag.test(arg)) return false;
-    } else operands.push(arg);
+    if (!arg.startsWith("-") || arg === "-") operands.push(arg);
+    else if (
+      /^(?:-[nErsz]+|-[nErsz]*e|--quiet|--silent|--regexp-extended)$/.test(arg)
+    ) {
+      quiet ||= /^(?:-[nErsz]*n|--quiet$|--silent$)/.test(arg);
+
+      if (/^-[nErsz]*e$/.test(arg)) scripts.push(args[++at] ?? "");
+    } else return false;
   }
 
   // Without `-e`, the first operand is the script
   if (scripts.length === 0) scripts.push(operands[0] ?? "");
 
-  return scripts.every((script) =>
-    // A `;` between addresses and letters is two scripts
-    (/^[\d$,pdq=; ]+$/.test(script) ? script.split(/ *; */) : [script]).every(
-      (each) => sedScript.test(each),
-    ),
+  return (
+    quiet &&
+    scripts.every((script) =>
+      // A `;` between addresses and letters is two scripts
+      (/^[\d$,pdq=; ]+$/.test(script) ? script.split(/ *; */) : [script]).every(
+        (each) => sedScript.test(each),
+      ),
+    )
   );
 };
 
-/** The arguments that would have a covered program run or delete something. */
-const guarded = new Map<string, (args: ReadonlyArray<string>) => boolean>([
+/** `uniq`'s second operand is a file it writes over. */
+const plainUniq: Reads = (args) => {
+  let operands = 0;
+
+  for (let at = 0; at < args.length; at++) {
+    const arg = args[at] ?? "";
+
+    if (arg === "--") return operands + args.length - at - 1 <= 1;
+
+    if (arg === "-" || !arg.startsWith("-")) operands++;
+    // Its value is the next word
+    else if (
+      /^(?:-[cdDiuz0-9]*[fsw]|--(?:skip-fields|skip-chars|check-chars))$/.test(
+        arg,
+      )
+    )
+      at++;
+    else if (
+      !/^(?:-[cdDiuz0-9]*(?:[fsw]\d+)?|--(?:count|repeated|ignore-case|unique|zero-terminated|help|version|(?:all-repeated|group)(?:=[a-z-]+)?|(?:skip-fields|skip-chars|check-chars)=\d+))$/.test(
+        arg,
+      )
+    )
+      return false;
+  }
+
+  return operands <= 1;
+};
+
+/** What `find` is told that only looks and prints: no `-exec` or `-delete`. */
+const findWords = words(
+  "H L P name iname path ipath wholename iwholename regex iregex regextype " +
+    "type xtype maxdepth mindepth depth d mount xdev follow daystart noleaf " +
+    "warn nowarn ignore_readdir_race noignore_readdir_race size empty newer " +
+    "anewer cnewer mtime mmin atime amin ctime cmin used user group uid gid " +
+    "nouser nogroup perm links inum samefile lname ilname readable writable " +
+    "executable fstype context true false not a o and or print print0 printf " +
+    "ls prune quit help version -help -version",
+);
+
+const plainFind: Reads = (args) =>
+  args.every(
+    (arg) =>
+      !arg.startsWith("-") ||
+      /^-(?:O?\d|newer[aBcm][aBcmt]$)/.test(arg) ||
+      findWords.has(arg.slice(1)),
+  );
+
+const probeFlags = words(
+  "-hide_banner -show_streams -show_format -show_frames -show_packets " +
+    "-show_chapters -show_programs -show_error -show_data -count_frames " +
+    "-count_packets -sexagesimal -unit -prefix -byte_binary_prefix -pretty " +
+    "-bitexact -version",
+);
+
+const probeValued = words(
+  "-v -loglevel -of -output_format -print_format -show_entries " +
+    "-select_streams -read_intervals -show_data_hash",
+);
+
+/**
+ * `-o` and `-report` write files and `-f lavfi` runs any filter. A name with a
+ * `:` may be a protocol, which can reach the network.
+ */
+const plainProbe: Reads = (args) => {
+  for (let at = 0; at < args.length; at++) {
+    const arg = args[at] ?? "";
+
+    if (probeValued.has(arg)) at++;
+    else if (!probeFlags.has(arg)) {
+      const input = arg === "-i" ? (args[++at] ?? "") : arg;
+
+      if ((input !== "-" && input.startsWith("-")) || input.includes(":"))
+        return false;
+    }
+  }
+
+  return true;
+};
+
+/**
+ * The only programs such an answer covers, so any other starts out refused:
+ * each only reads or prints, and was checked against its manual for an option
+ * that writes, deletes or runs something.
+ */
+const programs = new Map<string, Reads>([
+  ["cat", whatever],
+  ["cut", whatever],
+  ["df", whatever],
+  ["du", whatever],
+  ["grep", whatever],
+  ["head", whatever],
+  ["jq", whatever],
+  ["ls", whatever],
+  ["stat", whatever],
+  ["tail", whatever],
+  ["tr", whatever],
+  ["wc", whatever],
+  // `-l` runs `pr`
   [
-    "find",
-    (args) =>
-      !args.some((arg) =>
-        /^-(?:exec|execdir|ok|okdir|delete|fprint0?|fprintf|fls|files0-from)$/.test(
-          arg,
-        ),
-      ),
+    "diff",
+    only({
+      letters: "abBcdeEHiNnPpqrsTtuvwyZ0123456789",
+      valued: "CDFILSUWxX",
+      long:
+        "--normal --brief --report-identical-files --context --unified --ed " +
+        "--rcs --side-by-side --width --left-column --suppress-common-lines " +
+        "--show-c-function --show-function-line --label --expand-tabs " +
+        "--initial-tab --tabsize --suppress-blank-empty --recursive " +
+        "--no-dereference --new-file --unidirectional-new-file " +
+        "--ignore-file-name-case --no-ignore-file-name-case --exclude " +
+        "--exclude-from --starting-file --from-file --to-file --ignore-case " +
+        "--ignore-tab-expansion --ignore-trailing-space " +
+        "--ignore-space-change --ignore-all-space --ignore-blank-lines " +
+        "--ignore-matching-lines --text --strip-trailing-cr --minimal " +
+        "--horizon-lines --speed-large-files --color --help --version",
+    }),
   ],
-  ["sed", plainSed],
+  // `-C` writes a file, `-z` and `-Z` may run a decompressor
+  [
+    "file",
+    only({
+      letters: "0bcdhikLlNnrsv",
+      valued: "eFfmP",
+      long:
+        "--brief --mime --mime-type --mime-encoding --dereference " +
+        "--no-dereference --keep-going --raw --print0 --separator " +
+        "--extension --magic-file --exclude --files-from --no-pad " +
+        "--no-buffer --special-files --help --version",
+    }),
+  ],
+  // `--pre` and `--hostname-bin` run a program, `-z` a decompressor
   [
     "rg",
-    (args) => !args.some((arg) => /^--(?:pre|hostname-bin)(?:=|$)/.test(arg)),
+    only({
+      letters: "0.FHILNPSUVabchilnopqsuvwx",
+      valued: "ABCEMTdefgjmrt",
+      long:
+        "--after-context --before-context --context --binary " +
+        "--case-sensitive --color --colors --column --count --count-matches " +
+        "--fixed-strings --files --files-with-matches " +
+        "--files-without-match --follow --glob --heading --hidden --iglob " +
+        "--ignore-case --invert-match --json --line-number --line-regexp " +
+        "--max-columns --max-count --max-depth --max-filesize --multiline " +
+        "--multiline-dotall --no-filename --no-heading --no-ignore " +
+        "--no-ignore-vcs --no-line-number --no-messages --null " +
+        "--one-file-system --only-matching --passthru --pcre2 --pretty " +
+        "--quiet --regexp --replace --smart-case --sort --sortr --stats " +
+        "--text --threads --trim --type --type-list --type-not " +
+        "--unrestricted --vimgrep --with-filename --word-regexp --no-config " +
+        "--byte-offset --include-zero --help --version",
+    }),
   ],
-  // GNU takes any start of a long option's name
-  ["sort", (args) => !args.some((arg) => arg.startsWith("--com"))],
-  // Each runs a substitution in a name it's told to set or test
-  ["printf", (args) => !args.some((arg) => arg.startsWith("-v"))],
-  ["test", (args) => !args.includes("-v") && !args.includes("-R")],
+  // `-o` writes a file, `-T` others, `--compress-program` runs one
+  [
+    "sort",
+    only({
+      letters: "bcCdfghiMmnRrsuVz0123456789",
+      valued: "kSt",
+      long:
+        "--ignore-leading-blanks --dictionary-order --ignore-case " +
+        "--general-numeric-sort --ignore-nonprinting --month-sort " +
+        "--human-numeric-sort --numeric-sort --random-sort --reverse --sort " +
+        "--version-sort --check --debug --key --merge --stable " +
+        "--buffer-size --field-separator --parallel --unique " +
+        "--zero-terminated --help --version",
+    }),
+  ],
+  ["ffprobe", plainProbe],
+  ["find", plainFind],
+  ["sed", plainSed],
+  ["uniq", plainUniq],
 ]);
 
 /** What runs a command and no more, so that command is what's judged. */
@@ -259,6 +347,16 @@ export const readingCommands = (program: string) => [
   ...(readers.get(program)?.keys() ?? []),
 ];
 
+const videoName = /\.(?:mp4|webm|gif|mov)$/i;
+
+/** It writes over whatever file it's told to, so only over a video. */
+const overVideo: Reads = (args) =>
+  args.every((arg, at) =>
+    arg === "-o" || arg === "--out"
+      ? videoName.test(args[at + 1] ?? "")
+      : !arg.startsWith("--out=") || videoName.test(arg),
+  );
+
 const reads = (program: string, args: ReadonlyArray<string>) => {
   const [command = "", ...rest] = args;
   const flags = readers.get(program)?.get(command);
@@ -268,7 +366,8 @@ const reads = (program: string, args: ReadonlyArray<string>) => {
     rest.every(
       (arg) =>
         !arg.startsWith("-") || flags.has(arg.replace(/^(--[^=]+)=.*$/, "$1")),
-    )
+    ) &&
+    overVideo(rest)
   );
 };
 
@@ -278,16 +377,6 @@ const vetted = words("git bun mise dot");
 /** These run what the folder they're in holds: its tasks, scripts and tests. */
 const runsFolder = words("bun mise");
 
-/** A script on the `PATH` under these reads no flags, so `--help` runs it. */
-const unread = /^(?:omarchy|dot|upkeep)-/;
-
-/** A program these lists name, so it isn't just any script on the `PATH`. */
-const known = (name: string) =>
-  never.has(name) ||
-  never.has(name.replace(/[-.]?\d+(?:\.\d+)*$/, "")) ||
-  guarded.has(name) ||
-  readers.has(name);
-
 /** What a line's commands are judged by beyond their own words. */
 interface Line {
   /** Where the vetted commands run; gone once a `cd` leaves it. */
@@ -296,8 +385,6 @@ interface Line {
   readonly trusted: boolean;
   /** A push from there may be covered: tracked, or its own and the user's. */
   readonly mayPush: boolean;
-  /** The line is this one command. */
-  readonly alone: boolean;
 }
 
 /** A command that only says what a program is or where: `help` kinds. */
@@ -317,7 +404,8 @@ const asksAbout = (name: string, args: ReadonlyArray<string>) => {
       ? "help command -v"
       : undefined;
 
-  if (!named(name) || scriptName.test(name) || unread.test(name))
+  // Any other program may just run, whatever it's asked
+  if (!programs.has(name) && !readers.has(name) && !vetted.has(name))
     return undefined;
 
   if (args.length === 1 && about(args[0])) return `help ${name}`;
@@ -345,11 +433,7 @@ const covered = (command: ReadonlyArray<string>, line: Line) => {
 
   const about = asksAbout(name, args);
 
-  // A script that reads no flags runs for `--help`, and whether a program is an
-  // installed one can't be told from a request, so one the lists don't name is
-  // asked about only as a line's one command. Known gap: alone, it still runs.
-  if (about !== undefined)
-    return line.alone || name === "which" || known(name) ? about : undefined;
+  if (about !== undefined) return about;
 
   // Harmless beside others, so `named` with the programs they're beside
   if (name === "cd") {
@@ -362,7 +446,8 @@ const covered = (command: ReadonlyArray<string>, line: Line) => {
   if (name === "echo") return "shell echo";
 
   if (vetted.has(name)) {
-    if (runsFolder.has(name) && !line.trusted) return undefined;
+    // A folder's own settings can have even `git status` run something
+    if (!line.trusted) return undefined;
 
     if (publishes(name, args) && !line.mayPush) return undefined;
 
@@ -374,9 +459,7 @@ const covered = (command: ReadonlyArray<string>, line: Line) => {
 
   if (readers.has(name)) return reads(name, args) ? `shell ${name}` : undefined;
 
-  if (neverNamed(name)) return undefined;
-
-  return guarded.get(name)?.(args) === false ? undefined : `shell ${name}`;
+  return programs.get(name)?.(args) === true ? `shell ${name}` : undefined;
 };
 
 /** A shell line's commands as read; nothing unless every one is plain. */
@@ -408,27 +491,24 @@ const folderOf = (request: KindRequest) =>
     ? undefined
     : placeOf({ ...request, directory: request.workdir, workdir: undefined }));
 
-const lineOf = (
-  request: KindRequest,
-  commands: ReadonlyArray<ReadonlyArray<string>>,
-): Line => {
-  const own = placeOf(request) !== undefined;
-  const tracked = request.tracked === true;
+/** It acts in the agent's own folder, or a repository Upkeep tracks. */
+const inTrustedFolder = (request: KindRequest) =>
+  placeOf(request) !== undefined || request.tracked === true;
 
-  return {
-    place: folderOf(request),
-    trusted: own || tracked,
-    mayPush: tracked || (own && request.originOwn === true),
-    alone: commands.length === 1,
-  };
-};
+const lineOf = (request: KindRequest): Line => ({
+  place: folderOf(request),
+  trusted: inTrustedFolder(request),
+  mayPush:
+    request.tracked === true ||
+    (placeOf(request) !== undefined && request.originOwn === true),
+});
 
 const programsOf = (request: KindRequest) => {
   const commands = commandsIn(request);
 
   if (commands === undefined) return undefined;
 
-  const line = lineOf(request, commands);
+  const line = lineOf(request);
 
   return commands.map((command) => covered(command, line));
 };
@@ -453,21 +533,46 @@ const placed = words(
     "git.stash_push git.stash_apply dot.git_commit",
 );
 
+/** These run what the hooks and settings of the folder they act in say. */
+const needsTrust = words(
+  "git.add git.switch git.stash_push git.stash_apply dot.git_commit",
+);
+
 /** Input that has such a call overwrite, drop, rewrite or push. */
 const forcing =
   /^(?:force\w*|delete\w*|discard\w*|amend|push|shepherd|--(?:force|delete|amend|push)\S*)$/i;
 
+/** Whether an input's field is there and asks for something. */
+const asks = (value: Schema.Json | undefined) =>
+  value !== undefined && value !== false && value !== null;
+
 /** Why this call of a placed tool isn't one such a call is. */
-const tooFar = (tool: string, { action, input }: KindRequest) => {
-  const fields = Predicate.isObject(input) ? input : {};
+const tooFar = (tool: string, request: KindRequest) => {
+  const { action } = request;
+  const fields = fieldsOf(request.input);
+
+  // With no input to read there's no telling what it does
+  if (fields === undefined) return unclear;
 
   if (
     action.split(" ").some((word) => forcing.test(word)) ||
     Object.entries(fields).some(
-      ([key, value]) => forcing.test(key) && value !== false && value !== null,
+      ([key, value]) => forcing.test(key) && asks(value),
     )
   )
     return "this call forces, deletes, amends or pushes";
+
+  if (tool === "git.fetch" && asks(fields["prune"]))
+    return "this call deletes what's no longer on the remote";
+
+  if (
+    needsTrust.has(tool) &&
+    (request.workdir === undefined || !inTrustedFolder(request))
+  )
+    return "it works in a folder that's neither the agent's own nor a repository Upkeep tracks";
+
+  if (tool === "gh.run_cancel" && request.repoOwn !== true)
+    return "only a run in a repository of your own can be stopped for a while";
 
   return tool === "gh.repo_create" &&
     (!action.endsWith(" private") ||
@@ -495,9 +600,7 @@ const toolOf = (request: KindRequest) => {
 
   const tool = `${namespace}.${name}`;
 
-  // With no input there's no telling what it does
   return access === "write" &&
-    request.input !== undefined &&
     placed.has(tool) &&
     tooFar(tool, request) === undefined
     ? `tool ${kind}`
@@ -506,7 +609,7 @@ const toolOf = (request: KindRequest) => {
 
 /**
  * Every part of a request as what an answer for an agent or a piece of work
- * covers: `shell ffmpeg`, `help rm`, `tool git.write fetch` or a folder's
+ * covers: `shell grep`, `help sed`, `tool git.write fetch` or a folder's
  * kind. Nothing when any one part has none.
  */
 export const limitedKinds = (
@@ -526,6 +629,11 @@ export const limitedKinds = (
 
   return found.length === kinds.length ? [...new Set(found)] : undefined;
 };
+
+const plainName = /^[A-Za-z0-9][A-Za-z0-9_.+-]*$/;
+
+/** A script on the `PATH`, which is whatever was written in it. */
+const scriptName = /\.(?:sh|bash|zsh|fish|py|js|mjs|cjs|ts|rb|pl|lua|php)$/i;
 
 /** What runs whatever a file or an argument says. */
 const scripting =
@@ -552,7 +660,7 @@ const whyNotLine = (request: KindRequest) => {
       : "this line has more than plain commands, such as a variable, a loop or writing to a file";
   }
 
-  const line = lineOf(request, commands);
+  const line = lineOf(request);
   const refused = commands.find((each) => covered(each, line) === undefined);
   const [name = "", ...args] = inside(refused ?? []) ?? refused ?? [];
   const [sub] = args;
@@ -565,9 +673,6 @@ const whyNotLine = (request: KindRequest) => {
   if (!plainName.test(name))
     return "this line sets a variable or runs something that isn't a plain command";
 
-  if (asksAbout(name, args) !== undefined)
-    return `Upkeep doesn't know \`${name}\`, so asking it for help is only allowed as a line's one command`;
-
   if (publishes(name, args) && !line.mayPush)
     return "a push publishes, and this repository isn't your own, tracked by Upkeep or named by the work";
 
@@ -577,17 +682,17 @@ const whyNotLine = (request: KindRequest) => {
   if (vetted.has(name) || readers.has(name)) {
     const said = /^[a-z][a-z-]*$/.test(sub ?? "") ? `${name} ${sub}` : name;
 
-    if (runsFolder.has(name) && !line.trusted)
-      return `\`${said}\` runs what that folder holds, and it's neither the agent's own nor a repository Upkeep tracks`;
+    if (vetted.has(name) && !line.trusted)
+      return `\`${said}\` ${runsFolder.has(name) ? "runs what that folder holds" : "can run what that folder's settings say"}, and it's neither the agent's own nor a repository Upkeep tracks`;
 
     return vetted.has(name)
       ? `\`${said}\` as written here isn't one of the everyday commands an answer can name`
       : `\`${said}\` as written here does more than read or render`;
   }
 
-  return guarded.has(name) && !neverNamed(name)
-    ? `\`${name}\` is told to run, write or delete something here`
-    : `\`${name}\` can run or change more than its name says`;
+  return programs.has(name)
+    ? `Upkeep can't tell that \`${name}\` only reads here`
+    : `\`${name}\` isn't on the short list of programs that an answer for a while covers`;
 };
 
 /** Why a request has no answer for a while, as its card finishes the line. */
@@ -610,7 +715,7 @@ export const whyNoLimited = (request: KindRequest) => {
       ? "Upkeep can't tell what else that tool would do"
       : "only a command, a tool or a folder can be allowed for a while";
 
-  if (request.input === undefined) return unclear;
+  if (fieldsOf(request.input) === undefined) return unclear;
 
   if (postsWords.test(tool)) return "it posts words as you";
 

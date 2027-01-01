@@ -37,6 +37,8 @@ export interface KindRequest {
   readonly tracked?: boolean | undefined;
   /** `workdir` pushes to the user's own repository, no fork; server's alone. */
   readonly originOwn?: boolean | undefined;
+  /** The repository `gh.run_cancel` acts on is the user's own; server's alone. */
+  readonly repoOwn?: boolean | undefined;
   /**
    * What OpenCode's "always" would save. Empty says nothing may be, as a tool
    * that always asks does; unset says nothing either way.
@@ -554,7 +556,7 @@ const InputFields = Schema.Record(Schema.String, Schema.Json);
 
 const isFields = Schema.is(InputFields);
 
-const fieldsOf = (input: Schema.Json | undefined) =>
+export const fieldsOf = (input: Schema.Json | undefined) =>
   isFields(input) ? input : undefined;
 
 /** A call's input as words, each value after its name. */

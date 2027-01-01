@@ -339,17 +339,21 @@ test("the server trusts a checkout by the repository Git says it pushes to", asy
 
   const [pushRepository] = asked;
 
-  /** What the server makes of that repository, and so what `git push` gets. */
+  /** What the server makes of that repository, and so what a call gets. */
   const judged = async (
     listed: ReadonlyArray<string>,
     found: { readonly fork: boolean; readonly owner: string },
+    call: {
+      readonly action: string;
+      readonly input?: { readonly repo: string; readonly runId: number };
+    } = { action: "shell" },
   ) => {
     const trust = await Effect.runPromise(
       Effect.gen(function* () {
         const client = yield* GitHub;
 
         return yield* trustOf(
-          { pushRepository, command: "git push" },
+          { ...call, pushRepository, command: "git push" },
           undefined,
         ).pipe(
           Effect.provideService(Repositories, {
@@ -396,12 +400,12 @@ test("the server trusts a checkout by the repository Git says it pushes to", asy
     return {
       ...trust,
       offered: limitedKinds({
-        action: "shell",
         command: "git push origin main",
         resources: [],
         directory: checkout,
         repository: pushRepository,
         pushRepository,
+        ...call,
         ...trust,
       }),
     };
@@ -431,6 +435,20 @@ test("the server trusts a checkout by the repository Git says it pushes to", asy
       originOwn: false,
       offered: undefined,
     });
+
+  // A run is stopped for a while only in the user's own repository
+  const cancel = {
+    action: "gh.write run_cancel timmo001/other",
+    input: { repo: "timmo001/other", runId: 1 },
+  };
+
+  expect(await judged([], own, cancel)).toMatchObject({
+    repoOwn: true,
+    offered: ["tool gh.write run_cancel"],
+  });
+  expect(
+    await judged(["timmo001/other"], { ...own, owner: "someone" }, cancel),
+  ).toMatchObject({ offered: undefined });
 });
 
 test("limit 6: when Upkeep can't be asked, the prompt asks", async () => {

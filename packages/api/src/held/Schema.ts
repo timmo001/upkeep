@@ -1090,6 +1090,8 @@ export const RecordedPermission = Schema.Struct({
   tracked: Schema.optionalKey(Schema.Boolean),
   /** `workdir` pushes to the user's own repository, no fork; server's alone. */
   originOwn: Schema.optionalKey(Schema.Boolean),
+  /** The repository `gh.run_cancel` acts on is the user's own; server's alone. */
+  repoOwn: Schema.optionalKey(Schema.Boolean),
   /** Why it was judged the user's alone, which only the server writes. */
   reason: Schema.optionalKey(TheirReason),
 });

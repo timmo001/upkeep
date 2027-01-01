@@ -66,8 +66,8 @@ type Act =
   | { op: "withdraw"; n: number }
   | { op: "markSent"; n: number }
   // An agent's request, the user's "allow for" on one, and the agent's end
-  | { op: "request"; agent: number }
-  | { op: "allow"; agent: number }
+  | { op: "request"; agent: number; line: number }
+  | { op: "allow"; agent: number; line: number }
   | { op: "end"; agent: number };
 
 const Ans = Schema.Struct({
@@ -250,17 +250,52 @@ const agents = [0, 1] as const;
 
 const asking = Schema.decodeUnknownSync(RecordedPermission);
 
-/** One agent's request, the same command each time. */
-const request = (app: App, agent: number) =>
-  asking({
+const shellLine = (command: string, listed = false) => ({
+  listed,
+  action: "shell",
+  command,
+  resources: [command],
+});
+
+const toolLine = (action: string, input: Schema.Json, listed = false) => ({
+  listed,
+  action,
+  input,
+  resources: [action.replace(".write ", "_")],
+  workdir: "/tmp/work",
+});
+
+/** What the agents ask, and whether the list covers it. */
+const lines = [
+  shellLine("cat notes.txt", true),
+  shellLine("grep -n x notes.txt | head -5", true),
+  shellLine("sort -S 1k notes.txt", true),
+  toolLine("git.write fetch", {}, true),
+  shellLine("sort -S 1k --co=sh /etc/passwd"),
+  shellLine("dc -e '!id'"),
+  shellLine("gnuplot -e 'system(\"id\")'"),
+  shellLine("rbash -c id"),
+  shellLine("gzip important.db"),
+  shellLine("my-deploy --help"),
+  shellLine("cat notes.txt | sponge notes.txt"),
+  shellLine("uniq notes.txt important.db"),
+  { ...shellLine("git status"), workdir: "/home/someone/files" },
+  toolLine("git.write fetch", { prune: true }),
+  toolLine("gh.write repo_create x private", "x"),
+];
+
+/** One agent's request for one of them. */
+const request = (app: App, agent: number, line: number) => {
+  const { listed: _, ...asked } = lines[line] ?? shellLine("cat notes.txt");
+
+  return asking({
     request: `per_${app.calls.n++}`,
     session: `ses_${agent}`,
     machine: "desk",
     directory: "/tmp/work",
-    action: "shell",
-    command: "ffmpeg -version",
-    resources: ["ffmpeg -version"],
+    ...asked,
   });
+};
 
 /** The two agents, as sessions Upkeep keeps. */
 const startAgents = (app: App) =>
@@ -297,9 +332,9 @@ const hasEnded = (app: App, agent: number) =>
     ).pipe(Effect.map((rows) => rows[0]?.state === "ended")),
   );
 
-/** Asks, and where nothing covers it, the user allows the program for the agent. */
-const allow = (app: App, agent: number) => {
-  const asked = request(app, agent);
+/** Asks, and where nothing covers it, the user allows it for the agent. */
+const allow = (app: App, agent: number, line: number) => {
+  const asked = request(app, agent, line);
 
   return on(app, (held) =>
     Effect.gen(function* () {
@@ -309,7 +344,7 @@ const allow = (app: App, agent: number) => {
         key: `permission:${asked.session}:${asked.request}`,
         kind: "permission",
         coordinator: coordinator("general"),
-        title: "Allow ffmpeg",
+        title: "Allow it",
         summary: "",
         choices: [],
         about: { session: asked.session },
@@ -440,7 +475,7 @@ const heldHost = host<App, Act, Reply, Snap>({
 
       case "request": {
         const ended = await hasEnded(app, a.agent);
-        const asked = request(app, a.agent);
+        const asked = request(app, a.agent, a.line);
         const exit = await on(app, (held) => held.asked(asked));
 
         if (!Exit.isSuccess(exit)) throw new Error("asked failed");
@@ -453,7 +488,7 @@ const heldHost = host<App, Act, Reply, Snap>({
       }
 
       case "allow": {
-        const exit = await allow(app, a.agent);
+        const exit = await allow(app, a.agent, a.line);
 
         if (!Exit.isSuccess(exit)) throw new Error("allow failed");
 
@@ -553,9 +588,11 @@ export default test<Act, State, { held: typeof heldHost }>({
     ]);
 
     const asks = agents.flatMap((agent): Array<Choice<Act>> => [
-      choice<Act>({ op: "request", agent }, 2),
-      choice<Act>({ op: "allow", agent }),
-      choice<Act>({ op: "end", agent }),
+      ...lines.flatMap((_, line): Array<Choice<Act>> => [
+        choice<Act>({ op: "request", agent, line }),
+        choice<Act>({ op: "allow", agent, line }),
+      ]),
+      choice<Act>({ op: "end", agent }, 3),
     ]);
 
     return [...holds, ...targeted, ...asks];
@@ -571,6 +608,13 @@ export default test<Act, State, { held: typeof heldHost }>({
       assert(
         !(raw.ended && raw.covered),
         "no-limited-answer-outlives-its-agent",
+        JSON.stringify(action),
+      );
+
+      assert(
+        !raw.covered ||
+          (action.op === "request" && lines[action.line]?.listed === true),
+        "nothing-outside-the-list-is-covered",
         JSON.stringify(action),
       );
 
