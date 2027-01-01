@@ -788,7 +788,7 @@ const ghCloses = /^(?:issue|pr)_(?:close|reopen)$/;
 
 /** A REST path that takes a comment, a reply or a review. */
 const postingEndpoint =
-  /(?:^|\/)(?:comments|replies|reviews|dismissals)(?:\/|\?|$)/;
+  /(?:^|\/)(?:comments|replies|reviews|dismissals)(?:\/|\?|$)/i;
 
 /** A GraphQL mutation that posts or changes one. */
 const postingMutation = /comment|review|reply|thread/i;
@@ -801,44 +801,83 @@ const posting = (fields: ReadonlyArray<string>) =>
     (field) => postingMutation.test(field) && !quietMutation.test(field),
   );
 
+/** Whether a GraphQL call with these words writes one, or can't be told not to. */
+const graphqlPosts = (text: string) => {
+  // A document read from elsewhere can't be told
+  if (
+    /query=\s*[@$]|(?<![\w-])(?:--input|--upload-file|-T)(?![\w-])|(?<![\w-])(?:-d|--data(?:-[a-z]+)?|--json)[ =]?[@$]/.test(
+      text,
+    )
+  )
+    return true;
+
+  // A comment in the document can part a name from its `(`, and a `#` in a
+  // string can't be told from one, so it's read both ways
+  return [text, text.replace(/#[^\n]*/g, "")].some(
+    (document) =>
+      /\bmutation\b/.test(document) &&
+      posting(
+        [...document.replaceAll(",", " ").matchAll(/([A-Za-z]+)\s*\(/g)].map(
+          ([, name = ""]) => name,
+        ),
+      ),
+  );
+};
+
+/** `gh api`'s or a URL's address in one form: no host, leading slash, encoding or query. */
+const addressOf = (word: string) =>
+  word
+    .replace(/^(?:https?:\/\/[^/]*|(?:api|uploads)\.github\.com[^/]*)/i, "")
+    .replace(/[?#].*$/s, "")
+    .replace(/%([0-9a-f]{2})/gi, (_, code: string) =>
+      String.fromCharCode(Number.parseInt(code, 16)),
+    )
+    .replace(/\/{2,}/g, "/")
+    .replace(/^\/?(?:api\/v3\/)?/i, "");
+
 /** Whether `gh api` with these words writes a comment, a reply or a review. */
 const apiPosts = (args: ReadonlyArray<string>) => {
-  const method = args.flatMap((word, at) => {
-    const [, joined] = /^(?:-X|--method)(?:=?([A-Za-z]+))?$/.exec(word) ?? [];
+  const methods = args.flatMap((word, at) => {
+    const [, joined] =
+      /^(?:-[a-zA-Z]*X|--method)=?([A-Za-z]+)$/.exec(word) ?? [];
 
     if (joined !== undefined) return joined;
 
-    return word === "-X" || word === "--method" ? (args[at + 1] ?? "") : [];
-  })[0];
+    return /^(?:-[a-zA-Z]*X|--method)$/.test(word) ? (args[at + 1] ?? "") : [];
+  });
 
   const sends = args.some((word) =>
-    /^(?:-f|-F|--field|--raw-field|--input)/.test(word),
+    /^(?:-[a-zA-Z]*[fF]|--field|--raw-field|--input)/.test(word),
   );
 
-  if (method === undefined ? !sends : /^(?:GET|HEAD|DELETE)$/i.test(method))
-    return false;
+  const writes =
+    methods.length === 0
+      ? sends
+      : methods.some((method) => !/^(?:GET|HEAD|DELETE)$/i.test(method));
 
-  if (args.includes("graphql")) {
-    const text = args.join(" ");
+  if (!writes) return false;
 
-    // A document read from elsewhere can't be told
-    if (/query=[@$]|(?<![\w-])--input/.test(text)) return true;
+  if (args.some((word) => /^graphql\/?$/i.test(addressOf(word))))
+    return graphqlPosts(args.join(" "));
+
+  return args.some((word) => {
+    const address = addressOf(word);
 
     return (
-      /\bmutation\b/.test(text) &&
-      posting(
-        [...text.matchAll(/([A-Za-z]+)\s*\(/g)].map(([, name = ""]) => name),
-      )
-    );
-  }
-
-  return args.some(
-    (word) =>
       word.startsWith("$") ||
-      (/^\/?(?:repos|gists|orgs|teams)\//.test(word) &&
-        (postingEndpoint.test(word) || /\$[^/]*$/.test(word))),
-  );
+      (/^(?:repos|repositories|gists|orgs|teams)\//i.test(address) &&
+        (postingEndpoint.test(address) || /\$[^/]*$/.test(word)))
+    );
+  });
 };
+
+/** `gh`'s own commands: any other word is an alias or an extension, which can run anything. */
+const ghGroups =
+  /^(?:|pr|issue|discussion|api|repo|run|workflow|release|gist|label|search|status|auth|browse|cache|secret|variable|ruleset|project|codespace|org|ssh-key|gpg-key|attestation|completion|config|help|version|stack)$/;
+
+/** What could be a comment, a reply, a review or a GraphQL mutation, when only the text can be read. */
+const couldComment =
+  /comment|repl(?:y|ies)|review|dismissal|mutation|query=\s*[@$]|graphql[^\n]*--input|--input[^\n]*graphql|(?<![\w-])(?:close|reopen)(?![\w-])[^\n;&|]*(?<!\S)-[a-zA-Z]*c/i;
 
 /** Whether `gh` with these words posts a comment, a reply or a review. */
 const ghWordsPost = (args: ReadonlyArray<string>) => {
@@ -850,14 +889,40 @@ const ghWordsPost = (args: ReadonlyArray<string>) => {
 
   if (group === "api") return apiPosts(args);
 
+  if (!ghGroups.test(group)) return couldComment.test(args.join(" "));
+
   if (!/^(?:pr|issue|discussion)$/.test(group)) return false;
 
   if (verb === "comment" || (group === "pr" && verb === "review")) return true;
 
   return (
     /^(?:close|reopen)$/.test(verb) &&
-    args.some((word) => /^(?:-c|--comment)/.test(word))
+    args.some((word) => /^(?:-[a-zA-Z]*c|--comment)/.test(word))
   );
+};
+
+/** Whether `curl` or `wget` with these words sends GitHub a comment, a reply or a review. */
+const curlPosts = (args: ReadonlyArray<string>) => {
+  const writes = args.some(
+    (word, at) =>
+      /^(?:-d|--data|--json|--form|--post|--request|--method|--body|--upload-file|-X ?P|-[a-zA-Z]*(?:[dFT]|XP))/.test(
+        word,
+      ) ||
+      (/^-[a-zA-Z]*X$/.test(word) &&
+        !/^(?:GET|HEAD|DELETE)$/i.test(args[at + 1] ?? "")),
+  );
+
+  if (!writes) return false;
+
+  return args.some((word) => {
+    if (!/api\.github\.com\.?(?::\d+)?\//i.test(word)) return false;
+
+    const address = addressOf(word);
+
+    return /^graphql\/?$/i.test(address)
+      ? graphqlPosts(args.join(" "))
+      : postingEndpoint.test(address) || /\$[^/]*$/.test(address);
+  });
 };
 
 /** Whether a command line posts one, here or handed on to another shell. */
@@ -869,22 +934,11 @@ const shellPosts = (text: string, depth = 0): boolean =>
 
     if (program === "gh") return ghWordsPost(args);
 
-    if (program === "curl" || program === "wget")
-      return (
-        args.some(
-          (word) =>
-            word.includes("api.github.com/") && postingEndpoint.test(word),
-        ) &&
-        args.some((word) =>
-          /^(?:-d|--data|--json|--form|-F|-X ?P|--post|--request|-XP)/.test(
-            word,
-          ),
-        )
-      );
+    if (program === "curl" || program === "wget") return curlPosts(args);
 
     if (!/^(?:sh|bash|zsh|dash|ssh|eval|xargs)$/.test(program)) return false;
 
-    const at = args.findIndex((word) => word === "gh");
+    const at = args.findIndex((word) => programOf(word) === "gh");
 
     return (
       (at >= 0 && ghWordsPost(args.slice(at + 1))) ||
@@ -892,6 +946,103 @@ const shellPosts = (text: string, depth = 0): boolean =>
       heredocs.some((script) => shellPosts(script, depth + 1))
     );
   });
+
+// What a line runs
+//
+// A line that touches GitHub's comments or Home Assistant stays with a
+// coordinator only when it's read whole and plainly harmless, so what isn't a
+// plain command is judged by all of its text.
+
+/** The text as it runs: quoting taken off, and a program looked up by its name. */
+const flattened = (text: string) =>
+  unquoted(text).replace(
+    /\$\(\s*(?:mise which|which|command -v|type -p) +([\w.+-]+)\s*\)/g,
+    "$1",
+  );
+
+/** A title or body given as a quoted heredoc, which only says something. */
+const saidHeredoc =
+  /(?<=(?:--(?:body|title|message|notes)|(?<!\S)-[bmt])[ =])"\$\(cat <<'(\w+)'\n(?:(?!\1\n)[^\n]*\n)*\1\n[ \t]*\)"/g;
+
+/** What stands for one, as a word. */
+const said = "__said__";
+
+/** Programs that only read or print the words they're given, running none. */
+const readers =
+  /^(?:echo|printf|grep|rg|cat|head|tail|wc|ls|cd|pwd|which|type|mkdir|test|jq|sort|uniq|true|sleep|journalctl|systemctl|pgrep)$/;
+
+/** Git's commands that run nothing they're given. */
+const gitReaders =
+  /^(?:status|log|show|diff|grep|add|commit|branch|fetch|pull|push|switch|checkout)$/;
+
+const saysOnly = ([first = "", ...args]: ReadonlyArray<string>) => {
+  const program = programOf(first) ?? "";
+
+  if (program === "git")
+    return gitReaders.test((args[0] === "-C" ? args[2] : args[0]) ?? "");
+
+  if (program === "dot" && args[0] === "git")
+    return gitReaders.test(args[1] ?? "");
+
+  return readers.test(program);
+};
+
+/**
+ * The commands of a line that's read whole, without those that only say
+ * something when nothing in the line could run what they print; none when it
+ * isn't read whole.
+ */
+const readWhole = (text: string) => {
+  const commands = plainCommands(text.replace(saidHeredoc, said))?.map(unwrap);
+
+  if (
+    commands === undefined ||
+    commands.some(
+      (words) =>
+        words.includes(said) &&
+        !/^(?:gh|git|dot)$/.test(programOf(words[0] ?? "") ?? ""),
+    )
+  )
+    return undefined;
+
+  const known = (words: ReadonlyArray<string>) =>
+    saysOnly(words) ||
+    /^(?:gh|curl|wget|ha-bridge)$/.test(programOf(words[0] ?? "") ?? "");
+
+  return !/(?<!\|)\|(?!\|)/.test(text) || commands.every(known)
+    ? commands.filter((words) => !saysOnly(words))
+    : commands;
+};
+
+/** What reaches GitHub. */
+const namesGitHub = /(?<![\w-])(?:gh|curl|wget)(?![\w-])|api\.github\.com/i;
+
+/** Whether its words say all it does to GitHub: `curl` told to read more of them doesn't. */
+const judgedByWords = ([first = "", ...args]: ReadonlyArray<string>) => {
+  const program = programOf(first) ?? "";
+
+  return (
+    program === "gh" ||
+    ((program === "curl" || program === "wget") &&
+      !args.some((word) =>
+        /^(?:-[a-zA-Z]*K|--config|-i$|--input-file)/.test(word),
+      ))
+  );
+};
+
+/** Whether a line may post one in a way its words don't show. */
+const mayPost = (text: string) => {
+  const commands = readWhole(text);
+
+  const unread =
+    commands === undefined
+      ? namesGitHub.test(flattened(text))
+      : commands.some(
+          (words) => !judgedByWords(words) && namesGitHub.test(words.join(" ")),
+        );
+
+  return unread && couldComment.test(flattened(text));
+};
 
 /**
  * Whether a request posts or changes a comment, a reply or a review, which
@@ -902,7 +1053,9 @@ const postsComment = (request: KindRequest) => {
   const { action, resources, command, input } = request;
 
   if (isShell(action))
-    return [command ?? "", ...resources].some((text) => shellPosts(text));
+    return [command ?? "", ...resources].some(
+      (text) => shellPosts(text) || mayPost(text),
+    );
 
   const [, namespace, , tool = "", rest = ""] = toolAction.exec(action) ?? [];
 

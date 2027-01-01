@@ -967,6 +967,42 @@ test("a comment, reply or review is the user's alone, through any tool", () => {
   expect(others.filter(alwaysTheirs)).toEqual([]);
 });
 
+test("a line that reaches GitHub is judged by its words when it's read whole, else by anything that could post", () => {
+  const theirs = [
+    // By its words, the address brought to one form first
+    "gh api /graphql -f query='mutation { addComment(input:{}) { id } }'",
+    "gh api https://api.github.com/graphql -F query=@body.gql",
+    "gh api https://api.github.com/repos/o/r/issues/1/comments -f body=hi",
+    "gh api repositories/12345/issues/1/comments -f body=hi",
+    "gh pr close 1 -dc closing",
+    "gh alias set say 'issue comment'",
+    "curl -X POST -T body.json https://api.github.com/repos/o/r/issues/1/comments",
+    // Not read whole
+    "ssh box /usr/bin/gh pr comment 1 -b hi",
+    "echo 1 | xargs -I{} curl -X POST https://api.github.com/repos/o/r/issues/{}/comments -d '{}'",
+    "bash -c 'gh${IFS}issue${IFS}comment${IFS}1'",
+    "echo 'gh issue comment 1 -b hi' | sh",
+    "watch gh pr review 1 --approve",
+    'gh pr comment "$PR" --body "$(cat notes.md)"',
+    'gh api graphql -f "query=$QUERY"',
+    'bash -c "$(cat <<\'EOF\'\ngh pr comment 1 -b hi\nEOF\n)"',
+  ];
+
+  expect(theirs.filter((each) => !alwaysTheirs(shell(each)))).toEqual([]);
+
+  const others = [
+    "gh pr view 1 --json title,comments,reviews",
+    "gh api repos/o/r/pulls/1/comments --jq '.[].body' | head",
+    "curl -s https://api.github.com/repos/o/r/issues/1/comments | jq .",
+    'rg "gh pr comment" docs',
+    'gh pr view "$PR" --json title',
+    'gh pr create --title Fix --body "$(cat <<\'EOF\'\nAfter review, comments read better.\nEOF\n)"',
+    'dot git commit -m "Handle gh review comments" && mise run check',
+  ];
+
+  expect(others.filter((each) => alwaysTheirs(shell(each)))).toEqual([]);
+});
+
 test("a tool that says it always asks gets no lasting answer", () => {
   const push = tool("git.push_with_lease");
   const discard = tool("git.discard", "work");
