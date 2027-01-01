@@ -424,8 +424,10 @@ const goesTo = (text: string, from: string) => {
  * What stops Home Assistant without saying so: an action run by name, a verb
  * that isn't written out, or an install.
  */
-const unsaid =
-  /call_?(?:action|service)|fire_event|agent call|\$|(?<![a-z])install/i;
+const unsaidByName =
+  /call_?(?:action|service)|fire_event|agent call|(?<![a-z])install/i;
+
+const unsaid = (text: string) => unsaidByName.test(text) || text.includes("$");
 
 /** Home Assistant's actions over its REST API. */
 const restApi = /api\/services\/(?:homeassistant|hassio|update|backup|\S*\$)/;
@@ -634,8 +636,9 @@ const withoutSayings = (text: string, project: string) => {
  * Whether a command or a tool might turn a machine off, stop something of Home
  * Assistant's, or run a task named for stopping something. It reads the text
  * with the quoting taken off, so what's inside a wrapper or a string is read too.
+ * `excused` counts a shell's `$` only where it hides something.
  */
-const bringsDown = (request: KindRequest) => {
+const bringsDown = (request: KindRequest, excused: boolean) => {
   const { action, resources, input, directory, workdir, repository } = request;
   const [, namespace, , tool, rest = ""] = toolAction.exec(action) ?? [];
   const fields = fieldsOf(input);
@@ -649,10 +652,16 @@ const bringsDown = (request: KindRequest) => {
 
   const texts =
     namespace === undefined
-      ? [request.command ?? "", ...resources].map((text) =>
-          withoutSayings(text, directory ?? ""),
-        )
-      : [`${action}\n${resources.join("\n")}\n${spoken(given)}`];
+      ? [request.command ?? "", ...resources].map((raw) => ({
+          raw,
+          text: withoutSayings(raw, directory ?? ""),
+        }))
+      : [
+          {
+            raw: undefined,
+            text: `${action}\n${resources.join("\n")}\n${spoken(given)}`,
+          },
+        ];
 
   const folders = [directory, workdir].flatMap((folder) =>
     folder?.startsWith("/") && folder.length > 1 ? folder : [],
@@ -666,7 +675,7 @@ const bringsDown = (request: KindRequest) => {
     tasksIn(runTool(namespace, tool, rest, input)).some((word) =>
       stopWords.has(word),
     ) ||
-    texts.some((text) => {
+    texts.some(({ raw, text }) => {
       const flat = unquoted(text);
 
       // Where a command goes does nothing by itself, whatever it's called
@@ -685,7 +694,11 @@ const bringsDown = (request: KindRequest) => {
         goesTo(flat, workdir ?? directory ?? "").some(isHomeAssistantFolder) ||
         namesHomeAssistant(said);
 
-      const stops = hasStopWord(words) || unsaid.test(said);
+      const stops =
+        hasStopWord(words) ||
+        (excused && raw !== undefined
+          ? unsaidByName.test(said) || hides(raw)
+          : unsaid(said));
 
       return (
         hasPowerWord(words) ||
@@ -708,7 +721,7 @@ const serverTool = (action: string) => {
 };
 
 /** Whether a request might bring Home Assistant or a machine down. */
-const mayBringDown = (request: KindRequest) => {
+const mayBringDown = (request: KindRequest, excused = false) => {
   const { action, input } = request;
   const { server, tool } = serverTool(action);
 
@@ -747,7 +760,7 @@ const mayBringDown = (request: KindRequest) => {
   // A repository is no machine
   if (namespace === "gh" || namespace === "git") return false;
 
-  return bringsDown(request);
+  return bringsDown(request, excused);
 };
 
 /**
@@ -1202,6 +1215,13 @@ const serviceCall = /\/api\/services\/(\w+)\/(\w+)\/?(?:\?return_response)?$/;
 
 /** Each one's options that only read: alone, or with a value after. */
 const readOptions = {
+  // `curl`'s others that only read, which no lasting answer is offered for
+  fuller: {
+    alone:
+      /^(?:-[sSfLiIvkgNG46On]+|--(?:silent|show-error|fail|fail-with-body|location|include|head|verbose|insecure|compressed|globoff|no-buffer|no-progress-meter|get|http1\.1|http2|remote-name|netrc|retry-all-errors))$/,
+    valued:
+      /^(?:-[sSfLiIvkgNG46On]*([HAmuoweXdD])|--(header|user-agent|max-time|user|output|write-out|referer|request|connect-timeout|retry|retry-delay|max-redirs|url|data|data-raw|data-binary|json|data-urlencode|dump-header|oauth2-bearer|etag-compare)(?![\w-]))(=?)(.*)$/s,
+  },
   curl: {
     alone:
       /^(?:-[sSfLiIvkgNG46]+|--(?:silent|show-error|fail|fail-with-body|location|include|head|verbose|insecure|compressed|globoff|no-buffer|no-progress-meter|get|http1\.1|http2))$/,
@@ -1226,8 +1246,15 @@ const onlyReads = (
   program: "curl" | "wget",
   args: ReadonlyArray<string>,
   calls: boolean,
+  excused: boolean,
 ) => {
-  const { alone, valued } = readOptions[program];
+  const fuller = excused && program === "curl";
+  const { alone, valued } = readOptions[fuller ? "fuller" : program];
+
+  // With `-G` what's given as data goes in the address
+  const getting =
+    fuller &&
+    args.some((word) => alone.test(word) && /^--get$|^-[^-]*G/.test(word));
 
   for (let at = 0; at < args.length; at++) {
     const word = args[at] ?? "";
@@ -1251,9 +1278,12 @@ const onlyReads = (
 
     const fits = /^(?:X|request|method)$/.test(name)
       ? (calls ? /^(?:GET|HEAD|POST)$/i : /^(?:GET|HEAD)$/i).test(value)
-      : dataOption.test(name)
-        ? calls
-        : calls || !value.startsWith("@");
+      : getting && /^(?:d|data|data-urlencode)$/.test(name)
+        ? // Each reads a file when told to with `@`
+          !(name === "data-urlencode" ? /^[^=]*@/ : /^@/).test(value)
+        : dataOption.test(name)
+          ? calls
+          : name !== "data-urlencode" && (calls || !value.startsWith("@"));
 
     if (!fits) return false;
   }
@@ -1261,7 +1291,11 @@ const onlyReads = (
   return true;
 };
 
-const fetchAsks = (program: "curl" | "wget", args: ReadonlyArray<string>) => {
+const fetchAsks = (
+  program: "curl" | "wget",
+  args: ReadonlyArray<string>,
+  excused: boolean,
+) => {
   const addresses = args.filter((word) =>
     apiAddress.test(
       word.replace(/%([0-9a-f]{2})/gi, (_, code: string) =>
@@ -1272,8 +1306,9 @@ const fetchAsks = (program: "curl" | "wget", args: ReadonlyArray<string>) => {
 
   if (addresses.length === 0) return false;
 
-  // A `%` in an address could spell anything
-  if (addresses.some((word) => word.includes("%"))) return true;
+  // A `%` in an address could spell anything, which matters less when it only gets
+  if (addresses.some((word) => word.includes("%")))
+    return !(excused && onlyReads(program, args, false, excused));
 
   const calls = addresses.every((word) => {
     const [, domain, service] = serviceCall.exec(word) ?? [];
@@ -1281,24 +1316,31 @@ const fetchAsks = (program: "curl" | "wget", args: ReadonlyArray<string>) => {
     return harmlessAction.test(`${domain}.${service}`);
   });
 
-  return !onlyReads(program, args, calls);
+  return !onlyReads(program, args, calls, excused);
 };
 
 /** The programs whose own words say whether they're the user's. */
 const judged = /^(?:gh|curl|wget|ha-bridge)$/;
 
+/** The line a command is on, and whether what only reads is excused. */
+interface Line {
+  readonly text: string;
+  readonly excused: boolean;
+}
+
 /** Whether one of them with these words is. */
 const programAsks = (
   program: string,
   args: ReadonlyArray<string>,
-  line: string,
+  { text, excused }: Line,
   expanded: ReadonlySet<string>,
 ) => {
   if (program === "gh") return ghWordsPost(args, expanded);
 
-  if (program === "curl" || program === "wget") return fetchAsks(program, args);
+  if (program === "curl" || program === "wget")
+    return fetchAsks(program, args, excused);
 
-  return program === "ha-bridge" && !bridgeHarmless(args.join(" "), line);
+  return program === "ha-bridge" && !bridgeHarmless(args.join(" "), text);
 };
 
 /** A command inside another: `$(…)` or in backticks. */
@@ -1310,21 +1352,24 @@ const runsItsWords = /^(?:flock|stdbuf|ionice|taskset|systemd-run)$/;
 /** Whether one command is, or hands on to one that is. */
 const wordsAsk = (
   { words, heredocs, expanded }: Command,
-  text: string,
+  line: Line,
   depth: number,
 ): boolean => {
   const [first = "", ...args] = unwrap(words);
   const program = programOf(first) ?? "";
 
-  if (judged.test(program)) return programAsks(program, args, text, expanded);
+  const asks = (text: string, filled = false) =>
+    commandAsks(text, line.excused, depth + 1, filled);
+
+  if (judged.test(program)) return programAsks(program, args, line, expanded);
 
   // Their own options are many, so each word after is tried as the program
   if (runsItsWords.test(program))
     return args.some((word, at) =>
       program === "flock" && /^(?:-[a-zA-Z]*c|--command)$/.test(word)
-        ? commandAsks(args[at + 1] ?? "", depth + 1)
+        ? asks(args[at + 1] ?? "")
         : !runsItsWords.test(programOf(word) ?? "") &&
-          wordsAsk({ words: args.slice(at), heredocs, expanded }, text, depth),
+          wordsAsk({ words: args.slice(at), heredocs, expanded }, line, depth),
     );
 
   if (!/^(?:sh|bash|zsh|dash|ssh|eval|xargs|watch)$/.test(program))
@@ -1336,24 +1381,18 @@ const wordsAsk = (
 
       return (
         judged.test(handed) &&
-        programAsks(handed, args.slice(at + 1), text, expanded)
+        programAsks(handed, args.slice(at + 1), line, expanded)
       );
     }) ||
-    args.some(
-      (word) =>
-        /\s/.test(word) && commandAsks(word, depth + 1, expanded.has(word)),
-    ) ||
+    args.some((word) => /\s/.test(word) && asks(word, expanded.has(word))) ||
     // These join their words into a line, which may hold several commands
     (/^(?:eval|watch|ssh)$/.test(program) &&
       args.length > 1 &&
-      commandAsks(
+      asks(
         args.join(" "),
-        depth + 1,
         args.some((word) => expanded.has(word)),
       )) ||
-    heredocs.some((script) =>
-      commandAsks(script, depth + 1, expanded.has(script)),
-    )
+    heredocs.some((script) => asks(script, expanded.has(script)))
   );
 };
 
@@ -1361,20 +1400,25 @@ const wordsAsk = (
  * Whether a command line runs one that is, here, inside or handed on to another
  * shell. `filled` says the shell outside already put something into it.
  */
-const commandAsks = (text: string, depth = 0, filled = false): boolean =>
+const commandAsks = (
+  text: string,
+  excused: boolean,
+  depth = 0,
+  filled = false,
+): boolean =>
   depth < 4 &&
   (commandsOf(text).some((command) => {
     if (filled)
       for (const word of [...command.words, ...command.heredocs])
         if (/[$`]/.test(word)) command.expanded.add(word);
 
-    return wordsAsk(command, text, depth);
+    return wordsAsk(command, { text, excused }, depth);
   }) ||
     // A line that's read whole holds none: its quoted words only say something
     (readWhole(text) === undefined &&
       [...text.replace(saidHeredoc, said).matchAll(substituted)].some(
         ([, inner, ticked]) =>
-          commandAsks(inner ?? ticked ?? "", depth + 1, filled),
+          commandAsks(inner ?? ticked ?? "", excused, depth + 1, filled),
       )));
 
 // What a line runs
@@ -1526,12 +1570,368 @@ const postsComment = (request: KindRequest) => {
   return Predicate.isString(query) ? !quietDocument(query) : first === "";
 };
 
+// What a run of `alwaysTheirs` excuses, which no lasting answer is given for
+
+/** Options that make a program that reads run something instead. */
+const runningOption =
+  /^--(?:pre|hostname-bin|compress-program|open-files-in-pager|ext-diff|textconv|output)(?:=|$)/;
+
+/** A command that only reads or prints its words, whatever they say. */
+const onlySaid = (words: ReadonlyArray<string>) => {
+  const program = programOf(words[0] ?? "") ?? "";
+
+  return (
+    saysOnly(words) &&
+    !/^(?:systemctl|dot)$/.test(program) &&
+    !words.some(
+      (word) =>
+        runningOption.test(word) ||
+        (program === "git" && /^-[a-zA-Z]*O/.test(word)),
+    )
+  );
+};
+
+/** Whether a path's own name, its last part, is hidden: a folder's `$` isn't. */
+const nameHidden = (word: string) =>
+  /[$`]/.test(word.replace(/^(?:(?:\$\w+|\$\{\w+\}|[\w.~@+-])*\/)+/, ""));
+
+/** Which word after the program names a script or a task; -1 when none does. */
+const scriptAt = (program: string, args: ReadonlyArray<string>) => {
+  if (/^(?:bun|mise)$/.test(program) && args[0] === "run") return 1;
+
+  if (!/^(?:sh|bash|zsh|dash|python\d?|node|deno)$/.test(program)) return -1;
+
+  const at = args.findIndex((word) => !word.startsWith("-"));
+
+  return args.slice(0, at).some((word) => /^-[a-z]*[cem]$|^--eval/.test(word))
+    ? -1
+    : at;
+};
+
 /**
- * Whether a request is the user's alone, however it's asked: no coordinator is
- * asked, no agent answers it and no answer to it lasts. The server says so from
- * the whole request as it arrives: when it can't tell, it says yes.
+ * Whether a variable set here can't change what runs or where it goes. One set
+ * for a command can be read by it, so only a few are.
  */
-export const alwaysTheirs = (request: KindRequest) => {
+const harmlessSetting = (word: string, alone: boolean) => {
+  const [, name = ""] = /^([A-Za-z_]\w*)\+?=/.exec(word) ?? [];
+
+  return alone
+    ? name !== "" &&
+        !/^(?:PATH|IFS|ENV|BASH_ENV|LD_\w+)$|HOST|URL|SERVER|SOCK/.test(name)
+    : /^(?:PYTHONPATH|\w*TOKEN)$/.test(name);
+};
+
+/** A `$(…)` with quotes or brackets inside, whose end isn't surely found. */
+const tangled = /\$\([^)]*["'(\\]/;
+
+/**
+ * Whether a `$` in a line hides what runs or where it goes. A command inside
+ * `$(…)` is judged as one of its own.
+ */
+const hides = (text: string, depth = 0): boolean => {
+  // The first word inside `<(…)` isn't read, so any `$` counts there
+  if (depth > 3 || /[<>]\(/.test(text)) return text.includes("$");
+
+  const line = text.replace(saidHeredoc, said);
+
+  if (tangled.test(line)) return true;
+
+  const commands = commandsOf(line);
+
+  // What's printed counts too when the line could go on to run it
+  const passedOn =
+    /(?<!\|)\|(?!\|)|>(?!&\d|[ \t]*\/dev\/null)/.test(line) &&
+    !commands.every(({ words }) => {
+      const run = unwrap(words);
+
+      return run.length === 0 || onlySaid(run);
+    });
+
+  return (
+    commands.some(({ words, heredocs }) => {
+      const run = unwrap(words);
+      const from = words.length - run.length;
+
+      if (run.some((word, at) => word !== words[from + at]))
+        return words.some((word) => word.includes("$"));
+
+      if (
+        words
+          .slice(0, from)
+          .some(
+            (word) =>
+              word.includes("$") && !harmlessSetting(word, run.length === 0),
+          )
+      )
+        return true;
+
+      const [first = "", ...args] = run;
+      const program = programOf(first) ?? "";
+
+      // Where a command goes does nothing by itself
+      if (/^(?:cd|pushd)$/.test(program) || run.length === 0) return false;
+
+      if (onlySaid(run) && !passedOn) return false;
+
+      const script = scriptAt(program, args);
+
+      return (
+        nameHidden(first) ||
+        args.some((word, at) =>
+          at === script ? nameHidden(word) : word.includes("$"),
+        ) ||
+        heredocs.some((body) => body.includes("$"))
+      );
+    }) ||
+    [...line.matchAll(substituted)].some(([, inner, ticked]) =>
+      hides(inner ?? ticked ?? "", depth + 1),
+    )
+  );
+};
+
+/** Whether `pytest` or `bun test` is only told which tests to run and how to say so. */
+const runsChosenTests = (program: string, args: ReadonlyArray<string>) => {
+  const rest =
+    program === "pytest"
+      ? args
+      : /^python\d?$/.test(program) && args[0] === "-m" && args[1] === "pytest"
+        ? args.slice(2)
+        : program === "bun" && args[0] === "test"
+          ? args.slice(1)
+          : undefined;
+
+  let chosen = false;
+
+  for (let at = 0; at < (rest?.length ?? 0); at++) {
+    const word = rest?.[at] ?? "";
+
+    if (!word.startsWith("-")) chosen = true;
+    else if (/^(?:-[kmt]|--test-name-pattern)$/.test(word)) {
+      chosen = true;
+      at++;
+    } else if (word === "-p") {
+      // Any other plugin is code it's told to run
+      if (!rest?.[++at]?.startsWith("no:")) return false;
+    } else if (/^(?:-[nW]|--(?:deselect|ignore|timeout))$/.test(word)) at++;
+    else if (
+      !/^(?:-[qvxs]+|-r[a-zA-Z]+|--(?:no-header|lf|ff|co|collect-only|exitfirst|quiet|verbose|only|bail)|--(?:tb|show-capture|durations|maxfail|color|timeout|bail)=[\w-]+)$/.test(
+        word,
+      )
+    )
+      return false;
+  }
+
+  return chosen;
+};
+
+/** Whether `gh api` with these words only gets. */
+const ghApiReads = (
+  args: ReadonlyArray<string>,
+  expanded: ReadonlySet<string>,
+) => {
+  const addresses: Array<string> = [];
+  const fields: Array<string> = [];
+  let method = "";
+
+  for (let at = 0; at < args.length; at++) {
+    const word = args[at] ?? "";
+
+    if (!word.startsWith("-")) {
+      addresses.push(word);
+      continue;
+    }
+
+    if (/^(?:--(?:paginate|slurp|silent|include|verbose)|-i)$/.test(word))
+      continue;
+
+    const [, option, joined] =
+      /^(-[qHtpXfF]|--(?:jq|header|template|preview|cache|method|field|raw-field))(?:=(.*))?$/s.exec(
+        word,
+      ) ?? [];
+
+    if (option === undefined) return false;
+
+    const value = joined ?? args[++at] ?? "";
+
+    if (/^(?:-X|--method)$/.test(option)) method = value;
+
+    if (/^(?:-[fF]|--(?:raw-)?field)$/.test(option)) {
+      // The shell fills in a document, and `@` reads a file
+      if (/^query=/.test(value) && expanded.has(args[at] ?? "")) return false;
+
+      fields.push(value);
+    }
+  }
+
+  // A field whose name isn't written could be a second query
+  if (
+    addresses.length !== 1 ||
+    fields.some((field) => !/^[\w[\]]+=(?!@)/.test(field))
+  )
+    return false;
+
+  if (!graphqlAddress.test(addresses[0] ?? ""))
+    return method === "GET" || (method === "" && fields.length === 0);
+
+  const documents = fields.filter((field) => field.startsWith("query="));
+  const [document = ""] = documents;
+
+  return (
+    method === "" &&
+    documents.length === 1 &&
+    quietDocument(document.slice("query=".length)) &&
+    !/\bmutation\b/.test(document)
+  );
+};
+
+/** Whether one command only reads. `written` says the line writes a file. */
+const commandReads = (
+  words: ReadonlyArray<string>,
+  expanded: ReadonlySet<string>,
+  written: boolean,
+) => {
+  const [first = "", ...args] = words;
+  const program = first === "[" ? "[" : (programOf(first) ?? "");
+
+  if (runsChosenTests(program, args)) return true;
+
+  if (args.some((word) => runningOption.test(word))) return false;
+
+  if (program === "git") {
+    const [verb = "", ...rest] = args[0] === "-C" ? args.slice(2) : args;
+
+    return (
+      /^(?:show|log|diff|grep|status)$/.test(verb) &&
+      !rest.some((word) => /^-[a-zA-Z]*O/.test(word))
+    );
+  }
+
+  if (program === "gh") {
+    const [group = "", verb = ""] = args;
+
+    if (group === "api") return ghApiReads(args.slice(1), expanded);
+
+    return (
+      group === "search" ||
+      (/^(?:pr|issue|run|release|repo|workflow|discussion|label)$/.test(
+        group,
+      ) &&
+        /^(?:view|list|diff|checks|status)$/.test(verb))
+    );
+  }
+
+  // Writing what they're given would make a file, not read one
+  if (program === "echo" || program === "printf")
+    return !written && args[0] !== "-v";
+
+  if (program === "sort")
+    return !args.some((word) => /^-[a-zA-Z]*o/.test(word));
+
+  return /^(?:rg|grep|head|tail|wc|jq|cut|tr|uniq|cat|ls|cd|pwd|test|\[|true|false|sleep|for|done|fi)$/.test(
+    program,
+  );
+};
+
+/** What may come before a command that reads: a keyword, a timer or a setting that only tunes it. */
+const readingPrefix =
+  /^(?:do|then|else|if|elif|while|until|!|\{|time|timeout|env|nice|\d+[smh]?|-[a-z]+|(?:(?![a-z_]*proxy)[a-z_]\w*|PYTHONPATH|PYTHONDONTWRITEBYTECODE|NO_COLOR|FORCE_COLOR|CI)=.*)$/s;
+
+/** Whether every command on a line only reads, whatever it looks for. */
+const readsOnly = (text: string, depth = 0): boolean => {
+  if (depth > 3 || /[<>]\(/.test(text) || tangled.test(text)) return false;
+
+  const commands = commandsOf(text);
+
+  const targets = [...text.matchAll(/>>?[ \t]*([^\s;&|<>()]+)/g)].flatMap(
+    ([, target = ""]) => (target === "/dev/null" ? [] : [target]),
+  );
+
+  // Tests run the project's files, so beside them only a log is written
+  const tested = commands.some(({ words }) => {
+    const [first = "", ...args] = unwrap(words);
+
+    return runsChosenTests(programOf(first) ?? "", args);
+  });
+
+  if (
+    tested &&
+    targets.some((target) => !/\.(?:log|txt|out)["']?$/.test(target))
+  )
+    return false;
+
+  return (
+    commands.length > 0 &&
+    commands.every(({ words, heredocs, expanded }) => {
+      const run = unwrap(words);
+      const from = words.length - run.length;
+
+      return (
+        heredocs.length === 0 &&
+        run.every((word, at) => word === words[from + at]) &&
+        words.slice(0, from).every((word) => readingPrefix.test(word)) &&
+        (run.length === 0 || commandReads(run, expanded, targets.length > 0))
+      );
+    }) &&
+    [...text.matchAll(substituted)].every(([, inner, ticked]) =>
+      readsOnly(inner ?? ticked ?? "", depth + 1),
+    )
+  );
+};
+
+/** Whether every command on a line is `ha-bridge` doing something the harmless list allows. */
+const onlyBridge = (text: string) => {
+  const commands = plainCommands(text)?.map(unwrap) ?? [];
+
+  return (
+    commands.length > 0 &&
+    commands.every(
+      ([first = "", ...args]) =>
+        programOf(first) === "ha-bridge" &&
+        bridgeHarmless(args.join(" "), text),
+    )
+  );
+};
+
+/** An address on this machine with a port that isn't Home Assistant's. */
+const localElsewhere =
+  /(?<=^|[\s'"=])(?:https?:\/\/)?(?:localhost|127\.0\.0\.1):(?!8123(?!\d))[1-9]\d{0,4}(?:[/?#][^\s'"`$;&|<>()\\{}]*)?(?=[\s'";&|<>()]|$)/g;
+
+/** What sends an address somewhere else, or runs the line on another machine. */
+const sendsElsewhere =
+  /(?<![\w-])(?:ssh|mosh|docker|podman|socat)(?![\w-])|(?<!\S)(?:--(?:connect-to|resolve|unix-socket|abstract-unix-socket|proxy|preproxy|socks\w*|config)|-[a-zA-Z]*[xK])|_(?:proxy|PROXY)=/;
+
+/** A line without what `alwaysTheirs` excuses. */
+const spared = (text: string) => {
+  if (readsOnly(text) || onlyBridge(text)) return "";
+
+  // A body given by a quoted heredoc is only said, like one in quotes
+  const line =
+    readWhole(text) === undefined ? text : text.replace(saidHeredoc, said);
+
+  return sendsElsewhere.test(line)
+    ? line
+    : line.replace(localElsewhere, (address) =>
+        /github|homeassistant|hassio/i.test(address)
+          ? address
+          : "http://localhost/",
+      );
+};
+
+/**
+ * Whether a request is the user's alone, reading all of it. `excused` leaves out
+ * what only reads or can't be Home Assistant, which mustn't widen what lasts.
+ */
+const readTheirs = (asked: KindRequest, excused: boolean) => {
+  const request =
+    excused && isShell(asked.action)
+      ? {
+          ...asked,
+          command:
+            asked.command === undefined ? undefined : spared(asked.command),
+          resources: asked.resources.map(spared),
+        }
+      : asked;
+
   const { action, command, resources, input } = request;
   const saves = savesConfig(request);
 
@@ -1541,16 +1941,23 @@ export const alwaysTheirs = (request: KindRequest) => {
     ? harmlessConfig(request) && !stopsHomeAssistant.test(spoken(input ?? ""))
     : plainlyHarmless(request) || organises(request);
 
-  if (!harmless && (saves || mayBringDown(request))) return true;
+  if (!harmless && (saves || mayBringDown(request, excused))) return true;
 
   return (
     (isShell(action) &&
       [command ?? "", ...resources].some(
-        (text) => asksHomeAssistant(text) || commandAsks(text),
+        (text) => asksHomeAssistant(text) || commandAsks(text, excused),
       )) ||
     postsComment(request)
   );
 };
+
+/**
+ * Whether a request is the user's alone, however it's asked: no coordinator is
+ * asked, no agent answers it and no answer to it lasts. The server says so from
+ * the whole request as it arrives: when it can't tell, it says yes.
+ */
+export const alwaysTheirs = (request: KindRequest) => readTheirs(request, true);
 
 /**
  * Whether any lasting answer may be offered or matched for a request, the exact
@@ -1566,7 +1973,7 @@ export const mayLast = (request: KindRequest) => {
   // It says it always asks, so no answer to it may last
   if (request.save?.length === 0) return false;
 
-  if (alwaysTheirs(request) || pushesElsewhere(request)) return false;
+  if (readTheirs(request, false) || pushesElsewhere(request)) return false;
 
   // A folder's answer is for whatever reaches into it, so no kind, no answer
   if (action === "external_directory")

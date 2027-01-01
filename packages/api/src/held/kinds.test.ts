@@ -1253,6 +1253,55 @@ test("a way round a call that's yours is closed", () => {
   expect(others.filter(alwaysTheirs)).toEqual([]);
 });
 
+test("what only reads, and a $ that hides nothing, aren't yours", () => {
+  const core = "/home/a/repos/home-assistant/core";
+  const here = (command: string) => shell(command, core);
+  const stop = "ha core stop";
+
+  const others = [
+    // A `$` counts only where it hides what runs or where it goes
+    'PYTHONPATH=$PWD python -m script.translations develop && bash "$G/coretests.sh" patched',
+    'UPKEEP_TOKEN="$(cat /var/tmp/token)" bun run packages/cli/src/index.ts github shepherd-add',
+    // What only reads, whatever it looks for
+    'rg -n "homeassistant\\.restart$" src | head > "$OUT"',
+    "pytest -q -p no:cacheprovider tests/test_core.py -k restart > run.log",
+    "for n in 41 42; do gh api repos/o/r/issues/$n/comments --jq length; done",
+    // The bridge's harmless calls, whatever their words
+    "ha-bridge label delete restart",
+    // A plain GET, and a local address that isn't Home Assistant's
+    "curl -sG -d q=a%20b https://api.github.com/search/issues",
+    "curl -X POST http://localhost:3000/api/events -d x",
+    // A body given by a quoted heredoc is only said
+    "gh pr create --body \"$(cat <<'E'\nFixes ha-bridge restart\nE\n)\"",
+  ];
+
+  expect(others.filter((each) => alwaysTheirs(here(each)))).toEqual([]);
+
+  const theirs = [
+    "ha core $VERB",
+    "$HA core check",
+    'echo "ha core $VERB" > x.sh && bash x.sh',
+    "bash <(echo 'ha core $VERB')",
+    `rg restart . | xargs -I{} ${stop}`,
+    `grep stop x; ${stop}`,
+    `rg --pre ./stop.sh restart .`,
+    "rg -o 'x.*' n > conftest.py; pytest tests -k restart",
+    "GIT_EXTERNAL_DIFF='ha core stop' git diff",
+    "ha-bridge label delete x; systemctl --user stop home-assistant",
+    "curl -X POST http://localhost:8123/api/services/homeassistant/restart",
+    'gh api graphql -f query="query { $OP }" | jq .',
+  ];
+
+  expect(theirs.filter((each) => !alwaysTheirs(here(each)))).toEqual([]);
+
+  // What's excused gets no lasting answer it didn't have
+  expect(
+    others
+      .filter((each) => each.startsWith("curl") || each.startsWith("for"))
+      .filter((each) => mayLast(here(each))),
+  ).toEqual([]);
+});
+
 test("curl and wget to GitHub or Home Assistant are the user's unless they plainly read", () => {
   const hub = "https://api.github.com";
   const home = "http://box:8123/api";
