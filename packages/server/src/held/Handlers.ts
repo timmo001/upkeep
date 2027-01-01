@@ -48,7 +48,7 @@ import {
   raiseOften,
 } from "./first.ts";
 import { place } from "./place.ts";
-import { announce, handIn, sayDropped, threadUrl } from "./pull.ts";
+import { announce, handIn, sayDropped, threadFor, threadUrl } from "./pull.ts";
 import { cardKey } from "./records.ts";
 
 const writers = ["worker", "plugin", "cli"] as const;
@@ -113,6 +113,7 @@ const hold = ServerRpcs.toLayerHandler(
     const placed = yield* place;
     const pull = yield* handIn;
     const waiting = yield* announce;
+    const threadOf = yield* threadFor;
 
     // A permission is the worker's to hold, under its own key: anyone else's
     // card could stand in for the real one, or close it
@@ -164,8 +165,24 @@ const hold = ServerRpcs.toLayerHandler(
 
       yield* permissions(input, caller);
 
-      // Upkeep writes a pull request's card itself, from what it read
-      if (input.detail?.pull !== undefined || input.detail?.handler === "pull")
+      // A pull request on a permission is handed in by its prompt's worker,
+      // which `permissions` has just checked; Upkeep writes any other itself,
+      // from what it read
+      const given = input.detail?.pull;
+      const carried =
+        input.kind === "permission" &&
+        input.key !== undefined &&
+        input.permission !== undefined &&
+        input.choices.length === 0 &&
+        input.pull === undefined &&
+        input.detail?.handler === undefined
+          ? given
+          : undefined;
+
+      if (
+        (given !== undefined && carried === undefined) ||
+        input.detail?.handler === "pull"
+      )
         return yield* new Unauthorized({
           message:
             "Hand a pull request in as `pull`, not as a card of your own",
@@ -173,8 +190,34 @@ const hold = ServerRpcs.toLayerHandler(
 
       if (input.pull === undefined) {
         const item = yield* placed(input);
+        const first = yield* firstAsked(sessions, item);
 
-        return yield* asking.hold(item, yield* firstAsked(sessions, item));
+        if (carried === undefined) return yield* asking.hold(item, first);
+
+        const { session } = item.about;
+
+        // The same prompt held again is said once
+        const again = yield* asking.known(item.key ?? "");
+
+        const thread =
+          session === undefined
+            ? undefined
+            : yield* sessions.get({ session }).pipe(
+                Effect.flatMap((found) => threadOf(item.about, found, carried)),
+                // Holding the prompt matters more than where it's said
+                Effect.orElseSucceed(() => undefined),
+              );
+
+        const made = yield* asking.hold(
+          thread === undefined
+            ? item
+            : { ...item, about: { ...item.about, thread } },
+          first,
+        );
+
+        if (!again) yield* waiting(made);
+
+        return made;
       }
 
       // A worker's token is a script's: only an agent's session hands one in
@@ -291,10 +334,15 @@ const answer = ServerRpcs.toLayerHandler(
         });
       }
 
-      // A shell's or an agent's answer to a permission, whatever it says it is
+      // A shell's or an agent's answer to a permission, whatever it says it is.
+      // One carrying a pull request is refused by `held.answer`, with its link
       const asked = yield* held.get({ held: input.held });
 
-      if (asked.kind === "permission" && asked.state === "open")
+      if (
+        asked.kind === "permission" &&
+        asked.state === "open" &&
+        asked.permission?.pull !== true
+      )
         yield* agentAnswer(
           sessions,
           coordinators,

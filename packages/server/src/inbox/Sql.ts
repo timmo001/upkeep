@@ -782,8 +782,9 @@ export const layerSql = Layer.effectContext(
           // The Inbox's card doesn't draw a pull request's title and text yet,
           // and an Approve there would be of something unseen
           if (
-            item.kind === "review" &&
-            (yield* held.detail({ held: input.held }))?.pull !== undefined
+            item.permission?.pull === true ||
+            (item.kind === "review" &&
+              (yield* held.detail({ held: input.held }))?.pull !== undefined)
           )
             return yield* new InboxUnreachable({
               message:
@@ -1927,6 +1928,8 @@ export const layerSql = Layer.effectContext(
           item.about.thread !== undefined) &&
           // A coordinator has it first
           item.withCoordinator === undefined &&
+          // A pull request's permission only ever gets its link
+          item.permission?.pull !== true &&
           item.sent === undefined
           ? sendHeld({ held: item.id }).pipe(
               Effect.asVoid,

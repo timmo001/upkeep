@@ -21,6 +21,8 @@ export class Asking extends Context.Service<
       input: NewHeld,
       first: CoordinatorId | undefined,
     ) => Effect.Effect<Held>;
+    /** Whether an item is already held under a key. */
+    readonly known: (key: string) => Effect.Effect<boolean>;
     /** Gives the user a permission a coordinator has, saying why; nothing when no coordinator has it. */
     readonly passOn: (
       held: HeldId,

@@ -268,7 +268,9 @@ const heldNotification = (item: HeldItem, now: DateTime.Utc): Notification => {
   const actions = item.choices
     .filter(
       (choice) =>
-        item.kind === "permission" && answerChoices.includes(choice.id),
+        item.kind === "permission" &&
+        item.permission?.pull !== true &&
+        answerChoices.includes(choice.id),
     )
     .map((choice) => ({ id: choice.id, label: choice.label }));
 
@@ -287,7 +289,9 @@ const heldNotification = (item: HeldItem, now: DateTime.Utc): Notification => {
     key: `held:${item.id}`,
     // A pull request is only answered on its card
     url:
-      item.kind === "review" && item.about.subject?.startsWith("pull:") === true
+      item.permission?.pull === true ||
+      (item.kind === "review" &&
+        item.about.subject?.startsWith("pull:") === true)
         ? `./?sheet=review&held=${item.id}`
         : "./?sheet=decisions",
     urgent: true,

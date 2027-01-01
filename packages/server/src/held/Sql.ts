@@ -86,6 +86,7 @@ import {
   Schema,
   Semaphore,
   Stream,
+  Struct,
 } from "effect";
 import { SqlClient } from "effect/sql";
 import type { SqlError } from "effect/sql/SqlError";
@@ -463,7 +464,19 @@ export const layerSql = Layer.effectContext(
                     ? yield* records.byKey(input.key)
                     : undefined;
 
-                const vouched = vouches(request?.record, input.permission);
+                // A card that carries a pull request is the user's alone,
+                // whatever its prompt says
+                const prompt =
+                  input.kind === "permission" &&
+                  input.detail?.pull !== undefined &&
+                  input.permission !== undefined
+                    ? Struct.assign(input.permission, {
+                        required: true,
+                        pull: true,
+                      })
+                    : input.permission;
+
+                const vouched = vouches(request?.record, prompt);
 
                 // A request on the user's list, and one nothing lasting may
                 // cover, offers once and deny alone
@@ -486,12 +499,10 @@ export const layerSql = Layer.effectContext(
                 // The user's alone, so the card says so and every surface bars
                 // it before a press
                 const context =
-                  input.kind === "permission" && input.permission !== undefined
+                  input.kind === "permission" && prompt !== undefined
                     ? encodeContext(
                         hideSecrets(
-                          vouched
-                            ? input.permission
-                            : { ...input.permission, required: true },
+                          vouched ? prompt : { ...prompt, required: true },
                         ),
                       )
                     : undefined;
@@ -808,7 +819,7 @@ export const layerSql = Layer.effectContext(
               );
 
             const card =
-              current.kind === "review"
+              current.kind === "review" || current.permission?.pull === true
                 ? (yield* stored(current.id))?.pull
                 : undefined;
 
@@ -826,7 +837,7 @@ export const layerSql = Layer.effectContext(
                 input.recordedBy !== undefined
               )
                 return yield* invalid(
-                  "Only the user's own answer counts for a pull request. To take it back, withdraw it",
+                  `Only the user's own answer counts for a pull request. To take it back, withdraw it${link}`,
                 );
 
               if (input.from !== "dashboard")
@@ -844,9 +855,12 @@ export const layerSql = Layer.effectContext(
               )
                 return yield* invalid("A ticked line isn't one of the boxes");
 
+              // A hand-in is approved, and an agent's own call is allowed
               if (
-                input.choice === "approve" &&
-                (input.seen !== seenOf(card) || input.ticked === undefined)
+                (input.choice === "approve" && input.ticked === undefined) ||
+                ((input.choice === "approve" ||
+                  input.choice === "allow-once") &&
+                  input.seen !== seenOf(card))
               )
                 return yield* invalid(
                   `Open the card to approve this: an approval carries what the card showed and the boxes ticked on it${link}`,
@@ -1550,6 +1564,11 @@ export const layerSql = Layer.effectContext(
     return Context.make(Service, service).pipe(
       Context.add(Asking, {
         hold,
+        known: (key) =>
+          sql`SELECT 1 FROM held WHERE key = ${key}`.pipe(
+            Effect.map((rows) => rows.length > 0),
+            Effect.orDie,
+          ),
         passOn,
         handOn,
         theirs,
