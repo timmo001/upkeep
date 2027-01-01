@@ -36,16 +36,23 @@ const MemoryLimit = Schema.Struct({
 });
 
 /**
- * When a machine counts as full or stressed. `loadMultiple` is how many times
- * its threads the 5 minute load average reaches before it's full.
+ * When a machine counts as full or stressed. `processorWaiting` is the percent
+ * of the time something waits for the processor, and `opencodeAnswerSeconds`
+ * how long OpenCode takes to answer, at which it's full.
  */
 export const LoadLimits = Schema.Struct({
   full: MemoryLimit,
   stressed: MemoryLimit,
-  loadMultiple: Schema.Finite,
+  /** Left out, `defaultLoadLimits`'. */
+  processorWaiting: Schema.optionalKey(Schema.Finite),
+  /** Left out, `defaultLoadLimits`'. */
+  opencodeAnswerSeconds: Schema.optionalKey(Schema.Finite),
   /** The full limits while someone is at the machine. Left out, `defaultInUseLimits`. */
   inUse: Schema.optionalKey(
-    Schema.Struct({ memory: Schema.Finite, loadMultiple: Schema.Finite }),
+    Schema.Struct({
+      memory: Schema.Finite,
+      processorWaiting: Schema.optionalKey(Schema.Finite),
+    }),
   ),
   /** Under this much free disk a machine takes nothing new; 0 is no floor. Left out, `defaultMinFreeDiskGb`. */
   minFreeDiskGb: Schema.optionalKey(Schema.Finite),
@@ -53,28 +60,39 @@ export const LoadLimits = Schema.Struct({
 
 export interface LoadLimits extends Schema.Schema.Type<typeof LoadLimits> {}
 
+const defaultProcessorWaiting = 30;
+const defaultOpencodeAnswerSeconds = 1;
+
 export const defaultLoadLimits: LoadLimits = {
   full: { memory: 75, swap: 55 },
   stressed: { memory: 85, swap: 75 },
-  loadMultiple: 1.5,
+  processorWaiting: defaultProcessorWaiting,
+  opencodeAnswerSeconds: defaultOpencodeAnswerSeconds,
 };
 
-export const defaultInUseLimits = { memory: 65, loadMultiple: 0.8 };
+export const defaultInUseLimits = { memory: 65, processorWaiting: 15 };
 
 export const defaultMinFreeDiskGb = 25;
 
 /** `limits` with what it leaves out filled in; a default in-use limit is never looser than the full one. */
-export const resolveLoadLimits = (limits: LoadLimits = defaultLoadLimits) =>
-  Struct.assign(limits, {
-    inUse: limits.inUse ?? {
-      memory: Math.min(defaultInUseLimits.memory, limits.full.memory),
-      loadMultiple: Math.min(
-        defaultInUseLimits.loadMultiple,
-        limits.loadMultiple,
-      ),
+export const resolveLoadLimits = (limits: LoadLimits = defaultLoadLimits) => {
+  const processorWaiting = limits.processorWaiting ?? defaultProcessorWaiting;
+
+  return Struct.assign(limits, {
+    processorWaiting,
+    opencodeAnswerSeconds:
+      limits.opencodeAnswerSeconds ?? defaultOpencodeAnswerSeconds,
+    inUse: {
+      memory:
+        limits.inUse?.memory ??
+        Math.min(defaultInUseLimits.memory, limits.full.memory),
+      processorWaiting:
+        limits.inUse?.processorWaiting ??
+        Math.min(defaultInUseLimits.processorWaiting, processorWaiting),
     },
     minFreeDiskGb: limits.minFreeDiskGb ?? defaultMinFreeDiskGb,
   });
+};
 
 /** What's set for one project's mark; what's left out is found or falls back. */
 export const ProjectMark = Schema.Struct({

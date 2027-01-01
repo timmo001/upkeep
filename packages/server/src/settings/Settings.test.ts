@@ -102,7 +102,7 @@ test("a save that leaves out who answers, where coordinators run, the load limit
   const loadLimits = {
     full: { memory: 60, swap: 40 },
     stressed: { memory: 80, swap: 70 },
-    loadMultiple: 2,
+    processorWaiting: 50,
   };
 
   const marks = {
@@ -153,12 +153,13 @@ test("the in-use limits and the disk floor are refused outside their ranges, and
   const older = {
     full: { memory: 70, swap: 50 },
     stressed: { memory: 85, swap: 75 },
-    loadMultiple: 1.5,
+    processorWaiting: 30,
   };
 
   const newer = {
     ...older,
-    inUse: { memory: 50, loadMultiple: 0.6 },
+    opencodeAnswerSeconds: 1.5,
+    inUse: { memory: 50, processorWaiting: 10 },
     minFreeDiskGb: 0,
   };
 
@@ -174,10 +175,10 @@ test("the in-use limits and the disk floor are refused outside their ranges, and
 
       const refused = yield* Effect.forEach(
         [
-          { inUse: { memory: 9, loadMultiple: 0.6 } },
-          { inUse: { memory: 71, loadMultiple: 0.6 } },
-          { inUse: { memory: 50, loadMultiple: 0.4 } },
-          { inUse: { memory: 50, loadMultiple: 1.6 } },
+          { inUse: { memory: 9, processorWaiting: 10 } },
+          { inUse: { memory: 71, processorWaiting: 10 } },
+          { inUse: { memory: 50, processorWaiting: 0.5 } },
+          { inUse: { memory: 50, processorWaiting: 31 } },
           { minFreeDiskGb: -1 },
         ],
         (bad) => Effect.flip(save({ ...newer, ...bad })),

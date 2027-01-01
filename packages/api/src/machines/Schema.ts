@@ -89,6 +89,14 @@ export const MachineLoad = Schema.Struct({
   threads: Schema.Int,
   /** Linux's memory pressure, `some avg60`, 0 to 100. */
   memoryPressure: Schema.optionalKey(Schema.Finite),
+  /** Linux's processor pressure, `some avg60`, 0 to 100: how much of the time something waited for the processor. */
+  processorWaiting: Schema.optionalKey(Schema.Finite),
+  /**
+   * The median time the worker's calls for OpenCode's active sessions took over
+   * the last minute, a failed one at its full length. Left out when OpenCode
+   * isn't running or none were made.
+   */
+  opencodeAnswerMs: Schema.optionalKey(Schema.Finite),
   /** The disk the worktrees are on. */
   disk: Schema.optionalKey(
     Schema.Struct({ free: Schema.Int, total: Schema.Int }),
@@ -110,7 +118,12 @@ export const LoadState = Schema.Literals(["calm", "full", "stressed"]);
 
 export type LoadState = Schema.Schema.Type<typeof LoadState>;
 
-export const LoadCause = Schema.Literals(["memory", "swap", "processor"]);
+export const LoadCause = Schema.Literals([
+  "memory",
+  "swap",
+  "processor",
+  "opencode",
+]);
 
 export type LoadCause = Schema.Schema.Type<typeof LoadCause>;
 

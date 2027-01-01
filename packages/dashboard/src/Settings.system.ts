@@ -407,7 +407,7 @@ const ViewSchema = Schema.Struct({
     Schema.Struct({
       memory: Schema.String,
       inUseMemory: Schema.String,
-      inUseLoad: Schema.String,
+      inUseWaiting: Schema.String,
       disk: Schema.String,
       saved: Schema.Boolean,
     }),
@@ -1044,13 +1044,13 @@ const expectNavigation = (view: View, server: typeof ServerView.Type) => {
     const { stressed, inUse, minFreeDiskGb } = server.settings.loadLimits ?? {};
 
     expect(
-      [stressed?.memory, inUse?.memory, inUse?.loadMultiple, minFreeDiskGb],
+      [stressed?.memory, inUse?.memory, inUse?.processorWaiting, minFreeDiskGb],
       "saved-load-limits-are-the-servers",
     ).toEqual(
       [
         view.limits.memory,
         view.limits.inUseMemory,
-        view.limits.inUseLoad,
+        view.limits.inUseWaiting,
         view.limits.disk,
       ].map(Number),
     );
@@ -1400,7 +1400,7 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
           return {
             memory,
             inUseMemory: value("in-use-memory") ?? "",
-            inUseLoad: value("in-use-load-multiple") ?? "",
+            inUseWaiting: value("in-use-processor-waiting") ?? "",
             disk: value("min-free-disk") ?? "",
             saved:
               root?.querySelector('[data-note="limits"][data-tone="ok"]') !=
@@ -1657,7 +1657,7 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
         for (const [field, value] of [
           ["stressed-memory", action.memory],
           ["in-use-memory", 60],
-          ["in-use-load-multiple", 0.7],
+          ["in-use-processor-waiting", 12],
           ["min-free-disk", 10],
         ] as const)
           await set('[data-section="machines"]', field, String(value));

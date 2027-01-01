@@ -349,9 +349,15 @@ export const settingsOf = (
     "machines",
   ),
   entry(
-    "load-multiple",
-    "Busy above load per thread",
-    "Busy once the 5 minute load reaches this many times the processor's threads.",
+    "processor-waiting",
+    "Busy above processor waiting %",
+    "Busy once programs have waited for the processor this share of the time for 30 seconds.",
+    "machines",
+  ),
+  entry(
+    "opencode-answer",
+    "Busy above OpenCode answer time (seconds)",
+    "Busy once OpenCode has taken this long to answer for 30 seconds.",
     "machines",
   ),
   entry(
@@ -361,9 +367,9 @@ export const settingsOf = (
     "machines",
   ),
   entry(
-    "in-use-load-multiple",
-    "In use: busy above load per thread",
-    "Lower load limit while you're actively using a desktop or laptop.",
+    "in-use-processor-waiting",
+    "In use: busy above processor waiting %",
+    "Lower waiting limit while you're actively using a desktop or laptop.",
     "machines",
   ),
   entry(

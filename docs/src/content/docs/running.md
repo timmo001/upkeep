@@ -311,27 +311,33 @@ starts.
 ### Machine load
 
 Every 15 seconds a connected worker reports its memory, swap, processor use,
-5 minute load average, memory pressure, the free disk where its worktrees are
-and, with a battery, whether it's plugged in. It reads them from `/proc` and
-`/sys`, so only Linux machines report. On a machine running System Bridge with a
-graphical session, it also reads from System Bridge's data files whether
-someone is at it (input in the last 5 minutes and not locked) and whether a game
-or full-screen app is showing. The server keeps the latest reading in memory,
-and after 60 seconds without one the load is unknown. `upkeep machines list`
-shows it, with how many agent sessions and runs each machine has, and says what
-state it's in:
+5 minute load average, memory pressure, how much of the time something waited
+for the processor over the last minute (`some avg60` in `/proc/pressure/cpu`),
+the free disk where its worktrees are and, with a battery, whether it's plugged
+in. It reads them from `/proc` and `/sys`, so only Linux machines report. It
+also reports how long OpenCode takes to answer: the median, over the last
+minute, of the calls for its active sessions that the worker makes anyway, a
+failed one at its full length. That's left out while OpenCode isn't running. On
+a machine running System Bridge with a graphical session, it also reads from
+System Bridge's data files whether someone is at it (input in the last 5 minutes
+and not locked) and whether a game or full-screen app is showing. The server
+keeps the latest reading in memory, and after 60 seconds without one the load is
+unknown. `upkeep machines list` shows it, with how many agent sessions and runs
+each machine has, and says what state it's in:
 
-| State      | When                                                                                                         |
-| ---------- | ------------------------------------------------------------------------------------------------------------ |
-| `full`     | Memory over 75%, swap over 55%, or a load of 1.5 times the threads or more                                   |
-| `stressed` | For 60 seconds: memory over 85% with swap over 75%, or memory at 92% or swap at 90%. Load alone never counts |
-| `calm`     | Otherwise. A full machine needs 60 seconds under 70% memory, 45% swap and 1.1 times the threads first        |
+| State      | When                                                                                                                             |
+| ---------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `full`     | Memory over 75% or swap over 55%, or for 30 seconds: something waiting for the processor 30% of the time, or OpenCode taking 1 s |
+| `stressed` | For 60 seconds: memory over 85% with swap over 75%, or memory at 92% or swap at 90%. A busy processor or OpenCode never counts   |
+| `calm`     | Otherwise. A full machine needs 60 seconds under 70% memory, 45% swap and half the processor waiting and OpenCode limits first   |
 
-The state says since when, and whether memory, swap or the processor caused it.
-A stressed machine stays so until it has met no stressed limit for 60 seconds,
-then is full, or calm if it has been under the lower numbers that long. While
-someone is at a machine it's full over 65% memory or a load of 0.8 times the
-threads.
+The state says since when, and whether memory, swap, the processor or OpenCode
+caused it. A stressed machine stays so until it has met no stressed limit for 60
+seconds, then is full, or calm if it has been under the lower numbers that long.
+While someone is at a machine it's full over 65% memory or 15% processor
+waiting. A busy processor with nothing waiting for it isn't full. A worker that
+sends no processor waiting yet is full once its load is 1.5 times its threads
+(0.8 in use), and clears under 1.1 times (0.4 in use).
 
 A machine that's full or stressed takes no new work, and nor does one with a
 `hold`:
@@ -378,11 +384,12 @@ coordinator's machines stays limited to them, and is cancelled when all of them
 are forgotten. Those of a retired coordinator go to its successor.
 
 The settings' `loadLimits` changes the numbers: `full` and `stressed`, each with
-`memory` and `swap` in percent, `loadMultiple`, `inUse` with its own `memory`
-and `loadMultiple` (neither over `full`'s), and `minFreeDiskGb`, where 0 means
-no floor. A machine clears at 5 points of memory, 10 of swap and 0.4 of its
-threads under `full`, and one of memory or swap is enough to be stressed at 7
-and 15 points over `stressed`.
+`memory` and `swap` in percent, `processorWaiting` in percent,
+`opencodeAnswerSeconds`, `inUse` with its own `memory` and `processorWaiting`
+(neither over the limit otherwise), and `minFreeDiskGb`, where 0 means no floor.
+A machine clears at 5 points of memory and 10 of swap under `full`, and under
+half of `processorWaiting` and `opencodeAnswerSeconds`. One of memory or swap is
+enough to be stressed at 7 and 15 points over `stressed`.
 
 ### Self-update
 

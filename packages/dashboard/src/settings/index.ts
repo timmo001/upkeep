@@ -3379,9 +3379,10 @@ export class SettingsSheet extends Sheet implements Guard {
         ${limit("busy-memory", "busyMemory")} ${limit("busy-swap", "busySwap")}
         ${limit("stressed-memory", "stressedMemory")}
         ${limit("stressed-swap", "stressedSwap")}
-        ${limit("load-multiple", "loadMultiple")}
+        ${limit("processor-waiting", "processorWaiting")}
+        ${limit("opencode-answer", "opencodeAnswer")}
         ${limit("in-use-memory", "inUseMemory")}
-        ${limit("in-use-load-multiple", "inUseLoadMultiple")}
+        ${limit("in-use-processor-waiting", "inUseProcessorWaiting")}
         ${limit("min-free-disk", "minFreeDisk")}
       </div>
       ${this.note("limits")}

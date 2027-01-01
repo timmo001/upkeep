@@ -164,12 +164,29 @@ export const forHowLong = (since: number, now: number) => {
     : `for ${counted(Math.floor(hours / 24), "day")}`;
 };
 
+/** OpenCode's answer time, as `0.4 s`. */
+export const answerTime = (milliseconds: number) =>
+  `${milliseconds < 50 ? "under 0.1" : (milliseconds / 1000).toFixed(1)} s`;
+
+/** Processor pressure, as a share of the time. */
+export const waitingShare = (processorWaiting: number) =>
+  `${Math.round(processorWaiting)}% of the time`;
+
 // Only picks the words: a stressed machine's cause names one of memory and swap, and often both are short
 const swapAlsoShort = 75;
 
 const lead = ({ state, cause, reading }: Load) => {
+  // A worker that sends no processor waiting is judged by its load
   if (cause === "processor")
-    return "More is waiting on the processor than it can run";
+    return reading.processorWaiting === undefined
+      ? "More is waiting on the processor than it can run"
+      : `Programs wait for the processor ${waitingShare(reading.processorWaiting)}`;
+
+  // A machine stays busy a while after OpenCode stops answering
+  if (cause === "opencode")
+    return reading.opencodeAnswerMs === undefined
+      ? "OpenCode was slow to answer"
+      : `OpenCode answers in ${answerTime(reading.opencodeAnswerMs)}`;
 
   if (state === "full")
     return cause === "swap" ? "Swap is filling up" : "Memory is filling up";
@@ -183,7 +200,9 @@ const lead = ({ state, cause, reading }: Load) => {
 
 // Only the memory and processor limits are lower while someone is at the machine
 const lowered = ({ state, cause, reading }: Load) =>
-  state === "full" && cause !== "swap" && reading.inUse === true
+  state === "full" &&
+  (cause === "memory" || cause === "processor") &&
+  reading.inUse === true
     ? " (lower limit while in use)"
     : "";
 

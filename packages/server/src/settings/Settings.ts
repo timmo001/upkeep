@@ -9,6 +9,7 @@ import {
   Profiles as ProfilesSchema,
   Settings as SettingsSchema,
   SettingsRefused,
+  resolveLoadLimits,
   type LoadLimits,
   type Profiles,
   type Settings,
@@ -58,28 +59,33 @@ const list = (keys: ReadonlyArray<string>) =>
   keys.length === 0 ? "none" : keys.join(", ");
 
 /** Why load limits can't work, if they can't. The floors keep the lower limits a machine calms down under above zero. */
-const senseless = ({
-  full,
-  stressed,
-  loadMultiple,
-  inUse,
-  minFreeDiskGb,
-}: LoadLimits) => {
+const senseless = (limits: LoadLimits) => {
+  const { full, stressed, minFreeDiskGb } = limits;
+
+  const { processorWaiting, opencodeAnswerSeconds, inUse } =
+    resolveLoadLimits(limits);
+
   if ([full.memory, full.swap, stressed.memory, stressed.swap].some(over100))
     return "A memory or swap limit can't be over 100%";
 
-  if (full.memory < 10 || full.swap < 15 || loadMultiple < 0.5)
-    return "Full can't be under 10% memory, 15% swap or half the threads";
+  if ([processorWaiting, inUse.processorWaiting].some(over100))
+    return "A processor waiting limit can't be over 100%";
+
+  if (full.memory < 10 || full.swap < 15 || processorWaiting < 1)
+    return "Full can't be under 10% memory, 15% swap or 1% waiting";
+
+  if (opencodeAnswerSeconds < 0.1)
+    return "OpenCode's answer limit can't be under 0.1 s";
 
   if (stressed.memory < full.memory || stressed.swap < full.swap)
     return "Stressed can't be under full";
 
-  if (inUse !== undefined && (inUse.memory < 10 || inUse.loadMultiple < 0.5))
-    return "While in use, full can't be under 10% memory or half the threads";
+  if (inUse.memory < 10 || inUse.processorWaiting < 1)
+    return "While in use, full can't be under 10% memory or 1% waiting";
 
   if (
-    inUse !== undefined &&
-    (inUse.memory > full.memory || inUse.loadMultiple > loadMultiple)
+    limits.inUse !== undefined &&
+    (inUse.memory > full.memory || inUse.processorWaiting > processorWaiting)
   )
     return "While in use, full can't be over what it is otherwise";
 
@@ -141,16 +147,13 @@ export const make = Effect.gen(function* () {
     } = input;
 
     // The same within the limits, for a client from before the later ones
-    const { inUse, minFreeDiskGb } = previous.loadLimits ?? {};
+    const {
+      full: _full,
+      stressed: _stressed,
+      ...later
+    } = previous.loadLimits ?? {};
 
-    const loadLimits =
-      saved === null
-        ? null
-        : {
-            ...(inUse !== undefined && { inUse }),
-            ...(minFreeDiskGb !== undefined && { minFreeDiskGb }),
-            ...saved,
-          };
+    const loadLimits = saved === null ? null : { ...later, ...saved };
 
     const refused = loadLimits === null ? undefined : senseless(loadLimits);
 

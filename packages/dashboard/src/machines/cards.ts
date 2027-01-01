@@ -21,6 +21,7 @@ import { restartText } from "../settings/restart.ts";
 import { movingContext } from "../shell/moves.ts";
 import { meters, meterStyles } from "./meters.ts";
 import {
+  answerTime,
   drawnLoad,
   gigabytes,
   inUseNow,
@@ -30,6 +31,7 @@ import {
   stateWord,
   toneOf,
   usageWords,
+  waitingShare,
   workWords,
 } from "./view.ts";
 
@@ -68,6 +70,22 @@ const facts = (machine: Machine) => {
           {
             label: "Load",
             value: `${reading.loadAverage.toFixed(1)} / ${reading.threads} threads`,
+          },
+        ]),
+    ...(reading?.processorWaiting === undefined
+      ? []
+      : [
+          {
+            label: "Processor",
+            value: `Programs wait for it ${waitingShare(reading.processorWaiting)}`,
+          },
+        ]),
+    ...(reading?.opencodeAnswerMs === undefined
+      ? []
+      : [
+          {
+            label: "OpenCode",
+            value: `Answers in ${answerTime(reading.opencodeAnswerMs)}`,
           },
         ]),
     ...(machine.connected && workWords(machine) !== ""

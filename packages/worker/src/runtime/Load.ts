@@ -25,6 +25,7 @@ import {
 // oxlint-disable-next-line timmo-effect/prefer-platform-services -- Effect's FileSystem has no statfs
 import { statfs } from "node:fs/promises";
 import { CheckoutsConfig, resolve } from "../checkouts/Config.ts";
+import { AnswerTimes } from "./AnswerTimes.ts";
 import { WorkerConfig } from "./Config.ts";
 import { Hello, State } from "./Hello.ts";
 import { ServerClient } from "./Server.ts";
@@ -80,7 +81,7 @@ export const loadavg = (text: string) => {
   return Number.isFinite(five) ? five : undefined;
 };
 
-/** `some avg60` from `/proc/pressure/memory`. */
+/** `some avg60` from a `/proc/pressure` file. */
 export const pressure = (text: string) => {
   const found = /^some .*\bavg60=([\d.]+)/m.exec(text);
 
@@ -277,12 +278,13 @@ const diskOf = Effect.fnUntraced(function* (directory: string) {
 });
 
 /**
- * Reads the load, `before` being the processor times of the last reading.
- * Nothing without `/proc`.
+ * Reads the load, `before` being the processor times of the last reading and
+ * `answered` OpenCode's answer time. Nothing without `/proc`.
  */
 export const read = Effect.fnUntraced(function* (
   worktrees: string,
   before: ReturnType<typeof stat>,
+  answered: number | undefined,
 ) {
   const fs = yield* FileSystem.FileSystem;
 
@@ -297,14 +299,28 @@ export const read = Effect.fnUntraced(function* (
 
   const text = yield* optional("/proc/pressure/memory");
   const memoryPressure = text === undefined ? undefined : pressure(text);
+  const waited = yield* optional("/proc/pressure/cpu");
+  const processorWaiting = waited === undefined ? undefined : pressure(waited);
   const disk = yield* diskOf(worktrees);
   const power = yield* pluggedIn;
   const user = yield* presence;
 
-  const opencode = yield* Registration.read.pipe(
-    Effect.map((found) => `${found.id ?? ""}/${found.pid ?? ""}`),
+  const service = yield* Registration.read.pipe(
     Effect.orElseSucceed(() => undefined),
   );
+
+  const opencode =
+    service === undefined
+      ? undefined
+      : `${service.id ?? ""}/${service.pid ?? ""}`;
+
+  // A service that stopped without clearing its registration isn't running
+  const running =
+    service !== undefined &&
+    (service.pid === undefined ||
+      (yield* fs
+        .exists(`/proc/${service.pid}`)
+        .pipe(Effect.orElseSucceed(() => false))));
 
   const elapsed = before === undefined ? 0 : times.total - before.total;
 
@@ -323,6 +339,8 @@ export const read = Effect.fnUntraced(function* (
     loadAverage: average,
     threads: times.threads,
     ...(memoryPressure !== undefined && { memoryPressure }),
+    ...(processorWaiting !== undefined && { processorWaiting }),
+    ...(running && answered !== undefined && { opencodeAnswerMs: answered }),
     ...(disk !== undefined && { disk }),
     ...(power !== undefined && { pluggedIn: power }),
     ...user,
@@ -343,6 +361,7 @@ export const layer = Layer.effectDiscard(
     const client = yield* ServerClient;
     const hello = yield* Hello;
     const config = yield* WorkerConfig;
+    const answers = yield* AnswerTimes;
 
     const failing = yield* Ref.make(false);
     const times = yield* Ref.make<ReturnType<typeof stat>>(undefined);
@@ -356,7 +375,11 @@ export const layer = Layer.effectDiscard(
 
     /** Reads and sends one report; false once there's no point sending more. */
     const report = Effect.gen(function* () {
-      const taken = yield* read(worktrees, yield* Ref.get(times));
+      const taken = yield* read(
+        worktrees,
+        yield* Ref.get(times),
+        yield* answers.median,
+      );
 
       if (taken === undefined) return false;
 

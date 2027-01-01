@@ -1,7 +1,9 @@
 import { expect, test } from "bun:test";
-import { defaultLoadLimits } from "@upkeep/api/infra/Schema";
+import { gen, property } from "@anomaly/tear/pbt";
+import { propTest } from "@anomaly/tear/pbt/bun";
+import { defaultLoadLimits, LoadLimits } from "@upkeep/api/infra/Schema";
 import type { MachineLoad } from "@upkeep/api/machines/Schema";
-import { DateTime } from "effect";
+import { DateTime, Schema } from "effect";
 import {
   holdOf,
   judge,
@@ -38,7 +40,7 @@ const judged = (
   limits = defaultLoadLimits,
 ) => verdicts(readings, limits).map(({ state, cause }) => [state, cause]);
 
-test("a machine is full as soon as memory, swap or the load passes its limit", () => {
+test("a machine is full as soon as memory or swap passes its limit, or an older worker's load does", () => {
   const first = (each: MachineLoad) => judged([[0, each]])[0];
 
   expect(first(reading(75, 55, 14.9))).toEqual(["calm", undefined]);
@@ -90,7 +92,6 @@ test("a busy limit of 100 never makes a machine busy, and it still gets stressed
   const never = {
     full: { memory: 100, swap: 100 },
     stressed: defaultLoadLimits.stressed,
-    loadMultiple: defaultLoadLimits.loadMultiple,
   };
 
   for (const [each, cause] of [
@@ -217,6 +218,152 @@ test("a machine in use is full at the lower limits, and calms down under those",
       [165, used(59)],
     ]).map(([state]) => state),
   ).toEqual(["full", "full", "full", "full", "calm"]);
+});
+
+/** A reading whose processor is flat out, with how much waits for it and OpenCode's answer in milliseconds. */
+const pressed = (
+  processorWaiting: number,
+  opencodeAnswerMs?: number,
+  inUse = false,
+): MachineLoad =>
+  Object.assign(
+    {},
+    reading(10, 0, 100),
+    { processorWaiting, inUse },
+    opencodeAnswerMs === undefined ? {} : { opencodeAnswerMs },
+  );
+
+/** What a machine is after each reading, 15 seconds apart. */
+const every15 = (...readings: ReadonlyArray<MachineLoad>) =>
+  judged(readings.map((each, index) => [index * 15, each] as const));
+
+test("a machine is full once programs have waited for the processor for 30 seconds, and clears after 60 under half", () => {
+  // A processor flat out with nobody waiting isn't full
+  expect(every15(pressed(0), pressed(0), pressed(29), pressed(29))).toEqual(
+    Array(4).fill(["calm", undefined]),
+  );
+
+  expect(every15(pressed(30), pressed(35), pressed(30))).toEqual([
+    ["calm", undefined],
+    ["calm", undefined],
+    ["full", "processor"],
+  ]);
+
+  // A dip starts the 30 seconds again
+  expect(
+    every15(pressed(30), pressed(29), pressed(30), pressed(30)).at(-1),
+  ).toEqual(["calm", undefined]);
+
+  // 15% is half the limit, so it stays; under it clears after 60 seconds
+  expect(
+    every15(
+      ...[30, 30, 30, 15, 15, 15, 15, 15, 14, 14, 14, 14, 14].map((each) =>
+        pressed(each),
+      ),
+    ).map(([state]) => state),
+  ).toEqual(["calm", "calm", ...Array(10).fill("full"), "calm"]);
+
+  // In use, 15% is enough
+  expect(
+    every15(
+      pressed(15, undefined, true),
+      pressed(15, undefined, true),
+      pressed(15, undefined, true),
+    ).at(-1),
+  ).toEqual(["full", "processor"]);
+});
+
+test("a machine is full once OpenCode has taken a second to answer for 30 seconds", () => {
+  expect(every15(pressed(0, 1400), pressed(0, 1000), pressed(0, 1400))).toEqual(
+    [
+      ["calm", undefined],
+      ["calm", undefined],
+      ["full", "opencode"],
+    ],
+  );
+
+  // Half a second keeps it full; one with no answer time isn't kept by it
+  const slow = [pressed(0, 1400), pressed(0, 1400), pressed(0, 1400)];
+
+  const after = (each: MachineLoad) =>
+    every15(...slow, each, each, each, each, each).at(-1)?.[0];
+
+  expect(after(pressed(0, 500))).toBe("full");
+  expect(after(pressed(0, 499))).toBe("calm");
+  expect(after(pressed(0))).toBe("calm");
+});
+
+const step = gen.record({
+  seconds: gen.int({ min: 1, max: 60 }),
+  waiting: gen.constantFrom(0, 14, 15, 29, 30, 60),
+  answer: gen.constantFrom(0, 499, 500, 999, 1000, 2000),
+});
+
+propTest(
+  "the processor and OpenCode can't make the state flip faster than their two times",
+  property(gen.array(step, { maxLength: 60 }), (steps) => {
+    let now = 0;
+
+    const taken = steps.map(({ seconds, waiting, answer }) => {
+      now += seconds * 1000;
+
+      return { now, waiting, answer };
+    });
+
+    const states = verdicts(
+      taken.map(
+        (each) =>
+          [each.now / 1000, pressed(each.waiting, each.answer)] as const,
+      ),
+    ).map(({ state }) => state);
+
+    /** How long `holds` has been true without a break up to `index`. */
+    const heldFor = (
+      index: number,
+      holds: (each: (typeof taken)[number]) => boolean,
+    ) => {
+      let first = index + 1;
+
+      for (; first > 0; first -= 1) {
+        const before = taken[first - 1];
+
+        if (before === undefined || !holds(before)) break;
+      }
+
+      return (taken[index]?.now ?? 0) - (taken[first]?.now ?? Infinity);
+    };
+
+    states.forEach((state, index) => {
+      if (state === (states[index - 1] ?? "calm")) return;
+
+      if (state === "full")
+        expect(
+          Math.max(
+            heldFor(index, (each) => each.waiting >= 30),
+            heldFor(index, (each) => each.answer >= 1000),
+          ),
+        ).toBeGreaterThanOrEqual(30_000);
+      else
+        expect(
+          heldFor(index, (each) => each.waiting < 15 && each.answer < 500),
+        ).toBeGreaterThanOrEqual(60_000);
+    });
+  }),
+);
+
+test("limits saved with a load multiple still read, without it", () => {
+  expect(
+    Schema.decodeUnknownSync(LoadLimits)({
+      full: { memory: 75, swap: 55 },
+      stressed: { memory: 85, swap: 75 },
+      loadMultiple: 2,
+      inUse: { memory: 50, loadMultiple: 0.6 },
+    }),
+  ).toEqual({
+    full: { memory: 75, swap: 55 },
+    stressed: { memory: 85, swap: 75 },
+    inUse: { memory: 50 },
+  });
 });
 
 test("a machine is held on battery, with something full screen, short of disk, or once its reports stop", () => {

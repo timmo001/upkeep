@@ -68,6 +68,7 @@ import * as Cutoff from "../cutoff/Cutoff.ts";
 import * as Guard from "../cutoff/Guard.ts";
 import * as Transfers from "../moves/Transfer.ts";
 import * as Registry from "../steps/registry.ts";
+import * as AnswerTimes from "./AnswerTimes.ts";
 import { WorkerConfig, layer as configLayer } from "./Config.ts";
 import { layer as executorLayer } from "./Executor.ts";
 import * as GitHub from "./GitHub.ts";
@@ -172,6 +173,7 @@ export const layerOn = <E, EL>(
     runLogLayer,
     workerLayer,
     guardLayer,
+    AnswerTimes.layer,
   );
 
   const base = Layer.merge(server, parts);
@@ -193,7 +195,7 @@ export const layerOn = <E, EL>(
                   token: options.token,
                 }),
           ).pipe(
-            Layer.provide(RunSettings.layer),
+            Layer.provide(AnswerTimes.timing(RunSettings.layer)),
             Layer.provide(
               options.server === undefined
                 ? Attachments.layerNone
@@ -258,7 +260,7 @@ export const layerOn = <E, EL>(
         ? AgentRun.layer.pipe(
             Layer.provide(Outages.layer),
             Layer.provide(OpenCodeAccess.layer),
-            Layer.provide(RunSettings.layer),
+            Layer.provide(AnswerTimes.timing(RunSettings.layer)),
           )
         : AgentRun.layerNone;
     }),
@@ -294,7 +296,7 @@ export const layerOn = <E, EL>(
 
       return tools.includes("opencode") && options.server !== undefined
         ? Snapshotter.layer.pipe(
-            Layer.provide(OpenCode.layer),
+            Layer.provide(AnswerTimes.timing(OpenCode.layer)),
             Layer.provide(
               Transfers.layer({
                 server: options.server,
@@ -312,7 +314,7 @@ export const layerOn = <E, EL>(
       const tools = yield* toolsOf(yield* WorkerConfig);
 
       return tools.includes("opencode")
-        ? Cutoff.layer.pipe(Layer.provide(OpenCode.layer))
+        ? Cutoff.layer.pipe(Layer.provide(AnswerTimes.timing(OpenCode.layer)))
         : Cutoff.layerNone;
     }),
   );

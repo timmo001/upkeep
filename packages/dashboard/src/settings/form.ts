@@ -97,24 +97,27 @@ export interface LimitsForm {
   readonly busySwap: string;
   readonly stressedMemory: string;
   readonly stressedSwap: string;
-  readonly loadMultiple: string;
+  readonly processorWaiting: string;
+  readonly opencodeAnswer: string;
   readonly inUseMemory: string;
-  readonly inUseLoadMultiple: string;
+  readonly inUseProcessorWaiting: string;
   readonly minFreeDisk: string;
 }
 
 /** The fields as they show: what `limits` leaves out shows its default. */
 export const toLimitsForm = (limits: LoadLimits): LimitsForm => {
-  const { inUse, minFreeDiskGb } = resolveLoadLimits(limits);
+  const { processorWaiting, opencodeAnswerSeconds, inUse, minFreeDiskGb } =
+    resolveLoadLimits(limits);
 
   return {
     busyMemory: String(limits.full.memory),
     busySwap: String(limits.full.swap),
     stressedMemory: String(limits.stressed.memory),
     stressedSwap: String(limits.stressed.swap),
-    loadMultiple: String(limits.loadMultiple),
+    processorWaiting: String(processorWaiting),
+    opencodeAnswer: String(opencodeAnswerSeconds),
     inUseMemory: String(inUse.memory),
-    inUseLoadMultiple: String(inUse.loadMultiple),
+    inUseProcessorWaiting: String(inUse.processorWaiting),
     minFreeDisk: String(minFreeDiskGb),
   };
 };
@@ -135,29 +138,37 @@ export const fromLimitsForm = (
       memory: int(form.stressedMemory),
       swap: int(form.stressedSwap),
     },
-    loadMultiple: int(form.loadMultiple),
-  };
-
-  const inUse = {
-    memory: int(form.inUseMemory),
-    loadMultiple: int(form.inUseLoadMultiple),
+    processorWaiting: int(form.processorWaiting),
+    opencodeAnswerSeconds: int(form.opencodeAnswer),
   };
 
   const minFreeDiskGb = int(form.minFreeDisk);
   const shown = toLimitsForm(saved);
 
+  const waitingSet =
+    saved.inUse?.processorWaiting !== undefined ||
+    form.inUseProcessorWaiting !== shown.inUseProcessorWaiting;
+
+  const inUse = {
+    memory: int(form.inUseMemory),
+    ...(waitingSet && {
+      processorWaiting: int(form.inUseProcessorWaiting),
+    }),
+  };
+
   return [
     ...Object.values(limits.full),
     ...Object.values(limits.stressed),
-    limits.loadMultiple,
+    limits.processorWaiting,
+    limits.opencodeAnswerSeconds,
     ...Object.values(inUse),
     minFreeDiskGb,
   ].every(Number.isFinite)
     ? {
         ...limits,
         ...((saved.inUse !== undefined ||
-          form.inUseMemory !== shown.inUseMemory ||
-          form.inUseLoadMultiple !== shown.inUseLoadMultiple) && { inUse }),
+          waitingSet ||
+          form.inUseMemory !== shown.inUseMemory) && { inUse }),
         ...((saved.minFreeDiskGb !== undefined ||
           form.minFreeDisk !== shown.minFreeDisk) && { minFreeDiskGb }),
       }
