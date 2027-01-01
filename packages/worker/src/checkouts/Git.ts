@@ -9,6 +9,7 @@ import { Effect, FileSystem, Path, Redacted, Schema, Stream } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import * as Block from "./block.ts";
 import { copyingInstalls } from "./ownFiles.ts";
+import { inRunGroup } from "./runGroup.ts";
 import { shielded } from "./settingsFiles.ts";
 
 export class GitFailed extends Schema.TaggedError<GitFailed>()("GitFailed", {
@@ -287,6 +288,8 @@ export const make = Effect.gen(function* () {
     options: Options = {},
     /** The command is a block of the worker's own. */
     block = false,
+    /** A repository's code, which a run keeps in a group of its own. */
+    code = false,
   ) {
     const secrets = secretsOf(options.token);
     const label = redact([command, ...args].join(" "), secrets);
@@ -302,34 +305,47 @@ export const make = Effect.gen(function* () {
 
         const argv = git ? [...flagged(args)] : [...args];
 
+        const spawnOptions = {
+          ...(options.cwd !== undefined && { cwd: options.cwd }),
+          stdin:
+            options.stdin === undefined
+              ? "ignore"
+              : Stream.make(new TextEncoder().encode(options.stdin)),
+          detached: true,
+          forceKillAfter: "2 seconds",
+          extendEnv: true,
+          env: {
+            ...options.env,
+            // Every command, as a check or a task can start an install
+            ...copyingInstalls(
+              options.env?.["BUN_OPTIONS"] ?? process.env["BUN_OPTIONS"],
+            ),
+            ...(git && gitEnv()),
+            ...own,
+            ...(options.token !== undefined &&
+              (options.onlyToken === true ? onlyAuthEnv : authEnv)(
+                options.token,
+              )),
+          },
+        } satisfies ChildProcess.CommandOptions;
+
+        const program = {
+          command: under?.command ?? command,
+          args: under === undefined ? argv : [...under.args, command, ...argv],
+        };
+
+        const spawned = code
+          ? yield* inRunGroup(program.command, program.args, spawnOptions).pipe(
+              Effect.provideService(
+                ChildProcessSpawner.ChildProcessSpawner,
+                spawner,
+              ),
+              Effect.provideService(FileSystem.FileSystem, fs),
+            )
+          : program;
+
         const spawn = spawner.spawn(
-          ChildProcess.make(
-            under?.command ?? command,
-            under === undefined ? argv : [...under.args, command, ...argv],
-            {
-              ...(options.cwd !== undefined && { cwd: options.cwd }),
-              stdin:
-                options.stdin === undefined
-                  ? "ignore"
-                  : Stream.make(new TextEncoder().encode(options.stdin)),
-              detached: true,
-              forceKillAfter: "2 seconds",
-              extendEnv: true,
-              env: {
-                ...options.env,
-                // Every command, as a check or a task can start an install
-                ...copyingInstalls(
-                  options.env?.["BUN_OPTIONS"] ?? process.env["BUN_OPTIONS"],
-                ),
-                ...(git && gitEnv()),
-                ...own,
-                ...(options.token !== undefined &&
-                  (options.onlyToken === true ? onlyAuthEnv : authEnv)(
-                    options.token,
-                  )),
-              },
-            },
-          ),
+          ChildProcess.make(spawned.command, spawned.args, spawnOptions),
         );
 
         const handle = yield* block ? Block.known(spawn) : spawn;
@@ -442,6 +458,7 @@ export const make = Effect.gen(function* () {
       made.args,
       token === undefined ? run : { ...run, token },
       made.inside,
+      true,
     ).pipe(
       Effect.mapError(
         (error) =>

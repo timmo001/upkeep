@@ -383,6 +383,12 @@ coordinator's workers. A run's own agent starts on the machine running it, and i
 it can't, the run says why. Switching a machine to take no runs stops new ones
 only: a run already there still starts its agent and finishes.
 
+What a run's step runs for a repository (its checks, tests, builds, lock files
+and installs) gets a systemd scope of its own in `app-agents.slice`, named
+`Upkeep run run_…`, so that slice's limits hold it rather than the worker's
+service. Cancelling the run ends the whole scope, and so does the worker
+stopping. Without systemd it runs in the worker's own group.
+
 A new worker's session that names no machine, with none able to take it, waits
 rather than fails: `sessions start` returns it at once as `waiting` with
 `queued`, and its `wait_` id. Waiting starts launch oldest first as machines

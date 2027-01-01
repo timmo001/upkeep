@@ -36,6 +36,7 @@ import { takeSwapLock } from "@upkeep/api/swap-lock";
 import { Effect, FileSystem, Stream } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { gitEnv } from "../../checkouts/Git.ts";
+import { inRunGroup } from "../../checkouts/runGroup.ts";
 
 /** What the catch-up runs, so a test can stand in for systemd and the package. */
 export interface Commands {
@@ -69,23 +70,31 @@ export const untouched: Handed = { verdict: CatchUp.cases.NoSwap.make({}) };
 const exec = Effect.fnUntraced(function* (
   argv: readonly [string, ...Array<string>],
   cwd?: string,
+  /** A repository's build, which a run keeps in a group of its own. */
+  build = false,
 ) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const [head, ...rest] = argv;
 
   return yield* Effect.scoped(
     Effect.gen(function* () {
+      const options = {
+        stdin: "ignore",
+        cwd: cwd ?? process.cwd(),
+        extendEnv: true,
+        env: {
+          ...gitEnv(),
+          GIT_TERMINAL_PROMPT: "0",
+          NO_COLOR: "1",
+        },
+      } satisfies ChildProcess.CommandOptions;
+
+      const spawned = build
+        ? yield* inRunGroup(head, rest, options)
+        : { command: head, args: rest };
+
       const handle = yield* spawner.spawn(
-        ChildProcess.make(head, rest, {
-          stdin: "ignore",
-          cwd: cwd ?? process.cwd(),
-          extendEnv: true,
-          env: {
-            ...gitEnv(),
-            GIT_TERMINAL_PROMPT: "0",
-            NO_COLOR: "1",
-          },
-        }),
+        ChildProcess.make(spawned.command, spawned.args, options),
       );
 
       const [stdout, , code] = yield* Effect.all(
@@ -219,6 +228,7 @@ export const keepPluginCurrent = Effect.fn("machine-stages.keepPluginCurrent")(
     const built = yield* exec(
       [program, ...args, "run", "build:opencode"],
       checkout,
+      true,
     );
 
     return {
