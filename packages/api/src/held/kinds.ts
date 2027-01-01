@@ -835,7 +835,7 @@ const bridgeHarmless = (args: string, line: string) => {
 
 /** A REST address that runs an action, fires an event or saves an automation. */
 const restRuns =
-  /api\/(?:services\/([a-z_]+)\/([a-z_]+)|events\/|config\/[\w-]+\/config\/)/g;
+  /api\/(?:services\/([\w%${}-]+)\/([\w%${}-]+)|events\/|config\/[\w-]+\/config\/)/g;
 
 /** What has `curl` or `wget` send rather than read. */
 const sendsRest =
@@ -910,6 +910,9 @@ const harmlessStep = (step: Schema.Json): boolean => {
 
     return keys.every((key) => known.has(key));
   };
+
+  // Which of the two would run can't be told
+  if ("action" in fields && "service" in fields) return false;
 
   const called = fields["action"] ?? fields["service"];
 
@@ -1040,55 +1043,60 @@ const ghCloses = /^(?:issue|pr)_(?:close|reopen)$/;
 
 /** A REST path that takes a comment, a reply or a review. */
 const postingEndpoint =
-  /(?:^|\/)(?:comments|replies|reviews|dismissals)(?:\/|\?|$)/i;
+  /(?:^|\/)(?:comments|replies|reviews|dismissals)(?:[/?#]|$)/i;
 
-/** A GraphQL mutation that posts or changes one. */
-const postingMutation = /comment|review|reply|thread/i;
+/** GraphQL's address. */
+const graphqlAddress = /(?:^|\/)graphql\/?(?:[?#]|$)/i;
 
+/** The only mutations that say nothing in anyone's name. */
 const quietMutation =
   /^(?:requestReviews(?:ByLogin)?|(?:un)?resolveReviewThread)$/;
 
-const posting = (fields: ReadonlyArray<string>) =>
-  fields.some(
-    (field) => postingMutation.test(field) && !quietMutation.test(field),
+/**
+ * Whether a GraphQL document is there, plain, and only reads or does something
+ * quiet. One read from elsewhere, or with an escape in it, isn't plain.
+ */
+const quietDocument = (document: string | undefined) => {
+  if (document === undefined || /^\s*[@$]|\\[un]|%/.test(document))
+    return false;
+
+  // Without its strings, comments and commas, which name nothing
+  const bare = document.replace(
+    /"""(?:\\"""|[\s\S])*?"""|"(?:\\.|[^"\\\n\r])*"|#[^\n\r]*|,/g,
+    " ",
   );
 
-/** Whether a GraphQL call with these words writes one, or can't be told not to. */
-const graphqlPosts = (text: string) => {
-  // A document read from elsewhere can't be told
-  if (
-    /query=\s*[@$]|(?<![\w-])(?:--input|--upload-file|-T)(?![\w-])|(?<![\w-])(?:-d|--data(?:-[a-z]+)?|--json)[ =]?[@$]/.test(
-      text,
-    )
-  )
-    return true;
+  if (!/\bmutation\b/.test(bare))
+    return /^\s*(?:query\b|fragment\b|\{)/.test(bare);
 
-  // A comment in the document can part a name from its `(`, and a `#` in a
-  // string can't be told from one, so it's read both ways
-  return [text, text.replace(/#[^\n]*/g, "")].some(
-    (document) =>
-      /\bmutation\b/.test(document) &&
-      posting(
-        [...document.replaceAll(",", " ").matchAll(/([A-Za-z]+)\s*\(/g)].map(
-          ([, name = ""]) => name,
-        ),
-      ),
+  // Every mutation takes `input`, so that's what names one
+  const names = [...bare.matchAll(/(\w+)\s*\(\s*input\s*:/g)];
+
+  return (
+    names.length > 0 && names.every(([, name = ""]) => quietMutation.test(name))
   );
 };
 
-/** `gh api`'s or a URL's address in one form: no host, leading slash, encoding or query. */
-const addressOf = (word: string) =>
-  word
-    .replace(/^(?:https?:\/\/[^/]*|(?:api|uploads)\.github\.com[^/]*)/i, "")
-    .replace(/[?#].*$/s, "")
-    .replace(/%([0-9a-f]{2})/gi, (_, code: string) =>
-      String.fromCharCode(Number.parseInt(code, 16)),
-    )
-    .replace(/\/{2,}/g, "/")
-    .replace(/^\/?(?:api\/v3\/)?/i, "");
+/** Whether a write to this address may post one: `%` and a variable can't be read. */
+const mayTakeComment = (address: string) =>
+  postingEndpoint.test(address) || /%|^\$|\$[^/]*$/.test(address);
 
-/** Whether `gh api` with these words writes a comment, a reply or a review. */
-const apiPosts = (args: ReadonlyArray<string>) => {
+/** Whether a call to GitHub's API is the user's, from the shell or a tool. */
+const apiPosts = (
+  addresses: ReadonlyArray<string>,
+  writes: boolean,
+  document: string | undefined,
+) =>
+  addresses.some((address) => graphqlAddress.test(address))
+    ? !quietDocument(document)
+    : writes && addresses.some(mayTakeComment);
+
+/** `gh api`'s flags that take the next word, after its one short switch or alone. */
+const ghValued =
+  /^(?:-i*[XfFHqtpR]|--(?:method|field|raw-field|header|input|jq|template|hostname|cache|preview|repo))$/;
+
+/** Whether `gh api` with these words is the user's. */
+const ghApiPosts = (args: ReadonlyArray<string>) => {
   const methods = args.flatMap((word, at) => {
     const [, joined] =
       /^(?:-[a-zA-Z]*X|--method)=?([A-Za-z]+)$/.exec(word) ?? [];
@@ -1107,20 +1115,22 @@ const apiPosts = (args: ReadonlyArray<string>) => {
       ? sends
       : methods.some((method) => !/^(?:GET|HEAD|DELETE)$/i.test(method));
 
-  if (!writes) return false;
+  const documents = args.some((word) => word.startsWith("--input"))
+    ? []
+    : args.flatMap(
+        (word) =>
+          /^(?:-[a-zA-Z]*[fF]=?|--(?:raw-)?field=)?query=(.*)$/s.exec(
+            word,
+          )?.[1] ?? [],
+      );
 
-  if (args.some((word) => /^graphql\/?$/i.test(addressOf(word))))
-    return graphqlPosts(args.join(" "));
-
-  return args.some((word) => {
-    const address = addressOf(word);
-
-    return (
-      word.startsWith("$") ||
-      (/^(?:repos|repositories|gists|orgs|teams)\//i.test(address) &&
-        (postingEndpoint.test(address) || /\$[^/]*$/.test(word)))
-    );
-  });
+  return apiPosts(
+    args.filter(
+      (word, at) => !word.startsWith("-") && !ghValued.test(args[at - 1] ?? ""),
+    ),
+    writes,
+    documents.length === 1 ? documents[0] : undefined,
+  );
 };
 
 /** `gh`'s own commands: any other word is an alias or an extension, which can run anything. */
@@ -1139,7 +1149,7 @@ const ghWordsPost = (args: ReadonlyArray<string>) => {
       !/^(?:-R|--repo|--hostname)$/.test(args[at - 1] ?? ""),
   );
 
-  if (group === "api") return apiPosts(args);
+  if (group === "api") return ghApiPosts(args);
 
   if (!ghGroups.test(group)) return couldComment.test(args.join(" "));
 
@@ -1153,51 +1163,142 @@ const ghWordsPost = (args: ReadonlyArray<string>) => {
   );
 };
 
-/** Whether `curl` or `wget` with these words sends GitHub a comment, a reply or a review. */
-const curlPosts = (args: ReadonlyArray<string>) => {
-  const writes = args.some(
-    (word, at) =>
-      /^(?:-d|--data|--json|--form|--post|--request|--method|--body|--upload-file|-X ?P|-[a-zA-Z]*(?:[dFT]|XP))/.test(
-        word,
-      ) ||
-      (/^-[a-zA-Z]*X$/.test(word) &&
-        !/^(?:GET|HEAD|DELETE)$/i.test(args[at + 1] ?? "")),
-  );
+// `curl` and `wget` to GitHub's API or Home Assistant's web API, which are the
+// user's unless they plainly only read
 
-  if (!writes) return false;
+const apiAddress =
+  /(?:api|uploads)\.github\.com|github\.com\/api\/|(?::8123|homeassistant[\w.-]*(?::\d+)?)\/api(?![\w-])|\/api\/(?:services|events|states|webhook|intent|conversation|hassio|template|config\/[\w-]+\/config)(?![\w-])/i;
 
-  return args.some((word) => {
-    if (!/api\.github\.com\.?(?::\d+)?\//i.test(word)) return false;
+const serviceCall = /\/api\/services\/(\w+)\/(\w+)\/?(?:\?return_response)?$/;
 
-    const address = addressOf(word);
-
-    return /^graphql\/?$/i.test(address)
-      ? graphqlPosts(args.join(" "))
-      : postingEndpoint.test(address) || /\$[^/]*$/.test(address);
-  });
+/** Each one's options that only read: alone, or with a value after. */
+const readOptions = {
+  curl: {
+    alone:
+      /^(?:-[sSfLiIvkgNG46]+|--(?:silent|show-error|fail|fail-with-body|location|include|head|verbose|insecure|compressed|globoff|no-buffer|no-progress-meter|get|http1\.1|http2))$/,
+    valued:
+      /^(?:-[sSfLiIvkgNG46]*([HAmuoweXd])|--(header|user-agent|max-time|user|output|write-out|referer|request|connect-timeout|retry|retry-delay|max-redirs|url|data|data-raw|data-binary|json)(?![\w-]))=?(.*)$/s,
+  },
+  wget: {
+    alone:
+      /^(?:-[qSnv46]+|--(?:quiet|no-verbose|server-response|spider|no-check-certificate|content-on-error))$/,
+    valued:
+      /^(?:-[qSnv46]*([OTtUPo])|--(output-document|header|user-agent|timeout|tries|method|user|password|post-data|body-data)(?![\w-]))=?(.*)$/s,
+  },
 };
 
-/** Whether a command line posts one, here or handed on to another shell. */
-const shellPosts = (text: string, depth = 0): boolean =>
+const dataOption = /^(?:d|data|data-raw|data-binary|json|post-data|body-data)$/;
+
+/**
+ * Whether it's given only options that are known to read, none reading a file.
+ * `calls` lets it send too, as a harmless service call does.
+ */
+const onlyReads = (
+  program: "curl" | "wget",
+  args: ReadonlyArray<string>,
+  calls: boolean,
+) => {
+  const { alone, valued } = readOptions[program];
+
+  for (let at = 0; at < args.length; at++) {
+    const word = args[at] ?? "";
+
+    // A bare variable, substitution or brace could be any option
+    if (!word.startsWith("-")) {
+      if (/^(?:\{|\$(?!\{?\w+\}?\/))/.test(word)) return false;
+
+      continue;
+    }
+
+    if (alone.test(word)) continue;
+
+    const [, short, long, joined] = valued.exec(word) ?? [];
+    const name = short ?? long;
+
+    if (name === undefined) return false;
+
+    const value = joined || (args[++at] ?? "");
+
+    const fits = /^(?:X|request|method)$/.test(name)
+      ? (calls ? /^(?:GET|HEAD|POST)$/i : /^(?:GET|HEAD)$/i).test(value)
+      : dataOption.test(name)
+        ? calls
+        : calls || !value.startsWith("@");
+
+    if (!fits) return false;
+  }
+
+  return true;
+};
+
+const fetchAsks = (program: "curl" | "wget", args: ReadonlyArray<string>) => {
+  const addresses = args.filter((word) =>
+    apiAddress.test(
+      word.replace(/%([0-9a-f]{2})/gi, (_, code: string) =>
+        String.fromCharCode(Number.parseInt(code, 16)),
+      ),
+    ),
+  );
+
+  if (addresses.length === 0) return false;
+
+  // A `%` in an address could spell anything
+  if (addresses.some((word) => word.includes("%"))) return true;
+
+  const calls = addresses.every((word) => {
+    const [, domain, service] = serviceCall.exec(word) ?? [];
+
+    return harmlessAction.test(`${domain}.${service}`);
+  });
+
+  return !onlyReads(program, args, calls);
+};
+
+/** The programs whose own words say whether they're the user's. */
+const judged = /^(?:gh|curl|wget|ha-bridge)$/;
+
+/** Whether one of them with these words is. */
+const programAsks = (
+  program: string,
+  args: ReadonlyArray<string>,
+  line: string,
+) => {
+  if (program === "gh") return ghWordsPost(args);
+
+  if (program === "curl" || program === "wget") return fetchAsks(program, args);
+
+  return program === "ha-bridge" && !bridgeHarmless(args.join(" "), line);
+};
+
+/** A command inside another: `$(…)` or in backticks. */
+const substituted = /\$\(((?:[^()]|\((?:[^()]|\([^()]*\))*\))*)\)|`([^`]*)`/g;
+
+/** Whether a command line runs one that is, here, inside or handed on to another shell. */
+const commandAsks = (text: string, depth = 0): boolean =>
   depth < 4 &&
-  commandsOf(text).some(({ words, heredocs }) => {
+  (commandsOf(text).some(({ words, heredocs }) => {
     const [first = "", ...args] = unwrap(words);
     const program = programOf(first) ?? "";
 
-    if (program === "gh") return ghWordsPost(args);
+    if (judged.test(program)) return programAsks(program, args, text);
 
-    if (program === "curl" || program === "wget") return curlPosts(args);
+    if (!/^(?:sh|bash|zsh|dash|ssh|eval|xargs|watch)$/.test(program))
+      return false;
 
-    if (!/^(?:sh|bash|zsh|dash|ssh|eval|xargs)$/.test(program)) return false;
-
-    const at = args.findIndex((word) => programOf(word) === "gh");
+    const at = args.findIndex((word) => judged.test(programOf(word) ?? ""));
+    const [handed = "", ...rest] = at < 0 ? [] : args.slice(at);
 
     return (
-      (at >= 0 && ghWordsPost(args.slice(at + 1))) ||
-      args.some((word) => /\s/.test(word) && shellPosts(word, depth + 1)) ||
-      heredocs.some((script) => shellPosts(script, depth + 1))
+      programAsks(programOf(handed) ?? "", rest, text) ||
+      args.some((word) => /\s/.test(word) && commandAsks(word, depth + 1)) ||
+      heredocs.some((script) => commandAsks(script, depth + 1))
     );
-  });
+  }) ||
+    // A line that's read whole holds none: its quoted words only say something
+    (readWhole(text) === undefined &&
+      [...text.replace(saidHeredoc, said).matchAll(substituted)].some(
+        ([, inner, ticked]) => commandAsks(inner ?? ticked ?? "", depth + 1),
+      )));
 
 // What a line runs
 //
@@ -1304,10 +1405,7 @@ const mayPost = (text: string) => {
 const postsComment = (request: KindRequest) => {
   const { action, resources, command, input } = request;
 
-  if (isShell(action))
-    return [command ?? "", ...resources].some(
-      (text) => shellPosts(text) || mayPost(text),
-    );
+  if (isShell(action)) return [command ?? "", ...resources].some(mayPost);
 
   const [, namespace, , tool = "", rest = ""] = toolAction.exec(action) ?? [];
 
@@ -1322,13 +1420,21 @@ const postsComment = (request: KindRequest) => {
 
   const [first = "", second = ""] = rest.split(" ");
 
-  if (tool === "api")
-    return (
-      !/^(?:GET|HEAD|DELETE)?$/.test(first) && postingEndpoint.test(second)
+  if (tool === "api") {
+    const fields = fieldsOf(input);
+    const document = fieldsOf(fields?.["body"])?.["query"];
+
+    return apiPosts(
+      [second, spoken(fields?.["endpoint"] ?? "")],
+      !/^(?:GET|HEAD|DELETE)?$/.test(first),
+      Predicate.isString(document) ? document : undefined,
     );
+  }
 
   return (
-    tool === "graphql" && first === "mutation" && posting(second.split(","))
+    tool === "graphql" &&
+    first === "mutation" &&
+    !second.split(",").every((name) => quietMutation.test(name))
   );
 };
 
@@ -1338,17 +1444,22 @@ const postsComment = (request: KindRequest) => {
  * the whole request as it arrives: when it can't tell, it says yes.
  */
 export const alwaysTheirs = (request: KindRequest) => {
-  // What's saved runs later, so it's judged by all it would do
-  if (savesConfig(request)) return !harmlessConfig(request);
+  const { action, command, resources, input } = request;
+  const saves = savesConfig(request);
 
-  const { action, command, resources } = request;
+  // The harmless list is the one way past what might bring Home Assistant down.
+  // What's saved runs later, so it's judged by all it would do
+  const harmless = saves
+    ? harmlessConfig(request) && !stopsHomeAssistant.test(spoken(input ?? ""))
+    : plainlyHarmless(request) || organises(request);
+
+  if (!harmless && (saves || mayBringDown(request))) return true;
 
   return (
-    (mayBringDown(request) &&
-      !plainlyHarmless(request) &&
-      !organises(request)) ||
     (isShell(action) &&
-      [command ?? "", ...resources].some(asksHomeAssistant)) ||
+      [command ?? "", ...resources].some(
+        (text) => asksHomeAssistant(text) || commandAsks(text),
+      )) ||
     postsComment(request)
   );
 };

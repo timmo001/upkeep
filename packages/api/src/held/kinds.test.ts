@@ -940,6 +940,8 @@ test("a comment, reply or review is the user's alone, through any tool", () => {
     gh("gh.write api PATCH repos/*/*/issues/comments/*"),
     gh("gh.write api PUT repos/*/*/pulls/*/reviews/*/dismissals"),
     gh("gh.write graphql mutation addPullRequestReviewThreadReply"),
+    // Only the quiet mutations aren't, whatever the others are called
+    gh("gh.write graphql mutation resolveReviewThread,addLabelsToLabelable"),
     shell('gh pr comment 1 -b "Done"'),
     shell("gh issue close 1 --comment Done"),
     shell("gh -R timmo001/app pr review 1 --approve"),
@@ -958,7 +960,7 @@ test("a comment, reply or review is the user's alone, through any tool", () => {
     tool("gh.pr_merge", "timmo001/app"),
     tool("gh.label_create", "timmo001/app"),
     gh("gh.write api DELETE repos/*/*/issues/comments/*"),
-    gh("gh.write graphql mutation resolveReviewThread,addLabelsToLabelable"),
+    gh("gh.write graphql mutation resolveReviewThread,unresolveReviewThread"),
     shell("gh pr create --fill"),
     shell("gh pr merge 1 --squash"),
     shell("gh issue close 1"),
@@ -1149,6 +1151,129 @@ test("the bridge's labels, categories and areas stay with a coordinator", () => 
       tool("ha-bridge.delete_label", undefined, { label: "a", also: "b" }),
     ].filter((each) => !alwaysTheirs(each)),
   ).toEqual([]);
+});
+
+test("a call to GitHub's API is read the same from the shell and from a tool", () => {
+  const api = (command: string, body?: string): KindRequest => ({
+    ...origin,
+    action: `gh.bot api ${command}`,
+    resources: [command],
+    input: {
+      endpoint: command.split(" ")[1] ?? "",
+      method: "POST",
+      body: body === undefined ? { body: "Done" } : { query: body },
+    },
+  });
+
+  const theirs = [
+    api("POST repos/o/r/issues/1/%63omments"),
+    api("POST organizations/1/team/2/discussions/1/comments"),
+    api("POST graphql", "mutation { addComment(input:{}) { id } }"),
+    api("POST graphql"),
+    shell("gh api organizations/1/team/2/discussions/1/comments -f body=hi"),
+    shell("gh api -XPATCH repos/o/r/issues/comments/1 -f body=hi"),
+    // A document that isn't all there, plain, or does more than a quiet thing
+    shell("gh api graphql -F query=@body.gql"),
+    shell("gh api graphql --input body.json"),
+    shell("gh api graphql -f query='mutation { addStar(input:{}) { id } }'"),
+    shell(
+      "gh api graphql -f query='{ viewer { login } }' -f query='mutation { addStar(input:{}) { id } }'",
+    ),
+    shell(String.raw`gh api graphql -f query='\u006dutation { a }'`),
+    shell(
+      `gh api graphql -f query='mutation { a(x:"#") { id } addStar # c\n (input:{}) { id } }'`,
+    ),
+  ];
+
+  const others = [
+    api("POST repos/o/r/labels"),
+    api(
+      "POST graphql",
+      "mutation { resolveReviewThread(input:{}) { thread { id } } }",
+    ),
+    shell("gh api graphql -f query='{ viewer { login } }'"),
+    shell(
+      "gh api graphql -f query='mutation($id:ID!) { resolveReviewThread(input:{threadId:$id}) { thread { id } } }' -f id=a",
+    ),
+    shell("gh api repos/o/r/contents/a%20b.md"),
+  ];
+
+  expect(theirs.filter((each) => !alwaysTheirs(each))).toEqual([]);
+  expect(others.filter(alwaysTheirs)).toEqual([]);
+});
+
+test("curl and wget to GitHub or Home Assistant are the user's unless they plainly read", () => {
+  const hub = "https://api.github.com";
+  const home = "http://box:8123/api";
+
+  const theirs = [
+    `curl -X POST ${hub}/repos/o/r/forks`,
+    `curl --url=${hub}/graphql -d '{"query":"{ viewer { login } }"}'`,
+    `curl -K post.cfg ${hub}/graphql`,
+    `curl -s ${hub}/repos/o/r --next -X DELETE ${hub}/repos/o/r`,
+    `curl $OPTS ${hub}/repos/o/r/forks`,
+    `curl -s -H @headers ${hub}/user`,
+    `wget --post-file=body.json ${hub}/graphql`,
+    `x=$(curl -X POST ${hub}/repos/o/r/forks)`,
+    `watch curl -X POST ${hub}/repos/o/r/forks`,
+    `curl -X POST ${home}/services/home%61ssistant/%72estart`,
+    `curl -K post.cfg ${home}/events/a`,
+    `curl -X POST ${home}/states/switch.plug -d '{}'`,
+    `curl -X POST ${home}/services/light/turn_on -K post.cfg`,
+    "/opt/tools/ha-bridge switch turn_off switch.plug",
+    "ssh box '~/.local/bin/ha-bridge lock unlock lock.door'",
+  ];
+
+  expect(theirs.filter((each) => !alwaysTheirs(shell(each)))).toEqual([]);
+
+  const others = [
+    `curl -fsSL -H "Accept: application/json" ${hub}/repos/o/r/releases/latest`,
+    `curl -s -o /dev/null -w '%{http_code}' ${hub}/repos/o/r`,
+    `wget -qO- ${hub}/repos/o/r`,
+    `x=$(curl -s ${hub}/repos/o/r)`,
+    `curl -s ${home}/states/light.desk`,
+    `curl -s -X POST ${home}/services/light/turn_on --data @body.json`,
+    "curl -X POST https://example.com/hook -d x",
+    "/opt/tools/ha-bridge get light.desk",
+    "mise -C ~/repos/ha-bridge run check",
+  ];
+
+  expect(others.filter((each) => alwaysTheirs(shell(each)))).toEqual([]);
+});
+
+test("what might bring Home Assistant down is the user's unless the harmless list has it", () => {
+  const downs = [
+    "homeassistant.restart",
+    "homeassistant.stop",
+    "hassio.host_reboot",
+    "update.install",
+    "backup.restore",
+  ];
+
+  // Each one alone, and beside a harmless one under the other key
+  const steps = downs.flatMap((down) => [
+    { action: down },
+    { service: down },
+    { action: "light.turn_on", service: down },
+    { action: down, service: "light.turn_on" },
+  ]);
+
+  const requests = steps.flatMap((step): Array<KindRequest> =>
+    [
+      {
+        action: "home-assistant_automation__create_automation",
+        input: { config: { actions: [step] } },
+      },
+      {
+        action: "ha-bridge.write update_entity_config",
+        input: { config: JSON.stringify({ sequence: [step] }) },
+      },
+      { action: "ha-bridge.write call_action", input: step },
+    ].map((each) => ({ ...origin, ...each, resources: ["*"] })),
+  );
+
+  expect(requests.filter((each) => !alwaysTheirs(each))).toEqual([]);
+  expect(requests.filter(mayLast)).toEqual([]);
 });
 
 test("a tool that says it always asks gets no lasting answer", () => {
