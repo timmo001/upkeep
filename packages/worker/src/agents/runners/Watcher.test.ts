@@ -1343,7 +1343,7 @@ test("a turn that ends between passes leaves the real share of the window, and a
   await base.dispose();
 });
 
-test("a share that isn't known is left out: no window for the model, or a compaction since the last step", async () => {
+test("no window for the model leaves the share out, and only a completed compaction empties it to 0", async () => {
   const recording = newRecording();
   const base = ManagedRuntime.make(layer(fake, root, recording));
   const { pass } = await base.runPromise(make);
@@ -1374,9 +1374,27 @@ test("a share that isn't known is left out: no window for the model, or a compac
 
   recording.known.add(compacted.id);
   answered(compacted);
-  measured(compacted, 70_000);
-  fake.write(compacted.id, "compaction", "What it was doing.");
+  // Under `contextStep` from 0, so the emptied window has to get past it
+  measured(compacted, 4_000);
+
+  const compaction = (status: "running" | "failed") => {
+    fake.write(compacted.id, "compaction", "What it was doing.");
+
+    const message = compacted.messages.at(-1);
+
+    if (message !== undefined) message.status = status;
+
+    return message;
+  };
+
+  compaction("failed");
+  const running = compaction("running");
+
   compacted.busy = true;
+
+  await base.runPromise(pass);
+
+  if (running !== undefined) running.status = "completed";
 
   await base.runPromise(pass);
 
@@ -1384,7 +1402,8 @@ test("a share that isn't known is left out: no window for the model, or a compac
     recording.observed.map((each) => [each.state, each.contextPct]),
   ).toEqual([
     ["running", undefined],
-    ["running", undefined],
+    ["running", 4],
+    ["running", 0],
   ]);
 
   await base.dispose();

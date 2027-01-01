@@ -630,9 +630,9 @@ export const make = Effect.gen(function* () {
     const step = measuredStep(messages);
 
     const contextPct =
-      step === undefined
-        ? undefined
-        : shareOf(step.prompt, yield* quiet(limitOf(step.model)));
+      step === "compacted"
+        ? 0
+        : step && shareOf(step.prompt, yield* quiet(limitOf(step.model)));
 
     if (reading) contextAt.set(session, stamp);
 

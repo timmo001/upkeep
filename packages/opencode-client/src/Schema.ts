@@ -108,6 +108,8 @@ export const MessageInfo = Schema.Struct({
   ),
   /** What an assistant message's step counted; read by whoever needs it, so an odd one fails nothing. */
   tokens: Schema.optionalKey(Schema.Json),
+  /** A compaction's: `running`, `completed` or `failed`. */
+  status: Schema.optionalKey(Schema.Json),
   /** What an assistant message's turn failed with; `aborted` for one someone stopped. */
   error: Schema.optionalKey(
     Schema.Struct({ type: Schema.String, message: Schema.String }),

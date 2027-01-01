@@ -87,8 +87,9 @@ const isTokens = Schema.is(
 );
 
 /**
- * What the last finished step sent its model, newest message first: none
- * before one has finished, or while a compaction since has emptied the window.
+ * What the last finished step sent its model, newest message first, or
+ * `compacted` once a compaction since has emptied the window. One still running,
+ * or failed, changes nothing: OpenCode's history starts at the last completed one.
  */
 export const measuredStep = (
   messages: ReadonlyArray<{
@@ -97,13 +98,16 @@ export const measuredStep = (
     readonly model?:
       { readonly providerID: string; readonly id: string } | undefined;
     readonly tokens?: Schema.Json | undefined;
+    readonly status?: Schema.Json | undefined;
   }>,
 ) => {
   const last = messages.find(
     (message) =>
-      message.type === "compaction" ||
+      (message.type === "compaction" && message.status === "completed") ||
       (message.type === "assistant" && message.time.completed !== undefined),
   );
+
+  if (last?.type === "compaction") return "compacted";
 
   if (
     last?.type !== "assistant" ||
@@ -168,14 +172,16 @@ export const turnOver = (
   );
 };
 
-/** A change under `contextStep` keeps what the server was last told, and an unread value changes nothing. */
+/** A change under `contextStep` keeps what the server was last told, unless the window emptied, and an unread value changes nothing. */
 const contextOf = (
   told: number | undefined,
   now: number | undefined,
 ): number | undefined => {
   if (now === undefined) return told;
 
-  return told !== undefined && Math.abs(now - told) < contextStep ? told : now;
+  return told !== undefined && now > 0 && Math.abs(now - told) < contextStep
+    ? told
+    : now;
 };
 
 export interface Memory {

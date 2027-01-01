@@ -298,7 +298,9 @@ propTest(
       if (next?.contextPct !== undefined && told !== undefined) {
         const step = Math.abs(next.contextPct - told);
 
-        expect(step === 0 || step >= contextStep).toBe(true);
+        expect(step === 0 || step >= contextStep || next.contextPct === 0).toBe(
+          true,
+        );
 
         if (step > 0) moved += 1;
       }

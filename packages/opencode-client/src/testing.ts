@@ -76,6 +76,8 @@ export interface FakeMessage {
   /** The model that wrote an assistant message, and what its step counted. */
   model?: { readonly providerID: string; readonly id: string };
   tokens?: Schema.Json;
+  /** A compaction's. */
+  status?: "running" | "completed" | "failed";
 }
 
 export interface FakeSession {
@@ -639,6 +641,7 @@ export class FakeOpenCode {
       ...(message.files !== undefined && { files: message.files }),
       ...(message.model !== undefined && { model: message.model }),
       ...(message.tokens !== undefined && { tokens: message.tokens }),
+      ...(message.status !== undefined && { status: message.status }),
     };
   }
 
