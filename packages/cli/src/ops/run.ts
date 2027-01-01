@@ -62,20 +62,26 @@ export const withSession = Effect.fnUntraced(function* (
 ) {
   const field = stamped.get(op.tag);
 
-  // An agent ending one is who its shell says, whatever it wrote itself
+  // An agent ending one is who its shell says, whatever it wrote itself, and
+  // the CLI always asks what's left running: a server from before it ignores it
+  const asked =
+    op.tag === "sessions.end" && Predicate.isObject(json)
+      ? { ...json, leftRunning: true }
+      : json;
+
   if (
     field === undefined ||
-    !Predicate.isObject(json) ||
-    (field in json && op.tag !== "sessions.end")
+    !Predicate.isObject(asked) ||
+    (field in asked && op.tag !== "sessions.end")
   )
-    return json;
+    return asked;
 
   // Only a pull request's hold says who it's from
-  if (op.tag === "held.hold" && !("pull" in json)) return json;
+  if (op.tag === "held.hold" && !("pull" in asked)) return asked;
 
   const session = yield* Config.option(Config.String("OPENCODE_SESSION_ID"));
 
-  return Option.isSome(session) ? { ...json, [field]: session.value } : json;
+  return Option.isSome(session) ? { ...asked, [field]: session.value } : asked;
 });
 
 const failed = (op: Operation) => (error: CallError | InputInvalid) =>

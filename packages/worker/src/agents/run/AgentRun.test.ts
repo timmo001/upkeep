@@ -70,7 +70,7 @@ test("a run picked up again isn't failed by a folder that keeps changing", async
       open: () => Effect.succeed(worktree),
       release: () => Effect.void,
     }),
-    Layer.mock(Sessions, { end: () => Effect.void }),
+    Layer.mock(Sessions, { end: () => Effect.succeed(undefined) }),
     Layer.mock(RunLog, {
       info: () => Effect.void,
       warn: () => Effect.void,

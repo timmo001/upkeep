@@ -48,6 +48,7 @@ import {
   MessageNotFound,
   ReadMessage,
   FollowSession,
+  LeftRunning,
   Listed,
   ModelInfo,
   ModelRef,
@@ -126,6 +127,16 @@ export interface CatalogRequest extends Schema.Schema.Type<
 > {}
 
 export const WorkerSessionRef = Schema.Struct({ session: SessionId });
+
+export const WorkerStopSession = Schema.Struct({
+  session: SessionId,
+  /** Asks for the commands it leaves running. A worker from before it ignores this and answers empty. */
+  leftRunning: Schema.optionalKey(Schema.Boolean),
+});
+
+export interface WorkerStopSession extends Schema.Schema.Type<
+  typeof WorkerStopSession
+> {}
 
 /** Stops a stuck script, while it's still the one running. */
 export const StopScript = Schema.Struct({
@@ -336,7 +347,9 @@ export class WorkerRpcs extends RpcGroup.make(
     error: Schema.Union([NotRunningHere, RunnerFailed]),
   }),
   Rpc.make("worker.stopSession", {
-    payload: WorkerSessionRef,
+    payload: WorkerStopSession,
+    // Empty unless asked, as a server from before it takes nothing else
+    success: Schema.UndefinedOr(Schema.Array(LeftRunning)),
     error: NotRunningHere,
   }),
   /** Stops the turn that's running, leaving the session and its pane open (release-17: 2b). */

@@ -231,9 +231,30 @@ export const EndSession = Schema.Struct({
   ),
   /** The session an agent ends it from, which the plugin and the CLI stamp. */
   by: Schema.optionalKey(SessionId),
+  /** Asks for what it left running, which the CLI stamps. Without it the answer is empty, as a client from before it expects. */
+  leftRunning: Schema.optionalKey(Schema.Boolean),
 });
 
 export interface EndSession extends Schema.Schema.Type<typeof EndSession> {}
+
+/** A command an ended agent left running. */
+export const LeftRunning = Schema.Struct({
+  /** The group it runs in, such as `agent-command-<pid>-<time>.scope`. */
+  group: Schema.String,
+  command: Schema.String,
+  since: Schema.optionalKey(Instant),
+  /** In bytes. */
+  memory: Schema.optionalKey(Schema.Number),
+});
+
+export interface LeftRunning extends Schema.Schema.Type<typeof LeftRunning> {}
+
+/** What `end` answers with: nothing, unless asked and something was left. */
+export const EndAnswer = Schema.UndefinedOr(
+  Schema.Struct({ leftRunning: Schema.Array(LeftRunning) }),
+);
+
+export type EndAnswer = typeof EndAnswer.Type;
 
 /** Renames a session; the title is trimmed and can't be empty. */
 export const Rename = Schema.Struct({

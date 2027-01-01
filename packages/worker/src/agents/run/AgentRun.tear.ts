@@ -944,7 +944,7 @@ const newRuntime = (app: () => App, root: string) => {
         const state = app();
         const found = state.sessions.find((each) => each.id === session);
 
-        if (found === undefined) return Effect.void;
+        if (found === undefined) return Effect.succeed(undefined);
 
         if (state.dropped && found.role !== "reviewer" && !found.vanished)
           state.endedMidOutage += 1;
@@ -952,7 +952,7 @@ const newRuntime = (app: () => App, root: string) => {
         found.ended = true;
         found.ends += 1;
 
-        return Effect.void;
+        return Effect.succeed(undefined);
       }),
     wake: ({ message }) => Effect.sync(() => void app().woken.push(message)),
     interrupt: nope,

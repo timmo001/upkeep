@@ -93,7 +93,7 @@ const runWith = async (turns: ReadonlyArray<Turn>, stopped = false) => {
     Layer.mock(Sessions, {
       start: () => Effect.succeed(found),
       get: () => Effect.succeed(found),
-      end: () => Effect.void,
+      end: () => Effect.succeed(undefined),
     }),
     Layer.mock(RunLog, {
       info: () => Effect.void,

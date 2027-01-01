@@ -514,6 +514,7 @@ export const standIns = Layer.effectContext(
               }),
             ),
             Effect.andThen(Ref.get(stopGate).pipe(Effect.flatten)),
+            Effect.as(undefined),
           ),
         "worker.interruptSession": ({ session }) =>
           hereOrGone(machine, session).pipe(

@@ -20,6 +20,7 @@ import {
   type SessionModel,
   type WorkerCommand,
   type WorkerSessionRef,
+  type WorkerStopSession,
   type StopScript,
 } from "@upkeep/api/channel";
 import type { SessionId } from "@upkeep/api/ids";
@@ -37,6 +38,7 @@ import type {
   AfterNotFound,
   Commanded,
   FollowSession,
+  LeftRunning,
   Listed,
   MessageNotFound,
   ModelInfo,
@@ -87,8 +89,8 @@ export class SessionRunner extends Context.Service<
       input: WorkerSessionRef,
     ) => Effect.Effect<void, NotRunningHere | RunnerFailed>;
     readonly stop: (
-      input: WorkerSessionRef,
-    ) => Effect.Effect<void, NotRunningHere>;
+      input: WorkerStopSession,
+    ) => Effect.Effect<ReadonlyArray<LeftRunning> | undefined, NotRunningHere>;
     /** Stops the running turn and leaves the session and its pane open. */
     readonly interrupt: (
       input: WorkerSessionRef,

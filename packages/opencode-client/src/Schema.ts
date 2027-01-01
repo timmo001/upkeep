@@ -78,6 +78,13 @@ export const Shells = Schema.Struct({
     Schema.Struct({
       id: Schema.String,
       status: Schema.String,
+      // The rest says which group it runs in, and what it is
+      command: Schema.optionalKey(Schema.String),
+      file: Schema.optionalKey(Schema.String),
+      pid: Schema.optionalKey(Schema.Number),
+      time: Schema.optionalKey(
+        Schema.Struct({ started: Schema.optionalKey(Schema.Number) }),
+      ),
       metadata: Schema.Struct({
         sessionID: Schema.optionalKey(Schema.String),
       }),

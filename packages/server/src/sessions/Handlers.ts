@@ -144,16 +144,26 @@ export const layer = Layer.unwrap(
       ServerRpcs.toLayerHandler("sessions.fresh", (input) =>
         requireScope(...editors).pipe(Effect.andThen(sessions.fresh(input))),
       ),
-      ServerRpcs.toLayerHandler("sessions.end", ({ by, reason, ...input }) =>
-        requireEnd(input).pipe(
-          Effect.flatMap((caller) =>
-            ender(sessions, caller, {
-              ...(by !== undefined && { by }),
-              ...(reason !== undefined && { reason }),
-            }),
+      ServerRpcs.toLayerHandler(
+        "sessions.end",
+        ({ by, reason, session, leftRunning }) =>
+          requireEnd({ session }).pipe(
+            Effect.flatMap((caller) =>
+              ender(sessions, caller, {
+                ...(by !== undefined && { by }),
+                ...(reason !== undefined && { reason }),
+              }),
+            ),
+            Effect.flatMap((ended) =>
+              sessions.end(
+                {
+                  session,
+                  ...(leftRunning !== undefined && { leftRunning }),
+                },
+                ended,
+              ),
+            ),
           ),
-          Effect.flatMap((ended) => sessions.end(input, ended)),
-        ),
       ),
       ServerRpcs.toLayerHandler("sessions.interrupt", (input) =>
         requireScope(...editors).pipe(

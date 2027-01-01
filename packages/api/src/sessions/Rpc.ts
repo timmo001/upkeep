@@ -18,6 +18,7 @@ import {
   ReadMessage,
   CommandFailed,
   Commanded,
+  EndAnswer,
   EndSession,
   Failed,
   NudgeFailed,
@@ -109,6 +110,7 @@ export class Rpcs extends RpcGroup.make(
   }),
   Rpc.make("sessions.end", {
     payload: EndSession,
+    success: EndAnswer,
     error: Schema.Union([SessionNotFound, UserUnanswered]),
   }),
   /** Stops the turn that's running and leaves the session open (release-17: 2b). */

@@ -123,6 +123,8 @@ import {
   Stopped,
   TakesNoMessages,
   type Ended,
+  type EndSession,
+  type LeftRunning,
   UserUnanswered,
   type TranscriptMessage,
   type Wake,
@@ -4086,6 +4088,8 @@ export const layerSql = Layer.effectContext(
       row: Row,
       ended: Ended,
       notable: boolean,
+      // Where what it left running is gathered, when that was asked for
+      left?: Map<string, LeftRunning>,
     ): Effect.fn.Return<void> {
       if (row.state === "ended") return;
 
@@ -4107,14 +4111,20 @@ export const layerSql = Layer.effectContext(
         // It launched while this waited, so what it became ends
         const successor = yield* liveSuccessor(row);
 
-        if (successor !== undefined) yield* endOne(successor, ended, notable);
+        if (successor !== undefined)
+          yield* endOne(successor, ended, notable, left);
 
         return;
       }
 
-      yield* viaWorker(row.machine, (worker) =>
-        worker["worker.stopSession"]({ session: decodeSessionId(row.id) }),
-      ).pipe(Effect.ignore);
+      const named = yield* viaWorker(row.machine, (worker) =>
+        worker["worker.stopSession"]({
+          session: decodeSessionId(row.id),
+          ...(left !== undefined && { leftRunning: true }),
+        }),
+      ).pipe(Effect.orElseSucceed(() => undefined));
+
+      for (const command of named ?? []) left?.set(command.group, command);
 
       yield* markEnded(row, ended);
       yield* note(
@@ -4148,17 +4158,21 @@ export const layerSql = Layer.effectContext(
     });
 
     // A session's subagents go with it, deepest first, as archiving it always did
-    const endTree = Effect.fnUntraced(function* (id: SessionId, ended: Ended) {
+    const endTree = Effect.fnUntraced(function* (
+      id: SessionId,
+      ended: Ended,
+      left?: Map<string, LeftRunning>,
+    ) {
       const row = yield* meant(id);
 
       for (const subagent of yield* subagentsOf(row))
-        yield* endOne(subagent, ended, false);
+        yield* endOne(subagent, ended, false, left);
 
-      yield* endOne(row, ended, true);
+      yield* endOne(row, ended, true, left);
     });
 
     const end = Effect.fn("Sessions.end")(function* (
-      input: SessionRef,
+      input: Pick<EndSession, "session" | "leftRunning">,
       ended: Ended = { by: "user" },
     ) {
       if (ended.by === "agent") {
@@ -4183,7 +4197,14 @@ export const layerSql = Layer.effectContext(
           });
       }
 
-      yield* endTree(input.session, ended);
+      const left =
+        input.leftRunning === true ? new Map<string, LeftRunning>() : undefined;
+
+      yield* endTree(input.session, ended, left);
+
+      return left === undefined || left.size === 0
+        ? undefined
+        : { leftRunning: [...left.values()] };
     });
 
     // Stops the turn through the worker's `interruptSession` and leaves the

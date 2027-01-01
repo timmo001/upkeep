@@ -20,6 +20,8 @@ import type {
   CommandFailed,
   Commanded,
   Ended,
+  EndAnswer,
+  EndSession,
   Failed,
   NudgeFailed,
   ScriptStuck,
@@ -100,12 +102,13 @@ export interface Interface {
   ) => Effect.Effect<Session, SessionNotFound | NoRunner>;
   /**
    * `ended` is who ends it, the user when left out. An agent is refused for an
-   * hour after the user's message to it, while that has no answer.
+   * hour after the user's message to it, while that has no answer. Asked for
+   * `leftRunning`, it answers with the commands the ended agents left.
    */
   readonly end: (
-    input: SessionRef,
+    input: Pick<EndSession, "session" | "leftRunning">,
     ended?: Ended,
-  ) => Effect.Effect<void, SessionNotFound | UserUnanswered>;
+  ) => Effect.Effect<EndAnswer, SessionNotFound | UserUnanswered>;
   /** Stops the turn that's running and leaves the session open and idle. */
   readonly interrupt: (
     input: SessionRef,

@@ -5,7 +5,8 @@
  * it holds across restarts; a message with a key already sent sends nothing
  * new (the last 1,000 keys are remembered); transcripts are read and followed
  * where the session runs; a stop interrupts, archives and, for Herdr, closes
- * the terminal, while an interrupt only stops the turn and leaves the session
+ * the terminal, and names what's left running where that's asked for, while an
+ * interrupt only stops the turn and leaves the session
  * and its terminal open; messages and commands go one at a time for each
  * session, and a steered one interrupts first under the same lock, so nothing
  * lands between the two. Each has a time limit, so an OpenCode that doesn't
@@ -41,6 +42,8 @@ import {
   Schema,
   Semaphore,
 } from "effect";
+import { ChildProcessSpawner } from "effect/process";
+import { leftBy } from "../../cutoff/leftRunning.ts";
 import { SessionId as SessionIdSchema } from "@upkeep/api/ids";
 import { Identity } from "../../runtime/Hello.ts";
 import { WorkerConfig } from "../../runtime/Config.ts";
@@ -130,6 +133,7 @@ export const layer = Layer.effect(
 
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
+    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
     const attachments = yield* Attachments;
     const started = new Map<string, Session>();
     const sent = new Map<string, true>();
@@ -639,7 +643,7 @@ export const layer = Layer.effect(
           guard.settled,
           oc.compact(session).pipe(onSession(session)),
         ),
-      stop: ({ session }) =>
+      stop: ({ session, leftRunning }) =>
         Effect.gen(function* () {
           const info = yield* oc.get(session);
 
@@ -654,8 +658,22 @@ export const layer = Layer.effect(
           )
             yield* terminals.close(session);
 
+          // Before its folder can be unloaded, which drops its list of commands
+          const left =
+            leftRunning === true
+              ? yield* leftBy(oc, session).pipe(
+                  Effect.provideService(FileSystem.FileSystem, fs),
+                  Effect.provideService(
+                    ChildProcessSpawner.ChildProcessSpawner,
+                    spawner,
+                  ),
+                )
+              : undefined;
+
           // Behind the answer, so ending never waits on it
           yield* Effect.forkIn(LoadedFolders.afterSession(oc, session), scope);
+
+          return left;
         }).pipe(
           Effect.tapError(Effect.logError),
           Effect.mapError(() => new NotRunningHere({ session })),

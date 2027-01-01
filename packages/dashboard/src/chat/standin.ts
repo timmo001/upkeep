@@ -272,7 +272,7 @@ export const connect = Effect.fnUntraced(function* (
     "worker.compact": unused,
     "worker.catalog": unused,
     "worker.command": unused,
-    "worker.stopSession": () => Effect.void,
+    "worker.stopSession": () => Effect.succeed(undefined),
     "worker.interruptSession": ({ session }) =>
       known(session).pipe(
         Effect.andThen(Ref.update(interrupted, (all) => [...all, session])),

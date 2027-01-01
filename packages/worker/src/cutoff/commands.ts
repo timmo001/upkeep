@@ -13,6 +13,13 @@ export interface Command {
   readonly directory: string;
   readonly shell: string;
   readonly session: string;
+  /** The process it started as, which its group is named for. */
+  readonly pid?: number;
+  readonly text?: string;
+  /** Where its output is kept. */
+  readonly output?: string;
+  /** In milliseconds. */
+  readonly started?: number;
 }
 
 /**
@@ -30,9 +37,29 @@ export const running = (oc: OpenCode["Service"]) =>
             Effect.timeout("5 seconds"),
             Effect.map((shells) =>
               shells.flatMap(
-                ({ id, status, metadata }): ReadonlyArray<Command> =>
+                ({
+                  id,
+                  status,
+                  metadata,
+                  pid,
+                  command,
+                  file,
+                  time,
+                }): ReadonlyArray<Command> =>
                   status === "running" && metadata.sessionID !== undefined
-                    ? [{ directory, shell: id, session: metadata.sessionID }]
+                    ? [
+                        {
+                          directory,
+                          shell: id,
+                          session: metadata.sessionID,
+                          ...(pid !== undefined && { pid }),
+                          ...(command !== undefined && { text: command }),
+                          ...(file !== undefined && { output: file }),
+                          ...(time?.started !== undefined && {
+                            started: time.started,
+                          }),
+                        },
+                      ]
                     : [],
               ),
             ),
