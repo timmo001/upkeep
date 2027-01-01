@@ -4,8 +4,15 @@
  * and a piece commented on), what a drawn page hides, and what became of an
  * approval. Pure, so it's tested without a page.
  */
-import { misleadingLinks } from "@upkeep/api/held/pull";
-import type { PullBlank, PullBox, PullCard } from "@upkeep/api/held/Schema";
+import { misleadingLinks, sentBack } from "@upkeep/api/held/pull";
+import type {
+  Held,
+  PullBlank,
+  PullBox,
+  PullCall,
+  PullCard,
+} from "@upkeep/api/held/Schema";
+import type { DateTime } from "effect";
 
 /**
  * A piece of the text from line `line`: one of the user's boxes, or a
@@ -269,4 +276,54 @@ export const stepsOf = (card: PullCard) => {
       : []),
     { id: "told", label: "Told the agent", at: card.steps?.told },
   ];
+};
+
+/** The labels and people an agent's own call also sends, adds or removes: each list that has any, named. */
+export const alsoOf = (call: PullCall) =>
+  (
+    [
+      ["Labels", call.labels],
+      ["Assignees", call.assignees],
+      ["Reviewers", call.reviewers],
+      ["Adds labels", call.addLabels],
+      ["Removes labels", call.removeLabels],
+      ["Adds assignees", call.addAssignees],
+      ["Removes assignees", call.removeAssignees],
+      ["Adds reviewers", call.addReviewers],
+      ["Removes reviewers", call.removeReviewers],
+    ] as const
+  ).flatMap(([name, values]) =>
+    values === undefined || values.length === 0 ? [] : [{ name, values }],
+  );
+
+/**
+ * The two answers to an agent's own call: what the one that isn't Allow says,
+ * and which can be pressed. Both take a sign-in of the user's, and comments go
+ * only with sending it back.
+ */
+export const callAnswers = (comments: number, approves: boolean) => ({
+  back: comments === 0 ? "Deny" : `Send feedback (${comments})`,
+  backOff: !approves,
+  allowOff: !approves || comments > 0,
+});
+
+/** How an agent's own call ended, as far as its card knows: never whether anything was then sent. */
+export const endedLine = (
+  { answer, settledAt }: Pick<Held, "answer" | "settledAt">,
+  when: (time: DateTime.Utc) => string,
+) => {
+  const at = (time: DateTime.Utc | undefined) =>
+    time === undefined ? "" : ` at ${when(time)}`;
+
+  if (answer?.choice !== "allow-once" && answer?.choice !== "deny")
+    return `The agent stopped asking, so this closed${at(settledAt)}.`;
+
+  const said =
+    answer.choice === "allow-once"
+      ? "You allowed it"
+      : sentBack(answer) === undefined
+        ? "You denied it"
+        : "You sent it back with your feedback";
+
+  return `${said}${at(answer.at)}${answer.device === undefined ? "" : `, from ${answer.device}`}.`;
 };

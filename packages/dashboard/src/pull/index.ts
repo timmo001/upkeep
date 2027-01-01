@@ -1,8 +1,10 @@
 /**
- * The card for a pull request an agent handed in, `<upkeep-pull held=id>`,
- * inside the Review sheet: what Approve would open or change, shown whole, the
- * boxes that are the user's, comments to send back, and once it's answered what
- * was done. It reads and answers the item itself, so it stays after the answer.
+ * The card for a pull request an agent handed in, or for its own
+ * `gh.pr_create` or `gh.pr_edit` waiting on a permission, `<upkeep-pull
+ * held=id>`, inside the Review sheet: what Approve or Allow would open or
+ * change, shown whole, the boxes that are the user's, comments to send back,
+ * and once it's answered what was done. It reads and answers the item itself,
+ * so it stays after the answer.
  */
 import { ContextConsumer } from "@lit/context";
 import "@timmo001/groundwork-ui/define/gw-alert.ts";
@@ -37,6 +39,7 @@ import { html, nothing, type TemplateResult } from "lit";
 import { keyed } from "lit/directives/keyed.js";
 import { type LineComment, type LineSpot, spotKey } from "../diff/comments.ts";
 import { UpkeepDiff } from "../diff/index.ts";
+import { sizeLabel } from "../chat/attachments.ts";
 import { explainedFiles } from "../review/code.ts";
 import { unified, wholePage } from "../review/diff.ts";
 import { checkedOf, Sheet, valueOf } from "../search/sheet.ts";
@@ -44,7 +47,10 @@ import { movingContext } from "../shell/moves.ts";
 import type { Remote } from "../shell/remote.ts";
 import { pullStyles } from "./styles.ts";
 import {
+  alsoOf,
   blocksOf,
+  callAnswers,
+  endedLine,
   filled,
   githubText,
   hiddenLine,
@@ -77,6 +83,16 @@ const textKey = (line: number) => `text:${line}`;
 
 // One array for a diff nobody explained, so it isn't split again each draw
 const unexplained: ReturnType<typeof explainedFiles> = [];
+
+/** An agent's words drawn as they are, with anything unseen in them marked. */
+const shown = (text: string) =>
+  piecesOf(text).map((piece) =>
+    piece.kind === "text"
+      ? piece.text
+      : html`<span class="mark"
+          >${piece.kind === "unseen" ? piece.code : `blank: ${piece.name}`}</span
+        >`,
+  );
 
 const plural = (count: number, one: string, many = `${one}s`) =>
   `${count} ${count === 1 ? one : many}`;
@@ -122,6 +138,8 @@ export class Pull extends Sheet {
   /** The line of the text the arrows are on. */
   declare private at: number;
   declare private busy: boolean;
+  /** The answer on its way. */
+  private pressed: string | undefined;
   declare private failure: string | undefined;
 
   private readonly moving = new ContextConsumer(this, {
@@ -249,12 +267,16 @@ export class Pull extends Sheet {
     );
   }
 
-  private answer(card: PullCard, choice: "approve" | "revise-resume") {
+  private answer(
+    card: PullCard,
+    choice: "approve" | "revise-resume" | "allow-once" | "deny",
+  ) {
     const remote = this.remote.value;
 
     if (remote === undefined || this.busy) return;
 
     this.busy = true;
+    this.pressed = choice;
     this.failure = undefined;
 
     this.calls.run(
@@ -264,14 +286,14 @@ export class Pull extends Sheet {
           held: this.held,
           from: "dashboard",
           choice,
-          ...(choice === "approve"
-            ? {
-                seen: seenOf(card),
-                ticked: card.boxes
-                  .map((box) => box.line)
-                  .filter((line) => this.ticked.has(line)),
-              }
+          ...(choice === "approve" || choice === "allow-once"
+            ? { seen: seenOf(card) }
             : { notes: this.typed() }),
+          ...(choice === "approve" && {
+            ticked: card.boxes
+              .map((box) => box.line)
+              .filter((line) => this.ticked.has(line)),
+          }),
         }),
       ).pipe(
         Effect.tap(() =>
@@ -444,12 +466,70 @@ export class Pull extends Sheet {
   private headFacts(card: PullCard) {
     return html`<span
         ><strong>${card.repo}</strong> into <code>${card.base}</code></span
-      ><span>from <code>${card.headRepo}:${card.branch}</code></span
       >${
+        // An edit's head isn't known when GitHub couldn't be read
+        card.branch === ""
+          ? nothing
+          : html`<span>from <code>${card.headRepo}:${card.branch}</code></span>`
+      }${
         card.commit === undefined
           ? nothing
           : html`<span>commit <code>${short(card.commit)}</code></span>`
-      }<span>${card.draft ? "Draft" : "Not a draft"}</span>`;
+      }${
+        // An agent's edit doesn't say whether it's a draft
+        card.call !== undefined && card.number !== undefined
+          ? nothing
+          : html`<span>${card.draft ? "Draft" : "Not a draft"}</span>`
+      }`;
+  }
+
+  /** The labels, people and files an agent's own call sends with it: the files by name, size and alt text. */
+  private also(card: PullCard) {
+    const { call } = card;
+
+    if (call === undefined) return nothing;
+
+    const lists = alsoOf(call);
+    const files = call.attachments ?? [];
+
+    return lists.length === 0 && files.length === 0
+      ? nothing
+      : html`<section data-also>
+          <h3>Also in this call</h3>
+          <ul>
+            ${lists.map(
+              ({ name, values }) =>
+                html`<li>
+                  ${name}:
+                  ${values.map(
+                    (value, index) =>
+                      html`${index === 0 ? "" : ", "}<code
+                          >${shown(value)}</code
+                        >`,
+                  )}
+                </li>`,
+            )}
+            ${files.map(
+              (file) =>
+                html`<li data-attachment>
+                  Attaches <code>${shown(baseName(file.path))}</code>,
+                  ${sizeLabel(file.size)},
+                  ${
+                    file.alt === undefined || file.alt === ""
+                      ? "no alt text"
+                      : html`alt text “${shown(file.alt)}”`
+                  }
+                </li>`,
+            )}
+          </ul>
+          ${
+            files.length === 0 || call.uploadRepository === undefined
+              ? nothing
+              : html`<p class="muted">
+                  Files are uploaded to ${call.uploadRepository}.
+                </p>`
+          }
+        </section>`;
   }
 
   private explained(detail: ReviewDetail) {
@@ -584,13 +664,7 @@ export class Pull extends Sheet {
 
   /** `whole` is the text as part of the card, its title above and its boxes there to tick. */
   private text(card: PullCard, open: boolean, whole = true) {
-    const title = piecesOf(card.title).map((piece) =>
-      piece.kind === "text"
-        ? piece.text
-        : html`<span class="mark"
-            >${piece.kind === "unseen" ? piece.code : `blank: ${piece.name}`}</span
-          >`,
-    );
+    const title = shown(card.title);
 
     return html`<section id="text" data-text>
       <div class="head">
@@ -648,7 +722,10 @@ export class Pull extends Sheet {
   }
 
   private changes(detail: ReviewDetail, card: PullCard, open: boolean) {
-    if (detail.diff === undefined || detail.diff === "") return nothing;
+    const patch = detail.diff ?? "";
+
+    // An agent's own call can go without its diff, and says why
+    if (patch === "" && card.noDiff === undefined) return nothing;
 
     const commits = detail.commits ?? [];
     const files = card.files ?? [];
@@ -656,10 +733,14 @@ export class Pull extends Sheet {
     return html`<section id="changes" data-changes>
       <h3>
         ${card.replaces === undefined ? "Changes" : "The agent's change"}
-        <small
-          >${plural(commits.length, "commit")},
-          ${plural(files.length, "file")}.${open ? " Press a line to comment." : ""}</small
-        >
+        ${
+          commits.length === 0 && files.length === 0
+            ? nothing
+            : html`<small
+                >${plural(commits.length, "commit")},
+                ${plural(files.length, "file")}.${open && patch !== "" ? " Press a line to comment." : ""}</small
+              >`
+        }
       </h3>
       ${
         commits.length < 2
@@ -673,7 +754,11 @@ export class Pull extends Sheet {
               )}
             </ul>`
       }
-      ${this.diff(detail.diff, open, detail)}
+      ${
+        patch === ""
+          ? html`<p class="muted" data-no-diff>${card.noDiff}</p>`
+          : this.diff(patch, open, detail)
+      }
     </section>`;
   }
 
@@ -717,7 +802,10 @@ export class Pull extends Sheet {
           ? first.card.body === card.body && first.card.title === card.title
             ? "unchanged"
             : "changed"
-          : `${this.ticked.size} of your ${plural(card.boxes.length, "box", "boxes")} ticked`,
+          : // Nothing to tick on an agent's own call
+            card.call === undefined
+            ? `${this.ticked.size} of your ${plural(card.boxes.length, "box", "boxes")} ticked`
+            : "As it's sent",
       go: () => this.jump("text"),
     };
 
@@ -762,9 +850,20 @@ export class Pull extends Sheet {
                   Your ${plural(card.boxes.length, "box", "boxes")}
                 </button>`
           }
-          <button type="button" @click=${() => this.jump("changes")}>
-            ${plural(files.length, "file")} +${added} −${removed}
-          </button>
+          ${
+            files.length === 0 && card.call !== undefined
+              ? card.noDiff === undefined
+                ? nothing
+                : html`<button
+                    type="button"
+                    @click=${() => this.jump("changes")}
+                  >
+                    Changes
+                  </button>`
+              : html`<button type="button" @click=${() => this.jump("changes")}>
+                  ${plural(files.length, "file")} +${added} −${removed}
+                </button>`
+          }
         </p>
         ${page}
       </div>
@@ -840,8 +939,11 @@ export class Pull extends Sheet {
     const before = card.before ?? card;
     const sameWords = before.body === card.body;
 
-    const boxesOnly =
+    const noWords =
       sameWords && before.title === card.title && before.base === card.base;
+
+    // An agent's own call may change no words: labels or files alone
+    const boxesOnly = noWords && card.call === undefined;
 
     const lines = card.body.split("\n");
     const after = tick(card.body, [...this.ticked]);
@@ -856,21 +958,25 @@ export class Pull extends Sheet {
               ? this.ticked.size === 0
                 ? `Only ${boxes} can change. No words change.`
                 : `Ticks ${this.ticked.size} of your ${boxes}. No words change.`
-              : `Changes the ${[
-                  ...(before.title === card.title ? [] : ["title"]),
-                  ...(sameWords ? [] : ["text"]),
-                  ...(before.base === card.base ? [] : ["base branch"]),
-                ].join(" and ")}.`
+              : noWords
+                ? "No words change."
+                : `Changes the ${[
+                    ...(before.title === card.title ? [] : ["title"]),
+                    ...(sameWords ? [] : ["text"]),
+                    ...(before.base === card.base ? [] : ["base branch"]),
+                  ].join(" and ")}.`
           }
         </h3>
         ${
-          sameWords
-            ? html`<p>
-                The other
-                ${lines.length - (this.ticked.size || card.boxes.length)} lines
-                of the text stay exactly as they are.
-              </p>`
-            : nothing
+          !sameWords
+            ? nothing
+            : card.call === undefined
+              ? html`<p>
+                  The other
+                  ${lines.length - (this.ticked.size || card.boxes.length)}
+                  lines of the text stay exactly as they are.
+                </p>`
+              : html`<p>The text stays exactly as it is.</p>`
         }
         ${
           before.title === card.title
@@ -909,6 +1015,7 @@ export class Pull extends Sheet {
           })}
         </ul>
       </section>
+      ${this.also(card)}
       ${
         before.body === after
           ? nothing
@@ -932,7 +1039,56 @@ export class Pull extends Sheet {
 
   // The answers
 
+  private failed() {
+    return this.failure === undefined
+      ? nothing
+      : html`<p class="failed" role="alert" data-failed>${this.failure}</p>`;
+  }
+
+  /** An agent's own call: Allow it as it stands, or send it back, which with no comment is a plain no. */
+  private callFooter(card: PullCard) {
+    const comments = this.typed().length;
+    const answers = callAnswers(comments, this.me?.approves === true);
+
+    return html`<footer>
+      ${
+        comments === 0
+          ? nothing
+          : html`<p class="count" role="status">
+              ${plural(comments, "comment")} to send. Allow is off while there
+              are any, as it wouldn't send them.
+            </p>`
+      }
+      ${this.failed()}
+      <div class="bar">
+        <p data-line-approve>${approveLine(card)}.</p>
+        <div class="buttons">
+          <gw-button
+            appearance=${comments > 0 ? "accent" : "outlined"}
+            variant=${comments > 0 ? "brand" : "danger"}
+            data-answer="deny"
+            ?loading=${this.busy && this.pressed === "deny"}
+            ?disabled=${answers.backOff || (this.busy && this.pressed !== "deny")}
+            @click=${() => this.answer(card, "deny")}
+            >${answers.back}</gw-button
+          >
+          <gw-button
+            appearance="accent"
+            variant="brand"
+            data-answer="allow-once"
+            ?loading=${this.busy && this.pressed === "allow-once"}
+            ?disabled=${answers.allowOff || (this.busy && this.pressed !== "allow-once")}
+            @click=${() => this.answer(card, "allow-once")}
+            >Allow once</gw-button
+          >
+        </div>
+      </div>
+    </footer>`;
+  }
+
   private footer(card: PullCard, first: Read["first"]) {
+    if (card.call !== undefined) return this.callFooter(card);
+
     const edit = card.number !== undefined;
     const boxes = card.boxes.length;
     const empty = boxes - this.ticked.size;
@@ -984,11 +1140,7 @@ export class Pull extends Sheet {
               are any, as it wouldn't send them.
             </p>`
       }
-      ${
-        this.failure === undefined
-          ? nothing
-          : html`<p class="failed" role="alert" data-failed>${this.failure}</p>`
-      }
+      ${this.failed()}
       <div class="bar">
         <p data-line-approve>Approve: ${approveLine(card)}.</p>
         <div class="buttons">
@@ -1027,7 +1179,25 @@ export class Pull extends Sheet {
 
   // Once it's answered
 
+  /** An agent's own call, once it's answered or the agent stops asking: how it ended, over what it showed. */
+  private ended(item: Held, detail: ReviewDetail, card: PullCard) {
+    return html`${this.top(item, detail, card, card.title, this.headFacts(card))}
+      <gw-alert tone="info" data-closed
+        >${endedLine(item, (at) => `${timeOf(at)} on ${dayOf(at)}`)}</gw-alert
+      >
+      <div class="page">
+        ${
+          card.number === undefined
+            ? html`${this.also(card)} ${this.text(card, false)}
+              ${this.changes(detail, card, false)}`
+            : this.edit(detail, card, false)
+        }
+      </div>`;
+  }
+
   private answered(item: Held, detail: ReviewDetail, card: PullCard) {
+    if (card.call !== undefined) return this.ended(item, detail, card);
+
     const answer = item.answer;
     const edit = card.number !== undefined;
 
@@ -1201,8 +1371,8 @@ export class Pull extends Sheet {
       first,
       html`${
         card.why === undefined
-          ? html`${this.explained(detail)} ${this.text(card, true)}
-            ${this.changes(detail, card, true)}`
+          ? html`${this.explained(detail)} ${this.also(card)}
+            ${this.text(card, true)} ${this.changes(detail, card, true)}`
           : html`${this.askedAgain(card, first)}
             ${this.changes(detail, card, true)} ${this.explained(detail)}
             ${this.text(card, true)}`
