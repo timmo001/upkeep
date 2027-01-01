@@ -48,7 +48,13 @@ import { formattedText } from "@timmo001/groundwork-ui/styles.ts";
 import { Copies, messageHeader, messageRowStyles } from "./message-row.ts";
 import { jumpPill, jumpStyles } from "./jump.ts";
 import { pendingMessage, pendingStyles } from "./pending.ts";
-import { emptyView, loadingView, olderView, stateStyles } from "./states.ts";
+import {
+  catchingView,
+  emptyView,
+  loadingView,
+  olderView,
+  stateStyles,
+} from "./states.ts";
 import { GwPopover } from "@timmo001/groundwork-ui/gw-popover.ts";
 import { toast } from "@timmo001/groundwork-ui/gw-toast.ts";
 import { shareText } from "@timmo001/groundwork-pwa";
@@ -304,6 +310,8 @@ interface View {
   readonly transcript: Transcript;
   /** The rest of the newest page is still being read, so its place is held above. */
   readonly filling: boolean;
+  /** What's shown was held from before, and nothing has said yet whether it's up to date. */
+  readonly catchingUp: boolean;
   /** The session that took over from an ended one, when there is one. */
   readonly successor: Session | undefined;
   /** Every session of the same coordinator, by id, once read: the agents it started are found among them. */
@@ -406,6 +414,7 @@ const none: View = {
   work: undefined,
   transcript: empty,
   filling: false,
+  catchingUp: false,
   successor: undefined,
   family: undefined,
 };
@@ -1491,7 +1500,8 @@ export class Chat extends LitElement {
 
     const kept = this.kept.get(wanted);
 
-    this.view = kept?.view ?? loading;
+    this.view =
+      kept === undefined ? loading : { ...kept.view, catchingUp: true };
     this.restore = kept ?? { top: 0, pinned: true };
 
     if (remote === undefined) return;
@@ -1736,7 +1746,12 @@ export class Chat extends LitElement {
 
     /** The session couldn't be read: it's known, so the banner can name its machine, whose state is read again. */
     const unreachable = (session: Session) => {
-      this.revise(id, (view) => ({ ...view, session, status: "unreachable" }));
+      this.revise(id, (view) => ({
+        ...view,
+        session,
+        status: "unreachable",
+        catchingUp: false,
+      }));
       this.movingConsumer.value?.refresh();
     };
 
@@ -1752,6 +1767,7 @@ export class Chat extends LitElement {
         ...view,
         session,
         filling,
+        catchingUp: false,
         transcript: mergeLatest(view.transcript, page),
         status: session.state === "ended" ? "ended" : "live",
       }));
@@ -1765,7 +1781,16 @@ export class Chat extends LitElement {
 
     /** What the chat held was too far behind to follow from, so a fresh page takes its place. */
     const replaced = (page: Page) =>
-      this.revise(id, (view) => ({ ...view, transcript: fromPage(page) }));
+      this.revise(id, (view) => ({
+        ...view,
+        catchingUp: false,
+        transcript: fromPage(page),
+      }));
+
+    const catching = (catchingUp: boolean) =>
+      this.revise(id, (view) =>
+        view.catchingUp === catchingUp ? view : { ...view, catchingUp },
+      );
 
     /** The rest of the first page is coming, so scrolling up doesn't ask for it too. */
     const filling = () => {
@@ -1841,6 +1866,30 @@ export class Chat extends LitElement {
       // A chat already on screen only needs what landed since
       const held = shown();
 
+      if (held) catching(true);
+
+      // The newest message there was once following began: holding it is being up to date
+      let awaited: string | undefined;
+
+      /** The chat is up to date once it holds `newest`. */
+      const upTo = (newest: string | undefined) => {
+        awaited = newest;
+
+        if (
+          newest !== undefined &&
+          onScreen().every((each) => each.id !== newest)
+        )
+          return;
+
+        catching(false);
+      };
+
+      const arrived = (message: TranscriptMessage) => {
+        apply(message);
+
+        if (message.id === awaited) catching(false);
+      };
+
       /**
        * Brings what the chat doesn't hold: everything after `from`, as it
        * lands, or a fresh page first when that's too far back to follow from.
@@ -1859,7 +1908,7 @@ export class Chat extends LitElement {
               })
               .pipe(
                 Stream.runForEach((message) =>
-                  Effect.sync(() => apply(message)),
+                  Effect.sync(() => arrived(message)),
                 ),
                 Effect.as(false),
                 Effect.catchTag("AfterNotFound", () => Effect.succeed(true)),
@@ -1889,6 +1938,7 @@ export class Chat extends LitElement {
 
       if (Result.isFailure(found)) {
         status("missing");
+        catching(false);
 
         return yield* Effect.never;
       }
@@ -1945,11 +1995,12 @@ export class Chat extends LitElement {
         following = yield* follow(settledUpTo(onScreen()));
 
         // Says the machine answers, which a follow with nothing new doesn't
-        yield* failed(
+        const latest = yield* failed(
           sessions.transcript({ session: id, limit: 1, brief: true }),
         );
 
         status("live");
+        upTo(latest.messages[0]?.id);
       } else {
         const page = yield* failed(
           newest === undefined
@@ -4362,7 +4413,7 @@ export class Chat extends LitElement {
           ? jumpPill(() => this.jump())
           : nothing
       }
-      ${this.copies.status()}
+      ${this.view.catchingUp ? catchingView() : nothing} ${this.copies.status()}
     </div>`;
   }
 

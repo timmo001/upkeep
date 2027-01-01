@@ -27,7 +27,36 @@ export const stateStyles = css`
     width: min(100%, 22rem);
     height: 2.5rem;
   }
+  /* Over the thread's top edge, so nothing moves for it, and only once it has
+     taken a moment, as a skeleton waits */
+  .catching {
+    position: absolute;
+    inset-inline: 0;
+    inset-block-start: var(--gw-space-2, 0.5rem);
+    width: max-content;
+    margin: 0 auto;
+    padding: var(--gw-space-1, 0.25rem) var(--gw-space-3, 0.75rem);
+    background: var(--gw-color-surface-raised, Canvas);
+    border: 1px solid var(--gw-color-border-quiet, GrayText);
+    border-radius: var(--gw-radius-pill, 999px);
+    color: var(--gw-color-text-secondary, GrayText);
+    font-size: var(--gw-font-size-s, 0.875rem);
+    pointer-events: none;
+    animation: catching var(--gw-motion-fade, 200ms)
+      var(--gw-motion-delay, 500ms) both;
+  }
+
+  @keyframes catching {
+    from {
+      visibility: hidden;
+      opacity: 0;
+    }
+  }
 `;
+
+/** Says a chat on screen from before isn't yet known to be up to date. */
+export const catchingView = () =>
+  html`<div class="catching" role="status" data-catching>Catching up…</div>`;
 
 /** What stands above a chat's newest messages while the older ones are read, shaped as messages are. */
 export const olderView = () =>
