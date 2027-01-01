@@ -68,6 +68,7 @@ export class Rpcs extends RpcGroup.make(
       NoRunner,
       WorkNotFound,
       CoordinatorNotFound,
+      NotDelivered,
     ]),
   }),
   Rpc.make("sessions.get", {

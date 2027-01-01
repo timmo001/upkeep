@@ -1,11 +1,13 @@
 /**
- * A reply's files. The server takes upload ids only, so each path named is
- * checked, uploaded with the caller's token and swapped for its id before the
- * call. A path that can't go stops the reply before anything is sent.
+ * The files a reply or a start goes with. The server takes upload ids only, so
+ * each path named is checked, uploaded with the caller's token and swapped for
+ * its id before the call. A path that can't go stops the call before anything
+ * is sent or started.
  */
 /* oxlint-disable anti-slop/no-unknown-parameters -- it reads the input as given, before the operation's schema decodes it */
 import {
   maxAttachmentBytes,
+  maxAttachmentCount,
   maxAttachmentsBytes,
   RequestFile,
   RequestFileId,
@@ -39,14 +41,19 @@ import { OpFailed } from "./run.ts";
 import type { Operation } from "./table.ts";
 
 const reply = "requests.reply";
+const start = "sessions.start";
 
 const notSent = (message: string, refused: "no-file" | "too-big" = "no-file") =>
+  new NotDelivered({ refused, message });
+
+/** The refusal as the call's own failure, saying what it stopped. */
+const stopped = (op: string, error: NotDelivered) =>
   new OpFailed({
-    op: reply,
+    op,
     failure: Schema.encodeSync(NotDelivered)(
       new NotDelivered({
-        refused,
-        message: `${message}, so nothing was sent`,
+        message: `${error.message}, so nothing was ${op === start ? "started" : "sent"}`,
+        ...(error.refused !== undefined && { refused: error.refused }),
       }),
     ),
   });
@@ -80,7 +87,6 @@ const privateKey =
 const headBytes = Math.max(sniffBytes, 4096);
 
 const secret = (name: string) =>
-  /^\.env(\.|$)/i.test(name) ||
   secretNames.has(name.toLowerCase()) ||
   secretExtensions.has(name.slice(name.lastIndexOf(".") + 1).toLowerCase());
 
@@ -140,11 +146,27 @@ const checked = Effect.fnUntraced(function* (
   const unreadable = () => notSent(`${given} isn't a file that can be read`);
 
   // A link is judged by what it points at
-  const real = yield* fs.realPath(given).pipe(Effect.mapError(unreadable));
+  const real = yield* fs
+    .realPath(given)
+    .pipe(
+      Effect.mapError((error) =>
+        Predicate.isTagged(error.reason, "NotFound")
+          ? notSent(`${given} doesn't exist`)
+          : unreadable(),
+      ),
+    );
+
   const found = yield* fs.stat(real).pipe(Effect.mapError(unreadable));
+
+  if (found.type === "Directory") return yield* notSent(`${given} is a folder`);
 
   if (found.type !== "File")
     return yield* notSent(`${given} isn't a regular file`);
+
+  const envFile = (file: string) => /^\.env(\.|$)/i.test(path.basename(file));
+
+  if (envFile(path.resolve(given)) || envFile(real))
+    return yield* notSent(`${given} is an .env file`);
 
   const secretPath = (file: string) =>
     secret(path.basename(file)) ||
@@ -203,7 +225,7 @@ const upload = Effect.fnUntraced(function* (
 
   if (response.status === 403)
     return yield* notSent(
-      `The server takes no files on a reply from this token: it may need updating`,
+      `The server takes no files from this token: it may need updating`,
     );
 
   if (response.status !== 200)
@@ -219,21 +241,32 @@ const upload = Effect.fnUntraced(function* (
   )).id;
 });
 
-/** The input of a reply with each path in `files` uploaded; any other input as given. */
-export const withReplyFiles = (
+/** The input of a reply or a start with each path in `files` uploaded; any other input as given. */
+export const withSentFiles = (
   op: Operation,
   connection: Connection,
   input: unknown,
 ) =>
   Effect.gen(function* () {
-    if (op.tag !== reply || !withPaths(input)) return input;
+    if ((op.tag !== reply && op.tag !== start) || !withPaths(input))
+      return input;
+
+    // Checked before anything is uploaded; the server holds a reply to it too
+    if (input.files.length > maxAttachmentCount)
+      return yield* notSent(
+        `A message holds at most ${maxAttachmentCount} files`,
+        "too-big",
+      );
 
     const own = yield* ownFolders;
 
     const files = yield* Effect.forEach(
       input.files,
       Effect.fnUntraced(function* (given) {
-        return isFileId(given) ? given : yield* checked(given, own);
+        // A start takes paths only
+        return op.tag === reply && isFileId(given)
+          ? given
+          : yield* checked(given, own);
       }),
     );
 
@@ -259,4 +292,9 @@ export const withReplyFiles = (
         }),
       ),
     };
-  }).pipe(Effect.provide(connection.http ?? FetchHttpClient.layer));
+  }).pipe(
+    Effect.catchTag("NotDelivered", (error) =>
+      Effect.fail(stopped(op.tag, error)),
+    ),
+    Effect.provide(connection.http ?? FetchHttpClient.layer),
+  );

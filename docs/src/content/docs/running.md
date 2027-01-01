@@ -300,6 +300,14 @@ coordinator's own session on one machine: a fresh session moves there, and its
 workers stay where they are. Forgetting a machine takes it off every list, and
 clears **Coordinators run on** if it named it.
 
+A start can carry files. `sessions start` takes `files`, full paths on the
+caller's machine, such as the brief, a spec or pictures. The server keeps them
+with the start, and the worker that runs it saves them on its own machine and
+lists them at the end of the prompt, so work isn't tied to the machine that
+holds its brief. They have an attachment's limits, and a path that doesn't
+exist, a folder or a secret such as an `.env` file is refused before anything
+starts.
+
 ### Machine load
 
 Every 15 seconds a connected worker reports its memory, swap, processor use,

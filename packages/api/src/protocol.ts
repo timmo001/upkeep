@@ -33,7 +33,9 @@
  * worker never calls them, and a newer one logs that an older server refused
  * its report. Nor did `worker.stopScript`, which the server only asks of a
  * worker that reported a stuck script. `sessions.start`'s `hint` didn't: an
- * older client ignores it, and an older server never sends it.
+ * older client ignores it, and an older server never sends it. Nor did its
+ * `files`: an older CLI sends none, and an older server would drop them, so the
+ * server is updated first.
  * `sessions.follow`'s `after`, a transcript message's `unfinished` and the
  * follow's `AfterNotFound` didn't: an older server or worker drops `after`, so
  * it never answers that error and follows as it did; an older server or

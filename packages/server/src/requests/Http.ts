@@ -57,7 +57,7 @@ import { refused, whileTokenKept } from "../tokens/plain.ts";
 import { Files, isFileId, type Kept } from "./Files.ts";
 import { askers } from "./Handlers.ts";
 import { linkLasts, rangeOf, signed, signedFor } from "./playback.ts";
-import { threadFor } from "./thread.ts";
+import { threadFor, uploadThread } from "./thread.ts";
 
 export const requestsPath = "/api/requests";
 export const requestEventsPath = `${requestsPath}/events`;
@@ -228,15 +228,12 @@ const uploaded = HttpRouter.add(
         `A file holds at most ${maxAttachmentBytes / 1024 / 1024} MiB`,
       );
 
-    // A plugin's upload is its own until a reply takes it, and a worker's until
-    // it's recorded on its message: neither is the user's yet
+    // A plugin's upload is its own until a reply or a start takes it, and a
+    // worker's until it's recorded on its message
     return yield* HttpServerResponse.schemaJson(RequestFile)(
       yield* files.write(
         {
-          thread:
-            caller.value.scope === "plugin" || caller.value.scope === "worker"
-              ? caller.value.token
-              : threadFor(caller.value),
+          thread: uploadThread(caller.value),
           name,
           mime: Option.getOrElse(
             Headers.get(request.headers, "content-type"),

@@ -204,6 +204,12 @@ export const StartSpec = Schema.Struct({
   machine: Schema.optionalKey(MachineId),
   runner: Schema.optionalKey(Runner),
   directory: Schema.optionalKey(Schema.String),
+  files: Schema.optionalKey(
+    Schema.Array(Schema.String).annotate({
+      description:
+        "Full paths of files on this machine to send with the start, such as the brief, a spec or pictures",
+    }),
+  ),
 });
 
 export interface StartSpec extends Schema.Schema.Type<typeof StartSpec> {}

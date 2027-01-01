@@ -68,7 +68,7 @@ export interface Interface {
     input: StartSpec,
   ) => Effect.Effect<
     Started,
-    LinkFailed | NoRunner | WorkNotFound | CoordinatorNotFound
+    LinkFailed | NoRunner | WorkNotFound | CoordinatorNotFound | NotDelivered
   >;
   readonly get: (input: SessionRef) => Effect.Effect<Session, SessionNotFound>;
   readonly list: (

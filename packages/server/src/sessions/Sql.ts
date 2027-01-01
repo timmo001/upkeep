@@ -129,11 +129,12 @@ import {
   WorkerOutdated,
   waitingStart,
 } from "@upkeep/api/sessions/Schema";
+import { NotDelivered } from "@upkeep/api/requests/Schema";
 import { Service } from "@upkeep/api/sessions/Service";
 import { chatOf, forChat, skillsRefusal } from "@upkeep/api/sessions/catalog";
 import { whoEnded } from "@upkeep/api/sessions/ended";
 import { pictureTypes, type RequestFile, videoTypes } from "@upkeep/api/files";
-import { userThread } from "../requests/thread.ts";
+import { uploadThread, userThread } from "../requests/thread.ts";
 import { movedText, whenText } from "@upkeep/api/sessions/moved";
 import type { SearchQuery } from "@upkeep/api/search";
 import * as Work from "@upkeep/api/work/Service";
@@ -3515,8 +3516,37 @@ export const layerSql = Layer.effectContext(
       );
     }, Effect.scoped);
 
-    const start = Effect.fn("Sessions.start")(function* (spec: StartSpec) {
-      return yield* startWith(spec, undefined);
+    /** A start's uploads, bound to it so they last as long as it waits: an unbound one goes after an hour. */
+    const takeFiles = Effect.fnUntraced(function* (ids: ReadonlyArray<string>) {
+      const caller = yield* Effect.serviceOption(CurrentCaller);
+
+      if (Option.isNone(caller))
+        return yield* new NotDelivered({
+          refused: "no-file",
+          message: "Only someone who uploaded them can send files with a start",
+        });
+
+      const thread = uploadThread(caller.value);
+
+      yield* requestFiles.bind({
+        thread,
+        to: yield* newId("start"),
+        files: ids,
+        moveTo: thread,
+      });
+
+      return ids;
+    });
+
+    const start = Effect.fn("Sessions.start")(function* (input: StartSpec) {
+      const { files, ...spec } = input;
+
+      return yield* startWith(
+        spec,
+        files === undefined || files.length === 0
+          ? undefined
+          : yield* takeFiles(files),
+      );
     });
 
     const subagentModels = Effect.fn("Sessions.subagentModels")(function* (

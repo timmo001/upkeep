@@ -910,6 +910,8 @@ export const make = Effect.gen(function* () {
                     Effect.fail(
                       failed(`Coordinator ${error.coordinator} isn't there`),
                     ),
+                  // A step's start sends no files
+                  NotDelivered: Effect.die,
                 }),
                 Effect.tap((started) =>
                   runLog.info(`Waiting on session ${started.id}`),
