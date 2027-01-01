@@ -247,6 +247,7 @@ test("a FROM that is one variable is read from the ARG above the first FROM", ()
             "ARG LATE=alpine:3",
             "FROM $LATE",
             "FROM node:${TAG}",
+            "FROM ${DEBIAN}",
           ].join("\n"),
         ],
       ]),
@@ -257,8 +258,9 @@ test("a FROM that is one variable is read from the ARG above the first FROM", ()
     extraction.dependencies.map((dependency) => [
       dependency.depName,
       dependency.currentValue,
+      dependency.depType,
     ]),
-  ).toEqual([["debian", "trixie-slim"]]);
+  ).toEqual([["debian", "trixie-slim", "final"]]);
   expect(extraction.notes).toEqual([
     "Dockerfile: image $LATE uses a variable",
     "Dockerfile: image node:${TAG} uses a variable",

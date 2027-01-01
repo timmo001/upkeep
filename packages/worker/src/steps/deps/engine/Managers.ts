@@ -648,7 +648,8 @@ const images = (results: ReadonlyArray<Dependency | string>): Extraction => ({
 /**
  * The images a Dockerfile's `FROM` lines build on, past any `--platform`
  * flag, leaving out `scratch` and earlier stages it names. The last is the
- * `final` stage, as Renovate types it.
+ * `final` stage, as Renovate types it. An image built on twice is one
+ * dependency, as one edit moves both.
  */
 const extractDockerfile = (file: string, text: string): Extraction => {
   const stages = new Set<string>();
@@ -696,7 +697,18 @@ const extractDockerfile = (file: string, text: string): Extraction => {
   if (final !== undefined && !Predicate.isString(final))
     found[last] = { ...final, depType: "final" };
 
-  return images(found);
+  const { dependencies, notes } = images(found);
+  const once = new Map<string, Dependency>();
+
+  for (const dependency of dependencies) {
+    const { depName, currentValue, currentDigest } = dependency;
+    const key = [depName, currentValue, currentDigest].join("\u0000");
+
+    if (!once.has(key) || dependency.depType === "final")
+      once.set(key, dependency);
+  }
+
+  return { dependencies: [...once.values()], notes };
 };
 
 /** A Compose service or job container: an image, or settings with one. */
@@ -954,12 +966,20 @@ const extractSubmodules = (
 
     // A rule giving a submodule its own versioning means its release tags are
     // what it follows, rather than a branch
-    dependencies.push(
-      settingsFor(policy, dependency).versioning?.startsWith("regex:") &&
-        url.startsWith("https://github.com/")
-        ? { ...dependency, datasource: "github-tags" }
-        : dependency,
-    );
+    const { versioning } = settingsFor(policy, dependency);
+
+    if (
+      !versioning?.startsWith("regex:") ||
+      !url.startsWith("https://github.com/")
+    )
+      dependencies.push(dependency);
+    // Only tags named `YYYYMMDD.N` are looked up, so a rule that can't read
+    // one would find nothing
+    else if (!new RegExp(versioning.slice("regex:".length)).test("20000101.0"))
+      notes.push(
+        `${file}: submodule ${path}'s \`${versioning}\` versioning can't be read, as only release tags named YYYYMMDD.N are`,
+      );
+    else dependencies.push({ ...dependency, datasource: "github-tags" });
   }
 
   return { dependencies, notes };

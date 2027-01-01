@@ -9,6 +9,7 @@ import { BunServices } from "@effect/platform-bun";
 import { expect, test } from "bun:test";
 import { Effect, Layer, Redacted } from "effect";
 import { HttpClient, HttpClientResponse } from "effect/http";
+import { tagLinks } from "../apply.ts";
 import { Datasources, notesBetween } from "./Datasources.ts";
 import { updatesFor } from "./Planner.ts";
 import type { Dependency, Release } from "./Policy.ts";
@@ -88,9 +89,13 @@ test("a submodule that follows release tags moves only to a release of a later d
                   sha: pinned,
                   commit: { committer: { date: "2026-10-12T09:00:00Z" } },
                 }
-              : ["20261230.1", "20261012.0", "20261001.0", "nightly"].map(
-                  (name) => ({ name, commit: { sha: `sha-${name}` } }),
-                ),
+              : [
+                  "20261230.0",
+                  "20261230.1",
+                  "20261012.0",
+                  "20261001.0",
+                  "nightly",
+                ].map((name) => ({ name, commit: { sha: `sha-${name}` } })),
           ),
           { headers: { "content-type": "application/json" } },
         ),
@@ -121,7 +126,7 @@ test("a submodule that follows release tags moves only to a release of a later d
       packageRules: [
         {
           matchManagers: ["git-submodules"],
-          versioning: "regex:^(?<major>\\d{8})\\.(?<patch>\\d+)$",
+          versioning: "regex:^(?<patch>\\d{8})\\.(?<build>\\d+)$",
         },
       ],
     },
@@ -129,13 +134,15 @@ test("a submodule that follows release tags moves only to a release of a later d
     [],
   );
 
+  const updates = updatesFor(policy, dependency, found, 0).updates;
+
   expect(
-    updatesFor(policy, dependency, found, 0).updates.map((update) => [
-      update.from,
-      update.to,
-      update.digest,
-    ]),
+    updates.map((update) => [update.from, update.to, update.digest]),
   ).toEqual([["20261012.0", "20261230.1", "sha-20261230.1"]]);
+  // The link starts from the pinned commit, as `20261012.0` may be no tag
+  expect(updates.map((update) => tagLinks(update).compare)).toEqual([
+    `https://github.com/acme/frontend/compare/${pinned}...20261230.1`,
+  ]);
 });
 
 test("an npm package's recorded response gives its releases, latest and source", async () => {

@@ -46,9 +46,12 @@ export type Applied =
 const kept = (reason: string): Applied => ({ kind: "Kept", reason });
 
 /** Where an update's release notes and changes are without reading them, when its versions are a GitHub repository's tags. */
-const tagLinks = (update: Planner.Update) => {
+export const tagLinks = (update: Planner.Update) => {
   const source = update.dependency.sourceUrl ?? "";
-  const { datasource } = update.dependency;
+  const { datasource, manager, currentDigest } = update.dependency;
+  // A submodule's `from` can be its commit's day, which no tag is named
+  const from =
+    manager === "git-submodules" ? (currentDigest ?? update.from) : update.from;
 
   if (
     !source.startsWith("https://github.com/") ||
@@ -61,7 +64,7 @@ const tagLinks = (update: Planner.Update) => {
       datasource === "github-releases"
         ? `${source}/releases/tag/${update.to}`
         : undefined,
-    compare: `${source}/compare/${update.from}...${update.to}`,
+    compare: `${source}/compare/${from}...${update.to}`,
   };
 };
 
