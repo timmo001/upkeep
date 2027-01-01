@@ -207,10 +207,18 @@ export const layer = (options: Options) =>
 
       const acquire = Effect.acquireRelease(
         Effect.try({
-          try: () =>
-            construct(url, {
+          try: () => {
+            const ws = construct(url, {
               headers: { [authHeader]: bearer(Redacted.value(options.token)) },
-            }),
+            });
+
+            // Effect takes a socket with `pause` for the `ws` package's, and a
+            // write past 64 KiB unsent then waits for a callback that Bun's
+            // own WebSocket never calls, so the worker could never stop
+            Object.defineProperty(ws, "pause", { value: undefined });
+
+            return ws;
+          },
           catch: (cause) =>
             new Socket.SocketError({
               reason: new Socket.SocketOpenError({ kind: "Unknown", cause }),
