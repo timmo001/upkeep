@@ -3,6 +3,7 @@
  * read for the first time, and the words when there are none. The page passes
  * the words.
  */
+import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-empty-state.ts";
 import "@timmo001/groundwork-ui/define/gw-skeleton.ts";
 import { css, html } from "lit";
@@ -15,6 +16,18 @@ export const stateStyles = css`
     max-width: var(--reading);
     margin-inline: auto;
     padding-block: var(--gw-space-4, 1rem);
+  }
+
+  .older-failed {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: var(--gw-space-3, 0.75rem);
+    margin: 0;
+    padding-block: var(--gw-space-4, 1rem);
+    color: var(--gw-color-text-secondary, GrayText);
+    font-size: var(--gw-font-size-s, 0.875rem);
   }
 
   .skeleton gw-skeleton {
@@ -66,6 +79,19 @@ export const olderView = () =>
     <gw-skeleton class="you"></gw-skeleton>
     <gw-skeleton-lines lines="4"></gw-skeleton-lines>
   </div>`;
+
+/** Stands where the older messages would be when they couldn't be read. */
+export const olderFailedView = (retry: () => void) =>
+  html`<p class="older-failed" role="status" data-older-failed>
+    Couldn't load the older messages.
+    <gw-button
+      size="small"
+      appearance="outlined"
+      variant="neutral"
+      @click=${retry}
+      >Try again</gw-button
+    >
+  </p>`;
 
 export const loadingView = (label: string) =>
   html`<div

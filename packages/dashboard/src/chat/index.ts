@@ -52,6 +52,7 @@ import {
   catchingView,
   emptyView,
   loadingView,
+  olderFailedView,
   olderView,
   stateStyles,
 } from "./states.ts";
@@ -103,6 +104,7 @@ import {
   Option,
   Predicate,
   Result,
+  Schedule,
   Stream,
 } from "effect";
 import {
@@ -154,7 +156,12 @@ import { homeContext } from "../shell/home.ts";
 import { uuid } from "../shell/uuid.ts";
 import { answeringBy, askingBy, waitingFor } from "../sessions/nav.ts";
 import { fetchRepositories } from "../sessions/repositories.ts";
-import { noteFor, reconnecting, type Connection } from "../sessions/watch.ts";
+import {
+  noteFor,
+  reconnecting,
+  woken,
+  type Connection,
+} from "../sessions/watch.ts";
 import { capitalised } from "../sessions/title.ts";
 import { openWork } from "../sessions/tree.ts";
 import {
@@ -312,6 +319,8 @@ interface View {
   readonly transcript: Transcript;
   /** The rest of the newest page is still being read, so its place is held above. */
   readonly filling: boolean;
+  /** The older messages couldn't be read, so that's said above, with a way to try again. */
+  readonly olderFailed: boolean;
   /** What's shown was held from before, and nothing has said yet whether it's up to date. */
   readonly catchingUp: boolean;
   /** The session that took over from an ended one, when there is one. */
@@ -394,7 +403,8 @@ type Item =
   | TurnRow
   | { readonly key: string; readonly agents: ReadonlyArray<SessionId> }
   | { readonly key: string; readonly pending: Entry }
-  | { readonly key: string; readonly filling: true };
+  | { readonly key: string; readonly filling: true }
+  | { readonly key: string; readonly olderFailed: true };
 
 /** The groups of work in the rows' replies. */
 const groupsIn = (items: ReadonlyArray<Item>) =>
@@ -416,6 +426,7 @@ const none: View = {
   work: undefined,
   transcript: empty,
   filling: false,
+  olderFailed: false,
   catchingUp: false,
   successor: undefined,
   family: undefined,
@@ -430,6 +441,29 @@ const firstSize = 15;
 
 /** Sessions kept in memory to switch back to. */
 const keptSessions = 8;
+
+/** A page of older messages, asked for again a moment after it fails: undefined when it still can't be read. */
+const readOlder = (
+  id: SessionId,
+  before: NonNullable<Transcript["older"]>,
+  limit: number,
+) =>
+  Effect.gen(function* () {
+    const sessions = yield* SessionsService.Service;
+
+    return yield* sessions.transcript({
+      session: id,
+      before,
+      limit,
+      brief: true,
+    });
+  }).pipe(
+    // A server that breaks on it answers with a defect, which is tried again too
+    Effect.catchDefect(Effect.fail),
+    Effect.retry({ times: 2, schedule: Schedule.spaced("2 seconds") }),
+    Effect.option,
+    Effect.map(Option.getOrUndefined),
+  );
 
 const bottomGap = 48;
 
@@ -826,6 +860,7 @@ export class Chat extends LitElement {
         own: unknown;
         agents: string;
         filling: boolean;
+        olderFailed: boolean;
       }
     | undefined;
   private pinned = true;
@@ -1665,6 +1700,7 @@ export class Chat extends LitElement {
         item === undefined ||
         "divider" in item ||
         "filling" in item ||
+        "olderFailed" in item ||
         inView(row).bottom <= edge + 1
       )
         continue;
@@ -1793,14 +1829,22 @@ export class Chat extends LitElement {
       },
       filling: boolean,
     ) =>
-      this.revise(id, (view) => ({
-        ...view,
-        session,
-        filling,
-        catchingUp: false,
-        transcript: mergeLatest(view.transcript, page),
-        status: session.state === "ended" ? "ended" : "live",
-      }));
+      this.revise(id, (view) => {
+        const transcript = mergeLatest(view.transcript, page);
+
+        return {
+          ...view,
+          session,
+          filling,
+          // Still said unless older messages came with this page
+          olderFailed:
+            view.olderFailed &&
+            transcript.messages[0]?.id === view.transcript.messages[0]?.id,
+          catchingUp: false,
+          transcript,
+          status: session.state === "ended" ? "ended" : "live",
+        };
+      });
 
     /** Whether the chat already shows this session's messages. */
     const shown = () =>
@@ -1829,16 +1873,20 @@ export class Chat extends LitElement {
     const filling = () => {
       if (this.following === id) this.loadingOlder = true;
 
-      this.revise(id, (view) => ({ ...view, filling: true }));
+      this.revise(id, (view) => ({
+        ...view,
+        filling: true,
+        olderFailed: false,
+      }));
     };
 
-    /** Where a held chat's older messages are still to be read from, when it was left before they came. */
+    /** Where a held chat's older messages are still to be read from: it was left before they came, or they couldn't be read. */
     const unread = () => {
       if (this.following !== id) return undefined;
 
-      const { transcript, filling } = this.view;
+      const { transcript, filling, olderFailed } = this.view;
 
-      return filling || transcript.messages.length < pageSize
+      return filling || olderFailed || transcript.messages.length < pageSize
         ? transcript.older
         : undefined;
     };
@@ -1846,6 +1894,15 @@ export class Chat extends LitElement {
     const prepend = (page: Page | undefined) => {
       if (this.following === id && this.view.filling)
         this.prependOlder(id, page);
+    };
+
+    /** The older messages of the first page, or that they couldn't be read. */
+    const landed = (page: Page | undefined) =>
+      page === undefined ? this.olderUnread(id) : prepend(page);
+
+    /** Older messages that couldn't be read are asked for again. */
+    const askAgain = () => {
+      if (this.following === id && this.view.olderFailed) this.loadOlder(true);
     };
 
     /** The newest page read again, which leaves any older ones still on their way. */
@@ -2016,6 +2073,13 @@ export class Chat extends LitElement {
       // One that has ended writes nothing more, so it's read once
       const ended = session.state === "ended";
 
+      // The connection back, or the page shown again, asks again for older messages that couldn't be read
+      yield* woken.pipe(
+        Effect.andThen(Effect.sync(askAgain)),
+        Effect.forever,
+        Effect.forkScoped,
+      );
+
       // The session's own state, as it changes, for the composer's working
       // lane, and its coordinator's other sessions', for the agents it started
       const earlyKin: Array<Session> = [];
@@ -2116,22 +2180,12 @@ export class Chat extends LitElement {
       const older =
         rest === undefined
           ? Effect.void
-          : sessions
-              .transcript({
-                session: id,
-                before: rest,
-                limit: pageSize - firstSize,
-                brief: true,
-              })
-              .pipe(
-                Effect.match({
-                  onFailure: () => undefined,
-                  onSuccess: (found) => found,
-                }),
-                Effect.tap((found) => Effect.sync(() => prepend(found))),
-                // A reconnect can stop this midway, which mustn't leave the place held
-                Effect.onInterrupt(() => Effect.sync(() => prepend(undefined))),
-              );
+          : readOlder(id, rest, pageSize - firstSize).pipe(
+              Effect.tap((found) => Effect.sync(() => landed(found))),
+              Effect.asVoid,
+              // A reconnect can stop this midway, which mustn't leave the place held
+              Effect.onInterrupt(() => Effect.sync(() => prepend(undefined))),
+            );
 
       const ownWork =
         session.owner.work === undefined
@@ -2196,37 +2250,35 @@ export class Chat extends LitElement {
     }).pipe(Effect.scoped);
   }
 
-  private loadOlder() {
+  private loadOlder(again = false) {
     const { remote, following, view } = this;
     const older = view.transcript.older;
 
     if (remote === undefined || following === undefined || older === undefined)
       return;
 
-    if (this.loadingOlder) return;
+    // Once it couldn't be read, only Try again or a reconnect asks again
+    if (this.loadingOlder || (view.olderFailed && !again)) return;
 
     this.loadingOlder = true;
 
     const id = following;
 
-    void remote.runFork(
-      Effect.gen(function* () {
-        const sessions = yield* SessionsService.Service;
+    if (again)
+      this.revise(id, (current) => ({
+        ...current,
+        filling: true,
+        olderFailed: false,
+      }));
 
-        return yield* sessions.transcript({
-          session: id,
-          before: older,
-          limit: pageSize,
-          brief: true,
-        });
-      }).pipe(
-        Effect.match({
-          onFailure: () => undefined,
-          onSuccess: (page) => page,
-        }),
-        Effect.tap((page) => Effect.sync(() => this.prependOlder(id, page))),
+    void remote.runFork(
+      readOlder(id, older, pageSize).pipe(
         Effect.tap((page) =>
-          page === undefined ? Effect.void : this.olderKin(id),
+          page === undefined
+            ? Effect.sync(() => this.olderUnread(id))
+            : Effect.sync(() => this.prependOlder(id, page)).pipe(
+                Effect.andThen(this.olderKin(id)),
+              ),
         ),
         Effect.ensuring(
           Effect.sync(() => {
@@ -2235,6 +2287,19 @@ export class Chat extends LitElement {
         ),
       ),
     );
+  }
+
+  /** The older messages couldn't be read: that's said where they would be. */
+  private olderUnread(id: SessionId) {
+    if (this.following !== id) return;
+
+    this.loadingOlder = false;
+
+    this.revise(id, (current) => ({
+      ...current,
+      filling: false,
+      olderFailed: true,
+    }));
   }
 
   /** Lists the sessions again, back to the oldest message shown: older messages can name agents that ended before the last listing reached. */
@@ -2287,6 +2352,7 @@ export class Chat extends LitElement {
     this.revise(id, (current) => ({
       ...current,
       filling: false,
+      olderFailed: current.olderFailed && page === undefined,
       transcript:
         page === undefined
           ? current.transcript
@@ -2995,7 +3061,7 @@ export class Chat extends LitElement {
 
     if (source !== undefined) this.catalogs.follow(source);
 
-    const { transcript, session, family, filling } = this.view;
+    const { transcript, session, family, filling, olderFailed } = this.view;
 
     // The session before a launched waiting start is its empty placeholder, not one to go back to
     const replaces =
@@ -3055,7 +3121,8 @@ export class Chat extends LitElement {
       this.itemsOf.scope !== scope ||
       this.itemsOf.own !== own ||
       this.itemsOf.agents !== agents ||
-      this.itemsOf.filling !== filling
+      this.itemsOf.filling !== filling ||
+      this.itemsOf.olderFailed !== olderFailed
     ) {
       this.itemsOf = {
         messages: transcript.messages,
@@ -3065,6 +3132,7 @@ export class Chat extends LitElement {
         own,
         agents,
         filling,
+        olderFailed,
       };
 
       const { messages: shown, ahead } = this.asTyped(
@@ -3105,6 +3173,9 @@ export class Chat extends LitElement {
 
       const items: ReadonlyArray<Item> = [
         ...(filling ? [{ key: "filling", filling: true as const }] : []),
+        ...(olderFailed && !filling && transcript.older !== undefined
+          ? [{ key: "older-failed", olderFailed: true as const }]
+          : []),
         ...(replaces === undefined
           ? []
           : [{ key: "divider", divider: replaces }]),
@@ -3920,6 +3991,9 @@ export class Chat extends LitElement {
     if ("pending" in item) return this.pendingBubble(item.pending);
 
     if ("filling" in item) return olderView();
+
+    if ("olderFailed" in item)
+      return olderFailedView(() => this.loadOlder(true));
 
     if ("agents" in item) return this.agentRow(item.key, item.agents);
     const selected = this.selectedConsumer.value;

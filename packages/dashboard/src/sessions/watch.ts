@@ -48,7 +48,7 @@ export const wake = () => {
 };
 
 /** Completes at the next `wake`, or when the page is shown or the network returns. */
-const woken = Effect.callback<void>((resume) => {
+export const woken = Effect.callback<void>((resume) => {
   const page = globalThis.document;
 
   const stop = () => {
