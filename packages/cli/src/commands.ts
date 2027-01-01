@@ -24,6 +24,7 @@ import { hostname } from "node:os";
 import { layer as apiLayer } from "./client.ts";
 import { load, loadFile } from "./connection.ts";
 import { exitCodeFor } from "./drain.ts";
+import { exitLimit, ExitLimits } from "./exit-limit.ts";
 import { movesCommand, movesService } from "./moves.ts";
 import { jsonText, parseJson } from "./ops/codec.ts";
 import { withSentFiles } from "./ops/reply-files.ts";
@@ -139,13 +140,16 @@ const workerCommand = Command.make(
             "A worker needs its server, machine and token: pair this machine with a worker pairing, or pass --server and --machine with UPKEEP_TOKEN",
         });
 
-      const stopped = yield* work({
-        server: server.value,
-        // The token names the machine; the server refuses a mismatch at hello
-        machine: MachineId.make(machine.value),
-        token: token.value,
-        ...(config === undefined ? {} : { config }),
-      });
+      const stopped = yield* work(
+        {
+          server: server.value,
+          // The token names the machine; the server refuses a mismatch at hello
+          machine: MachineId.make(machine.value),
+          token: token.value,
+          ...(config === undefined ? {} : { config }),
+        },
+        exitLimit(yield* ExitLimits),
+      );
 
       yield* exitWith(exitCodeFor[stopped]);
     }).pipe(Effect.catchTag("NotPaired", refuse)),

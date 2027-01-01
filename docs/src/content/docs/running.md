@@ -417,6 +417,10 @@ live within minutes whatever the worker is doing:
 - Then the worker exits 75 and its service restarts it on the new binary. A
   second SIGHUP while it drains hands everything back and restarts it now.
 
+A worker that hangs on its way out exits anyway: 9.5 seconds after its drain
+ends or after a SIGTERM, and, should the drain itself hang, 2 minutes 20 after
+the first SIGHUP or 20 seconds after the second. It says so in its journal.
+
 While a worker drains, `upkeep machines list` shows its restart: the version
 installed on the machine against the one it still runs, and so does the
 dashboard's machines page.

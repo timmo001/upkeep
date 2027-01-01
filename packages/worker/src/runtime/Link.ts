@@ -214,7 +214,8 @@ export const layer = (options: Options) =>
 
             // Effect takes a socket with `pause` for the `ws` package's, and a
             // write past 64 KiB unsent then waits for a callback that Bun's
-            // own WebSocket never calls, so the worker could never stop
+            // own WebSocket never calls, so the worker could never stop. Goes
+            // once https://github.com/Effect-TS/effect/issues/12683 is fixed
             Object.defineProperty(ws, "pause", { value: undefined });
 
             return ws;
