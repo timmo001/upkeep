@@ -4522,3 +4522,108 @@ test("a coordinator's brief carries the wiki's pages for it, through the real Wi
     his: [["Rebuild from scratch", true]],
   });
 });
+
+test("a pull request on a permission is taken only from its session's worker, and answered only from a sign-in that counts as the user's", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const scoped = yield* tokens;
+      const session = SessionId.make("ses_pull");
+      const repo = RepoSlug.make("o/r");
+
+      yield* Effect.flatMap(SessionsService, (sessions) =>
+        sessions.link({
+          session,
+          coordinator: CoordinatorId.make("general"),
+          role: "coordinator",
+          machine: MachineId.make("box"),
+          runner: "headless",
+          directory: "/work",
+        }),
+      );
+
+      const pull = {
+        repo,
+        headRepo: repo,
+        branch: "change",
+        base: "main",
+        title: "Add a change",
+        body: "Why",
+        draft: false,
+        boxes: [],
+        shepherd: false,
+        hidden: {
+          comments: [],
+          template: false,
+          invisible: [],
+          mentions: [],
+        },
+        call: {},
+      };
+
+      const hold = Effect.flatMap(HeldService, (held) =>
+        held.hold({
+          key: `permission:${session}:per_1`,
+          kind: "permission",
+          coordinator: CoordinatorId.make("general"),
+          title: "Open a pull request",
+          summary: "",
+          choices: [],
+          about: { session },
+          urgent: true,
+          permission: {
+            id: "per_1",
+            sentence: "Open a pull request on `o/r`",
+            tool: "gh.pr_create",
+            code: "await tools.gh.pr_create({});",
+            language: "js",
+            sessionTitle: "Build",
+            machine: "box",
+          },
+          detail: {
+            repo,
+            branch: "change",
+            base: "main",
+            commits: [],
+            patch: "",
+            pull,
+          },
+        }),
+      );
+
+      const fromDashboard = yield* outcome(hold, scoped.dashboard);
+      const fromPlugin = yield* outcome(hold, scoped.plugin);
+
+      const item = yield* outcomeValue(hold, scoped.worker);
+
+      const answer = (from: "dashboard" | "cli" | "session") =>
+        Effect.flatMap(HeldService, (held) =>
+          held.answer({
+            held: item.id,
+            from,
+            choice: "allow-once",
+            seen: seenOf(pull),
+            ...(from === "session" && { session }),
+          }),
+        );
+
+      return {
+        fromDashboard,
+        fromPlugin,
+        item,
+        cli: yield* outcome(answer("cli"), scoped.cli),
+        plugin: yield* outcome(answer("session"), scoped.plugin),
+        unclaimed: yield* outcome(answer("dashboard"), scoped.dashboard),
+      };
+    }),
+  );
+
+  expect(result.fromDashboard).toStartWith("Unauthorized");
+  expect(result.fromPlugin).toStartWith("Unauthorized");
+  expect(result.item).toMatchObject({
+    permission: { pull: true, required: true },
+    about: { thread: "o/r: Add a change" },
+  });
+  expect(result.cli).toContain("A pull request is answered on the dashboard");
+  expect(result.plugin).toContain("Only the user's own answer counts");
+  expect(result.unclaimed).toStartWith("Unauthorized");
+});
