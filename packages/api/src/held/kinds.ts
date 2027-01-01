@@ -828,115 +828,21 @@ const reloadsOnly = ({ action, resources, input }: KindRequest) => {
   );
 };
 
-// A shell line is read whole, as written, by what it may hold rather than by
-// what it may not: whatever isn't here makes it an ordinary line to judge.
-
-/** A word the shell takes as it is: bare, or quoted with nothing escaped. */
-const plainWord = String.raw`(?:'[^']*'|"[^"\\${"`"}]*"|[\w./:-]+)`;
-
-const plainLine = new RegExp(`^${plainWord}(?: +${plainWord})*$`);
-
-const plainWords = new RegExp(plainWord, "g");
+// A shell line is read whole, as written: only the bridge's own reload, whatever
+// isn't here making it an ordinary line to judge. A reload over REST needs a
+// token, and where that's sent can't be told from the line.
 
 /** The redirects that may end it, which write nothing. */
 const quietEnd = /(?: +(?:2>&1|[12]?> *\/dev\/null))+$/;
-
-/** What a word says, when the shell expands nothing in it. */
-const literal = (word: string) =>
-  word.startsWith('"') && word.includes("$")
-    ? undefined
-    : word.replace(/^(["'])(.*)\1$/, "$2");
 
 const bridgeReload = new RegExp(
   `^ha-bridge +(?:${reloadDomains} +reload|frontend +reload-themes|lovelace +reload-resources|` +
     "homeassistant +reload-(?:core-config|custom-templates|config-entry +(?<entry>[\\w.:-]+)))$",
 );
 
-/** The REST addresses of a reload that takes no target, or names it itself. */
-const reloadAddress = new RegExp(
-  String.raw`^https?://[\w.-]+(?::\d+)?/api/(?:services/(?:${ownReloads
-    .map((each) => each.join("/"))
-    .join("|")})|config/config_entries/entry/(?<entry>[^/]+)/reload)$`,
-);
-
-/** The REST address that reloads whatever its body names. */
-const entryAddress =
-  /^https?:\/\/[\w.-]+(?::\d+)?\/api\/services\/homeassistant\/reload_config_entry$/;
-
-const noTarget = /^ *\{ *\} *$/;
-
-/** One key once, as JSON that has it twice says two things. */
-const oneEntryBody = /^ *\{ *"(?:entry|entity)_id" *: *"([^"\\]*)" *\} *$/;
-
-/** A header that's only said: `@` would read it from a file. */
-const isHeader = (word: string) =>
-  /^"Authorization: Bearer \$[A-Za-z_]\w*"$/.test(word) ||
-  literal(word)?.startsWith("@") === false;
-
-/** Whether a `curl` posts one reload, with nothing but what that takes. */
-const curlReloads = (words: ReadonlyArray<string>) => {
-  let address: string | undefined;
-  let body: string | undefined;
-  let posts = false;
-
-  for (let at = 1; at < words.length; at++) {
-    const word = words[at] ?? "";
-    const next = words[at + 1];
-
-    if (/^-[sSf]+$/.test(word)) continue;
-
-    if (word === "-X" && next === "POST") {
-      posts = true;
-      at++;
-    } else if (word === "-H" && next !== undefined && isHeader(next)) at++;
-    else if (
-      (word === "-d" || word === "--json") &&
-      body === undefined &&
-      next !== undefined
-    ) {
-      body = literal(next);
-
-      if (body === undefined) return false;
-
-      posts = true;
-      at++;
-    } else {
-      // A second address, or one the shell fills in, is another request
-      if (address !== undefined) return false;
-
-      address = literal(word);
-
-      if (address === undefined) return false;
-    }
-  }
-
-  if (address === undefined || !posts) return false;
-
-  if (entryAddress.test(address))
-    return oneTarget.test(oneEntryBody.exec(body ?? "")?.[1] ?? "");
-
-  const found = reloadAddress.exec(address);
-  const entry = found?.groups?.["entry"];
-
-  return (
-    found !== null &&
-    (entry === undefined || oneTarget.test(entry)) &&
-    (body === undefined || noTarget.test(body))
-  );
-};
-
 /** Whether the whole of a line is one plain reload. */
 const isReloadCommand = (command: string) => {
-  const line = command.replace(quietEnd, "");
-
-  // No control character: a newline starts another command
-  if (/\p{Cc}/u.test(command) || !plainLine.test(line)) return false;
-
-  const words = line.match(plainWords) ?? [];
-
-  if (words[0] === "curl") return curlReloads(words);
-
-  const found = bridgeReload.exec(line);
+  const found = bridgeReload.exec(command.replace(quietEnd, ""));
   const entry = found?.groups?.["entry"];
 
   return found !== null && (entry === undefined || oneTarget.test(entry));

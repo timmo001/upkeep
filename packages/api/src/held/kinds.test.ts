@@ -953,9 +953,6 @@ const reloadTool = (
   input?: KindRequest["input"],
 ): KindRequest => ({ ...origin, action, resources: ["*"], input });
 
-const rest = "http://ha:8123/api";
-const reloadEntry = `${rest}/services/homeassistant/reload_config_entry`;
-
 test("a plain reload is ordinary, through any way in", () => {
   const called = (action: string, more = {}) =>
     tool("ha-bridge.call_action", action, { action, ...more });
@@ -991,12 +988,6 @@ test("a plain reload is ordinary, through any way in", () => {
     "ha-bridge homeassistant reload-custom-templates",
     "ha-bridge homeassistant reload-config-entry 01ABC",
     "ha-bridge template reload >/dev/null 2>&1",
-    `curl -X POST ${rest}/services/automation/reload`,
-    `curl -sS -X POST -H "Authorization: Bearer $HA_TOKEN" ${rest}/services/homeassistant/reload_core_config`,
-    `curl -fsS -X POST -H 'Content-Type: application/json' -d '{"entry_id":"01A"}' ${reloadEntry}`,
-    `curl -s -S -f --json '{"entity_id": "sensor.a"}' "${reloadEntry}"`,
-    `curl -sSf -X POST -d '{}' ${rest}/services/frontend/reload_themes 2> /dev/null`,
-    "curl -X POST https://ha.local/api/config/config_entries/entry/01ABC/reload",
   ];
 
   const reloads = [...tools, ...lines.map(asWritten)];
@@ -1011,7 +1002,9 @@ test("what only looks like a plain reload is the user's alone", () => {
   const config = "home-assistant_config__reload_config_entry";
   const box = "http://192.168.1.50:8123/api/services";
   const core = `${box}/homeassistant/reload_core_config`;
+  const rest = "http://ha:8123/api";
   const automation = `${rest}/services/automation/reload`;
+  const reloadEntry = `${rest}/services/homeassistant/reload_config_entry`;
 
   const bridged = (action: string, more: Record<string, Schema.Json>) =>
     tool("ha-bridge.call_action", action, { action, ...more });
@@ -1037,6 +1030,13 @@ test("what only looks like a plain reload is the user's alone", () => {
     "ha-bridge automation reload \\\n; reboot",
     "ha-bridge automation reload # ha-bridge homeassistant restart",
     'ssh root@ha "true; ha-bridge automation reload; reboot"',
+    // A reload by curl, however plain
+    `curl -X POST ${automation}`,
+    `curl -sS -X POST -H "Authorization: Bearer $HA_TOKEN" ${rest}/services/homeassistant/reload_core_config`,
+    `curl -fsS -X POST -H 'Content-Type: application/json' -d '{"entry_id":"01A"}' ${reloadEntry}`,
+    `curl -s -S -f --json '{"entity_id": "sensor.a"}' "${reloadEntry}"`,
+    `curl -sSf -X POST -d '{}' ${rest}/services/frontend/reload_themes 2> /dev/null`,
+    "curl -X POST https://ha.local/api/config/config_entries/entry/01ABC/reload",
     // Writes a file, reads one or goes elsewhere
     `curl -X POST -o /config/configuration.yaml ${automation}`,
     `wget --post-data='' -O /config/configuration.yaml ${automation}`,
@@ -1045,8 +1045,6 @@ test("what only looks like a plain reload is the user's alone", () => {
     `${posted('{"entry_id":"01A"}')} > /config/configuration.yaml`,
     "ha-bridge automation reload > /config/configuration.yaml",
     "ha-bridge automation reload < /etc/passwd",
-    `curl -X POST -H @/etc/passwd ${automation}`,
-    `curl -X POST -H '@/etc/passwd' ${automation}`,
     `curl -K /tmp/evil.cfg -X POST ${automation}`,
     `curl --config /tmp/evil.cfg -X POST ${automation}`,
     `curl -X POST ${automation} --next ${rest}/services/homeassistant/restart`,
@@ -1054,44 +1052,18 @@ test("what only looks like a plain reload is the user's alone", () => {
     `curl --request-target /api/services/homeassistant/restart -X POST ${automation}`,
     `curl -T /etc/passwd ${automation}`,
     `curl -X POST -d@body.json ${reloadEntry}`,
-    `curl -X POST -d @body.json ${reloadEntry}`,
-    // Another address
-    `curl -X POST ${automation} ${rest}/services/homeassistant/restart`,
-    `curl -X POST "$EVIL" ${automation}`,
-    `curl -X POST ${automation} "$EVIL"`,
-    `curl -X POST ${automation}/../../homeassistant/restart`,
     `curl -X POST ${rest}/services/automation%2f..%2f..%2fhomeassistant/restart`,
-    `curl -X POST ${automation}?x=1`,
-    `curl -X POST http://ha:8123@evil.example/api/services/automation/reload`,
-    `curl -X POST http://{ha,evil}/api/services/automation/reload`,
-    `curl -X POST ${rest}/services/$DOMAIN/reload`,
     `curl -X POST ${rest}/config/config_entries/entry/ALL/reload`,
-    `curl -X POST ${rest}/config/config_entries/entry/all/reload`,
     `curl -X POST ${rest}/config/config_entries/entry/hassio/reload`,
-    `curl -X POST ${rest}/config/config_entries/entry/../reload`,
-    // Not the flags or the body of one
     `curl -X POST -H -d '{"entry_id":"01A"}' ${reloadEntry}`,
     `curl -X POST ${automation} -H`,
-    `curl -X GET ${automation}`,
-    `curl ${automation}`,
-    `curl -XPOST ${automation}`,
-    `curl -X POST -d '{"entry_id":"01A"}' ${automation}`,
-    `curl -X POST ${reloadEntry}`,
-    posted("{}"),
     posted('{"entity_id":["sensor.a","sensor.b","sensor.c"]}'),
     posted('{"entry_id":["01A","01B"]}'),
     posted('{"entry_id":[["01A"]]}'),
     posted('{"entry_id":null}'),
-    posted('{"entry_id":"all"}'),
-    posted('{"entry_id":"a","area_id":"k"}'),
-    posted('{"device_id":"dev123"}'),
     posted('{"entry_id":"all","entry_id":"01A"}'),
     posted('{"entry_id":"01A","entry_id":"all"}'),
-    `curl -X POST -d '{"entry_id":"a"}' -d '{"entity_id":"all"}' ${reloadEntry}`,
-    `curl -X POST -d "$BODY" ${reloadEntry}`,
     `curl -X POST -H "Authorization: Bearer $(sudo reboot)" ${automation}`,
-    `curl -X POST -H "Authorization: Bearer $HA_TOKEN$(reboot)" ${automation}`,
-    `curl -X POST -H "X: $HA_TOKEN" ${automation}`,
     // Run through something else, or named another way
     "sudo ha-bridge automation reload",
     "env ha-bridge automation reload",
