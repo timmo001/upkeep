@@ -17,8 +17,8 @@
   },
   "dependencies": {
     "@astrojs/cloudflare": "14.4.11",
-    "@fontsource-variable/geist-mono": "6.0.1",
-    "@fontsource-variable/mona-sans": "6.0.1",
+    "@fontsource-variable/geist-mono": "6.0.2",
+    "@fontsource-variable/mona-sans": "6.0.2",
     "@timmo001/docs-kit": "0.119.1",
     "@timmo001/groundwork-tokens": "0.119.1",
     "blume": "2.3.2",

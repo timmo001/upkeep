@@ -11,7 +11,7 @@
     "typecheck": "tsc"
   },
   "dependencies": {
-    "@fontsource-variable/mona-sans": "6.0.1",
+    "@fontsource-variable/mona-sans": "6.0.2",
     "@timmo001/groundwork-mobile": "0.119.1",
     "@timmo001/groundwork-pwa": "0.119.1",
     "@timmo001/groundwork-tokens": "0.119.1",
