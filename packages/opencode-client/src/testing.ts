@@ -105,6 +105,7 @@ export interface FakeReply {
   readonly session: string;
   readonly permission: string;
   readonly decision: string;
+  readonly message?: string;
 }
 
 const decoder = new TextDecoder();
@@ -173,7 +174,10 @@ const CommandExecution = Schema.TaggedStruct("CommandExecutionError", {
   message: Schema.String,
 });
 
-const Replied = Schema.Struct({ decision: Schema.String });
+const Replied = Schema.Struct({
+  decision: Schema.String,
+  message: Schema.optionalKey(Schema.String),
+});
 
 const decodeReplied = Schema.decodeUnknownOption(Replied);
 
@@ -1197,7 +1201,7 @@ export class FakeOpenCode {
       this.replies.push({
         session: session.id,
         permission: found.id,
-        decision: input.value.decision,
+        ...input.value,
       });
       this.emit(session.id, "permission.replied", {
         requestID: found.id,

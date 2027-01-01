@@ -223,6 +223,8 @@ export class OpenCode extends Context.Service<
       session: string,
       permission: string,
       reply: PermissionReply,
+      /** What the agent is told with a rejection. */
+      message?: string,
     ) => Effect.Effect<void, SessionError>;
     /** The share of its context window the session has used, 0 to 100, or none while the service doesn't know the window. */
     readonly contextPct: (
@@ -729,12 +731,18 @@ export class OpenCode extends Context.Service<
           decoded(Wire.Forms, "GET", sessionPath(session, "form"), {
             session,
           }).pipe(Effect.map((found) => found.data)),
-        replyPermission: (session, permission, reply) =>
+        replyPermission: (session, permission, reply, message) =>
           done(
             send(
               "POST",
               sessionPath(session, "permission", permission, "reply"),
-              { session, body: { decision: reply } },
+              {
+                session,
+                body: {
+                  decision: reply,
+                  ...(message !== undefined && { message }),
+                },
+              },
             ),
           ),
         contextPct: (session) =>

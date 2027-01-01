@@ -8,10 +8,11 @@ import { Option, Schema } from "effect";
 import { codeSpans } from "./code-spans.ts";
 import { linked, remoteChat, threadLinks } from "./links.ts";
 import { redactSecrets } from "./redact.ts";
-import type {
-  PermissionContext,
-  PermissionRefs,
-  PermissionScript,
+import {
+  PermissionCall,
+  type PermissionContext,
+  type PermissionRefs,
+  type PermissionScript,
 } from "./Schema.ts";
 import {
   basename,
@@ -110,6 +111,7 @@ const isText = Schema.is(Schema.NonEmptyString);
 const isInt = Schema.is(Schema.Int);
 const callsOf = Schema.decodeUnknownOption(Calls);
 const filesOf = Schema.decodeUnknownOption(Files);
+const decodeCall = Schema.decodeUnknownOption(PermissionCall);
 
 const fields = (value: Json | undefined): Fields =>
   isFields(value) ? value : {};
@@ -524,6 +526,36 @@ const isNamed = (action: string, tool: string) => {
     : flat === `${namespace}_${name}`;
 };
 
+/** A call whose card carries the pull request, so none of its text is copied into the prompt's words. */
+export const pullCallOf = (request: Pick<Prompt, "action" | "metadata">) =>
+  Option.getOrUndefined(
+    decodeCall(request.metadata?.call).pipe(
+      Option.filter((call) => isNamed(request.action, `gh.${call.tool}`)),
+    ),
+  );
+
+const pullAsked = (call: PermissionCall): Found => {
+  const changes = (part: "title" | "base") => {
+    const value = call[part];
+
+    return value !== undefined &&
+      (call.tool === "pr_create" || value !== call.before[part])
+      ? { [part]: value }
+      : {};
+  };
+
+  const input = {
+    repo: call.repo,
+    ...(call.tool === "pr_create"
+      ? { head: call.branch, draft: call.draft }
+      : { number: call.number }),
+    ...changes("title"),
+    ...changes("base"),
+  };
+
+  return { asked: callAsked(`gh.${call.tool}`, input), input };
+};
+
 /** How OpenCode ends a long string in what a script records of its calls. */
 const cut = /\u2026 \[\d+ more chars\]"/;
 
@@ -863,7 +895,11 @@ export interface Read {
 
 export const permissionContext = (read: Read): PermissionContext => {
   const part = pendingPart(read.request, read.messages);
-  const { asked: what, input } = asked(read.request, part, read.directory);
+  const call = pullCallOf(read.request);
+  const { asked: what, input } =
+    call === undefined
+      ? asked(read.request, part, read.directory)
+      : pullAsked(call);
   const said = saidOf(read.messages);
   const recent = recentOf(read.messages, part?.id ?? "");
   const refs = refsOf(input, what.code, read.directory, read.messages);
@@ -895,7 +931,9 @@ export const permissionContext = (read: Read): PermissionContext => {
     action: read.request.action,
     resources: read.request.resources,
     ...(read.request.save != null && { save: read.request.save }),
-    ...(read.request.metadata?.required === true && { required: true }),
+    ...((call !== undefined || read.request.metadata?.required === true) && {
+      required: true,
+    }),
   });
 
   // Cut after the secrets are hidden, so a cut never splits one. The scripts

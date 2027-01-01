@@ -4,9 +4,12 @@
  * that names everything Approve does. Pure, so the server, the worker and the
  * dashboard read them the same way.
  */
-import { Hash, Result } from "effect";
+import { Hash, Result, Struct } from "effect";
 import type {
+  Answer,
+  PermissionCall,
   PullBox,
+  PullCall,
   PullCard,
   PullHidden,
   PullText,
@@ -542,8 +545,164 @@ export const changed = (
 
 const named = { title: "title", body: "text", base: "base branch" } as const;
 
+/** Lists that change nothing when empty, so the card never shows one. */
+const lists = [
+  "labels",
+  "assignees",
+  "reviewers",
+  "addLabels",
+  "removeLabels",
+  "addAssignees",
+  "removeAssignees",
+  "addReviewers",
+  "removeReviewers",
+  "attachments",
+] as const;
+
+const filled = (sent: PullCall): PullCall =>
+  Struct.omit(
+    sent,
+    lists.filter((key) => sent[key]?.length === 0),
+  );
+
+/**
+ * The card of an agent's own call, before its diff is read. An edit's head
+ * isn't in the call: `headRepo` and `branch` hold until GitHub says.
+ */
+export const callCard = (call: PermissionCall): PullCard => {
+  const fixed = { boxes: [], shepherd: false };
+
+  if (call.tool === "pr_create") {
+    const {
+      v: _v,
+      tool: _tool,
+      repo,
+      headRepo,
+      branch,
+      headSha,
+      base,
+      title,
+      body,
+      draft,
+      ...sent
+    } = call;
+
+    return {
+      ...fixed,
+      repo,
+      headRepo,
+      branch,
+      base,
+      title,
+      body,
+      draft,
+      commit: headSha,
+      hidden: hiddenIn(title, body),
+      call: filled(sent),
+    };
+  }
+
+  const {
+    v: _v,
+    tool: _tool,
+    repo,
+    number,
+    before,
+    title = before.title,
+    body = before.body,
+    base = before.base,
+    ...sent
+  } = call;
+
+  return {
+    ...fixed,
+    repo,
+    number,
+    headRepo: repo,
+    branch: "",
+    base,
+    title,
+    body,
+    before,
+    draft: false,
+    hidden: hiddenIn(title, body),
+    call: filled(sent),
+  };
+};
+
+const counted = (items: ReadonlyArray<unknown> | undefined, one: string) =>
+  items === undefined || items.length === 0
+    ? []
+    : [`${items.length} ${one}${items.length === 1 ? "" : "s"}`];
+
+const listed = (parts: ReadonlyArray<string>) =>
+  parts.length < 2
+    ? parts.join("")
+    : `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}`;
+
+/** What Allow lets an agent's own call do. */
+const callLine = (card: PullCard, sent: PullCall) => {
+  if (card.number === undefined) {
+    const at =
+      card.headRepo === card.repo
+        ? card.branch
+        : `${card.headRepo}:${card.branch}`;
+
+    const more = listed([
+      ...counted(sent.labels, "label"),
+      ...counted(sent.assignees, "assignee"),
+      ...counted(sent.reviewers, "reviewer"),
+      ...counted(sent.attachments, "attachment"),
+    ]);
+
+    return `Opens a pull request on ${card.repo} from ${at} at ${card.commit?.slice(0, 8) ?? ""}${card.draft ? ", as a draft" : ""}${more === "" ? "" : `, with ${more}`}`;
+  }
+
+  const parts =
+    card.before === undefined
+      ? []
+      : changed(card.before, card).map((part) => named[part]);
+
+  const does = (verb: string, what: ReadonlyArray<string>) =>
+    what.length === 0 ? [] : [`${verb} ${listed(what)}`];
+
+  return `Edits ${card.repo}#${card.number}: ${listed([
+    ...does("changes the", parts),
+    ...does("adds", [
+      ...counted(sent.addLabels, "label"),
+      ...counted(sent.addAssignees, "assignee"),
+      ...counted(sent.addReviewers, "reviewer"),
+    ]),
+    ...does("removes", [
+      ...counted(sent.removeLabels, "label"),
+      ...counted(sent.removeAssignees, "assignee"),
+      ...counted(sent.removeReviewers, "reviewer"),
+    ]),
+    ...does("uploads", counted(sent.attachments, "attachment")),
+  ])}`;
+};
+
+/**
+ * The user's words and line comments on a pull request they sent back, as the
+ * agent reads them; nothing when they left none.
+ */
+export const sentBack = (answer: Answer | undefined) => {
+  const notes = (answer?.notes ?? []).map(
+    (note) =>
+      `- ${note.path === undefined ? "The text" : `${note.path} (${note.side ?? "new"})`}, line ${note.line}: ${note.text}`,
+  );
+
+  const said = [answer?.text?.trim() ?? "", notes.join("\n")]
+    .filter((part) => part !== "")
+    .join("\n\n");
+
+  return said === "" ? undefined : said;
+};
+
 /** Everything Approve does, in the one line at its button: what isn't named isn't done. */
 export const approveLine = (card: PullCard) => {
+  if (card.call !== undefined) return callLine(card, card.call);
+
   if (card.number !== undefined && card.before !== undefined) {
     const parts = changed(card.before, card).map((part) => named[part]);
     const boxes = card.boxes.length;
@@ -607,6 +766,7 @@ export const seenOf = (card: PullCard) =>
           blank.branch,
           blank.number,
         ]),
+        ...(card.call === undefined ? [] : [card.call]),
       ]),
     ) >>> 0
   ).toString(16);

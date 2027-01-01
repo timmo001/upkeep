@@ -15,6 +15,7 @@ import {
   RepoSlug,
   RunId,
   SessionId,
+  Sha,
   WikiPath,
   WorkId,
 } from "../ids.ts";
@@ -551,10 +552,89 @@ export const PullOutcome = Schema.TaggedUnion({
 
 export type PullOutcome = Schema.Schema.Type<typeof PullOutcome>;
 
+/** A local file an agent's own call uploads with its pull request. */
+export const PullAttachment = Schema.Struct({
+  path: Schema.String,
+  alt: Schema.optionalKey(Schema.String),
+  sha256: Schema.String,
+  size: Schema.Int,
+});
+
+export interface PullAttachment extends Schema.Schema.Type<
+  typeof PullAttachment
+> {}
+
+const names = Schema.optionalKey(Schema.Array(Schema.String));
+
+const uploads = {
+  attachments: Schema.optionalKey(Schema.Array(PullAttachment)),
+  uploadRepository: Schema.optionalKey(Schema.String),
+};
+
+const opening = {
+  labels: names,
+  assignees: names,
+  reviewers: names,
+  ...uploads,
+};
+
+const editing = {
+  addLabels: names,
+  removeLabels: names,
+  addAssignees: names,
+  removeAssignees: names,
+  addReviewers: names,
+  removeReviewers: names,
+  ...uploads,
+};
+
+/** What an agent's own call sends beside the title, the text and the base. */
+export const PullCall = Schema.Struct({ ...opening, ...editing });
+
+export interface PullCall extends Schema.Schema.Type<typeof PullCall> {}
+
+/**
+ * `metadata.call` of a `gh.pr_create` or `gh.pr_edit` permission: everything
+ * the call sends, fixed by effect-gh before it asks. One that doesn't decode
+ * gets the plain permission card.
+ */
+export const PermissionCall = Schema.Union([
+  Schema.Struct({
+    v: Schema.Literal(1),
+    tool: Schema.Literal("pr_create"),
+    repo: RepoSlug,
+    headRepo: RepoSlug,
+    branch: Schema.NonEmptyString,
+    /** The head branch's commit on GitHub, whole. */
+    headSha: Sha,
+    base: Schema.NonEmptyString,
+    title: Schema.String,
+    body: Schema.String,
+    draft: Schema.Boolean,
+    ...opening,
+  }),
+  Schema.Struct({
+    v: Schema.Literal(1),
+    tool: Schema.Literal("pr_edit"),
+    repo: RepoSlug,
+    number: Schema.Int,
+    before: PullText,
+    /** Only what the call changes. */
+    title: Schema.optionalKey(Schema.String),
+    body: Schema.optionalKey(Schema.String),
+    base: Schema.optionalKey(Schema.NonEmptyString),
+    ...editing,
+  }),
+]);
+
+export type PermissionCall = typeof PermissionCall.Type;
+
 /**
  * What Approve does to a pull request, all of it fixed when the card was made:
  * the card shows this and nothing else is sent. `title`, `body` and `base` are
- * what's written, the body with only the ticked boxes changed.
+ * what's written, the body with only the ticked boxes changed. One with `call`
+ * is an agent's own `gh.pr_create` or `gh.pr_edit`, on its permission: Allow
+ * lets the call send it.
  */
 export const PullCard = Schema.Struct({
   repo: RepoSlug,
@@ -594,6 +674,9 @@ export const PullCard = Schema.Struct({
   folder: Schema.optionalKey(Schema.String),
   steps: Schema.optionalKey(PullSteps),
   outcome: Schema.optionalKey(PullOutcome),
+  call: Schema.optionalKey(PullCall),
+  /** Why an agent's own call has no diff on its card. */
+  noDiff: Schema.optionalKey(Schema.String),
 });
 
 export interface PullCard extends Schema.Schema.Type<typeof PullCard> {}
@@ -865,6 +948,11 @@ export const PermissionContext = Schema.Struct({
    * or no record bears the card out.
    */
   required: Schema.optionalKey(Schema.Boolean),
+  /**
+   * Its detail carries the pull request the call sends, so it's answered only
+   * on that card. The server sets it.
+   */
+  pull: Schema.optionalKey(Schema.Boolean),
   /** The GitHub repository of the session's folder, from its `origin`. */
   repository: Schema.optionalKey(RepoSlug),
 });
