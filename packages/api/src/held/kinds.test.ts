@@ -813,7 +813,9 @@ test("Home Assistant's own tools go by what the tool does", () => {
       mcp("config__update_area_settings", { name: "Update" }),
       mcp("config__update_label_settings"),
       mcp("config__delete_label"),
-      mcp("automation__update_automation", { alias: "Restart the pump" }),
+      mcp("automation__update_automation", {
+        config: JSON.stringify({ alias: "Restart the pump", actions: [] }),
+      }),
     ].filter((each) => !mayLast(each)),
   ).toEqual([]);
 
@@ -985,7 +987,7 @@ test("a line that reaches GitHub is judged by its words when it's read whole, el
     "watch gh pr review 1 --approve",
     'gh pr comment "$PR" --body "$(cat notes.md)"',
     'gh api graphql -f "query=$QUERY"',
-    'bash -c "$(cat <<\'EOF\'\ngh pr comment 1 -b hi\nEOF\n)"',
+    "bash -c \"$(cat <<'EOF'\ngh pr comment 1 -b hi\nEOF\n)\"",
   ];
 
   expect(theirs.filter((each) => !alwaysTheirs(shell(each)))).toEqual([]);
@@ -996,11 +998,125 @@ test("a line that reaches GitHub is judged by its words when it's read whole, el
     "curl -s https://api.github.com/repos/o/r/issues/1/comments | jq .",
     'rg "gh pr comment" docs',
     'gh pr view "$PR" --json title',
-    'gh pr create --title Fix --body "$(cat <<\'EOF\'\nAfter review, comments read better.\nEOF\n)"',
+    "gh pr create --title Fix --body \"$(cat <<'EOF'\nAfter review, comments read better.\nEOF\n)\"",
     'dot git commit -m "Handle gh review comments" && mise run check',
   ];
 
   expect(others.filter((each) => alwaysTheirs(shell(each)))).toEqual([]);
+});
+
+test("the bridge's command is judged as its tool is", () => {
+  const theirs = [
+    "ha-bridge scene turn_on scene.night",
+    "ha-bridge switch turn_off switch.plug",
+    "ha-bridge button press button.server_power",
+    "ssh box ha-bridge switch turn_off switch.plug",
+    "echo switch.plug | xargs ha-bridge switch turn_off",
+    "bash -c 'ha-bridge lock unlock lock.door'",
+    'for e in a b; do ha-bridge switch turn_off "$e"; done',
+    "ha-bridge device disable abc",
+    "ha-bridge setup",
+    "curl -X POST http://box/api/services/switch/turn_off -d '{}'",
+    "curl -X POST http://box/api/config/automation/config/1 -d '{}'",
+  ];
+
+  expect(theirs.filter((each) => !alwaysTheirs(shell(each)))).toEqual([]);
+
+  const others = [
+    "ha-bridge get sensor.power",
+    "ha-bridge light turn_on light.desk",
+    "ha-bridge l turn_off light.desk",
+    "ha-bridge history sensor.power",
+    "ha-bridge logs core",
+    "ha-bridge search plug",
+    "ha-bridge switch --help",
+    "ha-bridge label add --help",
+    "cd ~/repos/ha-bridge && bun test",
+    'dot git commit -m "Add ha-bridge switch support"',
+    "curl http://box/api/config/automation/config/1",
+  ];
+
+  expect(others.filter((each) => alwaysTheirs(shell(each)))).toEqual([]);
+});
+
+test("an automation or a script saved through a tool is the user's unless all it does is harmless", () => {
+  const save = (config: KindRequest["input"]): Array<KindRequest> =>
+    [
+      {
+        action: "home-assistant_automation__create_automation",
+        input: { config: JSON.stringify(config) },
+      },
+      {
+        action: "ha-bridge.write update_entity_config",
+        input: {
+          domain: "script",
+          entity_id: "script.a",
+          config: config ?? null,
+        },
+      },
+    ].map((each) => ({ ...origin, ...each, resources: ["*"] }));
+
+  const light = { action: "light.turn_on", target: { entity_id: "light.a" } };
+
+  // Home Assistant's `if` step, whose `then` key would make a literal a thenable
+  const when = (
+    steps: Array<KindRequest["input"] & object>,
+    otherwise: Array<KindRequest["input"] & object> = [],
+  ) =>
+    Object.fromEntries([
+      ["if", []],
+      // oxlint-disable-next-line unicorn/no-thenable -- Home Assistant's own key
+      ["then", steps],
+      ["else", otherwise],
+    ]);
+
+  const theirs = [
+    { actions: [{ action: "hassio.restore_full", data: { slug: "a" } }] },
+    { actions: [{ domain: "homeassistant", service: "restart" }] },
+    { sequence: [{ action: "button.press" }] },
+    { sequence: [light, { action: "{{ next }}" }] },
+    { sequence: [when([{ action: "switch.turn_off" }])] },
+    {
+      sequence: [
+        { choose: [{ conditions: [], sequence: [{ scene: "scene.a" }] }] },
+      ],
+    },
+    { actions: [{ repeat: { count: 2, sequence: [{ event: "go" }] } }] },
+    { sequence: [{ device_id: "a", domain: "switch", type: "turn_off" }] },
+    { use_blueprint: { path: "a.yaml" } },
+    { alias: "Nothing to read" },
+  ].flatMap(save);
+
+  expect(theirs.filter((each) => !alwaysTheirs(each))).toEqual([]);
+  expect(theirs.filter(mayLast)).toEqual([]);
+  expect(
+    alwaysTheirs({
+      ...origin,
+      action: "home-assistant_script__create_script",
+      resources: ["*"],
+      input: { script_id: "a", config: "sequence:\n  - action: light.turn_on" },
+    }),
+  ).toBe(true);
+
+  const others = [
+    {
+      alias: "Stop the lights",
+      triggers: [{ trigger: "state", entity_id: "binary_sensor.a" }],
+      conditions: [{ condition: "state", entity_id: "light.a", state: "on" }],
+      actions: [
+        light,
+        { delay: "00:01:00" },
+        { wait_template: "{{ true }}", timeout: 5 },
+        when([light], [{ stop: "Done" }]),
+        { choose: [{ conditions: [], sequence: [light] }], default: [light] },
+        { repeat: { count: 2, sequence: [light] } },
+        { condition: "device", device_id: "a", type: "is_on" },
+      ],
+    },
+    { sequence: light },
+  ].flatMap(save);
+
+  expect(others.filter(alwaysTheirs)).toEqual([]);
 });
 
 test("a tool that says it always asks gets no lasting answer", () => {

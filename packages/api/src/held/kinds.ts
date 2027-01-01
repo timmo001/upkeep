@@ -4,7 +4,7 @@
  * forgiving, and `lastingKinds` says what a saved answer may cover, so it says
  * nothing whenever it isn't sure. Neither reads what OpenCode would save.
  */
-import { Predicate, Schema } from "effect";
+import { Option, Predicate, Schema } from "effect";
 
 import {
   commandsOf,
@@ -779,6 +779,233 @@ const plainlyHarmless = ({ action, input }: KindRequest) => {
   );
 };
 
+// Home Assistant in the shell, and in what's saved there
+
+/** The bridge's command where a line may run it, bare, from a `bin` folder or `./`, and what follows it. */
+const bridgeRuns =
+  /(?:(?<![\w./~-])|(?<=\/bin\/)|(?<=(?<!\S)\.\/))ha-bridge(?![\w./:-])([^;&|()\n<>`]*)/g;
+
+const bridgeDomains = new Map([
+  ["l", "light"],
+  ["mp", "media_player"],
+  ["as", "assist_satellite"],
+  ["pn", "persistent_notification"],
+]);
+
+/** Whether `ha-bridge` with these words only reads, organises or does something harmless. */
+const bridgeHarmless = (args: string, line: string) => {
+  const words = args
+    .replace(/(?<!\S)#.*/, "")
+    .replace(/(?<!\S)--(?:socket|log-level|completions)[ =]\S+/g, "")
+    .split(/[\s,[\]{}]+/)
+    .filter((word) => word !== "");
+
+  if (words.includes("--help") || words.includes("-h")) return true;
+
+  const [first = "", second = ""] = words.filter(
+    (word) => !word.startsWith("-"),
+  );
+
+  // Alone it prints its help, unless what it's to do is piped in
+  if (first === "") return !/(?<![\w-])(?:xargs|parallel)(?![\w-])/.test(line);
+
+  if (
+    /^(?:get|g|watch|w|search|history|logbook|logs|log|registry|help)$/.test(
+      first,
+    )
+  )
+    return true;
+
+  if (/^(?:label|category)$/.test(first))
+    return /^(?:list|ls|create|update|delete|add|remove|set|clear)$/.test(
+      second,
+    );
+
+  if (/^(?:device|entity)$/.test(first))
+    return /^(?:set|clear)-area$/.test(second);
+
+  return (
+    /^(?:get|list|ls|search)$|^(?:get|list)_/.test(second) ||
+    (first === "template" && second === "render") ||
+    harmlessAction.test(
+      `${bridgeDomains.get(first) ?? first}.${second.replaceAll("-", "_")}`,
+    )
+  );
+};
+
+/** A REST address that runs an action, fires an event or saves an automation. */
+const restRuns =
+  /api\/(?:services\/([a-z_]+)\/([a-z_]+)|events\/|config\/[\w-]+\/config\/)/g;
+
+/** What has `curl` or `wget` send rather than read. */
+const sendsRest =
+  /(?<!\S)(?:-[a-zA-Z]*[dFTX]|--data|--json|--form|--request|--post|--method|--upload-file|--body)/;
+
+/** Whether a line asks Home Assistant for anything but what's plainly harmless. */
+const asksHomeAssistant = (text: string) => {
+  const commands = readWhole(text);
+
+  const line =
+    commands === undefined
+      ? flattened(text)
+      : commands
+          .flatMap((words) =>
+            programOf(words[0] ?? "") === "gh" ? [] : [words.join(" ")],
+          )
+          .join("\n");
+
+  return (
+    [...line.matchAll(bridgeRuns)].some(
+      ([, args = ""]) => !bridgeHarmless(args, line),
+    ) ||
+    [...line.matchAll(restRuns)].some(([, domain, service]) =>
+      domain === undefined
+        ? sendsRest.test(line)
+        : !harmlessAction.test(`${domain}.${service}`),
+    )
+  );
+};
+
+/** A Home Assistant tool that creates or changes an automation or a script. */
+const savingTool =
+  /^(?!(?:[a-z]+__)?(?:get|list|search|validate|delete|remove)_)(?=.*(?:create|update|set|save|edit|write|add|import|upsert))(?=.*(?:automation|script|entity_config|blueprint))/;
+
+const savesConfig = ({ action }: KindRequest) => {
+  const { server, tool } = serverTool(action);
+  const [, namespace, , named = ""] = toolAction.exec(action) ?? [];
+  const from = server ?? namespace;
+
+  return (
+    from !== undefined &&
+    homeAssistantBridges.test(from) &&
+    savingTool.test(server === undefined ? named : tool)
+  );
+};
+
+const decodeJson = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Json),
+);
+
+/** What a step may say beside what it does. */
+const stepNotes = wordSet("alias enabled continue_on_error note");
+
+/** Keys that have a step do something. */
+const doing =
+  /^(?:action|service|service_template|event|scene|device_id|type|choose|default|if|then|else|repeat|parallel|sequence)$/;
+
+const harmlessSteps = (steps: Schema.Json | undefined): boolean =>
+  steps === undefined ||
+  (Array.isArray(steps) ? steps.every(harmlessStep) : harmlessStep(steps));
+
+/** Whether a step of an automation or a script only waits, checks or does something harmless. */
+const harmlessStep = (step: Schema.Json): boolean => {
+  const fields = fieldsOf(step);
+
+  if (fields === undefined) return false;
+
+  const keys = Object.keys(fields).filter((key) => !stepNotes.has(key));
+
+  const only = (allowed: string) => {
+    const known = wordSet(allowed);
+
+    return keys.every((key) => known.has(key));
+  };
+
+  const called = fields["action"] ?? fields["service"];
+
+  if (called !== undefined)
+    return (
+      Predicate.isString(called) &&
+      harmlessAction.test(called) &&
+      only(
+        "action service data data_template target entity_id metadata response_variable",
+      )
+    );
+
+  // A condition names devices and types too, and does nothing
+  if ("condition" in fields)
+    return keys.every(
+      (key) => key === "device_id" || key === "type" || !doing.test(key),
+    );
+
+  if ("device_id" in fields)
+    return (
+      harmlessAction.test(
+        `${spoken(fields["domain"] ?? "")}.${spoken(fields["type"] ?? "")}`,
+      ) &&
+      keys.every((key) => /^(?:device_id|type)$/.test(key) || !doing.test(key))
+    );
+
+  if ("choose" in fields) {
+    const { choose = [] } = fields;
+
+    return (
+      only("choose default") &&
+      (Array.isArray(choose) ? choose : [choose]).every((option) => {
+        const {
+          conditions: _,
+          alias: _alias,
+          sequence,
+          ...rest
+        } = fieldsOf(option) ?? {};
+
+        return (
+          sequence !== undefined &&
+          Object.keys(rest).length === 0 &&
+          harmlessSteps(sequence)
+        );
+      }) &&
+      harmlessSteps(fields["default"])
+    );
+  }
+
+  if ("if" in fields)
+    return (
+      only("if then else") &&
+      harmlessSteps(fields["then"]) &&
+      harmlessSteps(fields["else"])
+    );
+
+  if ("repeat" in fields) {
+    const { sequence } = fieldsOf(fields["repeat"]) ?? {};
+
+    return only("repeat") && sequence !== undefined && harmlessSteps(sequence);
+  }
+
+  if ("parallel" in fields)
+    return only("parallel") && harmlessSteps(fields["parallel"]);
+
+  if ("sequence" in fields)
+    return only("sequence") && harmlessSteps(fields["sequence"]);
+
+  return (
+    keys.length > 0 &&
+    only(
+      "delay wait_template wait_for_trigger timeout continue_on_timeout variables stop error response_variable set_conversation_response and or not",
+    )
+  );
+};
+
+/**
+ * Whether the automation or script a call saves can be read and all it does is
+ * wait, check or do something harmless. It's given as an object or as text.
+ */
+const harmlessConfig = ({ input }: KindRequest) => {
+  const given = fieldsOf(input)?.["config"] ?? input;
+
+  const fields = fieldsOf(
+    Predicate.isString(given)
+      ? Option.getOrUndefined(decodeJson(given))
+      : given,
+  );
+
+  if (fields === undefined || "use_blueprint" in fields) return false;
+
+  const runs = ["actions", "action", "sequence"].filter((key) => key in fields);
+
+  return runs.length > 0 && runs.every((key) => harmlessSteps(fields[key]));
+};
+
 /** GitHub's tools whose whole job is a comment, a reply or a review. */
 const ghPosts =
   /^(?:issue_comment|pr_comment|discussion_comment|comment_edit|pr_review|review_thread_reply)$/;
@@ -1085,8 +1312,19 @@ const postsComment = (request: KindRequest) => {
  * asked, no agent answers it and no answer to it lasts. The server says so from
  * the whole request as it arrives: when it can't tell, it says yes.
  */
-export const alwaysTheirs = (request: KindRequest) =>
-  (mayBringDown(request) && !plainlyHarmless(request)) || postsComment(request);
+export const alwaysTheirs = (request: KindRequest) => {
+  // What's saved runs later, so it's judged by all it would do
+  if (savesConfig(request)) return !harmlessConfig(request);
+
+  const { action, command, resources } = request;
+
+  return (
+    (mayBringDown(request) && !plainlyHarmless(request)) ||
+    (isShell(action) &&
+      [command ?? "", ...resources].some(asksHomeAssistant)) ||
+    postsComment(request)
+  );
+};
 
 /**
  * Whether any lasting answer may be offered or matched for a request, the exact
