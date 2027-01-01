@@ -472,6 +472,24 @@ what it covers before you give it:
   than one.
 - Below **Deny**, the kind in all of the owner's repositories, or everywhere.
 
+Where every command in a line is a plainly named program, and for a tool or a
+folder, two answers end by themselves:
+
+- **Allow every** `ffmpeg` and `grep` **from this agent until it ends**. A fresh
+  session of a coordinator is another agent.
+- Below **Deny**, the same **on this work until it's done**, for any agent on it.
+
+They cover any files and options, so such a program can overwrite files. Each
+later request is still read afresh: it asks again when any command in it is
+another one, or when it's yours alone. A tool's covers that tool, and a folder's
+that folder, and neither covers another kind of request. Nothing that runs what
+it's given is ever covered, such as a shell, an interpreter, `env`, `sudo`,
+`ssh`, `xargs`, `docker`, a task runner, a script by path, `gh` or `curl`, nor
+what removes, moves or stops, such as `rm`, `mv`, `chmod` or `kill`. `timeout`,
+`nice`, `nohup` and `time` are looked through to the command inside. `find`
+and `sed` are covered only without what would make them run or write something
+else.
+
 A card with no lasting answer to offer says why in one line.
 
 On the card, **Allow once** and **Deny** share one row right under the command,
@@ -480,7 +498,8 @@ follow, the two widest last. A row in **Decisions** and the menus keep them in
 **Always allow…**. A sign-in that isn't yours can't press a lasting answer, and
 the card says why. **Settings**, then **Saved answers**, lists what you've
 saved by what it covers (repositories, then an owner, then everywhere, and one
-folder's under that folder), with
+folder's under that folder; those that end with an agent or a piece of work say
+when), with
 what each label leaves out, the whole command or call of an exact answer, when
 each was given and last used, and **Remove**.
 

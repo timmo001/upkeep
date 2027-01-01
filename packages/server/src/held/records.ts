@@ -62,6 +62,9 @@ const isLasting = Schema.is(
     repository: Schema.optional(Schema.String),
     machine: Schema.optional(Schema.String),
     why: Schema.optional(Schema.String),
+    session: Schema.optional(Schema.String),
+    work: Schema.optional(Schema.String),
+    limited: Schema.optional(Schema.Array(Schema.String)),
     workRepos: Schema.Array(Schema.String),
     kinds: Schema.optional(Schema.Array(Schema.String)),
     exact: Schema.optional(

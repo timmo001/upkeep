@@ -22,7 +22,7 @@ import {
   test,
   type Choice,
 } from "@anomaly/tear/mbt";
-import { AlreadyAnswered } from "@upkeep/api/held/Schema";
+import { AlreadyAnswered, RecordedPermission } from "@upkeep/api/held/Schema";
 import type {
   AnswerHeld,
   Choice as HeldChoice,
@@ -42,6 +42,7 @@ import {
   Stream,
 } from "effect";
 import { TestClock } from "effect/testing";
+import { SqlClient } from "effect/sql";
 import { layer, type Mutable } from "./testing.ts";
 
 const coordinator = Schema.decodeUnknownSync(CoordinatorId);
@@ -63,7 +64,11 @@ type Act =
     }
   | { op: "answer"; n: number; from: Source }
   | { op: "withdraw"; n: number }
-  | { op: "markSent"; n: number };
+  | { op: "markSent"; n: number }
+  // An agent's request, the user's "allow for" on one, and the agent's end
+  | { op: "request"; agent: number }
+  | { op: "allow"; agent: number }
+  | { op: "end"; agent: number };
 
 const Ans = Schema.Struct({
   choice: Schema.optionalKey(Schema.String),
@@ -93,6 +98,13 @@ const Reply = Schema.Union([
     op: Schema.Literals(["withdraw", "markSent"]),
     n: Schema.Number,
   }),
+  Schema.Struct({
+    op: Schema.Literal("request"),
+    /** Whether the agent had ended before it asked. */
+    ended: Schema.Boolean,
+    covered: Schema.Boolean,
+  }),
+  Schema.Struct({ op: Schema.Literals(["allow", "end"]) }),
 ]);
 
 type Reply = typeof Reply.Type;
@@ -234,6 +246,87 @@ const number = (app: App, held: Held) => {
   return app.ids.length - 1;
 };
 
+const agents = [0, 1] as const;
+
+const asking = Schema.decodeUnknownSync(RecordedPermission);
+
+/** One agent's request, the same command each time. */
+const request = (app: App, agent: number) =>
+  asking({
+    request: `per_${app.calls.n++}`,
+    session: `ses_${agent}`,
+    machine: "desk",
+    directory: "/tmp/work",
+    action: "shell",
+    command: "ffmpeg -version",
+    resources: ["ffmpeg -version"],
+  });
+
+/** The two agents, as sessions Upkeep keeps. */
+const startAgents = (app: App) =>
+  app.runtime.runPromise(
+    Effect.flatMap(SqlClient.SqlClient, (sql) =>
+      Effect.forEach(
+        agents,
+        (agent) =>
+          sql`INSERT INTO sessions (id, title, role, owner, owner_coordinator,
+            why, profile, machine, runner, directory, state, started_at)
+            VALUES (${`ses_${agent}`}, 'Worker', 'worker', '{}', 'general',
+              'Work', 'default', 'desk', 'opencode', '/tmp/work', 'running',
+              '2026-03-10T12:00:00Z')`,
+      ),
+    ),
+  );
+
+const end = (app: App, agent: number) =>
+  app.runtime.runPromise(
+    Effect.flatMap(
+      SqlClient.SqlClient,
+      (sql) =>
+        sql`UPDATE sessions SET state = 'ended' WHERE id = ${`ses_${agent}`}`,
+    ),
+  );
+
+const hasEnded = (app: App, agent: number) =>
+  app.runtime.runPromise(
+    Effect.flatMap(
+      SqlClient.SqlClient,
+      (sql) =>
+        sql<{ readonly state: string }>`SELECT state FROM sessions
+          WHERE id = ${`ses_${agent}`}`,
+    ).pipe(Effect.map((rows) => rows[0]?.state === "ended")),
+  );
+
+/** Asks, and where nothing covers it, the user allows the program for the agent. */
+const allow = (app: App, agent: number) => {
+  const asked = request(app, agent);
+
+  return on(app, (held) =>
+    Effect.gen(function* () {
+      if ((yield* held.asked(asked)).standing !== undefined) return;
+
+      const card = yield* held.hold({
+        key: `permission:${asked.session}:${asked.request}`,
+        kind: "permission",
+        coordinator: coordinator("general"),
+        title: "Allow ffmpeg",
+        summary: "",
+        choices: [],
+        about: { session: asked.session },
+      });
+
+      // Another allow may have answered it by covering it
+      yield* Effect.result(
+        held.answer({
+          held: card.id,
+          from: "dashboard",
+          choice: "allow-agent",
+        }),
+      );
+    }),
+  );
+};
+
 const heldHost = host<App, Act, Reply, Snap>({
   open: async (ctx) => {
     const app: App = {
@@ -260,6 +353,7 @@ const heldHost = host<App, Act, Reply, Snap>({
 
     // The subscription is live before the first action
     await settle(app);
+    await startAgents(app);
 
     return app;
   },
@@ -343,6 +437,34 @@ const heldHost = host<App, Act, Reply, Snap>({
 
         return { op: a.op, n: a.n };
       }
+
+      case "request": {
+        const ended = await hasEnded(app, a.agent);
+        const asked = request(app, a.agent);
+        const exit = await on(app, (held) => held.asked(asked));
+
+        if (!Exit.isSuccess(exit)) throw new Error("asked failed");
+
+        return {
+          op: "request",
+          ended,
+          covered: exit.value.standing !== undefined,
+        };
+      }
+
+      case "allow": {
+        const exit = await allow(app, a.agent);
+
+        if (!Exit.isSuccess(exit)) throw new Error("allow failed");
+
+        return { op: "allow" };
+      }
+
+      case "end": {
+        await end(app, a.agent);
+
+        return { op: "end" };
+      }
     }
   },
   observe: async (app): Promise<Snap> => {
@@ -356,7 +478,10 @@ const heldHost = host<App, Act, Reply, Snap>({
 
     if (!Exit.isSuccess(listed)) throw new Error("list failed");
 
-    const items = listed.value;
+    // A permission's own card, which names its session, isn't this queue's
+    const items = listed.value.filter(
+      (item) => item.about.session === undefined,
+    );
 
     const numberOf = (id: string) => app.numbers.get(id) ?? -1;
 
@@ -375,12 +500,14 @@ const heldHost = host<App, Act, Reply, Snap>({
           settled: item.settledAt !== undefined,
         }))
         .toSorted((a, b) => a.n - b.n),
-      events: app.changes.map((change) => ({
-        n: numberOf(change.id),
-        state: change.state,
-        sent: change.sent !== undefined,
-        answered: change.answer !== undefined,
-      })),
+      events: app.changes
+        .filter((change) => change.about.session === undefined)
+        .map((change) => ({
+          n: numberOf(change.id),
+          state: change.state,
+          sent: change.sent !== undefined,
+          answered: change.answer !== undefined,
+        })),
     };
   },
   close: (app) => app.runtime.dispose(),
@@ -425,7 +552,13 @@ export default test<Act, State, { held: typeof heldHost }>({
       }),
     ]);
 
-    return [...holds, ...targeted];
+    const asks = agents.flatMap((agent): Array<Choice<Act>> => [
+      choice<Act>({ op: "request", agent }, 2),
+      choice<Act>({ op: "allow", agent }),
+      choice<Act>({ op: "end", agent }),
+    ]);
+
+    return [...holds, ...targeted, ...asks];
   },
   act(w, a) {
     w.hosts.held.send(a);
@@ -433,6 +566,16 @@ export default test<Act, State, { held: typeof heldHost }>({
   reply(w, sent, rawReply) {
     const action = sent.action;
     const raw = decodeReply(rawReply);
+
+    if (raw.op === "request") {
+      assert(
+        !(raw.ended && raw.covered),
+        "no-limited-answer-outlives-its-agent",
+        JSON.stringify(action),
+      );
+
+      return;
+    }
 
     if (action.op !== "answer" || raw.op !== "answer") return;
 

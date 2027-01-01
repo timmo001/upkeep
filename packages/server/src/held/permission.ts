@@ -62,6 +62,8 @@ const widths = [
   "allow-always",
   "allow-folder",
   "allow-exact",
+  "allow-agent",
+  "allow-until-done",
   "allow-project",
   "allow-work",
   "allow-owner",

@@ -2258,7 +2258,9 @@ const harmlessRedirect =
  * isn't plain: it reads far less than `commandsOf`, which is what makes it safe
  * to give permission by.
  */
-const plainCommands = (text: string): Array<Array<string>> | undefined => {
+export const plainCommands = (
+  text: string,
+): Array<Array<string>> | undefined => {
   const commands: Array<Array<string>> = [];
   let words: Array<string> = [];
   let word: string | undefined;
@@ -2672,7 +2674,7 @@ const signIns = (
   ".kube .docker .claude .codex .mozilla"
 ).split(" ");
 
-const lastingFolder = (path: string) => {
+export const lastingFolder = (path: string) => {
   const folder = path.replace(/\/\*$/, "");
 
   if (!folder.startsWith("/") || /[*?[\]{}$]/.test(folder)) return undefined;

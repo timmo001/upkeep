@@ -13,9 +13,11 @@ import {
   isShell,
   lastingKinds,
   mayLast,
+  mcpScriptTool,
   namedRepository,
   whyNoLasting,
 } from "@upkeep/api/held/kinds";
+import { limitedKinds } from "@upkeep/api/held/limited";
 import { redactSecrets } from "@upkeep/api/held/redact";
 import type * as Log from "@upkeep/api/log/Service";
 import { DateTime, Effect, Predicate, Schema } from "effect";
@@ -40,6 +42,10 @@ export interface Lasting {
   readonly machine?: string | undefined;
   /** Why there's no lasting answer, when there's none to offer. */
   readonly why?: string | undefined;
+  readonly session?: string | undefined;
+  readonly work?: string | undefined;
+  /** What an answer that ends with its agent or work would cover. */
+  readonly limited?: ReadonlyArray<string> | undefined;
   readonly workRepos: ReadonlyArray<string>;
   /** Every part as a kind, with `@` for a repository the call names. */
   readonly kinds?: ReadonlyArray<string> | undefined;
@@ -208,6 +214,8 @@ export const lastingOf = Effect.fnUntraced(function* (
     action: redactSecrets(input.action),
     ...(repository !== undefined && { repository }),
     machine: input.machine,
+    session: input.session,
+    ...(input.work !== undefined && { work: input.work }),
     workRepos: input.workRepos ?? [],
   };
 
@@ -215,11 +223,13 @@ export const lastingOf = Effect.fnUntraced(function* (
     return { ...facts, why: whyNoLasting(input) } satisfies Lasting;
 
   const kinds = lastingKinds(input);
+  const limited = limitedKinds(input);
   const exact = yield* exactOf(input);
 
   return {
     ...facts,
     why: whyNoLasting(input),
+    ...(limited !== undefined && { limited }),
     ...(kinds !== undefined &&
       kinds.length > 0 && {
         kinds: kinds.map((kind) =>
@@ -291,6 +301,49 @@ const folderDetail = (action: string, folder: string, machine: string) =>
     () => `${code(folder)} on ${machine}`,
   )}`;
 
+/**
+ * An answer for a program, a tool or a folder whatever is done with it: what
+ * its label says after who gives it, and what it leaves out.
+ */
+const limitedWords = (kinds: ReadonlyArray<string>) => {
+  const theirs = "What's always yours still asks.";
+  const [first = ""] = kinds;
+
+  if (first.startsWith("external_directory "))
+    return {
+      what: `reaching ${list(
+        kinds.map((kind) =>
+          code(kind.replace(/^external_directory |\/\*$/g, "")),
+        ),
+      )}`,
+      detail: `Access to that folder and all in it, whatever is run there. ${theirs}`,
+    };
+
+  if (first.startsWith("tool ")) {
+    const action = first.slice("tool ".length);
+
+    const [, namespace, access, tool] =
+      /^([a-z0-9-]+)\.(write|bot) ([a-z0-9_]+)$/.exec(action) ?? [];
+
+    const name =
+      namespace === undefined
+        ? (mcpScriptTool(action) ?? action)
+        : `${namespace}.${tool}`;
+
+    return {
+      what: `every ${code(name)} call${access === "bot" ? " as the bot" : ""}`,
+      detail: `Any input it's given. ${theirs}`,
+    };
+  }
+
+  const { label, also } = named(kinds);
+
+  return {
+    what: `every ${label}`,
+    detail: `Any files and options, so it can overwrite files. ${theirs}${also === undefined ? "" : ` ${also}`}`,
+  };
+};
+
 const workOf = ({ repository, workRepos }: Lasting) => {
   const work = unique(workRepos);
 
@@ -308,7 +361,7 @@ export const choicesFor = (lasting: Lasting | undefined) => {
 
   if (lasting === undefined) return { before, after };
 
-  const { repository, kinds, exact } = lasting;
+  const { repository, kinds, exact, limited, session } = lasting;
   const names = kinds && named(kinds);
   const what = names?.label;
   const also = detailOf("kind", lasting.action, names?.also);
@@ -350,6 +403,26 @@ export const choicesFor = (lasting: Lasting | undefined) => {
         : `Always allow only ${code(shortened(exact.shown))} in this folder`,
       folderDetail(lasting.action, exact.folder, lasting.machine),
     );
+
+  if (limited !== undefined) {
+    const words = limitedWords(limited);
+
+    if (session !== undefined)
+      offer(
+        before,
+        "allow-agent",
+        `Allow ${words.what} from this agent until it ends`,
+        words.detail,
+      );
+
+    if (lasting.work !== undefined)
+      offer(
+        after,
+        "allow-until-done",
+        `Allow ${words.what} on this work until it's done`,
+        words.detail,
+      );
+  }
 
   if (what === undefined) return { before, after };
 
@@ -398,6 +471,10 @@ interface Row {
   readonly created_at: string;
   readonly used_at: string | null;
   readonly machine: string | null;
+  readonly session: string | null;
+  readonly work: string | null;
+  readonly session_title?: string | null;
+  readonly work_title?: string | null;
 }
 
 const decode = Schema.decodeUnknownSync(StandingAnswer);
@@ -405,10 +482,20 @@ const decode = Schema.decodeUnknownSync(StandingAnswer);
 const toStanding = (row: Row): StandingAnswer => {
   const kinds: ReadonlyArray<string> = JSON.parse(row.kinds);
   const folder = row.reach === "folder";
+  const untilEnd = row.reach === "agent" || row.reach === "work";
 
-  const detail = folder
-    ? folderDetail(row.action, row.folder ?? "", row.machine ?? "")
-    : detailOf(row.match, row.action, named(kinds).also);
+  const ends = (what: string, title: string | null | undefined) =>
+    `Ends when ${what}${title ? ` “${title}”` : ""} ${what === "the agent" ? "ends" : "is done"}.`;
+
+  const detail = untilEnd
+    ? `${limitedWords(kinds).detail} ${
+        row.reach === "agent"
+          ? ends("the agent", row.session_title)
+          : ends("the work", row.work_title)
+      }`
+    : folder
+      ? folderDetail(row.action, row.folder ?? "", row.machine ?? "")
+      : detailOf(row.match, row.action, named(kinds).also);
 
   return decode({
     id: row.id,
@@ -419,8 +506,10 @@ const toStanding = (row: Row): StandingAnswer => {
     ...(row.resources !== null && { resources: JSON.parse(row.resources) }),
     ...(row.folder !== null && { folder: row.folder }),
     // A literal older dashboards don't know would lose them the whole list
-    reach: folder ? "repos" : row.reach,
+    reach: folder || untilEnd ? "repos" : row.reach,
     ...(folder && { machine: row.machine }),
+    ...(row.session !== null && { session: row.session }),
+    ...(row.work !== null && { work: row.work }),
     ...(row.repos !== null && { repos: JSON.parse(row.repos) }),
     ...(row.owner !== null && { owner: row.owner }),
     label: row.label,
@@ -439,10 +528,17 @@ interface Saved {
   readonly answer: StandingAnswer;
 }
 
-/** Whether an answer is for the request's repository, or for its folder's machine. */
+/**
+ * Whether an answer is for the request's repository, its folder's machine, its
+ * agent or its work.
+ */
 const reachesIt = (saved: Saved, lasting: Lasting) => {
-  const { reach, repos, machine } = saved.answer;
+  const { reach, repos, machine, session, work } = saved.answer;
   const { repository } = lasting;
+
+  if (session !== undefined) return session === lasting.session;
+
+  if (work !== undefined) return work === lasting.work;
 
   // Its hash holds the folder, which another machine's can spell the same
   if (machine !== undefined)
@@ -463,8 +559,12 @@ const covers = (saved: Saved, lasting: Lasting) => {
 
   if (saved.answer.match === "exact") return saved.hash === lasting.exact?.hash;
 
-  const { kinds } = saved.answer;
-  const asked = lasting.kinds ?? [];
+  const { kinds, session, work } = saved.answer;
+
+  const asked =
+    (session === undefined && work === undefined
+      ? lasting.kinds
+      : lasting.limited) ?? [];
 
   // `every` of nothing is true, so no kinds is never covered
   return asked.length > 0 && asked.every((kind) => kinds.includes(kind));
@@ -500,8 +600,33 @@ export const make = (
       }),
     );
 
-  const active = sql<Row>`SELECT * FROM standing_answers
-    WHERE removed_at IS NULL ORDER BY created_at DESC, id DESC`.pipe(
+  /**
+   * Takes away each answer whose agent has ended or been replaced, or whose
+   * work is done. It's removed, so work opened again doesn't bring it back.
+   */
+  const sweep = Effect.gen(function* () {
+    const at = DateTime.formatIso(yield* DateTime.now);
+
+    yield* sql`UPDATE standing_answers SET removed_at = ${at}
+      WHERE removed_at IS NULL AND (
+        (session IS NOT NULL AND EXISTS (
+          SELECT 1 FROM sessions AS s
+          WHERE (s.id = standing_answers.session AND s.state = 'ended')
+            OR s.replaces = standing_answers.session))
+        OR (work IS NOT NULL AND EXISTS (
+          SELECT 1 FROM work AS w
+          WHERE w.id = standing_answers.work AND w.state = 'done'))
+      )`;
+  }).pipe(Effect.orDie);
+
+  const rows = sql<Row>`SELECT a.*,
+      (SELECT title FROM sessions WHERE id = a.session) AS session_title,
+      (SELECT title FROM work WHERE id = a.work) AS work_title
+    FROM standing_answers AS a
+    WHERE a.removed_at IS NULL ORDER BY a.created_at DESC, a.id DESC`;
+
+  const active = sweep.pipe(
+    Effect.andThen(rows),
     Effect.orDie,
     Effect.flatMap((rows) => Effect.forEach(rows, read)),
     Effect.map((rows) => rows.flatMap((each) => each ?? [])),
@@ -536,34 +661,47 @@ export const make = (
     const { lasting, choice } = input;
     const folder = choice === "allow-folder";
     const isExact = folder || choice === "allow-exact";
+    const agent = choice === "allow-agent";
+    const untilDone = choice === "allow-until-done";
+    const untilEnd = agent || untilDone;
     const id = yield* newId("standing");
     const at = DateTime.formatIso(yield* DateTime.now);
 
-    const repos = folder
-      ? undefined
-      : choice === "allow-project" || isExact
-        ? [lasting.repository]
-        : choice === "allow-work"
-          ? workOf(lasting)
-          : undefined;
+    const repos =
+      folder || untilEnd
+        ? undefined
+        : choice === "allow-project" || isExact
+          ? [lasting.repository]
+          : choice === "allow-work"
+            ? workOf(lasting)
+            : undefined;
 
-    const reach = folder ? "folder" : (reaches.get(choice) ?? "repos");
+    const reach = folder
+      ? "folder"
+      : agent
+        ? "agent"
+        : untilDone
+          ? "work"
+          : (reaches.get(choice) ?? "repos");
 
     const exact = isExact ? lasting.exact : undefined;
+    const kinds = untilEnd ? lasting.limited : lasting.kinds;
 
     yield* sql`INSERT INTO standing_answers (
       id, match, action, kinds, hash, shown, resources, folder, reach, repos,
-      owner, label, source, held, created_at, machine
+      owner, label, source, held, created_at, machine, session, work
     ) VALUES (
       ${id}, ${isExact ? "exact" : "kind"}, ${lasting.action},
-      ${JSON.stringify(isExact ? [] : (lasting.kinds ?? []))},
+      ${JSON.stringify(isExact ? [] : (kinds ?? []))},
       ${exact?.hash ?? null}, ${exact?.shown ?? null},
       ${exact === undefined ? null : JSON.stringify(exact.resources)},
       ${exact?.folder ?? null}, ${reach},
       ${repos === undefined ? null : JSON.stringify(repos)},
       ${reach === "owner" ? (lasting.repository?.split("/").at(-2) ?? null) : null},
       ${input.label}, ${input.from}, ${input.held}, ${at},
-      ${folder ? (lasting.machine ?? null) : null}
+      ${folder ? (lasting.machine ?? null) : null},
+      ${agent ? (lasting.session ?? null) : null},
+      ${untilDone ? (lasting.work ?? null) : null}
     )`.pipe(Effect.orDie);
 
     return id;
@@ -581,6 +719,7 @@ export const make = (
     save,
     used,
     remove,
+    sweep,
     list: () =>
       active.pipe(Effect.map((rows) => rows.map((each) => each.answer))),
   };

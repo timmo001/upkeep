@@ -190,6 +190,19 @@ export const withoutScript = (item: Held): Held =>
     choices: item.choices.filter((choice) => choice.id !== scriptChoice),
   });
 
+/** Whether a lasting choice ends by itself, with its agent or its work. */
+const ends = (choice: Choice) =>
+  choice.id === "allow-agent" || choice.id === "allow-until-done";
+
+/** What a row's menu of lasting answers is called, by what it holds. */
+const menuLabel = (item: Held) => {
+  const held = item.choices.filter((choice) => isLasting(choice.id));
+
+  if (!held.some(ends)) return "Always allow…";
+
+  return held.every(ends) ? "Allow for…" : "Allow always or for…";
+};
+
 /** A row has no room for the lasting answers' words, so one menu holds them. */
 export const rowAnswers = (item: Held, host: PermissionHost) =>
   permissionAnswers(
@@ -199,7 +212,7 @@ export const rowAnswers = (item: Held, host: PermissionHost) =>
       ? html`<gw-menu-button
           size="small"
           data-answer="always"
-          label="Always allow…"
+          label=${menuLabel(item)}
           ?loading=${host.busy && isLasting(host.pressed)}
           ?disabled=${host.busy && !isLasting(host.pressed)}
           .items=${lastingItems(item, host.me)}

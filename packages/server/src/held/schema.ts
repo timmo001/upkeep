@@ -92,4 +92,7 @@ export const columns: ReadonlyArray<Column> = [
   { table: "held", name: "passed_on", type: "TEXT" },
   // The one machine an answer for a folder is for
   { table: "standing_answers", name: "machine", type: "TEXT" },
+  // The agent or the work an answer ends with
+  { table: "standing_answers", name: "session", type: "TEXT" },
+  { table: "standing_answers", name: "work", type: "TEXT" },
 ];

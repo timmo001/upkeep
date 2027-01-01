@@ -136,6 +136,8 @@ export const recordedLine = (answer: Answer | undefined) => {
  */
 export const LastingChoice = Schema.Literals([
   "allow-folder",
+  "allow-agent",
+  "allow-until-done",
   "allow-project",
   "allow-exact",
   "allow-work",
@@ -1188,6 +1190,12 @@ export const StandingAnswer = Schema.Struct({
    * other.
    */
   machine: Schema.optionalKey(MachineId),
+  /**
+   * Set on an answer that ends with its agent, or with its work: what it
+   * covers, and what ending takes it away. `reach` is `repos` with none.
+   */
+  session: Schema.optionalKey(SessionId),
+  work: Schema.optionalKey(WorkId),
   /** For `repos`. */
   repos: Schema.optionalKey(Schema.Array(RepoSlug)),
   /** For `owner`. */

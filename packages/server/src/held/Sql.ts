@@ -1659,6 +1659,14 @@ export const layerSql = Layer.effectContext(
       ),
     );
 
+    // Work done is work whose answers end, even if it's opened again before
+    // anything else asks
+    yield* work.changes().pipe(
+      Stream.filter((changed) => changed.state === "done"),
+      Stream.runForEach(() => standing.sweep),
+      Effect.forkScoped,
+    );
+
     // Waits first, so the Inbox and the notifications are listening by then
     yield* Effect.sleep(retryAfter).pipe(
       Effect.andThen(bringIntoLine),

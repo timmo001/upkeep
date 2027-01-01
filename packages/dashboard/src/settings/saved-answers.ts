@@ -45,6 +45,10 @@ const under = (answer: StandingAnswer) => {
   if (answer.machine !== undefined)
     return `In ${answer.folder} on ${answer.machine}`;
 
+  if (answer.session !== undefined) return "Until its agent ends";
+
+  if (answer.work !== undefined) return "Until its work is done";
+
   if (answer.reach === "everywhere") return "Everywhere";
 
   return answer.reach === "owner"
@@ -265,8 +269,8 @@ export class SavedAnswers extends Sheet {
       ${
         this.answers.length === 0
           ? html`<p class="muted" data-none>
-              None yet. An “Always allow” answer to a permission request is
-              saved here.
+              None yet. An “Always allow” or “Allow … until” answer to a
+              permission request is saved here.
             </p>`
           : nothing
       }`;

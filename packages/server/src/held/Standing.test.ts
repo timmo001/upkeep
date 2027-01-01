@@ -17,7 +17,7 @@ import { Effect, Predicate, type Scope, Schema, Struct } from "effect";
 import { TestClock } from "effect/testing";
 import { SqlClient } from "effect/sql";
 import { make as makeStanding } from "./standing.ts";
-import { harness, type Pieces } from "./testing.ts";
+import { harness, Pieces } from "./testing.ts";
 
 const coordinator = Schema.decodeUnknownSync(CoordinatorId)("general");
 const machine = Schema.decodeUnknownSync(MachineId);
@@ -1130,6 +1130,203 @@ test("with no repository, the exact command lasts for that folder on that machin
     undefined,
     undefined,
   ]);
+});
+
+/** An agent's answer and its work's, on the request from the scratch folder. */
+const onWork = (extra: Partial<Asked> = {}) =>
+  Effect.gen(function* () {
+    const { threaded } = yield* Pieces;
+
+    return scratch(piped, { work: threaded, ...extra });
+  });
+
+/** A session as Upkeep keeps it, for an answer that ends with it. */
+const started = (id: string, replaces: string | null = null) =>
+  SqlClient.SqlClient.pipe(
+    Effect.flatMap(
+      (sql) => sql`INSERT INTO sessions (id, title, role, owner,
+        owner_coordinator, why, profile, machine, runner, directory, state,
+        started_at, replaces)
+        VALUES (${id}, 'Music worker', 'worker', '{}', 'general', 'Work',
+          'default', 'desk', 'opencode', ${folder}, 'running',
+          '2027-01-01T00:00:00Z', ${replaces})`,
+    ),
+  );
+
+const end = (id: string) =>
+  SqlClient.SqlClient.pipe(
+    Effect.flatMap(
+      (sql) => sql`UPDATE sessions SET state = 'ended' WHERE id = ${id}`,
+    ),
+  );
+
+test("allow for covers every call of those programs from that agent, and a line with anything more asks again", async () => {
+  const other = { session: sessionId("ses_two") };
+
+  const result = await run(
+    Effect.gen(function* () {
+      const asked = yield* onWork();
+      const { card } = yield* ask(asked);
+      const saved = yield* save(yield* onWork(), "allow-agent");
+
+      return {
+        card,
+        saved,
+        covered: yield* covering([
+          scratch("ffmpeg -y -i b.wav c.flac | grep -c x"),
+          scratch("grep -r x ."),
+          shell("ffmpeg -version"),
+          scratch("timeout 5 ffmpeg -version", {
+            machine: machine("laptop"),
+          }),
+        ]),
+        asks: yield* covering([
+          scratch("ffmpeg -version | rm a"),
+          scratch("ffmpeg -i $(ls) b.wav"),
+          scratch("sudo ffmpeg -version"),
+          scratch("ffmpeg -version\nrm a"),
+          scratch("ffmpeg -version | sort"),
+          scratch("ffmpeg -version", { required: true }),
+          scratch("git push origin main"),
+          scratch("ffmpeg -version", other),
+          scratch("", {
+            action: "external_directory",
+            resources: ["/srv/data/*"],
+          }),
+        ]),
+      };
+    }),
+  );
+
+  const ids_ = ids(result.card);
+
+  expect(ids_).toEqual([
+    "allow-once",
+    "allow-folder",
+    "allow-agent",
+    "deny",
+    "allow-until-done",
+  ]);
+  expect(result.card.choices[2]?.label).toBe(
+    "Allow every `ffmpeg` and `grep` from this agent until it ends",
+  );
+  expect(result.card.choices[4]?.label).toBe(
+    "Allow every `ffmpeg` and `grep` on this work until it's done",
+  );
+  expect(result.card.choices[2]?.detail).toBe(
+    "Any files and options, so it can overwrite files. What's always yours still asks.",
+  );
+  expect(result.saved.session).toBe(session);
+  expect(result.saved.reach).toBe("repos");
+  expect(result.saved.detail).toEndWith("Ends when the agent ends.");
+  expect(result.covered).toEqual(result.covered.map(() => result.saved.id));
+  expect(result.asks).toEqual(result.asks.map(() => undefined));
+});
+
+test("an agent's allow for ends with it, or with a fresh session in its place", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      yield* started(session);
+      yield* started("ses_two");
+
+      const held = yield* Service;
+      const first = yield* save(scratch(piped), "allow-agent");
+
+      const second = yield* save(
+        scratch(piped, { session: sessionId("ses_two") }),
+        "allow-agent",
+      );
+
+      const running = yield* covering([scratch(piped)]);
+
+      yield* end(session);
+      yield* started("ses_three", "ses_two");
+
+      return {
+        first,
+        running,
+        ended: yield* covering([
+          scratch(piped),
+          scratch(piped, { session: sessionId("ses_two") }),
+        ]),
+        left: yield* held.standing(),
+        second,
+      };
+    }),
+  );
+
+  expect(result.first.detail).toEndWith(
+    "Ends when the agent “Music worker” ends.",
+  );
+  expect(result.running).toEqual([result.first.id]);
+  expect(result.ended).toEqual([undefined, undefined]);
+  expect(result.left).toEqual([]);
+});
+
+test("a work's allow for covers its other agents on any machine, until the work is done", async () => {
+  const other = {
+    session: sessionId("ses_two"),
+    machine: machine("laptop"),
+  };
+
+  const result = await run(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const { threaded, unthreaded } = yield* Pieces;
+      const saved = yield* save(yield* onWork(), "allow-until-done");
+
+      const working = yield* covering([
+        yield* onWork(other),
+        scratch(piped, { ...other, work: unthreaded }),
+        scratch(piped, other),
+      ]);
+
+      yield* sql`UPDATE work SET state = 'done' WHERE id = ${threaded}`;
+
+      const done = yield* covering([yield* onWork(other)]);
+
+      // Opened again: what was given for the last go isn't
+      yield* sql`UPDATE work SET state = 'todo' WHERE id = ${threaded}`;
+
+      return {
+        saved,
+        working,
+        done,
+        again: yield* covering([yield* onWork(other)]),
+      };
+    }),
+  );
+
+  expect(result.saved.detail).toEndWith(
+    "Ends when the work “Threaded” is done.",
+  );
+  expect(result.working).toEqual([result.saved.id, undefined, undefined]);
+  expect(result.done).toEqual([undefined]);
+  expect(result.again).toEqual([undefined]);
+});
+
+test("only the user's own answer allows for an agent or a work", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const held = yield* Service;
+      const { card } = yield* ask(yield* onWork());
+
+      const tries = yield* Effect.forEach(
+        ["allow-folder", "allow-agent", "allow-until-done"],
+        (choice) =>
+          Effect.forEach(["session", "cli"] as const, (from) =>
+            held
+              .answer({ held: card.id, choice, from })
+              .pipe(Effect.flip, Effect.map(Struct.get("_tag"))),
+          ),
+      );
+
+      return { tries: tries.flat(), saved: yield* held.standing() };
+    }),
+  );
+
+  expect(result.tries).toEqual(result.tries.map(() => "InvalidAnswer"));
+  expect(result.saved).toEqual([]);
 });
 
 test("a card with no lasting answer says why, and one with an answer doesn't", async () => {
