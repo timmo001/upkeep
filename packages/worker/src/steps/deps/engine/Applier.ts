@@ -338,11 +338,35 @@ const editAction = (update: Update, text: string): Edit => {
   return edited(text.replace(pattern, `$1${update.digest}$2${comment}`));
 };
 
+/** Before each of a Dockerfile's lines that doesn't continue the one above. */
+const instructionStarts = /(?<=\n)(?<!\\\r?\n)/;
+
 /**
- * An image reference, `name:tag@sha256:…`, wherever it stands in the file:
- * a new tag, a moved digest or a pinned one, or a replacement's name and
- * tag. A pinned image keeps its digest through a new tag or name, which
- * needs the new one's.
+ * A Dockerfile with `edit` made to its `FROM` lines and the `ARG` lines above
+ * the first, the only places its images are read from.
+ */
+const editImageLines = (text: string, edit: (line: string) => string) => {
+  let global = true;
+
+  return text
+    .split(instructionStarts)
+    .map((line) => {
+      const keyword = /^\s*(FROM|ARG)\s/i.exec(line)?.[1]?.toUpperCase();
+
+      if (keyword === "FROM") global = false;
+
+      return keyword === "FROM" || (keyword === "ARG" && global)
+        ? edit(line)
+        : line;
+    })
+    .join("");
+};
+
+/**
+ * An image reference, `name:tag@sha256:…`, wherever it stands in the file,
+ * or in a Dockerfile where its images are read from: a new tag, a moved
+ * digest or a pinned one, or a replacement's name and tag. A pinned image
+ * keeps its digest through a new tag or name, which needs the new one's.
  */
 const editImage = (update: Update, text: string): Edit => {
   const { dependency } = update;
@@ -378,15 +402,22 @@ const editImage = (update: Update, text: string): Edit => {
     "g",
   );
 
-  if (!pattern.test(text))
-    return unsupported(`${current} isn't in the file any more`);
-
-  return edited(
-    text.replace(
-      pattern,
-      reference(name, digestOnly ? dependency.currentValue : update.to, digest),
-    ),
+  const next = reference(
+    name,
+    digestOnly ? dependency.currentValue : update.to,
+    digest,
   );
+
+  const rewrite = (part: string) => part.replace(pattern, next);
+
+  const result =
+    dependency.manager === "dockerfile"
+      ? editImageLines(text, rewrite)
+      : rewrite(text);
+
+  return result === text
+    ? unsupported(`${current} isn't in the file any more`)
+    : edited(result);
 };
 
 /**

@@ -92,6 +92,43 @@ test("a package.json range moves and the rest is left alone", () => {
   );
 });
 
+test("a Dockerfile's image moves only on its FROM lines and global ARGs", () => {
+  const debian: Dependency = {
+    manager: "dockerfile",
+    file: "Dockerfile",
+    depName: "debian",
+    packageName: "debian",
+    datasource: "docker",
+    depType: "final",
+    currentValue: "trixie",
+  };
+
+  const dockerfile = [
+    "# built on debian:trixie",
+    "ARG BASE=debian:trixie",
+    "FROM --platform=$BUILDPLATFORM \\",
+    "  debian:trixie AS build",
+    'LABEL base="debian:trixie"',
+    "ARG BASE=debian:trixie",
+    "FROM ${BASE}",
+    "",
+  ];
+
+  expect(
+    text(
+      apply(
+        update(debian, { updateType: "major", to: "forky" }),
+        dockerfile.join("\r\n"),
+      ),
+    ),
+  ).toBe(
+    dockerfile
+      .with(1, "ARG BASE=debian:forky")
+      .with(3, "  debian:forky AS build")
+      .join("\r\n"),
+  );
+});
+
 test("an image moves its tag and digest, and leaves longer names alone", () => {
   const node: Dependency = {
     manager: "dockerfile",
