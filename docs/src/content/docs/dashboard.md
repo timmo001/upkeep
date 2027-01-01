@@ -232,7 +232,9 @@ the token is revoked.
 ### The chat
 
 The chat shows the coordinator's session, with the newest page read first and
-new output following as the runner writes it. It's kept as you left it: picking
+new output following as the runner writes it: a reply still being written shows
+its words before the tools after them finish, and arrives whole once it's done,
+whenever the chat was opened. It's kept as you left it: picking
 another coordinator, opening a sheet or resizing only changes what it shows.
 A message that asked you something links to [Decisions](#decisions) rather
 than drawing a card of its own, since there is one place for answers. The

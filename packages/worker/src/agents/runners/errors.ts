@@ -5,6 +5,7 @@
  */
 import { NotRunningHere, RunnerFailed } from "@upkeep/api/channel";
 import type { SessionId } from "@upkeep/api/ids";
+import type { AfterNotFound } from "@upkeep/api/sessions/Schema";
 import type { CallError, SessionError } from "@upkeep/opencode-client/Client";
 import { Effect, Predicate, Stream } from "effect";
 
@@ -32,13 +33,16 @@ export const onService = <A>(
   effect: Effect.Effect<A, CallError>,
 ): Effect.Effect<A, RunnerFailed> => Effect.mapError(effect, failed);
 
+/** A session's stream: a follow's `AfterNotFound` is already what the caller is told. */
 export const streamOnSession =
   (session: SessionId) =>
   <A>(
-    stream: Stream.Stream<A, SessionError>,
-  ): Stream.Stream<A, NotRunningHere | RunnerFailed> =>
-    Stream.mapError(stream, (error) =>
-      Predicate.isTagged(error, "SessionGone")
+    stream: Stream.Stream<A, SessionError | AfterNotFound>,
+  ): Stream.Stream<A, NotRunningHere | RunnerFailed | AfterNotFound> =>
+    Stream.mapError(stream, (error) => {
+      if (Predicate.isTagged(error, "AfterNotFound")) return error;
+
+      return Predicate.isTagged(error, "SessionGone")
         ? new NotRunningHere({ session })
-        : failed(error),
-    );
+        : failed(error);
+    });

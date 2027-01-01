@@ -1040,7 +1040,7 @@ test("a live follower sends a reply as it is written, under its message id, and 
   await runtime.dispose();
 });
 
-test("a follower that isn't live never asks for a text event, and sees a message once it is complete", async () => {
+test("a follower that isn't live never asks for a delta, and sees a message once it lands", async () => {
   const { runtime, session, seen } = await followed(false);
 
   text(session, "started", {});
@@ -1055,7 +1055,7 @@ test("a follower that isn't live never asks for a text event, and sees a message
   expect(seen.map((each) => each.text)).toEqual(["Hello"]);
   expect(
     fake.watched.flat().filter((type) => type.startsWith("session.text.")),
-  ).toEqual([]);
+  ).toEqual(["session.text.ended"]);
 
   await runtime.dispose();
 });

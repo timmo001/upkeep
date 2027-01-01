@@ -2,14 +2,14 @@
  * Properties of a reply assembled from OpenCode's text events: the deltas of
  * a started part add up to what it wrote whatever way they were cut, an
  * ended part takes its full text over, parts read in ordinal order joined by
- * newlines, text for a part whose start wasn't seen changes nothing, and
- * replies in one message id don't mix with another's.
+ * newlines, text for a part whose start wasn't seen changes nothing and names
+ * its message, and replies in one message id don't mix with another's.
  */
 import { gen, property } from "@anomaly/tear/pbt";
 import { propTest } from "@anomaly/tear/pbt/bun";
 import type * as Wire from "@upkeep/opencode-client/Schema";
 import { expect } from "bun:test";
-import { type Assembly, apply, empty, textOf } from "./Delta.ts";
+import { type Assembly, apply, empty, textOf, whole } from "./Delta.ts";
 
 const started = (message: string, ordinal: number): Wire.Event => ({
   type: "session.text.started",
@@ -83,7 +83,7 @@ propTest(
 );
 
 propTest(
-  "text for a part whose start wasn't seen changes nothing, and replies in different messages don't mix",
+  "text for a part whose start wasn't seen changes nothing and names its message, and replies in different messages don't mix",
   property(words, (cuts) => {
     const text = cuts.join("");
 
@@ -91,6 +91,13 @@ propTest(
 
     expect(unseen.size).toBe(0);
     expect(apply(empty, delta("m", 0, "x")).message).toBeUndefined();
+    expect(apply(empty, delta("m", 0, "x")).missed).toBe("m");
+    expect(apply(empty, ended("m", 0, "x")).missed).toBe("m");
+
+    // A later part seen from its start doesn't make up for one joined midway
+    expect(whole(run([started("m", 1)]), "m")).toBe(false);
+    expect(whole(run([started("m", 0), started("m", 1)]), "m")).toBe(true);
+    expect(whole(empty, "m")).toBe(false);
 
     const state = run([
       started("one", 0),

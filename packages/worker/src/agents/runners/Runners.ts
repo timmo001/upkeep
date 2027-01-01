@@ -623,8 +623,8 @@ export const layer = Layer.effect(
         ),
       transcript: (input) =>
         Transcript.read(oc, input).pipe(onSession(input.session)),
-      follow: ({ session, live }) =>
-        Transcript.follow(oc, session, live === true).pipe(
+      follow: ({ session, live, after }) =>
+        Transcript.follow(oc, session, { live, after }).pipe(
           streamOnSession(session),
         ),
       compact: ({ session }) =>

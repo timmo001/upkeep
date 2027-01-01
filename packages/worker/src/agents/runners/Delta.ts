@@ -2,10 +2,11 @@
  * Pure: a reply put together from the text events OpenCode streams while it
  * writes one (`session.text.started`, `.delta` and `.ended`, each with the
  * message's id and the part's ordinal), so a follower can show it before the
- * message is complete. Only a part whose start was seen is kept, since one
- * joined midway would show only its tail, and an ended part takes its full
- * text over whatever the deltas made of it. A message's text is its parts in
- * ordinal order, joined by newlines as `textOfParts` joins a finished one.
+ * message is complete. A part joined midway isn't kept, since it would show
+ * only its tail: its message is named instead, for the caller to read whole.
+ * An ended part takes its full text over whatever the deltas made of it. A
+ * message's text is its parts in ordinal order, joined by newlines as
+ * `textOfParts` joins a finished one.
  */
 import type * as Wire from "@upkeep/opencode-client/Schema";
 import { Option, Schema } from "effect";
@@ -61,12 +62,14 @@ const put = (
 export interface Applied {
   readonly state: Assembly;
   readonly message: string | undefined;
+  /** A message with text for a part whose start wasn't seen, so the assembly lacks it. */
+  readonly missed?: string;
 }
 
 /**
  * The assembly after one event, and the message it changed, when it changed
- * one. Events of other kinds, and text for a part whose start wasn't seen,
- * change nothing.
+ * one. Events of other kinds change nothing, and text for a part whose start
+ * wasn't seen only names its message as `missed`.
  */
 export const apply = (state: Assembly, event: Wire.Event): Applied => {
   const nothing: Applied = { state, message: undefined };
@@ -90,7 +93,7 @@ export const apply = (state: Assembly, event: Wire.Event): Applied => {
         const part = state.get(assistantMessageID)?.get(ordinal);
 
         return part === undefined
-          ? nothing
+          ? { ...nothing, missed: assistantMessageID }
           : {
               state: put(state, assistantMessageID, ordinal, {
                 text: part.text + delta,
@@ -113,10 +116,20 @@ export const apply = (state: Assembly, event: Wire.Event): Applied => {
               }),
               message: assistantMessageID,
             }
-          : nothing,
+          : { ...nothing, missed: assistantMessageID },
     });
 
   return nothing;
+};
+
+/** Whether the assembly has every part of a message up to its last, none joined midway. */
+export const whole = (state: Assembly, message: string): boolean => {
+  const parts = state.get(message);
+
+  return (
+    parts !== undefined &&
+    [...parts.keys()].every((ordinal) => ordinal < parts.size)
+  );
 };
 
 /** What a message says so far: its parts in ordinal order, joined by newlines. */

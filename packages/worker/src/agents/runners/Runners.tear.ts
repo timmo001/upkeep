@@ -4,7 +4,9 @@
  * and Held's real `layerSql` over `:memory:`. Seeded actions: starts with new
  * and repeated keys (and one for Herdr, which isn't here), the runners
  * restarting, messages with new and repeated keys (to sessions here and
- * ones OpenCode doesn't have), followers while messages land, compaction,
+ * ones OpenCode doesn't have), followers opening at any moment while
+ * messages land, are left unfinished and finish, notices and failed reads,
+ * followers dropping and following again, compaction,
  * stops, the service going down and back, a permission appearing and being
  * answered in Held or somewhere else, and the relay's passes with the
  * clock moved. Concurrent calls run together; restarts, outages, follows
@@ -16,8 +18,8 @@
  * runs alone too.
  *
  * It checks that there is one OpenCode session per key across restarts; that
- * a repeated message key prompts once; that a follower sees every message
- * written after it started, in order, once; that a message to a session
+ * a repeated message key prompts once; that a follower holds what the
+ * transcript holds, from where it started, reconnects included; that a message to a session
  * OpenCode doesn't have fails `NotRunningHere` and one to a service that's
  * down fails `RunnerFailed`, never a defect; that a permission has at most
  * one open held item; that after a pass no held item waits on a prompt that
@@ -49,6 +51,8 @@ import {
   type FakeSession,
   FakeOpenCode,
 } from "@upkeep/opencode-client/testing";
+import { textOfParts } from "@upkeep/opencode-client/Client";
+import type { TranscriptMessage } from "@upkeep/api/sessions/Schema";
 import {
   Context,
   Duration,
@@ -83,7 +87,11 @@ const choices = ["allow-once", "allow-always", "allow-for", "deny"] as const;
 type Act =
   | { op: "start"; key: string; herdr: boolean }
   | { op: "message"; n: number; key: string }
-  | { op: "write"; n: number; who: "user" | "assistant" }
+  | { op: "write"; n: number; who: "user" | "assistant" | "synthetic" }
+  | { op: "open"; n: number }
+  | { op: "finish"; n: number }
+  | { op: "fail"; n: number }
+  | { op: "reconnect"; n: number }
   | { op: "compact"; n: number }
   | { op: "stop"; n: number }
   | { op: "ask"; n: number }
@@ -117,8 +125,12 @@ const decodeHeld = Schema.decodeUnknownSync(HeldId);
 interface Follower {
   readonly n: number;
   readonly session: string;
+  /** The message it must hold everything from: where it started, or the reply then unfinished. */
   readonly start: number;
+  /** The ids it was sent, in the order each first arrived. */
   readonly seen: Array<string>;
+  /** Each message as it was last sent. */
+  readonly held: Map<string, TranscriptMessage>;
   status: "live" | "failed" | "dead";
   fiber: Fiber.Fiber<unknown, unknown> | undefined;
 }
@@ -126,7 +138,7 @@ interface Follower {
 interface FollowerView {
   readonly n: number;
   readonly status: string;
-  readonly seen: ReadonlyArray<string>;
+  readonly holds: ReadonlyArray<string>;
   readonly expected: ReadonlyArray<string>;
 }
 
@@ -163,6 +175,67 @@ const start = Date.parse("2026-03-10T12:00:00Z");
 
 const messagesOf = (fake: FakeOpenCode, session: string) =>
   fake.sessions.get(session)?.messages ?? [];
+
+const line = (id: string, text: string, unfinished: boolean) =>
+  `${id} ${text}${unfinished ? " (unfinished)" : ""}`;
+
+/** The session's messages as its transcript should read. */
+const transcriptOf = (fake: FakeOpenCode, session: string) => {
+  const all = messagesOf(fake, session);
+
+  return all.flatMap((message, index) => {
+    if (message.type === "compaction") return [];
+
+    const unfinished =
+      message.type === "assistant" &&
+      message.completed === undefined &&
+      !all
+        .slice(index + 1)
+        .some((each) => each.type === "user" || each.type === "assistant");
+
+    const text =
+      message.type === "assistant"
+        ? textOfParts(message.content)
+        : (message.text ?? "");
+
+    return [{ id: message.id, line: line(message.id, text, unfinished) }];
+  });
+};
+
+/** What a follower holds from its start on, and anything older it was sent again wrongly, beside what it should. */
+const viewOf = (fake: FakeOpenCode, follower: Follower): FollowerView => {
+  const all = transcriptOf(fake, follower.session);
+  const expected = all.slice(follower.start);
+
+  const holds = follower.seen.flatMap((id) => {
+    const held = follower.held.get(id);
+    const truth = all.find((each) => each.id === id);
+
+    if (held === undefined) return [];
+
+    const now = line(id, held.text, held.unfinished === true);
+
+    return expected.some((each) => each.id === id) || truth?.line !== now
+      ? [now]
+      : [];
+  });
+
+  return {
+    n: follower.n,
+    status: follower.status,
+    holds,
+    expected: expected.map((each) => each.line),
+  };
+};
+
+const caughtUp = (app: App) =>
+  app.followers.every((follower) => {
+    if (follower.status !== "live") return true;
+
+    const view = viewOf(app.fake, follower);
+
+    return JSON.stringify(view.holds) === JSON.stringify(view.expected);
+  });
 
 const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -323,6 +396,53 @@ const expectedReply = (choice: string | null) =>
         ? "reject"
         : null;
 
+/** Runs a follow for the follower, and answers `live` or how it ended at once. */
+const connect = async (
+  app: App,
+  follower: Follower,
+  after: string | undefined,
+) => {
+  const events = app.fake.count("GET api/event");
+  let tag = "live";
+
+  follower.fiber = app.runtime.runFork(
+    Effect.flatMap(SessionRunner, (runner) =>
+      runner
+        .follow({
+          session: decodeSession(follower.session),
+          ...(after !== undefined && { after }),
+        })
+        .pipe(
+          Stream.runForEach((message) =>
+            Effect.sync(() => {
+              if (!follower.held.has(message.id))
+                follower.seen.push(message.id);
+
+              follower.held.set(message.id, message);
+            }),
+          ),
+        ),
+    ).pipe(
+      Effect.onExit((exit) =>
+        Effect.sync(() => {
+          if (follower.status === "dead") return;
+
+          follower.status = "failed";
+          tag = tagOf(exit);
+        }),
+      ),
+      Random.withSeed(`${app.seed}:${app.calls.n++}`),
+    ),
+  );
+
+  await waitFor(
+    () => app.fake.count("GET api/event") > events || tag !== "live",
+    500,
+  );
+
+  return tag;
+};
+
 const perform = async (app: App, a: Act): Promise<Reply> => {
   const up = app.fake.up;
   const base = { op: a.op, up, fresh: true };
@@ -465,47 +585,22 @@ const perform = async (app: App, a: Act): Promise<Reply> => {
 
     case "follow": {
       const session = sessionOf(app, a.n);
+      const all = transcriptOf(app.fake, session);
+      const open = all.findIndex((each) => each.line.endsWith("(unfinished)"));
 
       const follower: Follower = {
         n: app.followers.length,
         session,
-        start: messagesOf(app.fake, session).length,
+        start: open === -1 ? all.length : open,
         seen: [],
+        held: new Map(),
         status: "live",
         fiber: undefined,
       };
 
       app.followers.push(follower);
 
-      const events = app.fake.count("GET api/event");
-      let tag = "live";
-
-      follower.fiber = app.runtime.runFork(
-        Effect.flatMap(SessionRunner, (runner) =>
-          runner.follow({ session: decodeSession(session) }).pipe(
-            Stream.runForEach((message) =>
-              Effect.sync(() => {
-                follower.seen.push(message.id);
-              }),
-            ),
-          ),
-        ).pipe(
-          Effect.onExit((exit) =>
-            Effect.sync(() => {
-              if (follower.status === "dead") return;
-
-              follower.status = "failed";
-              tag = tagOf(exit);
-            }),
-          ),
-          Random.withSeed(`${app.seed}:${app.calls.n++}`),
-        ),
-      );
-
-      await waitFor(
-        () => app.fake.count("GET api/event") > events || tag !== "live",
-        500,
-      );
+      const tag = await connect(app, follower, undefined);
 
       return {
         ...base,
@@ -514,6 +609,88 @@ const perform = async (app: App, a: Act): Promise<Reply> => {
             ? `${session === unknownSession ? "unknown:" : ""}${tag}`
             : "live",
       };
+    }
+
+    // A follower drops, misses a message, and follows again from what it holds
+    case "reconnect": {
+      const follower = app.followers[a.n];
+
+      if (follower?.status !== "live" || follower.fiber === undefined)
+        return { ...base, result: "none" };
+
+      follower.status = "dead";
+      await app.runtime.runPromise(Fiber.interrupt(follower.fiber));
+      follower.status = "live";
+
+      let after: string | undefined;
+
+      for (const [index, each] of transcriptOf(
+        app.fake,
+        follower.session,
+      ).entries()) {
+        const held = follower.held.get(each.id);
+
+        if (
+          index >= follower.start &&
+          (held === undefined || held.unfinished === true)
+        )
+          break;
+
+        after = each.id;
+      }
+
+      if (after !== undefined) {
+        app.counter.n += 1;
+        app.fake.write(follower.session, "assistant", `w${app.counter.n}`);
+      }
+
+      const tag = await connect(app, follower, after);
+
+      return { ...base, result: tag };
+    }
+
+    case "open": {
+      const session = sessionOf(app, a.n);
+
+      app.counter.n += 1;
+      app.fake.write(session, "assistant", `w${app.counter.n}`, { open: true });
+      app.fake.emit(session, "session.text.ended");
+
+      return { ...base, result: "ok" };
+    }
+
+    case "finish": {
+      const session = sessionOf(app, a.n);
+
+      const found = messagesOf(app.fake, session).findLast(
+        (each) => each.type === "assistant" && each.completed === undefined,
+      );
+
+      if (found === undefined) return { ...base, result: "none" };
+
+      Object.assign(found, {
+        content: [
+          { type: "text", text: `${textOfParts(found.content)} whole` },
+        ],
+      });
+      app.fake.complete(session, found.id);
+
+      return { ...base, result: "ok" };
+    }
+
+    // The read a landed message asks a follower for fails once
+    case "fail": {
+      const follower = app.followers[a.n];
+
+      if (follower?.status !== "live" || !app.fake.up)
+        return { ...base, result: "none" };
+
+      app.counter.n += 1;
+      app.fake.failNext("GET api/session/:id/message");
+      app.fake.write(follower.session, "assistant", `w${app.counter.n}`);
+      await nudge(app);
+
+      return { ...base, result: "ok" };
     }
 
     case "adopt": {
@@ -810,6 +987,8 @@ const sequential = new Set([
   "back",
   "tick",
   "follow",
+  "fail",
+  "reconnect",
 ]);
 
 const modelHost = host<App, Act, Reply, Snap>({
@@ -869,16 +1048,13 @@ const modelHost = host<App, Act, Reply, Snap>({
     const items = viewHeld(await heldItems(app));
     const up = app.fake.up;
 
-    await waitFor(
-      () =>
-        !up ||
-        app.followers.every(
-          (follower) =>
-            follower.status !== "live" ||
-            follower.seen.length >=
-              messagesOf(app.fake, follower.session).length - follower.start,
-        ),
-    );
+    await waitFor(() => !up || caughtUp(app));
+
+    // A read that failed waits on the clock to be tried again
+    for (let round = 0; round < 2 && up && !caughtUp(app); round++) {
+      await advance(app, 30);
+      await waitFor(() => caughtUp(app), 200);
+    }
 
     const perKey: Record<string, number> = {};
 
@@ -930,14 +1106,7 @@ const modelHost = host<App, Act, Reply, Snap>({
       openHeld: open.map((_, n) => ({ n })),
       perKey,
       perText,
-      followers: app.followers.map((follower) => ({
-        n: follower.n,
-        status: follower.status,
-        seen: [...follower.seen],
-        expected: messagesOf(app.fake, follower.session)
-          .slice(follower.start)
-          .map((message) => message.id),
-      })),
+      followers: app.followers.map((follower) => viewOf(app.fake, follower)),
       duplicates: [...counts.values()].filter((count) => count > 1).length,
       wrongReplies,
       wrongTitles: app.extras.filter(
@@ -1006,6 +1175,9 @@ export default test<Act, State, { runners: typeof modelHost }>({
       ),
       choice<Act>({ op: "write", n: each.n, who: "assistant" }, 2),
       choice<Act>({ op: "write", n: each.n, who: "user" }),
+      choice<Act>({ op: "write", n: each.n, who: "synthetic" }),
+      choice<Act>({ op: "open", n: each.n }),
+      choice<Act>({ op: "finish", n: each.n }),
       choice<Act>({ op: "compact", n: each.n }),
       choice<Act>({ op: "stop", n: each.n }),
       choice<Act>({ op: "ask", n: each.n }, 2),
@@ -1025,7 +1197,16 @@ export default test<Act, State, { runners: typeof modelHost }>({
       ),
     );
 
-    return [...fixed, ...targeted, ...learning, ...answers];
+    const reconnects = (snap?.followers ?? []).flatMap((each) =>
+      each.status === "live"
+        ? [
+            choice<Act>({ op: "reconnect", n: each.n }, 2),
+            choice<Act>({ op: "fail", n: each.n }),
+          ]
+        : [],
+    );
+
+    return [...fixed, ...targeted, ...learning, ...answers, ...reconnects];
   },
   act(w, a) {
     w.hosts.runners.send(a);
@@ -1127,8 +1308,8 @@ export default test<Act, State, { runners: typeof modelHost }>({
       if (follower.status !== "live" || !snap.up) continue;
 
       assert(
-        JSON.stringify(follower.seen) === JSON.stringify(follower.expected),
-        "a-follower-sees-every-message-written-after-it-started-in-order-once",
+        JSON.stringify(follower.holds) === JSON.stringify(follower.expected),
+        "a-follower-holds-what-the-transcript-holds",
         JSON.stringify(follower),
       );
     }

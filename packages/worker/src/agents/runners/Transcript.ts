@@ -1,16 +1,18 @@
 /**
  * Reading and following a session's messages as `TranscriptMessage`s. A
  * read is newest first, `limit` of them before the `before` message, with
- * `next` the oldest returned when more remain. A follow starts at the moment
- * of the call: it notes the newest message, then each time OpenCode's event
- * stream says something happened (and again whenever the stream reconnects,
- * to catch what it missed) emits the messages newer than the last it sent,
- * oldest first, once. An assistant message still being written is held back
- * until it's complete, or until a later message shows it ended. With `live`,
- * its text is also sent as it is written, as rewrites under its id.
+ * `next` the oldest returned when more remain. A follow keeps a mark, the
+ * newest message with nothing unfinished at or before it, and each time
+ * OpenCode's event stream says something happened (and again whenever the
+ * stream reconnects, to catch what it missed) reads what came after the mark
+ * and emits, oldest first, each message that differs from what it last
+ * sent. A reply still being written goes out as it stands, marked
+ * `unfinished`, and again once it changes. With `live`, its text is also sent
+ * as it is written, as rewrites under its id.
  */
 import { SessionId } from "@upkeep/api/ids";
 import {
+  AfterNotFound,
   type ImagePart,
   type Transcript,
   TranscriptMessage,
@@ -26,7 +28,9 @@ import type * as Wire from "@upkeep/opencode-client/Schema";
 import {
   DateTime,
   Effect,
+  Equal,
   Option,
+  Predicate,
   Ref,
   Schedule,
   Schema,
@@ -172,6 +176,36 @@ export const toTranscript = (
     });
   });
 
+/** Only a later turn of one of these shows that a reply still open has ended. */
+const isTurn = (message: Wire.MessageInfo) =>
+  message.type === "user" || message.type === "assistant";
+
+/** Still being written; `later` is whether a turn follows it. */
+const isUnfinished = (message: Wire.MessageInfo, later: boolean) =>
+  message.type === "assistant" &&
+  message.time.completed === undefined &&
+  !later;
+
+/**
+ * Won't change again, so a follow needn't read it again. A failed reply may
+ * be tried again under its id until another turn follows it.
+ */
+const isFinal = (message: Wire.MessageInfo, later: boolean) =>
+  message.type !== "assistant" ||
+  later ||
+  (message.time.completed !== undefined && message.error === undefined);
+
+/** A message as `toTranscript` reads it, marked when it's unfinished. */
+const shownAs = (
+  message: Wire.MessageInfo,
+  later: boolean,
+): Option.Option<TranscriptMessage> =>
+  isUnfinished(message, later)
+    ? Option.map(toTranscript(message), (shown) =>
+        Object.assign({}, shown, { unfinished: true as const }),
+      )
+    : toTranscript(message);
+
 const clamp = (limit: number) => Math.min(Math.max(limit, 1), 200);
 
 /** The messages newest first, `limit` of them before `before`. */
@@ -182,6 +216,7 @@ export const read = Effect.fn("Transcript.read")(function* (
   const limit = clamp(input.limit);
   const found: Array<TranscriptMessage> = [];
   let passed = input.before === undefined;
+  let later = false;
   let cursor: string | undefined;
 
   for (let pages = 0; pages < maxPages && found.length <= limit; pages++) {
@@ -196,12 +231,10 @@ export const read = Effect.fn("Transcript.read")(function* (
     });
 
     for (const message of page.messages) {
-      if (!passed) {
-        passed = message.id === input.before;
-        continue;
-      }
+      const shown = passed ? shownAs(message, later) : Option.none();
 
-      const shown = toTranscript(message);
+      later ||= isTurn(message);
+      passed ||= message.id === input.before;
 
       if (Option.isSome(shown)) found.push(shown.value);
     }
@@ -224,71 +257,6 @@ export const read = Effect.fn("Transcript.read")(function* (
     session: input.session,
     messages: [...waiting, ...shown],
     ...(found.length > limit && oldest !== undefined && { next: oldest.id }),
-  };
-});
-
-/** The newest message's id, or none while the session has no message. */
-const newest = (oc: OpenCode["Service"], session: string) =>
-  oc
-    .messages(session, { order: "desc", limit: 1 })
-    .pipe(Effect.map((page) => page.messages[0]?.id));
-
-/** What landed after `last`, oldest first, holding back the newest when it's still being written. */
-const since = Effect.fnUntraced(function* (
-  oc: OpenCode["Service"],
-  session: string,
-  last: string | undefined,
-  told: ReadonlySet<string>,
-): Effect.fn.Return<
-  {
-    readonly emit: ReadonlyArray<TranscriptMessage>;
-    readonly last: string | undefined;
-  },
-  SessionError
-> {
-  const fresh: Array<Wire.MessageInfo> = [];
-  let cursor: string | undefined;
-  let reached = false;
-
-  for (let pages = 0; pages < maxPages && !reached; pages++) {
-    const page = yield* oc.messages(session, {
-      order: "desc",
-      limit: pageSize,
-      cursor,
-    });
-
-    for (const message of page.messages) {
-      if (message.id === last) {
-        reached = true;
-        break;
-      }
-
-      fresh.push(message);
-    }
-
-    cursor = page.next;
-
-    if (cursor === undefined || page.messages.length === 0) break;
-  }
-
-  const ordered = fresh.reverse();
-  const tip = ordered[ordered.length - 1];
-
-  const settled =
-    tip !== undefined &&
-    tip.type === "assistant" &&
-    tip.time.completed === undefined
-      ? ordered.slice(0, -1)
-      : ordered;
-
-  return {
-    emit: [
-      ...settled.flatMap((message) => Option.toArray(toTranscript(message))),
-      ...(yield* waitingNotices(oc, session)).filter(
-        (notice) => !told.has(notice.id),
-      ),
-    ],
-    last: settled[settled.length - 1]?.id ?? last,
   };
 });
 
@@ -316,10 +284,11 @@ const waitingNotices = (oc: OpenCode["Service"], session: string) =>
     ),
   );
 
-/** The events that end a turn or land a message; the token deltas between them aren't worth a look. */
+/** The events that end a turn, land a message or finish a piece of text; the token deltas between them aren't worth a look. */
 export const boundaryEvents = [
   "session.inbox.delivered",
   "session.inbox.enqueued",
+  "session.text.ended",
   "session.step.ended",
   "session.execution.succeeded",
   "session.execution.failed",
@@ -328,51 +297,220 @@ export const boundaryEvents = [
   "session.idle",
 ] as const;
 
+/** How a lost event stream, or a read that failed, is tried again. */
+const again = Schedule.min([
+  Schedule.exponential("1 second"),
+  Schedule.spaced("30 seconds"),
+]);
+
 /** Each boundary event on the session's stream is a reason to look; so is every reconnect. */
 const triggers = (oc: OpenCode["Service"], session: string) =>
   oc
     .events(session, boundaryEvents)
-    .pipe(
-      Stream.retry(
-        Schedule.min([
-          Schedule.exponential("1 second"),
-          Schedule.spaced("30 seconds"),
-        ]),
-      ),
-      Stream.repeat(Schedule.spaced("1 second")),
-    );
+    .pipe(Stream.retry(again), Stream.repeat(Schedule.spaced("1 second")));
 
-/** New messages as they land, from the moment of the call. */
+/** A follow's look reads this many pages back for its mark, and no further. */
+const followPages = 5;
+
+/** A message with whether a turn follows it. */
+interface Placed {
+  readonly message: Wire.MessageInfo;
+  readonly later: boolean;
+}
+
+/**
+ * The messages after `mark`, newest first, and `mark` itself when it may have
+ * changed since. `found` is false when the pages read don't reach it.
+ */
+const newer = Effect.fnUntraced(function* (
+  oc: OpenCode["Service"],
+  session: string,
+  mark: string | undefined,
+): Effect.fn.Return<
+  { readonly fresh: ReadonlyArray<Placed>; readonly found: boolean },
+  SessionError
+> {
+  const fresh: Array<Placed> = [];
+  let later = false;
+  let reached = false;
+  let cursor: string | undefined;
+
+  for (let pages = 0; pages < followPages; pages++) {
+    const page = yield* oc.messages(session, {
+      order: "desc",
+      // Usually the mark is only a few messages back
+      limit: pages === 0 ? 8 : pageSize,
+      cursor,
+    });
+
+    for (const message of page.messages) {
+      reached ||= message.id === mark;
+
+      if (reached && isFinal(message, later)) return { fresh, found: true };
+
+      fresh.push({ message, later });
+      later ||= isTurn(message);
+    }
+
+    cursor = page.next;
+
+    if (cursor === undefined || page.messages.length === 0)
+      return { fresh, found: reached || mark === undefined };
+  }
+
+  return { fresh, found: false };
+});
+
+/**
+ * The newest message with nothing unfinished at or before it, which is where
+ * a follow given no `after` starts.
+ */
+const lastFinished = Effect.fnUntraced(function* (
+  oc: OpenCode["Service"],
+  session: string,
+): Effect.fn.Return<string | undefined, SessionError> {
+  const page = yield* oc.messages(session, { order: "desc", limit: 8 });
+  let later = false;
+  let mark: string | undefined;
+
+  for (const message of page.messages) {
+    if (!isFinal(message, later)) mark = undefined;
+    else {
+      mark ??= message.id;
+
+      if (later) break;
+    }
+
+    later ||= isTurn(message);
+  }
+
+  return mark;
+});
+
+/** What one follower has been sent. */
+interface Follower {
+  /** The newest message with nothing unfinished at or before it: looks read what came after. */
+  mark: string | undefined;
+  /** What was last sent under each id that may still change. */
+  readonly sent: Map<string, TranscriptMessage>;
+  /** The messages sent finished, which no rewrite follows. */
+  readonly settled: Set<string>;
+}
+
+/** The message to send the follower, unless it already has it as it is. */
+const send = (
+  follower: Follower,
+  message: TranscriptMessage,
+): ReadonlyArray<TranscriptMessage> => {
+  const last = follower.sent.get(message.id);
+
+  // A rewrite can be further on than a read that was under way
+  const next =
+    message.unfinished === true &&
+    last?.unfinished === true &&
+    last.text.startsWith(message.text)
+      ? Object.assign({}, message, { text: last.text })
+      : message;
+
+  if (last !== undefined && Equal.equals(last, next)) return [];
+
+  follower.sent.set(next.id, next);
+
+  if (next.unfinished === true) follower.settled.delete(next.id);
+  else follower.settled.add(next.id);
+
+  return [next];
+};
+
+/**
+ * What a look owes the follower, oldest first: each message that differs from
+ * what it was last sent. The mark moves up over the finished ones.
+ */
+const owed = (
+  follower: Follower,
+  fresh: ReadonlyArray<Placed>,
+  notices: ReadonlyArray<TranscriptMessage>,
+): ReadonlyArray<TranscriptMessage> => {
+  const out: Array<TranscriptMessage> = [];
+  let passing = true;
+
+  for (const { message, later } of fresh.toReversed()) {
+    const shown = shownAs(message, later);
+
+    if (Option.isSome(shown)) out.push(...send(follower, shown.value));
+
+    passing &&= isFinal(message, later);
+
+    if (passing) {
+      follower.mark = message.id;
+      follower.sent.delete(message.id);
+    }
+  }
+
+  return [...out, ...notices.flatMap((notice) => send(follower, notice))];
+};
+
+const isPassing = (error: SessionError | AfterNotFound) =>
+  Predicate.isTagged(error, "OpenCodeUnavailable") ||
+  Predicate.isTagged(error, "OpenCodeRejected");
+
+/** The read, tried until OpenCode answers it, with one line when it starts failing and one when it's over. */
+const steadily = <A>(
+  session: string,
+  reading: Effect.Effect<A, SessionError | AfterNotFound>,
+) =>
+  Effect.suspend(() => {
+    let failing = false;
+
+    return reading.pipe(
+      Effect.tapError((error) => {
+        if (failing || !isPassing(error)) return Effect.void;
+
+        failing = true;
+
+        return Effect.logWarning(
+          `Reading ${session} to follow it failed, trying again: ${error._tag}`,
+        );
+      }),
+      Effect.retry({ while: isPassing, schedule: again }),
+      Effect.tap(() =>
+        failing
+          ? Effect.logInfo(`Reading ${session} to follow it works again`)
+          : Effect.void,
+      ),
+    );
+  });
+
+/** New and changed messages as they land. */
 const landed = (
   oc: OpenCode["Service"],
   session: string,
-  last: Ref.Ref<string | undefined>,
-): Stream.Stream<TranscriptMessage, SessionError> => {
-  // Notices sent while still waiting, so each goes out once
-  const told = new Set<string>();
+  follower: Follower,
+  after: string | undefined,
+): Stream.Stream<TranscriptMessage, SessionError | AfterNotFound> => {
+  const look = Effect.gen(function* () {
+    const { fresh, found } = yield* newer(oc, session, follower.mark);
+
+    if (!found && after !== undefined)
+      return yield* new AfterNotFound({
+        session: decodeSession(session),
+        after,
+      });
+
+    return {
+      // A mark that's gone leaves only the newest page to send
+      fresh: found ? fresh : fresh.slice(0, pageSize),
+      notices: yield* waitingNotices(oc, session),
+    };
+  });
 
   return triggers(oc, session).pipe(
     Stream.mapEffect(() =>
-      Ref.get(last).pipe(
-        Effect.flatMap((was) => since(oc, session, was, told)),
-        Effect.tap((seen) => Ref.set(last, seen.last)),
-        Effect.tap((seen) =>
-          Effect.sync(() => {
-            for (const message of seen.emit)
-              if (message.role === "system") told.add(message.id);
-          }),
-        ),
-        Effect.map((seen) => seen.emit),
-        Effect.catchTags({
-          OpenCodeUnavailable: () =>
-            Effect.succeed<ReadonlyArray<TranscriptMessage>>([]),
-          OpenCodeRejected: () =>
-            Effect.succeed<ReadonlyArray<TranscriptMessage>>([]),
-        }),
+      steadily(session, look).pipe(
+        Effect.map(({ fresh, notices }) => owed(follower, fresh, notices)),
       ),
     ),
     Stream.flattenIterable,
-    Stream.mapError((error): SessionError => error),
   );
 };
 
@@ -382,70 +520,110 @@ export const rewriteEvery = "200 millis";
 /**
  * A reply as it is written: each batch of text events (a window of
  * `rewriteEvery`) leaves one rewrite per message it touched, under the
- * message's own id, holding the text so far. A message whose complete form
- * has gone out (`settled`) is left to it and forgotten.
+ * message's own id, holding the text so far and never less than was sent.
+ * A message joined midway is read instead, as OpenCode's own copy has the
+ * words from before. A message sent finished is left alone and forgotten.
  */
 const writing = (
   oc: OpenCode["Service"],
   session: string,
-  settled: Set<string>,
+  follower: Follower,
 ): Stream.Stream<TranscriptMessage, SessionError> =>
   Stream.unwrap(
     Effect.gen(function* () {
       const assembly = yield* Ref.make<Delta.Assembly>(Delta.empty);
       const born = new Map<string, DateTime.DateTime>();
+      const joined = new Set<string>();
+
+      const readWhole = (id: string) =>
+        oc.message(session, id).pipe(
+          Effect.map((message) => shownAs(message, false)),
+          // The next words, or the look at its end, bring it anyway
+          Effect.orElseSucceed(() => Option.none<TranscriptMessage>()),
+        );
 
       return oc.events(session, Delta.textEvents).pipe(
-        Stream.retry(
-          Schedule.min([
-            Schedule.exponential("1 second"),
-            Schedule.spaced("30 seconds"),
-          ]),
-        ),
+        Stream.retry(again),
         Stream.repeat(Schedule.spaced("1 second")),
         Stream.groupedWithin(64, rewriteEvery),
         Stream.mapEffect((batch) =>
           Effect.gen(function* () {
             const now = yield* DateTime.now;
-            const before = yield* Ref.get(assembly);
             const touched = new Set<string>();
+            let state = yield* Ref.get(assembly);
 
-            const after = batch.reduce((state, event) => {
+            for (const event of batch) {
+              // A stream opened again may have lost words
+              if (event.type === "connected")
+                for (const id of state.keys()) joined.add(id);
+
               const next = Delta.apply(state, event);
+              const id = next.message ?? next.missed;
 
-              if (next.message !== undefined) {
-                touched.add(next.message);
+              state = next.state;
 
-                if (!born.has(next.message)) born.set(next.message, now);
+              if (id === undefined) continue;
+
+              touched.add(id);
+
+              if (next.missed !== undefined) joined.add(id);
+
+              if (!born.has(id)) born.set(id, now);
+            }
+
+            const open = [...touched].filter((id) => !follower.settled.has(id));
+
+            for (const id of open) if (!Delta.whole(state, id)) joined.add(id);
+
+            const read = new Map<string, Option.Option<TranscriptMessage>>();
+
+            for (const id of open)
+              if (joined.has(id)) read.set(id, yield* readWhole(id));
+
+            // A look may have sent one finished while it was being read
+            for (const id of touched)
+              if (follower.settled.has(id)) {
+                state = Delta.forget(state, id);
+                born.delete(id);
+                joined.delete(id);
               }
 
-              return next.state;
-            }, before);
-
-            const open = [...touched].filter((id) => !settled.has(id));
-
-            yield* Ref.set(
-              assembly,
-              [...touched]
-                .filter((id) => settled.has(id))
-                .reduce(Delta.forget, after),
-            );
-
-            for (const id of touched) if (settled.has(id)) born.delete(id);
+            yield* Ref.set(assembly, state);
 
             return open.flatMap((id) => {
-              const text = Delta.textOf(after, id);
+              if (follower.settled.has(id)) return [];
 
-              return text === ""
-                ? []
-                : Option.toArray(
-                    decodeMessage({
+              const fromRead = read.get(id);
+
+              if (fromRead !== undefined)
+                return Option.match(fromRead, {
+                  onNone: () => [],
+                  // Finished ones are the look's to send
+                  onSome: (message) =>
+                    message.unfinished === true ? send(follower, message) : [],
+                });
+
+              const text = Delta.textOf(state, id);
+              const last = follower.sent.get(id);
+
+              if (text === "" || last?.text.startsWith(text) === true)
+                return [];
+
+              return Option.match(
+                last === undefined
+                  ? decodeMessage({
                       id,
                       role: "assistant",
                       text,
+                      unfinished: true,
                       at: DateTime.formatIso(born.get(id) ?? now),
-                    }),
-                  );
+                    })
+                  : Option.some(Object.assign({}, last, { text })),
+                {
+                  onNone: () => [],
+                  onSome: (message) => send(follower, message),
+                },
+              );
             });
           }),
         ),
@@ -456,27 +634,35 @@ const writing = (
   );
 
 /**
- * New messages as they land, from the moment of the call. With `live`, a
- * reply is also sent as it is written: rewrites of its message under its id,
- * until the complete message replaces them. Without it no text event is
- * asked for.
+ * A session's messages as they land and change. `after` is the newest message
+ * the caller holds with nothing unfinished before it, and one not found ends
+ * the follow with `AfterNotFound`; without it the follow starts at the last
+ * finished message of the moment of the call. With `live`, a reply is also
+ * sent as it is written: rewrites of its message under its id, until the
+ * complete message replaces them. Without it no delta is asked for.
  */
 export const follow = (
   oc: OpenCode["Service"],
   session: string,
-  live = false,
-): Stream.Stream<TranscriptMessage, SessionError> =>
+  options: {
+    readonly live?: boolean | undefined;
+    readonly after?: string | undefined;
+  } = {},
+): Stream.Stream<TranscriptMessage, SessionError | AfterNotFound> =>
   Stream.unwrap(
     Effect.gen(function* () {
-      const last = yield* Ref.make(yield* newest(oc, decodeSession(session)));
-      const settled = new Set<string>();
+      const { live, after } = options;
 
-      const complete = landed(oc, session, last).pipe(
-        Stream.tap((message) => Effect.sync(() => settled.add(message.id))),
-      );
+      const follower: Follower = {
+        mark: after ?? (yield* lastFinished(oc, session)),
+        sent: new Map(),
+        settled: new Set(),
+      };
 
-      return live
-        ? Stream.merge(complete, writing(oc, session, settled))
+      const complete = landed(oc, session, follower, after);
+
+      return live === true
+        ? Stream.merge(complete, writing(oc, session, follower))
         : complete;
     }),
   );

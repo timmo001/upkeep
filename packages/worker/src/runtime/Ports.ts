@@ -34,6 +34,7 @@ import {
   type UnpackRequest,
 } from "@upkeep/api/moves/Schema";
 import type {
+  AfterNotFound,
   Commanded,
   FollowSession,
   Listed,
@@ -70,7 +71,10 @@ export class SessionRunner extends Context.Service<
     ) => Effect.Effect<Transcript, NotRunningHere | RunnerFailed>;
     readonly follow: (
       input: FollowSession,
-    ) => Stream.Stream<TranscriptMessage, NotRunningHere | RunnerFailed>;
+    ) => Stream.Stream<
+      TranscriptMessage,
+      NotRunningHere | RunnerFailed | AfterNotFound
+    >;
     readonly compact: (
       input: WorkerSessionRef,
     ) => Effect.Effect<void, NotRunningHere | RunnerFailed>;

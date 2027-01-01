@@ -1,13 +1,35 @@
 /**
- * How OpenCode's messages read as transcript messages: a user message that
- * carried files names them, so a send of only files isn't an empty bubble.
+ * How OpenCode's messages read as transcript messages, and what a follow
+ * sends: a user message that carried files names them, so a send of only
+ * files isn't an empty bubble, and a follower ends up holding each message
+ * as it stands, whatever was being written when it opened.
  */
-import { expect, test } from "bun:test";
-import { Option, type Schema } from "effect";
+/* oxlint-disable timmo-effect/prefer-platform-services -- the fixtures need synchronous real files, outside the service under test */
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import {
+  Effect,
+  Layer,
+  Logger,
+  ManagedRuntime,
+  Option,
+  Schema,
+  Stream,
+} from "effect";
 import { RequestFileId } from "@upkeep/api/files";
+import { SessionId } from "@upkeep/api/ids";
+import type { TranscriptMessage } from "@upkeep/api/sessions/Schema";
+import { OpenCode } from "@upkeep/opencode-client/Client";
 import type * as Wire from "@upkeep/opencode-client/Schema";
+import {
+  FakeOpenCode,
+  layerClient,
+  layerPlatform,
+  register,
+} from "@upkeep/opencode-client/testing";
 import { withFiles } from "./Attachments.ts";
-import { toTranscript } from "./Transcript.ts";
+import { follow, read, toTranscript } from "./Transcript.ts";
 
 const user = (
   text: string | undefined,
@@ -208,4 +230,276 @@ test("files listed inside a command's expanded message are chips, whatever its t
         },
       ]),
     );
+});
+
+const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+const until = async (condition: () => boolean) => {
+  for (let waited = 0; waited < 3_000 && !condition(); waited += 10)
+    await delay(10);
+
+  expect(condition()).toBe(true);
+};
+
+const messagesRoute = "GET api/session/:id/message";
+const decodeSession = Schema.decodeUnknownSync(SessionId);
+const lines: Array<string> = [];
+
+const makeRuntime = (fake: FakeOpenCode, root: string) =>
+  ManagedRuntime.make(
+    layerClient(fake).pipe(
+      Layer.provideMerge(layerPlatform(root)),
+      Layer.provideMerge(
+        Logger.layer([
+          Logger.make(({ message }) => void lines.push(String(message))),
+        ]),
+      ),
+    ),
+  );
+
+let root = "";
+let fake = new FakeOpenCode();
+let runtime = makeRuntime(fake, root);
+let session = decodeSession("ses_unseeded");
+
+beforeEach(() => {
+  root = mkdtempSync(`${tmpdir()}/transcript-test-`);
+  register(root);
+  fake = new FakeOpenCode();
+  runtime = makeRuntime(fake, root);
+
+  session = decodeSession(
+    fake.seed({ title: "Chat", directory: root, metadata: {} }).id,
+  );
+  lines.length = 0;
+});
+
+afterEach(async () => {
+  await runtime.dispose();
+  rmSync(root, { recursive: true, force: true });
+});
+
+const page = () =>
+  runtime.runPromise(
+    Effect.flatMap(OpenCode, (oc) => read(oc, { session, limit: 40 })),
+  );
+
+/** A follower, and what it holds: each message as it was last sent. */
+const followed = async (options: Parameters<typeof follow>[2] = {}) => {
+  const sent: Array<TranscriptMessage> = [];
+  const held = new Map<string, TranscriptMessage>();
+  const ended: Array<string> = [];
+  const streams = fake.subscribers();
+
+  runtime.runFork(
+    Effect.flatMap(OpenCode, (oc) =>
+      follow(oc, session, options).pipe(
+        Stream.runForEach((message) =>
+          Effect.sync(() => {
+            sent.push(message);
+            held.set(message.id, message);
+          }),
+        ),
+      ),
+    ).pipe(Effect.catch((error) => Effect.sync(() => ended.push(error._tag)))),
+  );
+
+  await until(
+    () => fake.subscribers() >= streams + (options.live === true ? 2 : 1),
+  );
+
+  return { sent, held, ended };
+};
+
+const write = (
+  type: "user" | "assistant" | "synthetic",
+  text: string,
+  options: { readonly open?: boolean } = {},
+) => fake.write(session, type, text, options) ?? "";
+
+/** What OpenCode now has for a message, as its live text is laid over a read. */
+const rewrite = (message: string, ...content: ReadonlyArray<Schema.Json>) => {
+  const found = fake.sessions
+    .get(session)
+    ?.messages.find((each) => each.id === message);
+
+  if (found !== undefined) Object.assign(found, { content });
+};
+
+const words = (text: string) => ({ type: "text", text });
+
+const finish = (message: string, text: string) => {
+  rewrite(message, words(text));
+  fake.complete(session, message);
+};
+
+const said = (message: TranscriptMessage | undefined) => [
+  message?.text,
+  message?.unfinished ?? false,
+];
+
+test("a chat opened inside a reply gets it whole, with an after or without", async () => {
+  const asked = write("user", "q");
+  const reply = write("assistant", "Half a", { open: true });
+  const bare = await followed();
+  const after = await followed({ after: asked });
+
+  await until(() => after.held.has(reply) && bare.held.has(reply));
+  expect(said(after.held.get(reply))).toEqual(["Half a", true]);
+
+  finish(reply, "Half a reply, now whole");
+
+  for (const follower of [bare, after]) {
+    await until(() => follower.held.get(reply)?.unfinished !== true);
+    expect(said(follower.held.get(reply))).toEqual([
+      "Half a reply, now whole",
+      false,
+    ]);
+  }
+
+  // The finished message before it isn't sent again
+  expect(bare.held.has(asked)).toBe(false);
+});
+
+test("words are sent before their tools finish, then the same message whole", async () => {
+  write("user", "q");
+  const follower = await followed();
+  const reply = write("assistant", "Looking", { open: true });
+
+  const tool = (status: string) => ({
+    type: "tool",
+    id: "tool_1",
+    name: "bash",
+    state: { status },
+  });
+
+  rewrite(reply, words("Looking"), tool("running"));
+  fake.emit(session, "session.text.ended");
+
+  await until(() => follower.held.has(reply));
+  expect(said(follower.held.get(reply))).toEqual(["Looking", true]);
+  expect(follower.held.get(reply)?.parts).toEqual([tool("running")]);
+
+  rewrite(reply, words("Looking"), tool("completed"));
+  fake.complete(session, reply);
+
+  await until(() => follower.held.get(reply)?.unfinished !== true);
+  expect(follower.held.get(reply)?.parts).toEqual([tool("completed")]);
+});
+
+test("a read that fails after a turn's last message is tried again, with one line for each end of the failure", async () => {
+  write("user", "q");
+  const follower = await followed();
+
+  await delay(100);
+  fake.failNext(messagesRoute);
+
+  const reply = write("assistant", "the last reply");
+
+  await until(() => follower.held.has(reply));
+  await until(() => lines.length >= 2);
+  expect(lines.filter((line) => line.includes(session))).toHaveLength(2);
+});
+
+test("a message landing between the page and the follow is sent, given the page's after", async () => {
+  const asked = write("user", "q");
+  const before = await page();
+  const reply = write("assistant", "landed in between");
+  const follower = await followed({ after: before.messages[0]?.id });
+
+  await until(() => follower.held.has(reply));
+  expect(before.messages.map((each) => each.id)).toEqual([asked]);
+
+  // And one that holds it all is answered with nothing
+  const caughtUp = await followed({ after: reply });
+
+  await delay(100);
+  expect(caughtUp.sent).toEqual([]);
+});
+
+test("a notice landing after an unfinished reply doesn't end it", async () => {
+  write("user", "q");
+  const follower = await followed();
+  const reply = write("assistant", "Writing", { open: true });
+  const notice = write("synthetic", "a notice");
+
+  await until(() => follower.held.has(notice));
+  expect(said(follower.held.get(reply))).toEqual(["Writing", true]);
+  expect((await page()).messages.map(said)).toContainEqual(["Writing", true]);
+
+  finish(reply, "Writing, now whole");
+
+  await until(() => follower.held.get(reply)?.unfinished !== true);
+  expect(said(follower.held.get(reply))).toEqual(["Writing, now whole", false]);
+});
+
+test("a later turn ends a reply left unfinished", async () => {
+  const reply = write("assistant", "cut off", { open: true });
+
+  write("user", "go on");
+
+  expect((await page()).messages.map(said)).toContainEqual(["cut off", false]);
+
+  const follower = await followed({ after: reply });
+
+  await until(() => follower.sent.length === 1);
+});
+
+test("an after too far back, or gone, ends the follow saying so", async () => {
+  const first = write("user", "first");
+
+  for (let n = 0; n < 220; n++) write("assistant", `reply ${n}`);
+
+  for (const after of [first, "msg_gone"]) {
+    const follower = await followed({ after });
+
+    await until(() => follower.ended.length === 1);
+    expect(follower.ended).toEqual(["AfterNotFound"]);
+    expect(follower.sent).toEqual([]);
+  }
+});
+
+test("a live follower who joins midway has the words from before, and never fewer than it was sent", async () => {
+  write("user", "q");
+  const reply = write("assistant", "One", { open: true });
+  const follower = await followed({ live: true });
+
+  const delta = (ordinal: number, text: string) =>
+    fake.emit(session, "session.text.delta", {
+      assistantMessageID: reply,
+      ordinal,
+      delta: text,
+    });
+
+  await until(() => follower.held.has(reply));
+
+  rewrite(reply, words("One two"));
+  delta(0, " two");
+  await until(() => follower.held.get(reply)?.text === "One two");
+
+  // A later part starts while it follows: the first is still there
+  rewrite(reply, words("One two three"), words(""));
+  fake.emit(session, "session.text.ended", {
+    assistantMessageID: reply,
+    ordinal: 0,
+    text: "One two three",
+  });
+  fake.emit(session, "session.text.started", {
+    assistantMessageID: reply,
+    ordinal: 1,
+  });
+  rewrite(reply, words("One two three"), words("four"));
+  delta(1, "four");
+  await until(() => follower.held.get(reply)?.text === "One two three\nfour");
+
+  rewrite(reply, words("One two three"), words("four five"));
+  fake.complete(session, reply);
+  await until(() => follower.held.get(reply)?.unfinished !== true);
+
+  const lengths = follower.sent
+    .filter((each) => each.id === reply)
+    .map((each) => each.text.length);
+
+  expect(lengths).toEqual(lengths.toSorted((a, b) => a - b));
+  expect(follower.held.get(reply)?.text).toBe("One two three\nfour five");
 });
