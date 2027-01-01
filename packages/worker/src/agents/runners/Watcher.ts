@@ -203,12 +203,16 @@ export const make = Effect.gen(function* () {
         gatherCall(call).pipe(Effect.provideService(GitHubAccess, access)),
     });
 
-  /** Reads the pull request's change, then holds its card while its prompt still waits. */
+  /**
+   * Reads the pull request's change, then holds its card while its prompt still
+   * waits: `plain` when the server refuses one that carries the pull request.
+   */
   const holdPull = (
     session: string,
     permission: string,
     call: PermissionCall,
     hold: (detail: ReviewDetail) => Effect.Effect<boolean, unknown>,
+    plain: Effect.Effect<boolean, unknown>,
   ) =>
     Effect.gen(function* () {
       const { card, commits, diff } = yield* gathered(call);
@@ -229,11 +233,21 @@ export const make = Effect.gen(function* () {
           ...(diff !== "" && { diff }),
           pull: card,
           machine: identity.machine,
-        });
+        }).pipe(
+          // An older server takes no pull request, and a request is never lost.
+          // One that can't be reached is no refusal, so it's tried again
+          Effect.catchDefect((defect) =>
+            defect instanceof Unauthorized
+              ? Effect.logWarning(
+                  `The server refused ${session}'s pull request, so it's held as a plain card: ${defect.message}`,
+                ).pipe(Effect.andThen(plain))
+              : Effect.die(defect),
+          ),
+        );
       }).pipe(
         Effect.catchCause((cause) =>
           Effect.logWarning(
-            `Couldn't hold ${session}'s pull request`,
+            `Couldn't hold ${session}'s pull request, so it's tried again`,
             cause,
           ).pipe(Effect.as(false)),
         ),
@@ -861,7 +875,7 @@ export const make = Effect.gen(function* () {
           ? asked
           : Struct.assign(asked, { repository });
 
-      const card = (detail?: ReviewDetail) =>
+      const card = (detail?: ReviewDetail, shown = context) =>
         Option.isNone(owner)
           ? Effect.succeed(false)
           : held
@@ -869,15 +883,15 @@ export const make = Effect.gen(function* () {
                 key: keyOf(session, permission.id),
                 kind: "permission",
                 coordinator: owner.value.coordinator,
-                ...(context === undefined
+                ...(shown === undefined
                   ? {
                       title: `${title} asks: ${permission.title}`,
                       summary: `${permission.title}\nPermission ${permission.id}`,
                     }
                   : {
-                      title: permissionTitle(context),
-                      summary: permissionSummary(context),
-                      permission: context,
+                      title: permissionTitle(shown),
+                      summary: permissionSummary(shown),
+                      permission: shown,
                     }),
                 ...(detail !== undefined && { detail }),
                 choices: [],
@@ -892,15 +906,36 @@ export const make = Effect.gen(function* () {
                 }),
               );
 
-      const call =
-        permission.request === undefined
-          ? undefined
-          : pullCallOf(permission.request);
+      const request = permission.request;
+      const call = request === undefined ? undefined : pullCallOf(request);
 
       // Its card waits on GitHub, which nothing else waits for
-      if (call !== undefined && Option.isSome(owner))
-        yield* Queue.offer(pulls, holdPull(session, permission.id, call, card));
-      else if (!(yield* card())) {
+      if (request !== undefined && call !== undefined && Option.isSome(owner)) {
+        // Today's card, with the call's own words, and still only the user's
+        const plain = read(
+          session,
+          Struct.assign(request, {
+            metadata: Struct.omit(request.metadata ?? {}, ["call"]),
+          }),
+          title,
+          seen.directory ?? "",
+        ).pipe(
+          Effect.flatMap((today) =>
+            card(
+              undefined,
+              Struct.assign(today, {
+                required: true,
+                ...(repository !== undefined && { repository }),
+              }),
+            ),
+          ),
+        );
+
+        yield* Queue.offer(
+          pulls,
+          holdPull(session, permission.id, call, card, plain),
+        );
+      } else if (!(yield* card())) {
         const withheld = new Set(next.held);
 
         withheld.delete(permission.id);

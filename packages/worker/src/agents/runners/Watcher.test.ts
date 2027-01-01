@@ -31,6 +31,7 @@ import { Service as HeldService } from "@upkeep/api/held/Service";
 import { maxPatchBytes } from "@upkeep/api/held/Schema";
 import { approveLine } from "@upkeep/api/held/pull";
 import { CoordinatorId, type HeldId, SessionId } from "@upkeep/api/ids";
+import { Unauthorized } from "@upkeep/api/infra/Schema";
 import { Session } from "@upkeep/api/sessions/Schema";
 import { Service as SessionsService } from "@upkeep/api/sessions/Service";
 import { OpenCode } from "@upkeep/opencode-client/Client";
@@ -1768,6 +1769,69 @@ test("a call that doesn't decode gets the plain permission card", async () => {
 
   expect(item?.permission?.pull).toBeUndefined();
   expect(item?.permission?.code).toBe("the short preview");
+
+  await base.dispose();
+});
+
+test("a server that refuses the pull request gets today's card, still only the user's, and one that can't be reached is tried with it again", async () => {
+  const { base, session, recording } = hearing();
+  const carried: Array<boolean> = [];
+
+  const failures = [
+    new Error("The server can't be reached"),
+    new Unauthorized({ message: "Hand a pull request in as `pull`" }),
+  ];
+
+  const { pass, cards } = await base.runPromise(
+    Effect.gen(function* () {
+      const real = yield* HeldService;
+
+      return yield* make.pipe(
+        Effect.provideService(
+          HeldService,
+          HeldService.of({
+            ...real,
+            hold: (input) =>
+              Effect.suspend(() => {
+                carried.push(input.detail !== undefined);
+
+                return input.detail === undefined
+                  ? real.hold(input)
+                  : Effect.die(failures.shift());
+              }),
+          }),
+        ),
+        Effect.provide(github(compared(new Response(patch)))),
+      );
+    }),
+  );
+
+  recording.known.add(session.id);
+  await base.runPromise(Effect.forkDetach(cards));
+  fake.raise(session.id, {
+    action: "gh.write pr_create o/r",
+    resources: ["gh_pr_create o/r"],
+    metadata: { command: "the short preview", call: opening },
+  });
+  await base.runPromise(pass);
+
+  const until = async (done: () => boolean) => {
+    while (!done()) await Bun.sleep(5);
+  };
+
+  await until(() => carried.length === 1);
+  await Bun.sleep(20);
+  await base.runPromise(TestClock.adjust("15 seconds"));
+  await until(() => carried.length === 3);
+
+  const [item] = await base.runPromise(held);
+
+  expect(carried).toEqual([true, true, false]);
+  expect(item?.permission).toMatchObject({
+    required: true,
+    code: "the short preview",
+  });
+  expect(item?.permission?.pull).toBeUndefined();
 
   await base.dispose();
 });
