@@ -722,10 +722,214 @@ const serverTool = (action: string) => {
   return { server, tool };
 };
 
+// A plain reload
+//
+// Home Assistant reading one integration, or one domain's YAML, again. None of
+// Core's own reloads takes it down. Only the forms here are let through, and
+// each excuses itself alone: the rest of a call or a line is judged as it was.
+
+/** Core's domains with a `reload` of their own. */
+const reloadDomains =
+  "(?:automation|bayesian|command_line|conversation|derivative|filter|" +
+  "generic_thermostat|google_assistant|group|history_stats|homekit|" +
+  "input_(?:boolean|button|datetime|number|select|text)|intent_script|knx|" +
+  "min_max|modbus|mqtt|person|python_script|rest|rest_command|scene|schedule|" +
+  "script|shell_command|statistics|template|timer|trend|universal|zone)";
+
+/** The reloads that take no target, each as its domain, then its service. */
+const ownReloads = [
+  [reloadDomains, "reload"],
+  ["homeassistant", "reload_(?:core_config|custom_templates)"],
+  ["frontend", "reload_themes"],
+  ["lovelace", "reload_resources"],
+] as const;
+
+const ownReload = new RegExp(
+  `^(?:${ownReloads.map((each) => each.join("\\.")).join("|")})$`,
+);
+
+/** What names one integration to reload. A group is any number of them. */
+const oneTarget = /^(?!(?:all|none)$|group\.|hassio)[\w.:-]+$/i;
+
+/** Whether each field names what to reload, and none of them more broadly. */
+const namesEntries = (fields: Readonly<Record<string, Schema.Json>>) =>
+  Object.entries(fields).every(
+    ([name, value]) =>
+      /^(?:entry|entity|device)_id$/.test(name) &&
+      [value]
+        .flat()
+        .every((each) => Predicate.isString(each) && oneTarget.test(each)),
+  );
+
+/** Whether `call_action`'s input is one reload, and says nothing else. */
+const callsReload = (fields: Readonly<Record<string, Schema.Json>>) => {
+  const { action, target = {}, data = {} } = fields;
+  const aimed = fieldsOf(target);
+  const given = fieldsOf(data);
+
+  if (
+    !Predicate.isString(action) ||
+    aimed === undefined ||
+    given === undefined ||
+    !Object.keys(fields).every((name) =>
+      /^(?:action|target|data|return_response)$/.test(name),
+    )
+  )
+    return false;
+
+  const named = [...Object.keys(aimed), ...Object.keys(given)].length;
+
+  return action === "homeassistant.reload_config_entry"
+    ? named > 0 && namesEntries(aimed) && namesEntries(given)
+    : named === 0 && ownReload.test(action);
+};
+
+/**
+ * Whether a tool only reloads: Home Assistant's tool for one entry, or a
+ * `call_action` of a reload whose action and resources name nothing else.
+ */
+const reloadsOnly = ({ action, resources, input }: KindRequest) => {
+  const { server, tool } = serverTool(action);
+  const [, namespace, access, named = ""] = toolAction.exec(action) ?? [];
+  const from = server ?? (access === "write" ? namespace : undefined);
+  const name = server === undefined ? named : tool;
+
+  if (from === undefined || !homeAssistantBridges.test(from)) return false;
+
+  const fields = fieldsOf(input);
+  let called: Schema.Json | undefined;
+
+  if (name === "config__reload_config_entry") {
+    if (
+      !homeAssistantServers.test(from) ||
+      fields === undefined ||
+      !Predicate.isString(fields["entry_id"]) ||
+      !namesEntries(fields)
+    )
+      return false;
+
+    called = fields["entry_id"];
+  } else if (
+    /(?:^|__)call_action$/.test(name) &&
+    fields !== undefined &&
+    callsReload(fields)
+  )
+    called = fields["action"];
+  else return false;
+
+  const says = [
+    name,
+    ...(Predicate.isString(called) ? [`${name} ${called}`] : []),
+  ].flatMap((each) => [`${from}_${each}`, `${from}.write ${each}`]);
+
+  return [action, ...resources].every(
+    (each) => each === "*" || says.includes(each),
+  );
+};
+
+/** The bridge's reload where a line runs it, whole and with nothing else given. */
+const bridgeReload = new RegExp(
+  "(?<=(?:^|[;&|(\\n])[ \\t]*)(ha-bridge(?: --socket[ =][\\w./-]+)?[ \\t]+)" +
+    `(?:${reloadDomains} reload|frontend reload-themes|lovelace reload-resources|` +
+    "homeassistant reload-(?:core-config|custom-templates|config-entry[ \\t]+([\\w:]+)))" +
+    "(?=[ \\t]*(?:$|[;&|)\\n]|\\d?>))",
+  "g",
+);
+
+/** A reload's REST address, up to where the address ends. */
+const restReload = new RegExp(
+  `((?:https?://|\\$\\{?\\w+\\}?)[^\\s"'\`<>|;&()#?]*/api/)(?:services/(?:${ownReloads
+    .map((each) => each.join("/"))
+    .join(
+      "|",
+    )})|config/config_entries/entry/(?!all/)\\w+/reload)(?=["']?(?:$|[\\s;&|)]))`,
+  "g",
+);
+
+/** The REST address that reloads whatever its body names. */
+const restReloadEntry =
+  /((?:https?:\/\/|\$\{?\w+\}?)[^\s"'`<>|;&()#?]*\/api\/)services\/homeassistant\/reload_config_entry(?=["']?(?:$|[\s;&|)]))/g;
+
+const decodeBody = Schema.decodeUnknownOption(
+  Schema.fromJsonString(InputFields),
+);
+
+/** Whether a `curl` posts one body that names what to reload, and no more. */
+const postsEntries = ({ words, expanded }: Command) => {
+  const bodies: Array<string> = [];
+  let addresses = 0;
+
+  for (let at = 1; at < words.length; at++) {
+    const word = words[at] ?? "";
+    const next = words[at + 1] ?? "";
+
+    if (/^(?:-s|-S|-f|-sS|-sf|-fsS|--silent|--fail|-XPOST)$/.test(word))
+      continue;
+
+    if (/^(?:-X|--request)$/.test(word) && next === "POST") at++;
+    else if (/^(?:-H|--header)$/.test(word)) at++;
+    else if (/^(?:-d|--data|--data-raw|--json)$/.test(word)) {
+      if (expanded.has(next)) return false;
+
+      bodies.push(next);
+      at++;
+    } else if (word.match(restReloadEntry) !== null) addresses++;
+    else return false;
+  }
+
+  const body = Option.getOrUndefined(decodeBody(bodies[0]));
+
+  return (
+    words[0] === "curl" &&
+    addresses === 1 &&
+    bodies.length === 1 &&
+    body !== undefined &&
+    Object.keys(body).length > 0 &&
+    namesEntries(body)
+  );
+};
+
+/** A line with each plain reload as an action that's harmless, to judge the rest. */
+const withoutReloads = (text: string) => {
+  const line = text
+    .replace(
+      bridgeReload,
+      (whole, bridge: string, entry: string | undefined) =>
+        entry === undefined || oneTarget.test(entry)
+          ? `${bridge}light toggle`
+          : whole,
+    )
+    .replace(restReload, "$1services/light/toggle");
+
+  const posts = commandsOf(line).filter(({ words }) =>
+    words.some((word) => word.match(restReloadEntry) !== null),
+  );
+
+  // Each address in the line is one of these, so none hides in a script
+  return posts.length === line.match(restReloadEntry)?.length &&
+    posts.every(postsEntries)
+    ? line.replace(restReloadEntry, "$1services/light/toggle")
+    : line;
+};
+
+const reloadsAside = (request: KindRequest) =>
+  isShell(request.action)
+    ? {
+        ...request,
+        command:
+          request.command === undefined
+            ? undefined
+            : withoutReloads(request.command),
+        resources: request.resources.map(withoutReloads),
+      }
+    : request;
+
 /** Whether a request might bring Home Assistant or a machine down. */
 const mayBringDown = (request: KindRequest, excused = false) => {
   const { action, input } = request;
   const { server, tool } = serverTool(action);
+
+  if (reloadsOnly(request)) return false;
 
   if (server !== undefined) {
     const said = `${tool} ${spoken(input ?? "")}`;
@@ -1924,15 +2128,17 @@ const spared = (text: string) => {
  * what only reads or can't be Home Assistant, which mustn't widen what lasts.
  */
 const readTheirs = (asked: KindRequest, excused: boolean) => {
+  const read = reloadsAside(asked);
+
   const request =
-    excused && isShell(asked.action)
+    excused && isShell(read.action)
       ? {
-          ...asked,
+          ...read,
           command:
-            asked.command === undefined ? undefined : spared(asked.command),
-          resources: asked.resources.map(spared),
+            read.command === undefined ? undefined : spared(read.command),
+          resources: read.resources.map(spared),
         }
-      : asked;
+      : read;
 
   const { action, command, resources, input } = request;
   const saves = savesConfig(request);
@@ -1982,7 +2188,7 @@ export const mayLast = (request: KindRequest) => {
   if (action === "external_directory")
     return resources.every((path) => lastingFolder(path) !== undefined);
 
-  return !mayBringDown(request);
+  return !mayBringDown(reloadsAside(request));
 };
 
 // Lasting answers
