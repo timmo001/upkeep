@@ -5,6 +5,7 @@ import {
   codeCap,
   literal,
   calledWith,
+  scriptedCall,
   permissionCard,
   permissionContext,
   permissionNotification,
@@ -550,6 +551,46 @@ const running = (name: string, state: Record<string, Schema.Json>) => [
     ],
   },
 ];
+
+test("what's sent for an answer for the rest of a script is certain, or nothing", () => {
+  const request = {
+    id: "per_1",
+    action: "gh.write pr_close 5",
+    resources: ["gh_pr_close 5"],
+    source: { id: "prt_1" },
+  };
+
+  const close = {
+    tool: "gh.pr_close",
+    status: "running",
+    input: { number: 5 },
+  };
+
+  const script = (
+    toolCalls: ReadonlyArray<Record<string, Schema.Json>>,
+    status = "running",
+  ) =>
+    running("execute", {
+      status,
+      input: { code: "" },
+      metadata: { toolCalls },
+    });
+
+  expect(scriptedCall(request, script([close]))).toEqual({
+    tool: "gh.pr_close",
+    input: { number: 5 },
+  });
+
+  expect(
+    [
+      // Over, one of two of a tool, beside one that runs others, and cut
+      script([close], "completed"),
+      script([close, close]),
+      script([close, { tool: "jobs.start", status: "running" }]),
+      script([{ ...close, input: { body: "a\u2026 [3 more chars]" } }]),
+    ].map((messages) => scriptedCall(request, messages)),
+  ).toEqual([undefined, undefined, undefined, undefined]);
+});
 
 test("what a lasting answer is named from is the asking call's own", () => {
   const asking = (action: string) => ({

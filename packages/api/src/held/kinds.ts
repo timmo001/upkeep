@@ -46,6 +46,28 @@ export interface KindRequest {
 export const isShell = (action: string) =>
   action === "shell" || action === "bash" || action === "shell.listed";
 
+/**
+ * Code Mode's tools that run whatever they're given, a tool, a command line or
+ * code, so "the same tool" would mean anything at all.
+ */
+const runsAnything =
+  /^(?:(?:aube|bun|mise|npm|pnpm|yarn)\.(?:run|exec)|jobs\.start|automation\.create|browse\.eval|system-bridge\.(?:run_command|hyprland_exec))$/;
+
+/** Whether a tool, as a script writes it, is one of them. */
+export const runsAnother = (tool: string) => runsAnything.test(tool);
+
+/**
+ * Whether an answer for the rest of a script may cover a call of `tool`, from
+ * the whole request: when it can't tell, it says no.
+ */
+export const coversScript = (
+  request: KindRequest & { readonly tool: string },
+) =>
+  !isShell(request.action) &&
+  !isShell(request.tool) &&
+  !runsAnother(request.tool) &&
+  mayLast(request);
+
 /** A Code Mode request: its namespace, its tool and what the tool acts on. */
 const toolAction = /^([a-z0-9-]+)\.(write|bot) ([a-z0-9_]+)(?: (.*))?$/s;
 

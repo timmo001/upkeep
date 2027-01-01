@@ -14,7 +14,13 @@ import type {
   PermissionRecord,
   PermissionReply,
 } from "@upkeep/api/held/Schema";
-import { calledWith, pullCallOf } from "@upkeep/api/held/permission-format";
+import { isShell } from "@upkeep/api/held/kinds";
+import {
+  calledWith,
+  fromScript,
+  pullCallOf,
+  scriptedCall,
+} from "@upkeep/api/held/permission-format";
 import type * as Held from "@upkeep/api/held/Service";
 import { type MachineId, RepoSlug, SessionId } from "@upkeep/api/ids";
 import { Clock, Duration, Effect, Option, Schema, Struct } from "effect";
@@ -55,6 +61,9 @@ const decodeReplied = Schema.decodeUnknownOption(Replied);
 const decodeOfSession = Schema.decodeUnknownOption(
   Schema.Struct({ sessionID: Schema.String }),
 );
+
+/** Longer than OpenCode waits to write a script's calls down. */
+const callsWritten = Duration.millis(400);
 
 /** A session's newest messages, and the one a request names when it's older. */
 export const spokenFor = Effect.fnUntraced(function* (
@@ -119,11 +128,19 @@ export const make = (options: {
 
     if (Option.isNone(session)) return undefined;
 
-    const called = calledWith(
-      request,
-      yield* spokenFor(oc, request.sessionID, request.source?.messageID),
-      directory ?? "",
-    );
+    const source = request.source?.messageID;
+    let messages = yield* spokenFor(oc, request.sessionID, source);
+
+    // OpenCode writes a script's calls down up to 100 ms late, so the one
+    // still showing may not be the one asking: it's read again once caught up.
+    // A shell's answer is never for a script, so it doesn't wait
+    if (!isShell(request.action) && fromScript(request, messages)) {
+      yield* Effect.sleep(callsWritten);
+      messages = yield* spokenFor(oc, request.sessionID, source);
+    }
+
+    const called = calledWith(request, messages, directory ?? "");
+    const scripted = scriptedCall(request, messages);
 
     // Read where it runs, which may not be the session's folder
     const folder =
@@ -143,6 +160,10 @@ export const make = (options: {
       }),
       ...(called.command !== undefined && { command: called.command }),
       ...(called.input !== undefined && { input: called.input }),
+      ...(scripted !== undefined && {
+        input: scripted.input,
+        scriptTool: scripted.tool,
+      }),
       ...(called.workdir !== "" && { workdir: called.workdir }),
       request: request.id,
       session: session.value,

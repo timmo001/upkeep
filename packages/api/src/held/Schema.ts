@@ -146,6 +146,24 @@ export type LastingChoice = typeof LastingChoice.Type;
 
 export const isLasting = Schema.is(LastingChoice);
 
+/**
+ * The card's choice that covers the same tool until its script ends. It isn't
+ * a lasting answer, and is the user's alone as one is.
+ */
+export const scriptChoice = "allow-script";
+
+/** What an answer's `standing` starts with when a script's answer gave it. */
+const scriptStanding = "script:";
+
+export const scriptStandingOf = (held: string) => `${scriptStanding}${held}`;
+
+/** Whether an answer was given by one for a script, not by a saved answer. */
+export const isScriptStanding = (standing: string) =>
+  standing.startsWith(scriptStanding);
+
+/** What every surface says for a call a script's answer covered. */
+export const coveredByScript = "Covered by your answer for that script";
+
 /** What every lasting answer shares, for a card to say once. */
 export const lastingScope =
   "A lasting answer covers every machine, until you remove it in Settings.";
@@ -1017,6 +1035,12 @@ export const AskedPermission = Schema.Struct({
    * Git's config can send it elsewhere, or says what's pushed.
    */
   pushRepository: Schema.optionalKey(RepoSlug),
+  /**
+   * The tool as a script writes it, such as `gh.pr_close`: set only when the
+   * script in `call` is still running, the call that asked is certain and
+   * `input` is all of it.
+   */
+  scriptTool: Schema.optionalKey(Schema.NonEmptyString),
 });
 
 export interface AskedPermission extends Schema.Schema.Type<
