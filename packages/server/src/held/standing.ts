@@ -379,9 +379,13 @@ const limitedWords = (kinds: ReadonlyArray<string>) => {
     }),
   );
 
+  const pushing = main.some((kind) => /^shell git push\b| --push\b/.test(kind))
+    ? " Pushes only to your own repository, or one Upkeep tracks or the work names."
+    : "";
+
   return {
     what: `every ${label}`,
-    detail: `Any files and options, so it can overwrite files. ${theirs}${also === undefined ? "" : ` ${also}`} ${asksToo}`,
+    detail: `Any files and options, so it can overwrite files. ${theirs}${also === undefined ? "" : ` ${also}`}${pushing} ${asksToo}`,
   };
 };
 

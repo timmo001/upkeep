@@ -28,6 +28,10 @@ import {
 import { tmpdir } from "node:os";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { Service as HeldService } from "@upkeep/api/held/Service";
+import { limitedKinds } from "@upkeep/api/held/limited";
+import { UserGitHub } from "@upkeep/server/github/UserGitHub";
+import { trustOf } from "@upkeep/server/held/trust";
+import { Repositories } from "@upkeep/server/repositories/Repositories";
 import { maxPatchBytes } from "@upkeep/api/held/Schema";
 import { approveLine } from "@upkeep/api/held/pull";
 import { CoordinatorId, type HeldId, SessionId } from "@upkeep/api/ids";
@@ -300,6 +304,133 @@ test("a request says where a push to origin goes only when it can go nowhere els
   ]);
 
   await base.dispose();
+});
+
+test("the server trusts a checkout by the repository Git says it pushes to", async () => {
+  const checkout = `${realpathSync(root)}/trusted`;
+  const asked: Array<string | undefined> = [];
+
+  const git = (...args: Array<string>) =>
+    execFileSync("git", ["-C", checkout, ...args]);
+
+  mkdirSync(checkout, { recursive: true });
+  execFileSync("git", ["init", "--quiet", "-b", "main", checkout]);
+  git("remote", "add", "origin", "git@github.com:timmo001/app.git");
+
+  const { base, relay, recording } = hearing((real) => (input) => {
+    asked.push(input.pushRepository);
+
+    return real.asked(input);
+  });
+
+  const inside = fake.seed({
+    title: "v",
+    directory: checkout,
+    metadata: { upkeep: { key: "v", title: "v" } },
+  });
+
+  recording.known.add(inside.id);
+
+  const { pass } = await base.runPromise(relay);
+
+  fake.ask(inside.id, "Run git push");
+  await base.runPromise(pass);
+  await base.dispose();
+
+  const [pushRepository] = asked;
+
+  /** What the server makes of that repository, and so what `git push` gets. */
+  const judged = async (
+    listed: ReadonlyArray<string>,
+    found: { readonly fork: boolean; readonly owner: string },
+  ) => {
+    const trust = await Effect.runPromise(
+      Effect.gen(function* () {
+        const client = yield* GitHub;
+
+        return yield* trustOf(
+          { pushRepository, command: "git push" },
+          undefined,
+        ).pipe(
+          Effect.provideService(Repositories, {
+            list: Effect.succeed(
+              listed.map((slug) => ({
+                name: "app",
+                path: checkout,
+                slug,
+                aliases: [],
+              })),
+            ),
+          }),
+          Effect.provideService(UserGitHub, {
+            available: Effect.succeed(true),
+            login: Effect.succeed("Timmo001"),
+            use: (run) => run(client).pipe(Effect.orDie),
+          }),
+        );
+      }).pipe(
+        Effect.provide(
+          layerHttpClient({ token: Redacted.make("token") }).pipe(
+            Layer.provide(
+              Layer.succeed(
+                HttpClient.HttpClient,
+                HttpClient.make((request) =>
+                  Effect.succeed(
+                    HttpClientResponse.fromWeb(
+                      request,
+                      Response.json({
+                        fork: found.fork,
+                        owner: { login: found.owner },
+                      }),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            Layer.provide(BunServices.layer),
+          ),
+        ),
+      ),
+    );
+
+    return {
+      ...trust,
+      offered: limitedKinds({
+        action: "shell",
+        command: "git push origin main",
+        resources: [],
+        directory: checkout,
+        repository: pushRepository,
+        pushRepository,
+        ...trust,
+      }),
+    };
+  };
+
+  const own = { fork: false, owner: "timmo001" };
+  const push = ["shell git push"];
+
+  expect(pushRepository).toBe("timmo001/app");
+  expect(await judged([], own)).toEqual({
+    tracked: false,
+    originOwn: true,
+    offered: push,
+  });
+  expect(await judged(["timmo001/app"], { ...own, fork: true })).toEqual({
+    tracked: true,
+    originOwn: false,
+    offered: push,
+  });
+
+  for (const other of [
+    { ...own, fork: true },
+    { ...own, owner: "someone" },
+  ])
+    expect(await judged(["timmo001/other"], other)).toEqual({
+      tracked: false,
+      originOwn: false,
+      offered: undefined,
+    });
 });
 
 test("limit 6: when Upkeep can't be asked, the prompt asks", async () => {

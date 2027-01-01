@@ -294,6 +294,8 @@ interface Line {
   place: ReturnType<typeof placeOf>;
   /** The folder is the agent's own, or a repository Upkeep tracks. */
   readonly trusted: boolean;
+  /** A push from there may be covered: tracked, or its own and the user's. */
+  readonly mayPush: boolean;
   /** The line is this one command. */
   readonly alone: boolean;
 }
@@ -329,6 +331,11 @@ const asksAbout = (name: string, args: ReadonlyArray<string>) => {
     : undefined;
 };
 
+/** A vetted command that sends commits somewhere. */
+const publishes = (name: string, args: ReadonlyArray<string>) =>
+  (name === "git" && args[0] === "push") ||
+  (name === "dot" && args.includes("--push"));
+
 /** A command as what an answer covers. */
 const covered = (command: ReadonlyArray<string>, line: Line) => {
   const run = inside(command);
@@ -356,6 +363,8 @@ const covered = (command: ReadonlyArray<string>, line: Line) => {
 
   if (vetted.has(name)) {
     if (runsFolder.has(name) && !line.trusted) return undefined;
+
+    if (publishes(name, args) && !line.mayPush) return undefined;
 
     const kind = line.place && lastingCommand(run, line.place);
 
@@ -402,11 +411,17 @@ const folderOf = (request: KindRequest) =>
 const lineOf = (
   request: KindRequest,
   commands: ReadonlyArray<ReadonlyArray<string>>,
-): Line => ({
-  place: folderOf(request),
-  trusted: placeOf(request) !== undefined || request.tracked === true,
-  alone: commands.length === 1,
-});
+): Line => {
+  const own = placeOf(request) !== undefined;
+  const tracked = request.tracked === true;
+
+  return {
+    place: folderOf(request),
+    trusted: own || tracked,
+    mayPush: tracked || (own && request.originOwn === true),
+    alone: commands.length === 1,
+  };
+};
 
 const programsOf = (request: KindRequest) => {
   const commands = commandsIn(request);
@@ -552,6 +567,9 @@ const whyNotLine = (request: KindRequest) => {
 
   if (asksAbout(name, args) !== undefined)
     return `Upkeep doesn't know \`${name}\`, so asking it for help is only allowed as a line's one command`;
+
+  if (publishes(name, args) && !line.mayPush)
+    return "a push publishes, and this repository isn't your own, tracked by Upkeep or named by the work";
 
   if (vetted.has(name) && line.place === undefined)
     return `\`${name}\` runs here from a folder that's no project, such as your home folder`;

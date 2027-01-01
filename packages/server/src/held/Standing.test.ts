@@ -310,7 +310,9 @@ test("limit 2: only the user's own answer is saved", async () => {
 
 test("limit 3: always is that kind in the project, only is the exact command, wider ones come below Deny", async () => {
   const { card } = await run(
-    ask(shell("git push origin main", { workRepos: [app, lib] })),
+    ask(
+      shell("git push origin main", { workRepos: [app, lib], tracked: true }),
+    ),
   );
 
   expect(card.choices.map((choice) => [choice.id, choice.label])).toEqual([
@@ -329,7 +331,7 @@ test("limit 3: always is that kind in the project, only is the exact command, wi
     undefined,
     "Only these exact words, from the same folder.",
     undefined,
-    `${forAWhile} ${asksToo}`,
+    `${forAWhile} Pushes only to your own repository, or one Upkeep tracks or the work names. ${asksToo}`,
     undefined,
     undefined,
     "Also asks Machines to put it in every agent's rules.",
@@ -377,13 +379,14 @@ test("limit 3: always is that kind in the project, only is the exact command, wi
   const said = `Stakes: ${lastingScope}\n`;
   const outside = () => Struct.omit(shell("make all"), ["repository", "root"]);
 
-  expect(await inbox(shell("git push origin main"), { permission })).toContain(
+  // Tracked, so the push has its answer for a while and no line saying why not
+  const push = shell("git push origin main", { tracked: true });
+
+  expect(await inbox(push, { permission })).toContain(
     `Stopped: Worker is waiting on this permission\n${said}\n- [ ] Allow once\n`,
   );
   // A request the worker read no context for
-  expect(await inbox(shell("git push origin main"))).toContain(
-    `${said}\n- [ ] Allow once\n`,
-  );
+  expect(await inbox(push)).toContain(`${said}\n- [ ] Allow once\n`);
 
   for (const extra of [{ permission }, {}]) {
     const once = await inbox(outside(), extra);

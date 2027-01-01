@@ -35,6 +35,8 @@ export interface KindRequest {
   readonly pushRepository?: string | undefined;
   /** `workdir` is in a repository Upkeep tracks; only the server says so. */
   readonly tracked?: boolean | undefined;
+  /** `workdir` pushes to the user's own repository, no fork; server's alone. */
+  readonly originOwn?: boolean | undefined;
   /**
    * What OpenCode's "always" would save. Empty says nothing may be, as a tool
    * that always asks does; unset says nothing either way.

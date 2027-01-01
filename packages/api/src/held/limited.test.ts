@@ -310,6 +310,44 @@ test("bun and mise run what a folder holds, so only the agent's own or a tracked
   expect(elsewhere("git add -A", false)).toEqual(["shell git add"]);
 });
 
+test("a push is covered only from the user's own folder, or a tracked repository", () => {
+  const push = (
+    command: string,
+    more: { readonly tracked?: boolean; readonly originOwn?: boolean },
+    workdir = "/tmp/work",
+  ) => {
+    const request = {
+      action: "shell",
+      command,
+      resources: [],
+      directory: "/tmp/work",
+      workdir,
+      repository: "someone/app",
+      pushRepository: "someone/app",
+      ...more,
+    };
+
+    return limitedKinds(request) ?? whyNoLimited(request);
+  };
+
+  expect(push("git push origin main", { originOwn: true })).toEqual([
+    "shell git push",
+  ]);
+  expect(push("dot git commit -m x --push", { tracked: true })).toEqual([
+    "shell dot git commit --push",
+  ]);
+
+  for (const refused of [
+    push("git push origin main", {}),
+    push("dot git commit -m x --push", {}),
+    // The user's own, but not the agent's folder and not tracked
+    push("git push origin main", { originOwn: true }, "/home/someone/app"),
+  ])
+    expect(refused).toStartWith("a push publishes");
+
+  expect(push("dot git commit -m x", {})).toEqual(["shell dot git commit"]);
+});
+
 test("a program no list names is asked about only as the line's one command", () => {
   expect(shell("mytool --version")).toEqual(["help mytool"]);
   // Beside others it may just run, so there's no answer at all

@@ -495,7 +495,10 @@ A command is named as:
 - The everyday `git`, `bun` and `mise` commands a saved answer names, such as
   `git commit`, without needing a repository. Never one that forces or deletes.
   `bun` and `mise` run what a folder holds, so outside the agent's own folder
-  only in a repository Upkeep tracks.
+  only in a repository Upkeep tracks. A push publishes, so `git push` and
+  `dot git commit --push` count only in a repository Upkeep tracks or the work
+  names, or in the agent's own folder when `origin` is your own repository and no
+  fork. Elsewhere it's the exact answer only, and the card says why.
 - The commands of a program that only read or render: `termctrl markers`,
   `show`, `video` and `list`, never `start`, `send` or keys sent with `show`.
 - `--help` or `--version` on its own, `which` and `command -v`. Every such answer

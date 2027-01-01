@@ -38,6 +38,7 @@ import { Service as Sessions } from "@upkeep/api/sessions/Service";
 import { Effect, Layer, Stream, Struct } from "effect";
 import { SqlError } from "effect/sql";
 import { live, speaker } from "../sessions/speaker.ts";
+import { UserGitHub } from "../github/UserGitHub.ts";
 import { Repositories } from "../repositories/Repositories.ts";
 import { requireMachine, requireScope } from "../tokens/scope.ts";
 import { Asking } from "./Asking.ts";
@@ -52,6 +53,7 @@ import {
 import { place } from "./place.ts";
 import { announce, handIn, sayDropped, threadFor, threadUrl } from "./pull.ts";
 import { cardKey } from "./records.ts";
+import { trustOf } from "./trust.ts";
 
 const writers = ["worker", "plugin", "cli"] as const;
 
@@ -616,6 +618,7 @@ const asked = ServerRpcs.toLayerHandler(
     const coordinators = yield* Coordinators;
     const work = yield* Work;
     const repositories = yield* Repositories;
+    const user = yield* UserGitHub;
 
     return Effect.fn("Held.handlers.asked")(function* (input) {
       const caller = yield* requireScope("worker");
@@ -646,18 +649,15 @@ const asked = ServerRpcs.toLayerHandler(
               Effect.catchCause(() => Effect.succeed(undefined)),
             );
 
-      const pushed = input.pushRepository;
-
-      // Outside its own folder, an agent's tasks are only for a known repository
-      const tracked =
-        pushed !== undefined &&
-        (owned?.includes(pushed) === true ||
-          (yield* repositories.list).some((each) => each.slug === pushed));
+      const trust = yield* trustOf(input, owned).pipe(
+        Effect.provideService(Repositories, repositories),
+        Effect.provideService(UserGitHub, user),
+      );
 
       const kept = yield* held.asked({
         ...input,
         ...(owned !== undefined && { workRepos: owned }),
-        tracked,
+        ...trust,
         machine: caller.machine,
         ...(session !== undefined && {
           role: session.role,
