@@ -1723,8 +1723,7 @@ export class Chat extends LitElement {
       id === undefined ||
       connection === "refused" ||
       view.status === "loading" ||
-      view.status === "none" ||
-      view.filling
+      view.status === "none"
     )
       return;
 
@@ -1738,9 +1737,8 @@ export class Chat extends LitElement {
     pinned: boolean,
     place: Place | undefined,
   ) {
-    // One still being filled is read again from the start
-    if (view.status === "loading" || view.status === "none" || view.filling)
-      return;
+    // One still being filled is kept as it is, and filled from there
+    if (view.status === "loading" || view.status === "none") return;
 
     this.kept.delete(id);
     this.kept.set(id, {
@@ -1781,6 +1779,7 @@ export class Chat extends LitElement {
         ...view,
         session,
         status: "unreachable",
+        filling: false,
         catchingUp: false,
       }));
       this.movingConsumer.value?.refresh();
@@ -1826,15 +1825,32 @@ export class Chat extends LitElement {
         view.catchingUp === catchingUp ? view : { ...view, catchingUp },
       );
 
-    /** The rest of the first page is coming, so scrolling up doesn't ask for it too. */
+    /** The rest of the first page is coming: its place is held, and scrolling up doesn't ask for it too. */
     const filling = () => {
       if (this.following === id) this.loadingOlder = true;
+
+      this.revise(id, (view) => ({ ...view, filling: true }));
+    };
+
+    /** Where a held chat's older messages are still to be read from, when it was left before they came. */
+    const unread = () => {
+      if (this.following !== id) return undefined;
+
+      const { transcript, filling } = this.view;
+
+      return filling || transcript.messages.length < pageSize
+        ? transcript.older
+        : undefined;
     };
 
     const prepend = (page: Page | undefined) => {
       if (this.following === id && this.view.filling)
         this.prependOlder(id, page);
     };
+
+    /** The newest page read again, which leaves any older ones still on their way. */
+    const reread = (session: Session, page: Page) =>
+      loaded(session, page, this.view.filling);
 
     /** The session's own work, read after its messages. */
     const worked = (work: Work | undefined) =>
@@ -2045,6 +2061,10 @@ export class Chat extends LitElement {
       if (newest === undefined && !ended) {
         changed(session);
 
+        rest = unread();
+
+        if (rest !== undefined) filling();
+
         following = yield* follow(settledUpTo(onScreen()));
 
         // Says the machine answers, which a follow with nothing new doesn't
@@ -2082,7 +2102,7 @@ export class Chat extends LitElement {
               .transcript({ session: id, limit: firstSize, brief: true })
               .pipe(
                 Effect.tap((again) =>
-                  Effect.sync(() => loaded(session, again, false)),
+                  Effect.sync(() => reread(session, again)),
                 ),
                 Effect.ignore,
                 Effect.forkScoped,

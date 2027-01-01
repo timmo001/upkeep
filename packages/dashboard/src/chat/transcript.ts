@@ -194,8 +194,8 @@ export const prependPage = (transcript: Transcript, page: Page): Transcript => {
 /**
  * The newest page read again onto what was kept, such as when a session is
  * shown again: each message goes in oldest first, so known ones are replaced
- * and new ones appended. A page that doesn't reach back to anything kept
- * leaves a gap, so it replaces the lot.
+ * and new ones appended, and those before the oldest kept go in front. A page
+ * that doesn't reach back to anything kept leaves a gap, so it replaces the lot.
  */
 export const mergeLatest = (transcript: Transcript, page: Page): Transcript => {
   if (page.messages.length === 0) return transcript;
@@ -207,5 +207,16 @@ export const mergeLatest = (transcript: Transcript, page: Page): Transcript => {
 
   if (!reaches || transcript.messages.length === 0) return fromPage(page);
 
-  return page.messages.toReversed().reduce(applyMessage, transcript);
+  const ordered = page.messages.toReversed();
+
+  const start = ordered.findIndex(
+    (message) => message.id === transcript.messages[0]?.id,
+  );
+
+  if (start <= 0) return ordered.reduce(applyMessage, transcript);
+
+  return ordered.slice(start).reduce(applyMessage, {
+    messages: [...ordered.slice(0, start), ...transcript.messages],
+    older: page.next,
+  });
 };

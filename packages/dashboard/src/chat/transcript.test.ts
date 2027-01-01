@@ -176,6 +176,23 @@ propTest(
   }),
 );
 
+propTest(
+  "a newest page reaching further back than what is kept goes in front of it",
+  property(writes, (all) => {
+    const { messages } = apply(all);
+    const held = messages.slice(Math.floor(messages.length / 2));
+
+    const merged = mergeLatest(
+      { messages: held, older: held[0]?.id },
+      { messages: messages.toReversed(), next: undefined },
+    );
+
+    expect(merged.messages).toEqual(messages);
+
+    if (held.length < messages.length) expect(merged.older).toBeUndefined();
+  }),
+);
+
 test("a reply that gains its pictures replaces the one without", () => {
   const bare = message("a", "![shot](/tmp/shot.png)");
 
