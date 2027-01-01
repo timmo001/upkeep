@@ -88,9 +88,7 @@ const isTokens = Schema.is(
 
 /** What a step sent its model, or 0 for one that stopped before it counted any. */
 const promptOf = (tokens: Schema.Json | undefined) =>
-  isTokens(tokens)
-    ? tokens.input + tokens.cache.read + tokens.cache.write
-    : 0;
+  isTokens(tokens) ? tokens.input + tokens.cache.read + tokens.cache.write : 0;
 
 /**
  * What the last finished step sent its model, newest message first, or
