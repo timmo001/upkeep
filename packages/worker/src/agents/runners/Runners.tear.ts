@@ -189,9 +189,7 @@ const transcriptOf = (fake: FakeOpenCode, session: string) => {
     const unfinished =
       message.type === "assistant" &&
       message.completed === undefined &&
-      !all
-        .slice(index + 1)
-        .some((each) => each.type === "user" || each.type === "assistant");
+      !all.slice(index + 1).some((each) => each.type === "assistant");
 
     const text =
       message.type === "assistant"
@@ -662,11 +660,14 @@ const perform = async (app: App, a: Act): Promise<Reply> => {
     case "finish": {
       const session = sessionOf(app, a.n);
 
+      // OpenCode settles a reply as the next one starts, so only the newest
+      // can finish
       const found = messagesOf(app.fake, session).findLast(
-        (each) => each.type === "assistant" && each.completed === undefined,
+        (each) => each.type === "assistant",
       );
 
-      if (found === undefined) return { ...base, result: "none" };
+      if (found === undefined || found.completed !== undefined)
+        return { ...base, result: "none" };
 
       Object.assign(found, {
         content: [
@@ -1174,10 +1175,10 @@ export default test<Act, State, { runners: typeof modelHost }>({
         choice<Act>({ op: "message", n: each.n, key }, 2),
       ),
       choice<Act>({ op: "write", n: each.n, who: "assistant" }, 2),
-      choice<Act>({ op: "write", n: each.n, who: "user" }),
+      choice<Act>({ op: "write", n: each.n, who: "user" }, 2),
       choice<Act>({ op: "write", n: each.n, who: "synthetic" }),
-      choice<Act>({ op: "open", n: each.n }),
-      choice<Act>({ op: "finish", n: each.n }),
+      choice<Act>({ op: "open", n: each.n }, 2),
+      choice<Act>({ op: "finish", n: each.n }, 2),
       choice<Act>({ op: "compact", n: each.n }),
       choice<Act>({ op: "stop", n: each.n }),
       choice<Act>({ op: "ask", n: each.n }, 2),

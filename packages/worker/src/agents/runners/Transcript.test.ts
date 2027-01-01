@@ -433,16 +433,20 @@ test("a notice landing after an unfinished reply doesn't end it", async () => {
   expect(said(follower.held.get(reply))).toEqual(["Writing, now whole", false]);
 });
 
-test("a later turn ends a reply left unfinished", async () => {
+test("a later reply ends a reply left unfinished, and a user's message doesn't", async () => {
   const reply = write("assistant", "cut off", { open: true });
 
   write("user", "go on");
+
+  expect((await page()).messages.map(said)).toContainEqual(["cut off", true]);
+
+  write("assistant", "going on");
 
   expect((await page()).messages.map(said)).toContainEqual(["cut off", false]);
 
   const follower = await followed({ after: reply });
 
-  await until(() => follower.sent.length === 1);
+  await until(() => follower.sent.length === 2);
 });
 
 test("an after too far back, or gone, ends the follow saying so", async () => {
@@ -552,6 +556,9 @@ test("one message read by its id says when it's unfinished, or that it isn't the
   expect(await read("msg_gone")).toEqual(["MessageNotFound"]);
 
   write("user", "go on");
+  expect(await read(reply)).toEqual(["Half", true]);
+
+  write("assistant", "going on");
   expect(await read(reply)).toEqual(["Half", false]);
 });
 

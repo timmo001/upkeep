@@ -179,11 +179,13 @@ export const toTranscript = (
     });
   });
 
-/** Only a later turn of one of these shows that a reply still open has ended. */
-const isTurn = (message: Wire.MessageInfo) =>
-  message.type === "user" || message.type === "assistant";
+/**
+ * Only a later reply shows that one still open has ended: a user's message
+ * can land while one is being written.
+ */
+const isReply = (message: Wire.MessageInfo) => message.type === "assistant";
 
-/** Still being written; `later` is whether a turn follows it. */
+/** Still being written; `later` is whether a reply follows it. */
 const isUnfinished = (message: Wire.MessageInfo, later: boolean) =>
   message.type === "assistant" &&
   message.time.completed === undefined &&
@@ -191,7 +193,7 @@ const isUnfinished = (message: Wire.MessageInfo, later: boolean) =>
 
 /**
  * Won't change again, so a follow needn't read it again. A failed reply may
- * be tried again under its id until another turn follows it.
+ * be tried again under its id until another reply follows it.
  */
 const isFinal = (message: Wire.MessageInfo, later: boolean) =>
   message.type !== "assistant" ||
@@ -236,7 +238,7 @@ export const read = Effect.fn("Transcript.read")(function* (
     for (const message of page.messages) {
       const shown = passed ? shownAs(message, later) : Option.none();
 
-      later ||= isTurn(message);
+      later ||= isReply(message);
       passed ||= message.id === input.before;
 
       if (Option.isSome(shown)) found.push(shown.value);
@@ -279,7 +281,7 @@ export const one = Effect.fn("Transcript.one")(function* (
     ),
   );
 
-  // Only one still open needs to know whether a turn followed it
+  // Only one still open needs to know whether a reply followed it
   const later =
     isUnfinished(message, false) &&
     !(yield* newer(oc, input.session, message.id)).fresh.some(
@@ -345,7 +347,7 @@ const triggers = (oc: OpenCode["Service"], session: string) =>
 /** A follow's look reads this many pages back for its mark, and no further. */
 const followPages = 5;
 
-/** A message with whether a turn follows it. */
+/** A message with whether a reply follows it. */
 interface Placed {
   readonly message: Wire.MessageInfo;
   readonly later: boolean;
@@ -382,7 +384,7 @@ const newer = Effect.fnUntraced(function* (
       if (reached && isFinal(message, later)) return { fresh, found: true };
 
       fresh.push({ message, later });
-      later ||= isTurn(message);
+      later ||= isReply(message);
     }
 
     cursor = page.next;
@@ -414,7 +416,7 @@ const lastFinished = Effect.fnUntraced(function* (
       if (later) break;
     }
 
-    later ||= isTurn(message);
+    later ||= isReply(message);
   }
 
   return mark;
