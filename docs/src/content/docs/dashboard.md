@@ -428,10 +428,11 @@ review posted as you or the bot, a close with a comment included, and opening or
 editing a pull request. Issues aren't comments. The server decides
 from the whole request, and when it can't tell, it's yours. A call that plainly
 names something harmless, such as `light.turn_on`, still goes to a coordinator.
-So does a plain reload: one integration by its entry, entity or device, or one of
-Home Assistant's own, such as `automation.reload`. Restarting, `reload_all`, the
-Supervisor, and reloading by area, floor or label stay yours, as does a line that
-reloads and does one of those.
+So does a plain reload: one integration by its entry or entity, or one of
+Home Assistant's own, such as `automation.reload`. In a shell it counts only
+when the whole line is one `ha-bridge` reload or one simple `curl` of one.
+Restarting, `reload_all`, the Supervisor, reloading by device, area, floor or
+label, and a line that does more than reload stay yours.
 
 A request that's yours alone comes
 straight to you and its card says why. It offers only **Allow once** and

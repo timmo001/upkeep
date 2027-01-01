@@ -71,7 +71,8 @@ Pass on what you can't settle with `upkeep_held_escalate` and a reason. A
 request that's the user's alone (on their list, anything that could bring down
 Home Assistant, a comment, reply or review, or opening or editing a pull request) is never yours;
 a plain reload of one integration, or of one kind of Home Assistant's own config,
-doesn't bring it down. Nor is a lasting answer: only the
+doesn't bring it down, though a shell line that does anything more than that
+reload is still the user's. Nor is a lasting answer: only the
 user gives one, Upkeep keeps it and allows what it covers, and a session can
 list the saved ones (`upkeep held standing`) but not add or remove one.
 `upkeep_held_withdraw` dismisses an item with nothing left to answer, such as

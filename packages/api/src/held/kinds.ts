@@ -726,8 +726,9 @@ const serverTool = (action: string) => {
 // A plain reload
 //
 // Home Assistant reading one integration, or one domain's YAML, again. None of
-// Core's own reloads takes it down. Only the forms here are let through, and
-// each excuses itself alone: the rest of a call or a line is judged as it was.
+// Core's own reloads takes it down. Only the forms here are let through: a tool
+// call that asks for that and nothing else, or a shell line that's one whole, as
+// written. Any other line is judged as if reloads weren't known here.
 
 /** Core's domains with a `reload` of their own. */
 const reloadDomains =
@@ -750,39 +751,38 @@ const ownReload = new RegExp(
 );
 
 /** What names one integration to reload. A group is any number of them. */
-const oneTarget = /^(?!(?:all|none)$|group\.|hassio)[\w.:-]+$/i;
+const oneTarget = /^(?!(?:all|none)$|group\.|hassio)\w[\w.:-]*$/i;
 
-/** Whether each field names what to reload, and none of them more broadly. */
-const namesEntries = (fields: Readonly<Record<string, Schema.Json>>) =>
-  Object.entries(fields).every(
-    ([name, value]) =>
-      /^(?:entry|entity|device)_id$/.test(name) &&
-      [value]
-        .flat()
-        .every((each) => Predicate.isString(each) && oneTarget.test(each)),
-  );
+const isOneTarget = (value: Schema.Json | undefined) =>
+  Predicate.isString(value) && oneTarget.test(value);
 
 /** Whether `call_action`'s input is one reload, and says nothing else. */
 const callsReload = (fields: Readonly<Record<string, Schema.Json>>) => {
-  const { action, target = {}, data = {} } = fields;
-  const aimed = fieldsOf(target);
-  const given = fieldsOf(data);
+  const { action, target, data, return_response: returns, ...more } = fields;
+  const aimed = fieldsOf(target ?? {});
+  const given = fieldsOf(data ?? {});
 
   if (
     !Predicate.isString(action) ||
     aimed === undefined ||
     given === undefined ||
-    !Object.keys(fields).every((name) =>
-      /^(?:action|target|data|return_response)$/.test(name),
-    )
+    !(returns === undefined || Predicate.isBoolean(returns)) ||
+    Object.keys(more).length > 0
   )
     return false;
 
-  const named = [...Object.keys(aimed), ...Object.keys(given)].length;
+  const named = [...Object.entries(aimed), ...Object.entries(given)];
 
-  return action === "homeassistant.reload_config_entry"
-    ? named > 0 && namesEntries(aimed) && namesEntries(given)
-    : named === 0 && ownReload.test(action);
+  if (action !== "homeassistant.reload_config_entry")
+    return named.length === 0 && ownReload.test(action);
+
+  const [[name, value] = [], ...others] = named;
+
+  return (
+    (name === "entry_id" || name === "entity_id") &&
+    others.length === 0 &&
+    isOneTarget(value)
+  );
 };
 
 /**
@@ -804,8 +804,8 @@ const reloadsOnly = ({ action, resources, input }: KindRequest) => {
     if (
       !homeAssistantServers.test(from) ||
       fields === undefined ||
-      !Predicate.isString(fields["entry_id"]) ||
-      !namesEntries(fields)
+      Object.keys(fields).join() !== "entry_id" ||
+      !isOneTarget(fields["entry_id"])
     )
       return false;
 
@@ -828,102 +828,130 @@ const reloadsOnly = ({ action, resources, input }: KindRequest) => {
   );
 };
 
-/** The bridge's reload where a line runs it, whole and with nothing else given. */
+// A shell line is read whole, as written, by what it may hold rather than by
+// what it may not: whatever isn't here makes it an ordinary line to judge.
+
+/** A word the shell takes as it is: bare, or quoted with nothing escaped. */
+const plainWord = String.raw`(?:'[^']*'|"[^"\\${"`"}]*"|[\w./:-]+)`;
+
+const plainLine = new RegExp(`^${plainWord}(?: +${plainWord})*$`);
+
+const plainWords = new RegExp(plainWord, "g");
+
+/** The redirects that may end it, which write nothing. */
+const quietEnd = /(?: +(?:2>&1|[12]?> *\/dev\/null))+$/;
+
+/** What a word says, when the shell expands nothing in it. */
+const literal = (word: string) =>
+  word.startsWith('"') && word.includes("$")
+    ? undefined
+    : word.replace(/^(["'])(.*)\1$/, "$2");
+
 const bridgeReload = new RegExp(
-  "(?<=(?:^|[;&|(\\n])[ \\t]*)(ha-bridge(?: --socket[ =][\\w./-]+)?[ \\t]+)" +
-    `(?:${reloadDomains} reload|frontend reload-themes|lovelace reload-resources|` +
-    "homeassistant reload-(?:core-config|custom-templates|config-entry[ \\t]+([\\w:]+)))" +
-    "(?=[ \\t]*(?:$|[;&|)\\n]|\\d?>))",
-  "g",
+  `^ha-bridge +(?:${reloadDomains} +reload|frontend +reload-themes|lovelace +reload-resources|` +
+    "homeassistant +reload-(?:core-config|custom-templates|config-entry +(?<entry>[\\w.:-]+)))$",
 );
 
-/** A reload's REST address, up to where the address ends. */
-const restReload = new RegExp(
-  `((?:https?://|\\$\\{?\\w+\\}?)[^\\s"'\`<>|;&()#?]*/api/)(?:services/(?:${ownReloads
+/** The REST addresses of a reload that takes no target, or names it itself. */
+const reloadAddress = new RegExp(
+  String.raw`^https?://[\w.-]+(?::\d+)?/api/(?:services/(?:${ownReloads
     .map((each) => each.join("/"))
-    .join(
-      "|",
-    )})|config/config_entries/entry/(?!all/)\\w+/reload)(?=["']?(?:$|[\\s;&|)]))`,
-  "g",
+    .join("|")})|config/config_entries/entry/(?<entry>[^/]+)/reload)$`,
 );
 
 /** The REST address that reloads whatever its body names. */
-const restReloadEntry =
-  /((?:https?:\/\/|\$\{?\w+\}?)[^\s"'`<>|;&()#?]*\/api\/)services\/homeassistant\/reload_config_entry(?=["']?(?:$|[\s;&|)]))/g;
+const entryAddress =
+  /^https?:\/\/[\w.-]+(?::\d+)?\/api\/services\/homeassistant\/reload_config_entry$/;
 
-const decodeBody = Schema.decodeUnknownOption(
-  Schema.fromJsonString(InputFields),
-);
+const noTarget = /^ *\{ *\} *$/;
 
-/** Whether a `curl` posts one body that names what to reload, and no more. */
-const postsEntries = ({ words, expanded }: Command) => {
-  const bodies: Array<string> = [];
-  let addresses = 0;
+/** One key once, as JSON that has it twice says two things. */
+const oneEntryBody = /^ *\{ *"(?:entry|entity)_id" *: *"([^"\\]*)" *\} *$/;
+
+/** A header that's only said: `@` would read it from a file. */
+const isHeader = (word: string) =>
+  /^"Authorization: Bearer \$[A-Za-z_]\w*"$/.test(word) ||
+  literal(word)?.startsWith("@") === false;
+
+/** Whether a `curl` posts one reload, with nothing but what that takes. */
+const curlReloads = (words: ReadonlyArray<string>) => {
+  let address: string | undefined;
+  let body: string | undefined;
+  let posts = false;
 
   for (let at = 1; at < words.length; at++) {
     const word = words[at] ?? "";
-    const next = words[at + 1] ?? "";
+    const next = words[at + 1];
 
-    if (/^(?:-s|-S|-f|-sS|-sf|-fsS|--silent|--fail|-XPOST)$/.test(word))
-      continue;
+    if (/^-[sSf]+$/.test(word)) continue;
 
-    if (/^(?:-X|--request)$/.test(word) && next === "POST") at++;
-    else if (/^(?:-H|--header)$/.test(word)) at++;
-    else if (/^(?:-d|--data|--data-raw|--json)$/.test(word)) {
-      if (expanded.has(next)) return false;
-
-      bodies.push(next);
+    if (word === "-X" && next === "POST") {
+      posts = true;
       at++;
-    } else if (word.match(restReloadEntry) !== null) addresses++;
-    else return false;
+    } else if (word === "-H" && next !== undefined && isHeader(next)) at++;
+    else if (
+      (word === "-d" || word === "--json") &&
+      body === undefined &&
+      next !== undefined
+    ) {
+      body = literal(next);
+
+      if (body === undefined) return false;
+
+      posts = true;
+      at++;
+    } else {
+      // A second address, or one the shell fills in, is another request
+      if (address !== undefined) return false;
+
+      address = literal(word);
+
+      if (address === undefined) return false;
+    }
   }
 
-  const body = Option.getOrUndefined(decodeBody(bodies[0]));
+  if (address === undefined || !posts) return false;
+
+  if (entryAddress.test(address))
+    return oneTarget.test(oneEntryBody.exec(body ?? "")?.[1] ?? "");
+
+  const found = reloadAddress.exec(address);
+  const entry = found?.groups?.["entry"];
 
   return (
-    words[0] === "curl" &&
-    addresses === 1 &&
-    bodies.length === 1 &&
-    body !== undefined &&
-    Object.keys(body).length > 0 &&
-    namesEntries(body)
+    found !== null &&
+    (entry === undefined || oneTarget.test(entry)) &&
+    (body === undefined || noTarget.test(body))
   );
 };
 
-/** A line with each plain reload as an action that's harmless, to judge the rest. */
-const withoutReloads = (text: string) => {
-  const line = text
-    .replace(
-      bridgeReload,
-      (whole, bridge: string, entry: string | undefined) =>
-        entry === undefined || oneTarget.test(entry)
-          ? `${bridge}light toggle`
-          : whole,
-    )
-    .replace(restReload, "$1services/light/toggle");
+/** Whether the whole of a line is one plain reload. */
+const isReloadCommand = (command: string) => {
+  const line = command.replace(quietEnd, "");
 
-  const posts = commandsOf(line).filter(({ words }) =>
-    words.some((word) => word.match(restReloadEntry) !== null),
-  );
+  // No control character: a newline starts another command
+  if (/\p{Cc}/u.test(command) || !plainLine.test(line)) return false;
 
-  // Each address in the line is one of these, so none hides in a script
-  return posts.length === line.match(restReloadEntry)?.length &&
-    posts.every(postsEntries)
-    ? line.replace(restReloadEntry, "$1services/light/toggle")
-    : line;
+  const words = line.match(plainWords) ?? [];
+
+  if (words[0] === "curl") return curlReloads(words);
+
+  const found = bridgeReload.exec(line);
+  const entry = found?.groups?.["entry"];
+
+  return found !== null && (entry === undefined || oneTarget.test(entry));
 };
 
-const reloadsAside = (request: KindRequest) =>
-  isShell(request.action)
-    ? {
-        ...request,
-        command:
-          request.command === undefined
-            ? undefined
-            : withoutReloads(request.command),
-        resources: request.resources.map(withoutReloads),
-      }
-    : request;
+/**
+ * Whether a request is a shell line that's one plain reload. OpenCode sends
+ * such a line as one resource, as written: any other shape isn't one.
+ */
+const reloadLine = ({ action, command, resources }: KindRequest) =>
+  isShell(action) &&
+  command !== undefined &&
+  resources.length === 1 &&
+  resources[0] === command &&
+  isReloadCommand(command);
 
 /** Whether a request might bring Home Assistant or a machine down. */
 const mayBringDown = (request: KindRequest, excused = false) => {
@@ -2166,17 +2194,17 @@ const readTheirs = (
   asked: KindRequest,
   excused: boolean,
 ): TheirReason | undefined => {
-  const read = reloadsAside(asked);
+  if (reloadLine(asked)) return undefined;
 
   const request =
-    excused && isShell(read.action)
+    excused && isShell(asked.action)
       ? {
-          ...read,
+          ...asked,
           command:
-            read.command === undefined ? undefined : spared(read.command),
-          resources: read.resources.map(spared),
+            asked.command === undefined ? undefined : spared(asked.command),
+          resources: asked.resources.map(spared),
         }
-      : read;
+      : asked;
 
   const { action, command, resources, input } = request;
   const saves = savesConfig(request);
@@ -2228,8 +2256,8 @@ export const whyTheirs = (request: KindRequest): TheirReason | undefined => {
   // A worker marks a pull request call as it does the user's list
   if (opensPull(request)) return "pull-request";
 
-  // Of the two, that it could bring Home Assistant down tells them more
-  return read === "home-assistant" ? read : "listed";
+  // What it is tells them more than that it's on their list
+  return read ?? "listed";
 };
 
 /**
@@ -2253,7 +2281,7 @@ export const mayLast = (request: KindRequest) => {
   if (action === "external_directory")
     return resources.every((path) => lastingFolder(path) !== undefined);
 
-  return !mayBringDown(reloadsAside(request));
+  return reloadLine(request) || !mayBringDown(request);
 };
 
 // Lasting answers

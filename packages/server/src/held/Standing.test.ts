@@ -216,7 +216,7 @@ test("a card says why it's the user's alone, whatever the worker says", async ()
     ],
     ["machine", shell("sudo reboot")],
     ["stops", shell("mise run stop")],
-    // Marked by OpenCode's side: its list, unless it's Home Assistant's too
+    // Marked by OpenCode's side: its list, unless what it is says more
     ["listed", marked("home-assistant_diagnostics__get_diagnostics")],
     ["listed", marked("home-assistant_config__reload_config_entry")],
     ["home-assistant", marked("home-assistant_config__delete_config_entry")],
@@ -224,6 +224,9 @@ test("a card says why it's the user's alone, whatever the worker says", async ()
       "home-assistant",
       shell("ha-bridge homeassistant restart", { required: true }),
     ],
+    ["machine", shell("sudo reboot", { required: true })],
+    ["stops", shell("mise run stop", { required: true })],
+    ["comment", shell("gh pr comment 1 --body hi", { required: true })],
   ];
 
   const reasons = await run(
