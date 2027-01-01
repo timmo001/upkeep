@@ -5,6 +5,7 @@
  * so far; a Dependabot adapter for .github/dependabot.yml fits the same
  * shape.
  */
+import { configFiles } from "@upkeep/api/github/dependencyFiles";
 import { Context, Effect, Layer, Option } from "effect";
 import type { DepsError, Policy } from "./Policy.ts";
 import * as Renovate from "./Renovate.ts";
@@ -32,8 +33,8 @@ const firstPresent =
 
 export const renovate: Adapter = {
   name: "renovate",
-  files: Renovate.configFiles,
-  detect: firstPresent(Renovate.configFiles),
+  files: configFiles,
+  detect: firstPresent(configFiles),
   read: Renovate.read,
 };
 

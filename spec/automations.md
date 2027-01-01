@@ -197,7 +197,7 @@ steps:
       timeBox: 30
 ---
 
-The overnight schedule sweeps every tracked repository; a push to a repository's default branch, or a by-hand run naming one, runs on that repository alone. Both are deferred to overnight and coalesced per repository (run-volume cut 3).
+The overnight schedule sweeps every tracked repository; a push to a repository's default branch, or a by-hand run naming one, runs on that repository alone. Both are deferred to overnight and coalesced per repository (run-volume cut 3). A push that changed no manifest, lock file or updater config fires nothing, and the rest wait for an hour with no other push to that repository, unless a sweep comes first.
 
 ## Prompt: fix-deps
 

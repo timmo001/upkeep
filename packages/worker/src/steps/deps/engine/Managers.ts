@@ -9,6 +9,7 @@
  * the versions uv.lock pins, and custom regex and jsonata managers read
  * whatever files a policy points them at.
  */
+import { filePatterns } from "@upkeep/api/github/dependencyFiles";
 import jsonata from "jsonata";
 import {
   Cause,
@@ -24,32 +25,6 @@ import * as Lockfiles from "./Lockfiles.ts";
 import type { CustomManager, Dependency, Policy } from "./Policy.ts";
 import { decodePyProject, requirementTables } from "./PyProject.ts";
 import { matchesPattern, settingsFor } from "./Rules.ts";
-
-/** Files each manager reads, as Renovate's default managerFilePatterns. */
-const filePatterns = {
-  npm: ["/(^|/)package\\.json$/"],
-  mise: [
-    "/(^|/)\\.?mise\\.toml$/",
-    "/(^|/)\\.?mise/config\\.toml$/",
-    "/(^|/)\\.config/mise\\.toml$/",
-    "/(^|/)\\.config/mise/config\\.toml$/",
-    "/(^|/)\\.rtx\\.toml$/",
-  ],
-  "github-actions": [
-    "/(^|/)(workflow-templates|\\.(?:github|gitea|forgejo)/(?:workflows|actions))/.+\\.ya?ml$/",
-    "/(^|/)action\\.ya?ml$/",
-  ],
-  "git-submodules": ["/(^|/)\\.gitmodules$/"],
-  dockerfile: [
-    "/(^|/|\\.)([Dd]ocker|[Cc]ontainer)file$/",
-    "/(^|/)([Dd]ocker|[Cc]ontainer)file[^/]*$/",
-  ],
-  "docker-compose": ["/(^|/)(?:docker-)?compose[^/]*\\.ya?ml$/"],
-  gomod: ["/(^|/)go\\.mod$/"],
-  gradle: ["/\\.gradle(\\.kts)?$/"],
-  pip_requirements: ["/(^|/)[\\w-]*requirements([-._]\\w+)?\\.(txt|pip)$/"],
-  pep621: ["/(^|/)pyproject\\.toml$/"],
-};
 
 /** mise's own locks of the tools it installs, which only mise writes. */
 const miseLocks = /(^|\/)\.mise\/locks\//;

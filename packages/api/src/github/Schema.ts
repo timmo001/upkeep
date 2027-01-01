@@ -47,6 +47,11 @@ export const Event = Schema.Struct({
   bot: Schema.Boolean,
   /** The run whose push this is an echo of, from the push's `Upkeep-Run` trailer. */
   madeBy: Schema.optionalKey(RunId),
+  /**
+   * Whether a push changed a file a dependency run looks at
+   * (`dependencyFiles.ts`); absent when the payload doesn't say what changed.
+   */
+  dependencies: Schema.optionalKey(Schema.Boolean),
   receivedAt: Instant,
 });
 

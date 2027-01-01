@@ -13,7 +13,9 @@
  * coalescing, a schedule's firing also merges into a waiting run a schedule
  * fired that would do the same (`repeats`); a time the definition's `when`
  * doesn't allow is deferred to the next one it does (fixes may run overnight,
- * reads wait); a
+ * reads wait); a dependency run a push fired waits for an hour with no other
+ * push, which merges into it and starts the hour again, and merges into a
+ * schedule's sweep that's still waiting; a
  * release burst waits to gather; then backoff defers an automation that
  * keeps failing or firing (a machine's `first-party` update is never held
  * back for firing too often, only for failing: a pushed fix must go live, and
@@ -178,6 +180,23 @@ export const isSerial = (definition: Definition) =>
 export const takesTurns = (definition: Definition) =>
   definition.steps.some((step) => Predicate.isTagged(step, "deps"));
 
+/** How long a repository goes without a push before the run its pushes made starts. */
+export const pushQuiet = Duration.hours(1);
+
+/** A push to the default branch of a repository whose dependencies a run updates: several in an evening cost one run. */
+export const waitsForQuiet = (definition: Definition, fired: Fired) =>
+  takesTurns(definition) &&
+  Predicate.isTagged(fired, "GitHub") &&
+  fired.event === "push";
+
+/** When that run may start, were this its repository's last push. */
+const afterQuiet = ({ automation, now, workTime }: GateInput) => {
+  const at = DateTime.addDuration(now, pushQuiet);
+  const { when } = automation.definition;
+
+  return workTime.allows(when, at) ? at : workTime.next(when, at);
+};
+
 /**
  * Whether a serial run with this coalescing key overlaps one of those already
  * working: the same key, or no key, which is a sweep of every repository.
@@ -261,18 +280,33 @@ export const gate: Gate = (input) => {
           DateTime.toEpochMillis(b.queuedAt) || a.id.localeCompare(b.id),
     );
 
+  const quiet = waitsForQuiet(definition, fired);
+
   const mergeable =
     (key === undefined
       ? undefined
       : waiting.find((run) => coalesceKey(definition, run.bindings) === key)) ??
-    waiting.find((run) => repeats(input, run));
+    waiting.find((run) => repeats(input, run)) ??
+    // The night's sweep of every repository, still waiting, covers this one
+    (quiet
+      ? waiting.find((run) => Predicate.isTagged(run.fired, "Schedule"))
+      : undefined);
 
   if (mergeable !== undefined)
-    return GateDecision.cases.Merged.make({ into: mergeable.id });
+    return GateDecision.cases.Merged.make({
+      into: mergeable.id,
+      // Another push starts the quiet again
+      ...(quiet &&
+        waitsForQuiet(definition, mergeable.fired) && {
+          until: afterQuiet(input),
+        }),
+    });
 
-  const timeUntil = input.workTime.allows(definition.when, now)
-    ? undefined
-    : input.workTime.next(definition.when, now);
+  const timeUntil = quiet
+    ? afterQuiet(input)
+    : input.workTime.allows(definition.when, now)
+      ? undefined
+      : input.workTime.next(definition.when, now);
 
   const gathered =
     definition.coalesce === "release-burst"

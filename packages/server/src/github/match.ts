@@ -10,6 +10,7 @@ import type { Definition, Trigger } from "@upkeep/api/automations/Schema";
 import type { AutomationId, RepoSlug } from "@upkeep/api/ids";
 import type { Event } from "@upkeep/api/github/Schema";
 import { Predicate } from "effect";
+import { takesTurns } from "../runs/gate.ts";
 
 /** Whether the repository has an open CI failure, for the workflow when the event names one. */
 export type OpenFailure = (
@@ -53,6 +54,9 @@ export const match = (
   openFailure: OpenFailure,
 ): ReadonlyArray<AutomationId> =>
   automations.flatMap((automation) =>
+    // A dependency run has nothing new to find in a push that changed none of
+    // the files it looks at
+    !(event.dependencies === false && takesTurns(automation)) &&
     automation.triggers.some(
       (trigger) =>
         Predicate.isTagged(trigger, "GitHub") &&

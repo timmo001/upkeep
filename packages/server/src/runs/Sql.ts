@@ -84,6 +84,7 @@ import {
   overlaps,
   readsEverything,
   takesTurns,
+  waitsForQuiet,
   supersedes,
   wasWanted,
 } from "./gate.ts";
@@ -581,6 +582,15 @@ const layerRuns = Layer.effect(
       const now = yield* DateTime.now;
       const workTime = yield* calendar.current;
       const id = RunId.make(yield* newId("run"));
+      let covered: ReadonlyArray<Run> = [];
+
+      const coveredBy: Closing = {
+        result: "cancelled",
+        summary: "The sweep of every repository covers it",
+        steps: 0,
+        outputs: [],
+        agent: false,
+      };
 
       const outcome = yield* sql
         .withTransaction(
@@ -626,6 +636,21 @@ const layerRuns = Layer.effect(
               workTime,
             });
 
+            // A sweep of every repository does what a push's waiting run would
+            covered =
+              Predicate.isTagged(input.fired, "Schedule") &&
+              (Predicate.isTagged(decision, "Queued") ||
+                Predicate.isTagged(decision, "Deferred")) &&
+              coalesceKey(definition, bindings) === undefined
+                ? open.filter(
+                    (run) =>
+                      !run.hold &&
+                      !tried.has(run.id) &&
+                      (run.state === "queued" || run.state === "deferred") &&
+                      waitsForQuiet(definition, run.fired),
+                  )
+                : [];
+
             const insert = (
               state: "queued" | "deferred",
               until: string | null,
@@ -652,7 +677,15 @@ const layerRuns = Layer.effect(
                     replaced !== undefined && Result.isSuccess(replaced)
                       ? sql`UPDATE runs SET merged = merged + 1, fired = ${encodeFired(input.fired)}, bindings = ${encodeBindings(bindings)}, steps = ${encodeSteps(replaced.success)}, fired_sha = ${bindings.sha ?? null} WHERE id = ${merged.into}`
                       : sql`UPDATE runs SET merged = merged + 1 WHERE id = ${merged.into}`
-                  ).pipe(Effect.as({ decision: merged, id: merged.into }));
+                  ).pipe(
+                    Effect.andThen(
+                      merged.until === undefined
+                        ? Effect.void
+                        : sql`UPDATE runs SET deferred_until = ${iso(merged.until)}
+                            WHERE id = ${merged.into} AND state = 'deferred' AND deferred_until < ${iso(merged.until)}`,
+                    ),
+                    Effect.as({ decision: merged, id: merged.into }),
+                  );
                 },
                 Queued: (now) =>
                   insert("queued", null).pipe(Effect.as({ decision: now, id })),
@@ -661,12 +694,36 @@ const layerRuns = Layer.effect(
                     Effect.as({ decision: later, id }),
                   ),
               }),
+              Effect.tap(() =>
+                Effect.forEach(covered, (run) => leave(run, coveredBy, now)),
+              ),
             );
           }),
         )
         .pipe(Effect.orDie);
 
       const { decision } = outcome;
+
+      for (const run of covered) {
+        yield* log.append({
+          kind: "run",
+          text: `${run.definition.title} cancelled: the sweep of every repository covers ${run.bindings.repo ?? "it"}`,
+          notable: false,
+          level: "info",
+          run: run.id,
+          automation: run.automation,
+          coordinator: run.coordinator,
+          key: `run-end:${run.id}`,
+        });
+        yield* PubSub.publish(
+          changes,
+          RunChange.cases.Ended.make({
+            run: run.id,
+            automation: run.automation,
+            result: "cancelled",
+          }),
+        );
+      }
 
       if (outcome.id === undefined) {
         yield* log.append({

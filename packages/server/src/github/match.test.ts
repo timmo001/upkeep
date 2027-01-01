@@ -24,6 +24,7 @@ const trigger = (fields: Parameters<typeof Trigger.cases.GitHub.make>[0]) =>
 const automation = (
   id: string,
   triggers: ReadonlyArray<Trigger>,
+  steps: Definition["steps"] = [StepCall.cases.noop.make({})],
 ): Definition => ({
   id: AutomationId.make(id),
   title: id,
@@ -33,7 +34,7 @@ const automation = (
   triggers,
   when: "any-time",
   coalesce: "none",
-  steps: [StepCall.cases.noop.make({})],
+  steps,
 });
 
 const event = (fields: Partial<Event> = {}): Event => ({
@@ -239,6 +240,27 @@ test("red then green matches the green once, and the next green not at all", () 
   expect(step(event({ conclusion: "success" }))).toHaveLength(1);
   expect(step(event({ conclusion: "success" }))).toHaveLength(0);
   expect(step(event({ conclusion: "success" }))).toHaveLength(0);
+});
+
+test("a push that changed no dependency file fires no dependency run, and everything else as before", () => {
+  const push = [trigger({ event: "push" })];
+
+  const deps = automation("deps", push, [StepCall.cases.deps.make({})]);
+  const other = automation("watch", push);
+
+  const fired = (dependencies?: boolean) =>
+    match(
+      event({
+        event: "push",
+        ...(dependencies !== undefined && { dependencies }),
+      }),
+      [deps, other],
+      never,
+    );
+
+  expect(fired(false)).toEqual([other.id]);
+  expect(fired(true)).toEqual([deps.id, other.id]);
+  expect(fired()).toEqual([deps.id, other.id]);
 });
 
 test("a red run off the default branch matches nothing", () => {

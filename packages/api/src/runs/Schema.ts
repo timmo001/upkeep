@@ -76,7 +76,8 @@ export type Refusal = typeof Refusal.Type;
 export const GateDecision = Schema.TaggedUnion({
   Refused: { reason: Refusal },
   Deferred: { until: Instant },
-  Merged: { into: RunId },
+  /** `until` puts off a run still gathering pushes. */
+  Merged: { into: RunId, until: Schema.optionalKey(Instant) },
   Queued: {},
 });
 

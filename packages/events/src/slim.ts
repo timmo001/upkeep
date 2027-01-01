@@ -5,7 +5,10 @@
  * `madeBy` is the run named by the `Upkeep-Run` trailer on a push's head
  * commit, which is how the server knows its own pushes (the gate's own-echo
  * cut); the server only ever reads `madeBy`, never the message.
+ * `dependencies` is likewise read off a push's commits here, as their file
+ * lists are too big to send on.
  */
+import { dependencyPath } from "@upkeep/api/github/dependencyFiles";
 import { Event, madeByTrailer } from "@upkeep/api/github/Schema";
 import { Sha } from "@upkeep/api/ids";
 import { Option, Schema } from "effect";
@@ -33,6 +36,15 @@ const Payload = Schema.Struct({
       Schema.Struct({
         id: Schema.String,
         message: Schema.String,
+      }),
+    ),
+  ),
+  commits: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        added: Schema.optionalKey(Schema.Array(Schema.String)),
+        removed: Schema.optionalKey(Schema.Array(Schema.String)),
+        modified: Schema.optionalKey(Schema.Array(Schema.String)),
       }),
     ),
   ),
@@ -105,6 +117,19 @@ export const madeBy = (message: string) => {
 
 /** `v1.2.3` as `1.2.3`: registries list a version without its tag's `v`. */
 const versionOf = (tag: string) => tag.replace(/^v(?=\d)/, "");
+
+/** GitHub lists no more commits than this in a push. */
+const listedCommits = 2048;
+
+/** Unknown with no commits listed, as a branch made from another has none, or with too many to list them all. */
+const changedDependencies = (commits: Payload["commits"]) =>
+  commits === undefined ||
+  commits.length === 0 ||
+  commits.length >= listedCommits
+    ? undefined
+    : commits.some(({ added = [], removed = [], modified = [] }) =>
+        [...added, ...removed, ...modified].some(dependencyPath),
+      );
 
 /** What a package event published: npm's scope is the owner's login. */
 const packageName = (published: NonNullable<Payload["package"]>) =>
@@ -190,6 +215,7 @@ export const slim = (delivery: Delivery): Option.Option<Slim> => {
   const message = push ? found.head_commit?.message : undefined;
   const made = message === undefined ? undefined : madeBy(message);
   const sender = found.sender;
+  const dependencies = push ? changedDependencies(found.commits) : undefined;
 
   const candidate = {
     delivery: delivery.id,
@@ -209,6 +235,7 @@ export const slim = (delivery: Delivery): Option.Option<Slim> => {
     actor: sender?.login ?? "",
     bot: sender?.type === "Bot" || (sender?.login.endsWith("[bot]") ?? false),
     ...(made !== undefined && { madeBy: made }),
+    ...(dependencies !== undefined && { dependencies }),
     receivedAt: new Date(delivery.receivedAt).toISOString(),
   } satisfies Slim;
 

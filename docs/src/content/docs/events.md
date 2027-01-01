@@ -73,6 +73,7 @@ bigger, so the Worker keeps only the fields Upkeep reads:
 | `package`, `version`          | For releases and package events: what was released                               |
 | `actor`, `bot`                | Who sent it, and whether it was a bot                                            |
 | `madeBy`                      | The run whose push this is an echo of. See below                                 |
+| `dependencies`                | Whether a push changed a manifest, a lock file or the updater's config           |
 | `receivedAt`                  | When the Worker got it                                                           |
 
 The server keeps these rows for 30 days and prunes them daily.

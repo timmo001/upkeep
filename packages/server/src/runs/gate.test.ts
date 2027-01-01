@@ -577,6 +577,60 @@ test("a release burst with nothing to merge into waits 30 minutes, or for work t
   });
 });
 
+test("a push's dependency run waits for an hour of quiet, which the next push starts again, unless a sweep is already waiting", () => {
+  const deps = automationOf({ steps: [{ _tag: "deps" }], coalesce: "repo" });
+  const pushed = input({ automation: deps, fired: firings.push });
+
+  expect(gate(pushed)).toEqual({ _tag: "Deferred", until: at(60) });
+
+  // By hand is wanted now, and other automations' pushes wait for nothing
+  expect(gate(input({ automation: deps, fired: firings.byHand }))).toEqual({
+    _tag: "Queued",
+  });
+  expect(gate(input({ fired: firings.push }))).toEqual({ _tag: "Queued" });
+
+  const waiting = runOf({
+    id: "run_open",
+    state: "deferred",
+    fired: { _tag: "GitHub", delivery: "d0", event: "push", repo },
+    bindings: { repo },
+  });
+
+  expect(gate({ ...pushed, open: [waiting] })).toEqual({
+    _tag: "Merged",
+    into: RunId.make("run_open"),
+    until: at(60),
+  });
+
+  const sweep = runOf({
+    id: "run_sweep",
+    fired: {
+      _tag: "Schedule",
+      cron: "0 2 * * *",
+      due: "2026-12-14T02:00:00.000Z",
+    },
+  });
+
+  expect(gate({ ...pushed, open: [sweep] })).toEqual({
+    _tag: "Merged",
+    into: RunId.make("run_sweep"),
+  });
+
+  // An hour from a daytime push isn't yet overnight
+  expect(
+    gate({
+      ...pushed,
+      automation: automationOf({
+        steps: [{ _tag: "deps" }],
+        when: "overnight",
+      }),
+    }),
+  ).toEqual({
+    _tag: "Deferred",
+    until: DateTime.makeUnsafe("2026-12-14T22:00:00.000Z"),
+  });
+});
+
 test("only an automation that updates dependencies takes turns by repository", () => {
   const deps = automationOf({ steps: [{ _tag: "deps" }] });
 

@@ -49,9 +49,45 @@ const sign = async (secret: string, body: string) => {
   return `sha256=${mac.toHex()}`;
 };
 
+test("a push says whether it changed a file a dependency run looks at, and nothing when it can't tell", () => {
+  const changed = (
+    commits?: ReadonlyArray<
+      Partial<Record<"added" | "modified" | "removed", ReadonlyArray<string>>>
+    >,
+  ) =>
+    slimmed({
+      ...pushWithTrailer,
+      body: JSON.stringify({
+        ...JSON.parse(pushWithTrailer.body),
+        commits,
+      }),
+    }).dependencies;
+
+  expect(
+    changed([{ modified: ["src/package.ts"], added: ["README.md"] }]),
+  ).toBe(false);
+
+  for (const path of [
+    "package.json",
+    "packages/api/package.json",
+    "bun.lock",
+    "mise.toml",
+    "mise.lock",
+    ".github/workflows/ci.yml",
+    "renovate.json",
+  ])
+    expect(changed([{ modified: ["src/index.ts"] }, { removed: [path] }])).toBe(
+      true,
+    );
+
+  expect(changed()).toBeUndefined();
+  expect(changed([])).toBeUndefined();
+});
+
 test("a push with an Upkeep trailer keeps the run that made it", () => {
   expect(slimmed(pushWithTrailer)).toEqual({
     delivery: "d-push-trailer",
+    dependencies: false,
     event: "push",
     repo: "timmo001/upkeep",
     sha: heads.main,
@@ -69,6 +105,7 @@ test("a push without one, on a feature branch, has no madeBy and isn't on the de
 
   expect(event).toEqual({
     delivery: "d-push-plain",
+    dependencies: false,
     event: "push",
     repo: "timmo001/upkeep",
     sha: heads.feature,

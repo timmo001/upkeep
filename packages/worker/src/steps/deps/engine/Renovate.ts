@@ -32,19 +32,6 @@ export type ReadFile = (
   ref?: string,
 ) => Effect.Effect<Option.Option<string>, DepsError>;
 
-/** Where Renovate looks for a repository's config, in its order. */
-export const configFiles: ReadonlyArray<string> = [
-  "renovate.json",
-  "renovate.json5",
-  ".github/renovate.json",
-  ".github/renovate.json5",
-  ".gitlab/renovate.json",
-  ".gitlab/renovate.json5",
-  ".renovaterc",
-  ".renovaterc.json",
-  ".renovaterc.json5",
-];
-
 /** Renovate's options that merge with a parent's rather than replace it. */
 const mergeableArrays = new Set([
   "description",

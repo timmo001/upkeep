@@ -60,6 +60,11 @@ Find why the workflow failed and fix it in the checkout.
 
 Scheduled runs still waiting that would do the same work always fold into one, whatever `coalesce` says.
 
+A push that fires an automation with a `deps` step is treated apart. One that
+changed no manifest, lock file or updater config fires nothing. Otherwise the
+repository's run waits until it has had no push for an hour, each push starting
+the hour again, and a scheduled sweep of every repository takes its place.
+
 ### Triggers
 
 Each trigger is a map with one key. An automation may have several.

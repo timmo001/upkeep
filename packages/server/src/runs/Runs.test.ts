@@ -432,10 +432,12 @@ test("two dependency updates of one repository take turns, and a sweep neither w
       yield* fixture.connect("alpha");
       yield* fixture.connect("beta");
 
+      // Not a push's firing, which would wait out its quiet hour while the
+      // leases lapse
       const pushed = (repo: string, delivery: string) =>
         runs.queue({
           automation: deps,
-          fired: github({ repo, delivery }),
+          fired: github({ event: "workflow_run", repo, delivery }),
         });
 
       yield* pushed("timmo001/dotfiles", "one");
@@ -482,6 +484,63 @@ test("two dependency updates of one repository take turns, and a sweep neither w
     RepoSlug.make("timmo001/upkeep"),
   ]);
   expect(repos(result.after)).toEqual([RepoSlug.make("timmo001/dotfiles")]);
+});
+
+test("each push puts a waiting dependency run off again, and the night's sweep takes its place", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const runs = yield* Service;
+      const fixture = yield* Fixture;
+
+      yield* fixture.put(
+        definitionOf({
+          id: "dependencies",
+          coalesce: "repo",
+          triggers: [{ _tag: "GitHub", event: "push" }],
+          steps: [{ _tag: "deps" }],
+        }),
+      );
+
+      const deps = AutomationId.make("dependencies");
+
+      const pushed = (delivery: string) =>
+        runs.queue({ automation: deps, fired: github({ delivery }) });
+
+      const first = yield* pushed("one");
+
+      yield* TestClock.adjust(minutes(40));
+
+      const again = yield* pushed("two");
+
+      yield* TestClock.adjust(minutes(40));
+
+      // Over an hour since the first push, but not since the last
+      const quiet = yield* runs.list({ states: ["deferred"] });
+
+      const sweep = yield* runs.queue({
+        automation: deps,
+        fired: Fired.cases.Schedule.make({
+          cron: "40 2 * * *",
+          due: DateTime.makeUnsafe("2026-12-14T02:40:00.000Z"),
+        }),
+      });
+
+      const left = yield* runs.list({});
+
+      return { first, again, quiet, sweep, left };
+    }),
+  );
+
+  const waiting = result.first.run?.id;
+
+  expect(waiting).toBeDefined();
+  expect(result.again.run?.id).toBe(waiting);
+  expect(result.quiet.map((each) => each.id)).toEqual(
+    expect.arrayContaining([waiting]),
+  );
+  expect(result.quiet).toHaveLength(1);
+  expect(result.left.map((each) => each.id)).toHaveLength(1);
+  expect(result.left[0]?.id).toBe(result.sweep.run?.id);
 });
 
 test("a firing the gate defers waits until its time, then is queued and nudged", async () => {
