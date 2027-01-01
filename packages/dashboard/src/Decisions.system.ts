@@ -117,6 +117,9 @@ const oldCard = "Old card";
 const asking = "ses_asking";
 const withCoordinator = "Coordinator has this";
 
+/** A card with only Dismiss, which every run presses early. */
+const spare = "Old news";
+
 /** Cards with lasting answers: all seven, and only the exact one. */
 const asks = [
   {
@@ -233,6 +236,8 @@ const seed = Effect.gen(function* () {
       about: { repo: RepoSlug.make("timmo001/upkeep"), number: 12 },
     }),
   );
+  // With no choices and no question, so its card has Dismiss
+  yield* held.hold(item("spare", "asks-you", spare));
   yield* held.hold(
     item("trial", "output", "Skill copies for 2 repos", {
       choices: choices("approve", "drop"),
@@ -1620,6 +1625,36 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
         view.detail?.id === old.id
           ? step<DriveAct, Act>({ server: { answer: oldCard } })
           : step(drive<DriveAct, Act>({ kind: "jump", held: old.id })),
+      ];
+
+    // So every run takes one card back, which must never be recorded as an answer
+    const dismissed = server.held.find(
+      (held) => held.title === spare && held.state === "open",
+    );
+
+    if (dismissed !== undefined)
+      return [
+        view.detail?.id === dismissed.id
+          ? step(drive<DriveAct, Act>({ kind: "dismiss", held: dismissed.id }))
+          : step(drive<DriveAct, Act>({ kind: "jump", held: dismissed.id })),
+      ];
+
+    // And answers the wiki change from its card, which must never send Approve
+    const wiki = server.held.find(
+      (held) => held.kind === "wiki-change" && held.state === "open",
+    );
+
+    if (wiki !== undefined)
+      return [
+        view.detail?.id === wiki.id
+          ? step(
+              drive<DriveAct, Act>({
+                kind: "pick",
+                held: wiki.id,
+                choice: "reject",
+              }),
+            )
+          : step(drive<DriveAct, Act>({ kind: "jump", held: wiki.id })),
       ];
 
     // Once the page can be a phone, a run's next step presses a fold in the Needs-you drawer, which only a phone has
