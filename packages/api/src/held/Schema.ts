@@ -1086,6 +1086,8 @@ export const RecordedPermission = Schema.Struct({
   run: Schema.optionalKey(RunId),
   /** The repositories of the session's work. */
   workRepos: Schema.optionalKey(Schema.Array(RepoSlug)),
+  /** `workdir` is in a repository Upkeep tracks, which only the server writes. */
+  tracked: Schema.optionalKey(Schema.Boolean),
   /** Why it was judged the user's alone, which only the server writes. */
   reason: Schema.optionalKey(TheirReason),
 });

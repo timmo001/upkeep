@@ -38,6 +38,7 @@ import { Service as Sessions } from "@upkeep/api/sessions/Service";
 import { Effect, Layer, Stream, Struct } from "effect";
 import { SqlError } from "effect/sql";
 import { live, speaker } from "../sessions/speaker.ts";
+import { Repositories } from "../repositories/Repositories.ts";
 import { requireMachine, requireScope } from "../tokens/scope.ts";
 import { Asking } from "./Asking.ts";
 import {
@@ -614,6 +615,7 @@ const asked = ServerRpcs.toLayerHandler(
     const asking = yield* Asking;
     const coordinators = yield* Coordinators;
     const work = yield* Work;
+    const repositories = yield* Repositories;
 
     return Effect.fn("Held.handlers.asked")(function* (input) {
       const caller = yield* requireScope("worker");
@@ -644,9 +646,18 @@ const asked = ServerRpcs.toLayerHandler(
               Effect.catchCause(() => Effect.succeed(undefined)),
             );
 
+      const pushed = input.pushRepository;
+
+      // Outside its own folder, an agent's tasks are only for a known repository
+      const tracked =
+        pushed !== undefined &&
+        (owned?.includes(pushed) === true ||
+          (yield* repositories.list).some((each) => each.slug === pushed));
+
       const kept = yield* held.asked({
         ...input,
         ...(owned !== undefined && { workRepos: owned }),
+        tracked,
         machine: caller.machine,
         ...(session !== undefined && {
           role: session.role,

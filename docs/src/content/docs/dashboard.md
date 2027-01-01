@@ -494,17 +494,29 @@ A command is named as:
   something else.
 - The everyday `git`, `bun` and `mise` commands a saved answer names, such as
   `git commit`, without needing a repository. Never one that forces or deletes.
+  `bun` and `mise` run what a folder holds, so outside the agent's own folder
+  only in a repository Upkeep tracks.
 - The commands of a program that only read or render: `termctrl markers`,
   `show`, `video` and `list`, never `start`, `send` or keys sent with `show`.
 - `--help` or `--version` on its own, `which` and `command -v`. Every such answer
-  covers these too.
+  covers these too. A program Upkeep's lists don't name is asked this way only
+  as the whole line, as a script that reads no flags would just run.
 
 `timeout`, `nice`, `ionice`, `nohup` and `time` are looked through to the command
-inside. A Code Mode or MCP tool's answer covers that tool with any input, such as
-**Allow every** `gh repo_create`: never one that runs whatever it's given, can't
-be undone, posts a comment or review, or starts or stops a service. Each later
-request is still read afresh: it asks again when any command in it isn't covered,
-or when it's yours alone.
+inside.
+
+A tool's answer covers only a few Code Mode tools, each placed by what it does,
+and a new one is refused until it's placed: cloning, forking and creating a
+private repository with `gh`, cancelling a workflow run, and local `git` that
+loses nothing (`pr_checkout`, `add`, `clone`, `fetch`, `switch`, `worktree_add`,
+`stash_push`, `stash_apply` and `dot git_commit`). Never a call that forces,
+deletes, amends or pushes, and never a tool that merges, publishes, releases,
+touches secrets, access or visibility, archives, edits or deletes a repository,
+restarts or stops anything, or clicks, types or runs something in an app or
+browser.
+
+Each later request is still read afresh: it asks again when any command in it
+isn't covered, or when it's yours alone.
 
 A card with no lasting answer, or a lasting one but no **Allow for**, says why in
 one line.

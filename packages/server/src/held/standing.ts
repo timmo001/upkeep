@@ -13,7 +13,6 @@ import {
   isShell,
   lastingKinds,
   mayLast,
-  mcpScriptTool,
   namedRepository,
   whyNoLasting,
 } from "@upkeep/api/held/kinds";
@@ -309,6 +308,16 @@ const folderDetail = (action: string, folder: string, machine: string) =>
     () => `${code(folder)} on ${machine}`,
   )}`;
 
+/** What every answer for a while covers beside what its label names. */
+const asksToo =
+  "Like every answer that ends, it also covers `which`, `command -v` and asking a program for `--help` or `--version`.";
+
+/** Where a tool's answer covers less than every call of it. */
+const narrowed = new Map([
+  ["gh repo_create", " of a private repository"],
+  ["dot git_commit", " that neither amends nor pushes"],
+]);
+
 /**
  * An answer for a program, a tool or a folder whatever is done with it: what
  * its label says after who gives it, and what it leaves out.
@@ -324,40 +333,39 @@ const limitedWords = (kinds: ReadonlyArray<string>) => {
           code(kind.replace(/^external_directory |\/\*$/g, "")),
         ),
       )}`,
-      detail: `Access to that folder and all in it, whatever is run there. ${theirs}`,
+      detail: `Access to that folder and all in it, whatever is run there. ${asksToo} ${theirs}`,
     };
 
   const main = kinds.filter((kind) => !kind.startsWith("help "));
 
-  // A line that only asks about programs, which any such answer covers
-  if (main.length === 0)
-    return {
-      what: `every ${list(
-        kinds.map((kind) => {
-          const name = kind.slice("help ".length);
+  // A line that only asks about programs
+  if (main.length === 0) {
+    const asked = kinds.map((kind) => kind.slice("help ".length));
+    const lookups = asked.filter((name) => /^(?:which|command -v)$/.test(name));
+    const programs = asked.filter((name) => !lookups.includes(name));
 
-          return code(
-            name === "which" || name === "command -v" ? name : `${name} --help`,
-          );
-        }),
-      )}`,
-      detail: `Only what a program says about itself or where it is, as every such answer covers. ${theirs}`,
+    return {
+      what: list([
+        ...(programs.length > 0
+          ? [
+              `asking ${list(programs.map(code))} for \`--help\` or \`--version\``,
+            ]
+          : []),
+        ...lookups.map(code),
+      ]),
+      detail: `${asksToo} ${theirs}`,
     };
+  }
 
   if (first.startsWith("tool ")) {
-    const action = first.slice("tool ".length);
+    const [, namespace, tool] =
+      /^tool ([a-z0-9-]+)\.write ([a-z0-9_]+)$/.exec(first) ?? [];
 
-    const [, namespace, access, tool] =
-      /^([a-z0-9-]+)\.(write|bot) ([a-z0-9_]+)$/.exec(action) ?? [];
-
-    const name =
-      namespace === undefined
-        ? (mcpScriptTool(action) ?? action)
-        : `${namespace} ${tool}`;
+    const name = `${namespace} ${tool}`;
 
     return {
-      what: `every ${code(name)}${access === "bot" ? " as the bot" : ""}`,
-      detail: `Any input it's given. ${theirs}`,
+      what: `every ${code(name)}${narrowed.get(name) ?? ""}`,
+      detail: `Any input but one that forces, deletes, amends or pushes. ${asksToo} ${theirs}`,
     };
   }
 
@@ -373,7 +381,7 @@ const limitedWords = (kinds: ReadonlyArray<string>) => {
 
   return {
     what: `every ${label}`,
-    detail: `Any files and options, so it can overwrite files. ${theirs}${also === undefined ? "" : ` ${also}`}`,
+    detail: `Any files and options, so it can overwrite files. ${theirs}${also === undefined ? "" : ` ${also}`} ${asksToo}`,
   };
 };
 

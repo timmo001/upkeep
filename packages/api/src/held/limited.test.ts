@@ -210,31 +210,119 @@ test("what the resources ask has to be in the line, and it has to be the user's 
   expect(limitedKinds({ ...asked, action: "shell.listed" })).toBeUndefined();
 });
 
-test("a tool is that tool alone, and not one that runs anything, can't be undone, posts words or runs a service", () => {
-  const tool = (action: string) =>
-    limitedKinds({
-      action,
-      resources: [action.replace(/\.(?:write|bot) /, "_")],
-      input: {},
-      directory: "/tmp/work",
-    });
+const tool = (
+  action: string,
+  input: Readonly<Record<string, string | boolean>> = {},
+) =>
+  limitedKinds({
+    action,
+    resources: [action.replace(/\.(?:write|bot) /, "_")],
+    input,
+    directory: "/tmp/work",
+  });
 
+test("only a tool placed by what it does is covered, and a new one starts out refused", () => {
   expect(tool("gh.write repo_create a private")).toEqual([
     "tool gh.write repo_create",
   ]);
-  expect(tool("git.write fetch")).toEqual(["tool git.write fetch"]);
+  expect(tool("gh.write repo_fork a/b")).toEqual(["tool gh.write repo_fork"]);
+  expect(tool("gh.write run_cancel a/b")).toEqual(["tool gh.write run_cancel"]);
+  expect(tool("git.write fetch", { prune: true, force: false })).toEqual([
+    "tool git.write fetch",
+  ]);
 
   for (const action of [
-    "gh.write api POST repos/a/b",
+    // Merges, publishes and releases
+    "gh.write pr_merge 5",
+    "gh.write release_create v1",
+    "git.write merge main",
+    "git.write pull",
+    // Secrets, access, visibility, archiving, editing and deleting
+    "gh.write secret_set A",
+    "gh.write repo_edit a/b",
+    "gh.write repo_archive a/b",
     "gh.write repo_delete a",
-    "gh.write pr_comment 5",
-    "gh.write pr_review 5",
+    // Restarts and stops
+    "system-bridge.write power restart",
+    "opencode2.write service_restart",
     "systemd.write unit_start a.service",
     "pitchfork.write stop dev",
+    // Clicks, types and runs
+    "browse.write click",
+    "omarchy.write plugin_remove x",
+    "npm.write install x",
     "mise.write run check",
+    "gh.write api POST repos/a/b",
+    // What removes, posts words, or that Upkeep has never heard of
+    "git.write worktree_remove /tmp/x",
+    "gh.write pr_comment 5",
+    "gh.write repo_polish a/b",
+    "gh.bot repo_fork a/b",
+    "home-assistant_search__search",
     "edit",
   ])
     expect(tool(action)).toBeUndefined();
+});
+
+test("a covered tool isn't covered for a call that goes further", () => {
+  expect(tool("dot.write git_commit a", { message: "x" })).toEqual([
+    "tool dot.write git_commit",
+  ]);
+
+  for (const [action, input] of [
+    ["gh.write repo_create a public", {}],
+    ["gh.write repo_create a private", { visibility: "public" }],
+    ["gh.write repo_create a", {}],
+    ["dot.write git_commit a", { push: true }],
+    ["dot.write git_commit a", { amend: true }],
+    ["gh.write pr_checkout 5", { force: true }],
+    ["git.write switch a", { discardChanges: true }],
+  ] as const)
+    expect(tool(action, input)).toBeUndefined();
+});
+
+test("bun and mise run what a folder holds, so only the agent's own or a tracked one", () => {
+  const elsewhere = (command: string, tracked: boolean) =>
+    limitedKinds({
+      action: "shell",
+      command,
+      resources: [],
+      directory: "/tmp/work",
+      workdir: "/home/someone/files",
+      tracked,
+    });
+
+  expect(shell("mise run check; bun install")).toEqual([
+    "shell mise run check",
+    "shell bun install",
+  ]);
+
+  for (const command of [
+    "mise run check",
+    "bun run build",
+    "bun install",
+    "bun test",
+  ]) {
+    expect(elsewhere(command, false)).toBeUndefined();
+    expect(elsewhere(command, true)).toHaveLength(1);
+  }
+
+  expect(elsewhere("git add -A", false)).toEqual(["shell git add"]);
+});
+
+test("a program no list names is asked about only as the line's one command", () => {
+  expect(shell("mytool --version")).toEqual(["help mytool"]);
+  // Beside others it may just run, so there's no answer at all
+  expect(shell("mytool --version; which rm")).toBeUndefined();
+  expect(shell("rm --help; mytool --help")).toBeUndefined();
+  expect(
+    whyNoLimited({
+      action: "shell",
+      command: "mytool --version; which rm",
+      resources: [],
+      directory: "/tmp/work",
+    }),
+  ).toStartWith("Upkeep doesn't know `mytool`");
 });
 
 test("a card can say why there's no allow for", () => {
@@ -258,4 +346,26 @@ test("a card can say why there's no allow for", () => {
   expect(why("git show HEAD")).toStartWith("`git show` as written here");
   expect(why("ffmpeg a | ssh host")).toStartWith("`ssh` can run");
   expect(why("find . -delete")).toStartWith("`find` is told to");
+  expect(
+    whyNoLimited({
+      action: "shell",
+      command: "mise run check",
+      resources: [],
+      directory: "/tmp/work",
+      workdir: "/home/someone/files",
+    }),
+  ).toStartWith("`mise run` runs what that folder holds");
+});
+
+test("a card can say why a tool has none", () => {
+  const why = (action: string, input: Readonly<Record<string, boolean>> = {}) =>
+    whyNoLimited({ action, resources: [], input, directory: "/tmp/work" });
+
+  expect(why("gh.write pr_merge 5")).toStartWith("it isn't on the short list");
+  expect(why("gh.write repo_create a public")).toStartWith(
+    "only creating a private repository",
+  );
+  expect(why("git.write fetch", { force: true })).toStartWith(
+    "this call forces",
+  );
 });

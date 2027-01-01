@@ -3,8 +3,8 @@
  * a program, a tool or a folder, whatever it's given. Each later request is
  * read afresh by the same rules, and it says no when it can't tell.
  */
+import { Predicate } from "effect";
 import {
-  coversScript,
   isShell,
   type KindRequest,
   lastingCommand,
@@ -275,8 +275,28 @@ const reads = (program: string, args: ReadonlyArray<string>) => {
 /** Programs whose everyday commands `lastingCommand` already names. */
 const vetted = words("git bun mise dot");
 
+/** These run what the folder they're in holds: its tasks, scripts and tests. */
+const runsFolder = words("bun mise");
+
 /** A script on the `PATH` under these reads no flags, so `--help` runs it. */
 const unread = /^(?:omarchy|dot|upkeep)-/;
+
+/** A program these lists name, so it isn't just any script on the `PATH`. */
+const known = (name: string) =>
+  never.has(name) ||
+  never.has(name.replace(/[-.]?\d+(?:\.\d+)*$/, "")) ||
+  guarded.has(name) ||
+  readers.has(name);
+
+/** What a line's commands are judged by beyond their own words. */
+interface Line {
+  /** Where the vetted commands run; gone once a `cd` leaves it. */
+  place: ReturnType<typeof placeOf>;
+  /** The folder is the agent's own, or a repository Upkeep tracks. */
+  readonly trusted: boolean;
+  /** The line is this one command. */
+  readonly alone: boolean;
+}
 
 /** A command that only says what a program is or where: `help` kinds. */
 const asksAbout = (name: string, args: ReadonlyArray<string>) => {
@@ -309,11 +329,8 @@ const asksAbout = (name: string, args: ReadonlyArray<string>) => {
     : undefined;
 };
 
-/** A command as what an answer covers; `place` is gone once a `cd` leaves. */
-const covered = (
-  command: ReadonlyArray<string>,
-  at: { place: ReturnType<typeof placeOf> },
-) => {
+/** A command as what an answer covers. */
+const covered = (command: ReadonlyArray<string>, line: Line) => {
   const run = inside(command);
   const [name, ...args] = run ?? [];
 
@@ -321,12 +338,16 @@ const covered = (
 
   const about = asksAbout(name, args);
 
-  if (about !== undefined) return about;
+  // A script that reads no flags runs for `--help`, and whether a program is an
+  // installed one can't be told from a request, so one the lists don't name is
+  // asked about only as a line's one command. Known gap: alone, it still runs.
+  if (about !== undefined)
+    return line.alone || name === "which" || known(name) ? about : undefined;
 
   // Harmless beside others, so `named` with the programs they're beside
   if (name === "cd") {
-    if (at.place && lastingCommand(run, at.place) === undefined)
-      at.place = undefined;
+    if (line.place && lastingCommand(run, line.place) === undefined)
+      line.place = undefined;
 
     return "shell cd";
   }
@@ -334,7 +355,9 @@ const covered = (
   if (name === "echo") return "shell echo";
 
   if (vetted.has(name)) {
-    const kind = at.place && lastingCommand(run, at.place);
+    if (runsFolder.has(name) && !line.trusted) return undefined;
+
+    const kind = line.place && lastingCommand(run, line.place);
 
     // One that forces or deletes is never for a while
     return kind && !/ --(?:force|delete)\b/.test(kind) ? kind : undefined;
@@ -376,16 +399,69 @@ const folderOf = (request: KindRequest) =>
     ? undefined
     : placeOf({ ...request, directory: request.workdir, workdir: undefined }));
 
-const programsOf = (request: KindRequest) => {
-  const at = { place: folderOf(request) };
+const lineOf = (
+  request: KindRequest,
+  commands: ReadonlyArray<ReadonlyArray<string>>,
+): Line => ({
+  place: folderOf(request),
+  trusted: placeOf(request) !== undefined || request.tracked === true,
+  alone: commands.length === 1,
+});
 
-  return commandsIn(request)?.map((command) => covered(command, at));
+const programsOf = (request: KindRequest) => {
+  const commands = commandsIn(request);
+
+  if (commands === undefined) return undefined;
+
+  const line = lineOf(request, commands);
+
+  return commands.map((command) => covered(command, line));
 };
 
-/** A Code Mode or MCP tool's action, without what it acts on. */
+/** A Code Mode tool's action, without what it acts on. */
 const toolAction = /^([a-z0-9-]+)\.(write|bot) ([a-z0-9_]+)(?= |$)/;
 
-/** Past what a script's answer can't cover: words as the user, and services. */
+/**
+ * The only tools an answer for a while covers, each placed by what it does, so a
+ * new one starts out refused. Never one that merges, publishes or releases,
+ * touches secrets, access, visibility or archiving, edits or deletes a
+ * repository, restarts or stops anything, or clicks, types or runs something in
+ * an app or a browser.
+ */
+const placed = words(
+  // Copies a repository, or makes a private one
+  "gh.repo_clone gh.repo_fork gh.repo_create " +
+    // Stops one workflow run, which can be run again
+    "gh.run_cancel " +
+    // Brings commits here or adds to what's here, losing nothing
+    "gh.pr_checkout git.add git.clone git.fetch git.switch git.worktree_add " +
+    "git.stash_push git.stash_apply dot.git_commit",
+);
+
+/** Input that has such a call overwrite, drop, rewrite or push. */
+const forcing =
+  /^(?:force\w*|delete\w*|discard\w*|amend|push|shepherd|--(?:force|delete|amend|push)\S*)$/i;
+
+/** Why this call of a placed tool isn't one such a call is. */
+const tooFar = (tool: string, { action, input }: KindRequest) => {
+  const fields = Predicate.isObject(input) ? input : {};
+
+  if (
+    action.split(" ").some((word) => forcing.test(word)) ||
+    Object.entries(fields).some(
+      ([key, value]) => forcing.test(key) && value !== false && value !== null,
+    )
+  )
+    return "this call forces, deletes, amends or pushes";
+
+  return tool === "gh.repo_create" &&
+    (!action.endsWith(" private") ||
+      (fields["visibility"] ?? "private") !== "private")
+    ? "only creating a private repository can be allowed for a while"
+    : undefined;
+};
+
+/** Words as the user, and services, which a card says by name. */
 const postsWords = /comment|review|reply/;
 
 const runsServices =
@@ -400,19 +476,17 @@ const toolName = (action: string) => {
 };
 
 const toolOf = (request: KindRequest) => {
-  const tool = toolName(request.action);
+  const [kind, namespace, access, name] = toolAction.exec(request.action) ?? [];
 
-  if (
-    tool === undefined ||
-    // With no input there's no telling what it does
-    request.input === undefined ||
-    postsWords.test(tool) ||
-    runsServices.test(tool) ||
-    !coversScript({ ...request, tool })
-  )
-    return undefined;
+  const tool = `${namespace}.${name}`;
 
-  return `tool ${toolAction.exec(request.action)?.[0] ?? request.action}`;
+  // With no input there's no telling what it does
+  return access === "write" &&
+    request.input !== undefined &&
+    placed.has(tool) &&
+    tooFar(tool, request) === undefined
+    ? `tool ${kind}`
+    : undefined;
 };
 
 /**
@@ -463,9 +537,10 @@ const whyNotLine = (request: KindRequest) => {
       : "this line has more than plain commands, such as a variable, a loop or writing to a file";
   }
 
-  const at = { place: folderOf(request) };
-  const refused = commands.find((each) => covered(each, at) === undefined);
-  const [name = "", sub] = inside(refused ?? []) ?? refused ?? [];
+  const line = lineOf(request, commands);
+  const refused = commands.find((each) => covered(each, line) === undefined);
+  const [name = "", ...args] = inside(refused ?? []) ?? refused ?? [];
+  const [sub] = args;
 
   if (refused === undefined) return unclear;
 
@@ -475,11 +550,17 @@ const whyNotLine = (request: KindRequest) => {
   if (!plainName.test(name))
     return "this line sets a variable or runs something that isn't a plain command";
 
-  if (vetted.has(name) && at.place === undefined)
+  if (asksAbout(name, args) !== undefined)
+    return `Upkeep doesn't know \`${name}\`, so asking it for help is only allowed as a line's one command`;
+
+  if (vetted.has(name) && line.place === undefined)
     return `\`${name}\` runs here from a folder that's no project, such as your home folder`;
 
   if (vetted.has(name) || readers.has(name)) {
     const said = /^[a-z][a-z-]*$/.test(sub ?? "") ? `${name} ${sub}` : name;
+
+    if (runsFolder.has(name) && !line.trusted)
+      return `\`${said}\` runs what that folder holds, and it's neither the agent's own nor a repository Upkeep tracks`;
 
     return vetted.has(name)
       ? `\`${said}\` as written here isn't one of the everyday commands an answer can name`
@@ -517,5 +598,8 @@ export const whyNoLimited = (request: KindRequest) => {
 
   if (runsServices.test(tool)) return "it starts or stops a service";
 
-  return "that tool runs whatever it's given, or what it does can't be undone";
+  return (
+    (placed.has(tool) ? tooFar(tool, request) : undefined) ??
+    "it isn't on the short list of tools that an answer for a while covers"
+  );
 };

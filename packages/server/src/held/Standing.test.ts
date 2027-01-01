@@ -29,6 +29,13 @@ const project = "/home/someone/repos/app";
 const app = repoSlug("timmo001/app");
 const lib = repoSlug("timmo001/lib");
 
+/** An answer for a while's detail, and what every one of them covers too. */
+const forAWhile =
+  "Any files and options, so it can overwrite files. What's always yours still asks.";
+
+const asksToo =
+  "Like every answer that ends, it also covers `which`, `command -v` and asking a program for `--help` or `--version`.";
+
 const run = <A, E>(
   body: Effect.Effect<
     A,
@@ -322,7 +329,7 @@ test("limit 3: always is that kind in the project, only is the exact command, wi
     undefined,
     "Only these exact words, from the same folder.",
     undefined,
-    "Any files and options, so it can overwrite files. What's always yours still asks.",
+    `${forAWhile} ${asksToo}`,
     undefined,
     undefined,
     "Also asks Machines to put it in every agent's rules.",
@@ -337,10 +344,7 @@ test("limit 3: always is that kind in the project, only is the exact command, wi
     ["allow-once", undefined],
     ["allow-project", also],
     ["allow-exact", "Only these exact words, from the same folder."],
-    [
-      "allow-agent",
-      `Any files and options, so it can overwrite files. What's always yours still asks. ${also}`,
-    ],
+    ["allow-agent", `${forAWhile} ${also} ${asksToo}`],
     ["deny", undefined],
     ["allow-owner", also],
     [
@@ -708,14 +712,9 @@ test("one press answers every other open request it covers, and says so on each"
   expect(result.other.answer?.standing).toBe(result.saved?.id);
   expect(result.left.state).toBe("open");
 
-  // gh.pr_close deleting its branch has no kind, only the exact answer and one
-  // for the tool until the agent ends
-  expect(ids(result.uncovered)).toEqual([
-    "allow-once",
-    "allow-exact",
-    "allow-agent",
-    "deny",
-  ]);
+  // gh.pr_close deleting its branch has no kind, and closing isn't a tool an
+  // answer for a while covers, so only the exact answer
+  expect(ids(result.uncovered)).toEqual(["allow-once", "allow-exact", "deny"]);
 
   expect(
     result.records
@@ -921,8 +920,8 @@ test("writing or moving a note has no kind, as its path can be any repository's 
   );
 
   expect(result.own).toEqual([
-    ["allow-once", "allow-exact", "allow-agent", "deny"],
-    ["allow-once", "allow-exact", "allow-agent", "deny"],
+    ["allow-once", "allow-exact", "deny"],
+    ["allow-once", "allow-exact", "deny"],
   ]);
   expect(result.again.every((each) => each !== undefined)).toBe(true);
   expect(result.another).toEqual([undefined, undefined]);
@@ -1225,9 +1224,7 @@ test("allow for covers every call of those programs from that agent, and a line 
   expect(result.card.choices[4]?.label).toBe(
     "Allow every `ffmpeg` and `grep` on this work until it's done",
   );
-  expect(result.card.choices[2]?.detail).toBe(
-    "Any files and options, so it can overwrite files. What's always yours still asks.",
-  );
+  expect(result.card.choices[2]?.detail).toBe(`${forAWhile} ${asksToo}`);
   expect(result.saved.session).toBe(session);
   expect(result.saved.reach).toBe("repos");
   expect(result.saved.detail).toEndWith("Ends when the agent ends.");
@@ -1361,7 +1358,7 @@ test("a line that only asks about a program offers that, and any answer for a wh
   );
 
   expect(result.card.choices.map((each) => each.label)).toContain(
-    "Allow every `rm --help` from this agent until it ends",
+    "Allow asking `rm` for `--help` or `--version` from this agent until it ends",
   );
   expect(result.covered).toEqual([result.saved.id, result.saved.id]);
   expect(result.asks).toEqual([undefined, undefined]);
