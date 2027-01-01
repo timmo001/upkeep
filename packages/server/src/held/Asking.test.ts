@@ -205,6 +205,76 @@ test("a restart asked through a tool is the user's at once, and one an older ser
   }
 });
 
+test("a record that can't be read never stops the server, and its request is the user's alone", async () => {
+  const damaged = [
+    JSON.stringify({ resources: [] }),
+    JSON.stringify({ action: "shell" }),
+    JSON.stringify({ action: "shell", resources: "ls" }),
+    "null",
+    "not-json",
+  ];
+
+  const result = await run(
+    Effect.gen(function* () {
+      const cards = yield* server(
+        Effect.gen(function* () {
+          const asking = yield* Asking;
+          const sql = yield* SqlClient.SqlClient;
+
+          return yield* Effect.forEach(damaged, (asked, index) =>
+            Effect.gen(function* () {
+              const request = `per_${index}`;
+
+              yield* onRecord(session, request);
+
+              const item = yield* asking.hold(
+                Struct.assign(permission(false), {
+                  key: `permission:ses_worker:${request}`,
+                }),
+                upkeep,
+              );
+
+              yield* sql`UPDATE permission_records SET asked = ${asked}
+                WHERE request = ${request}`;
+
+              return item;
+            }),
+          );
+        }),
+      );
+
+      return yield* server(
+        Effect.gen(function* () {
+          const service = yield* Service;
+          const asking = yield* Asking;
+
+          yield* TestClock.adjust("1 minute");
+
+          // The audit's list still reads
+          yield* service.records({});
+
+          return yield* Effect.forEach(cards, (card) =>
+            Effect.all({
+              theirs: asking.theirs(card.id),
+              item: service.get({ held: card.id }),
+            }),
+          );
+        }),
+      );
+    }),
+  );
+
+  for (const { theirs, item } of result) {
+    expect(theirs).toBe(true);
+    expect(item.withCoordinator).toBeUndefined();
+    expect(item.permission?.required).toBe(true);
+    expect(item.choices.map((choice) => choice.id)).toEqual([
+      "allow-once",
+      "deny",
+    ]);
+  }
+});
+
 test("the third request of a kind in a week is raised once, and neither the user's list nor the audit's counts", async () => {
   const result = await run(
     server(

@@ -1456,7 +1456,10 @@ export const layerSql = Layer.effectContext(
         ON held.key = 'permission:' || asked.session || ':' || asked.request
         WHERE held.state = 'open' AND held.kind = 'permission'
         AND asked.ended IS NULL AND (asked.required = 1
-          OR json_array_length(asked.asked, '$.save') = 0)`.pipe(Effect.orDie);
+          OR CASE WHEN json_valid(asked.asked)
+            THEN json_array_length(asked.asked, '$.save') END = 0)`.pipe(
+        Effect.orDie,
+      );
 
       for (const row of rows) {
         const held = toHeld(row);

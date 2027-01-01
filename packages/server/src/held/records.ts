@@ -11,13 +11,13 @@ import {
   type PermissionRecordFilter,
   permissionRecordDays,
   type PermissionReply,
-  type RecordedPermission,
+  RecordedPermission,
   replyFor,
   type SettledPermission,
 } from "@upkeep/api/held/Schema";
 import { alwaysTheirs, countedKind } from "@upkeep/api/held/kinds";
 import { redactSecrets } from "@upkeep/api/held/redact";
-import { DateTime, Effect, Schema, Struct } from "effect";
+import { DateTime, Effect, Option, Schema, Struct } from "effect";
 import type { SqlClient } from "effect/sql";
 
 import type { Lasting } from "./standing.ts";
@@ -45,6 +45,53 @@ const masked = (text: string) =>
     );
 
 const decodeRecord = Schema.decodeUnknownSync(PermissionRecord);
+
+const decodeJson = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Json),
+);
+
+const isRecord = Schema.is(RecordedPermission);
+
+const isObject = Schema.is(Schema.Record(Schema.String, Schema.Json));
+
+const isLasting = Schema.is(
+  Schema.Struct({
+    action: Schema.String,
+    repository: Schema.optional(Schema.String),
+    workRepos: Schema.Array(Schema.String),
+    kinds: Schema.optional(Schema.Array(Schema.String)),
+    exact: Schema.optional(
+      Schema.Struct({
+        hash: Schema.String,
+        shown: Schema.String,
+        resources: Schema.Array(Schema.String),
+        folder: Schema.String,
+      }),
+    ),
+  }),
+);
+
+/** A column's object; none when it's not there or can't be read. */
+const objectOf = (text: string | null) => {
+  const value =
+    text === null ? undefined : Option.getOrUndefined(decodeJson(text));
+
+  return isObject(value) ? value : undefined;
+};
+
+/** A record as it was written down; none when it can't be read. */
+const recordOf = (text: string): RecordedPermission | undefined => {
+  const value = objectOf(text);
+
+  return isRecord(value) ? value : undefined;
+};
+
+/** A record's lasting facts; none when it has none or they can't be read. */
+const lastingIn = (text: string | null) => {
+  const value = objectOf(text);
+
+  return isLasting(value) ? value : undefined;
+};
 
 /**
  * Whether a request's record bears its card out, so someone besides the user
@@ -220,11 +267,9 @@ export const make = (sql: SqlClient.SqlClient) => {
     }>`SELECT asked, lasting, standing FROM permission_records
       WHERE 'permission:' || session || ':' || request = ${key}`;
 
-    const record: RecordedPermission | undefined =
-      row === undefined ? undefined : JSON.parse(row.asked);
+    const record = row === undefined ? undefined : recordOf(row.asked);
 
-    const lasting: Lasting | undefined =
-      row?.lasting == null ? undefined : JSON.parse(row.lasting);
+    const lasting = lastingIn(row?.lasting ?? null);
 
     return { record, lasting, standing: row?.standing ?? undefined };
   }, Effect.orDie);
@@ -232,19 +277,40 @@ export const make = (sql: SqlClient.SqlClient) => {
   /**
    * Brings the open requests an older server wrote down up to today's rules,
    * judged on what their records keep: no command or input, so a call that only
-   * its input showed to be harmless is the user's alone.
+   * its input showed to be harmless is the user's alone. So is one whose record
+   * or lasting facts can't be read, so it never stops the server.
    */
   const rejudge = Effect.gen(function* () {
     const rows = yield* sql<{
       readonly session: string;
       readonly request: string;
       readonly asked: string;
-    }>`SELECT session, request, asked FROM permission_records
-      WHERE ended IS NULL AND required = 0
-      AND json_extract(asked, '$.judged') IS NULL`;
+      readonly required: number;
+      readonly lasting: string | null;
+    }>`SELECT session, request, asked, required, lasting
+      FROM permission_records WHERE ended IS NULL`;
 
     for (const row of rows) {
-      const record: RecordedPermission = JSON.parse(row.asked);
+      const record = recordOf(row.asked);
+
+      if (
+        record === undefined ||
+        (row.lasting !== null && lastingIn(row.lasting) === undefined)
+      ) {
+        yield* Effect.logError(
+          "A permission record can't be read, so it's the user's alone",
+          { session: row.session, request: row.request },
+        );
+
+        yield* sql`UPDATE permission_records SET required = 1, lasting = NULL
+          WHERE session = ${row.session} AND request = ${row.request}`;
+
+        continue;
+      }
+
+      if (row.required !== 0 || objectOf(row.asked)?.["judged"] !== undefined)
+        continue;
+
       const theirs = alwaysTheirs(record);
 
       // Nothing lasting covers either
@@ -267,10 +333,12 @@ export const make = (sql: SqlClient.SqlClient) => {
       WHERE ended IS NULL AND standing IS NULL AND lasting IS NOT NULL
       ORDER BY asked_at`;
 
-    return rows.map((row) => {
-      const lasting: Lasting = JSON.parse(row.lasting);
+    return rows.flatMap((row) => {
+      const lasting = lastingIn(row.lasting);
 
-      return { key: cardKey(row.session, row.request), lasting };
+      return lasting === undefined
+        ? []
+        : [{ key: cardKey(row.session, row.request), lasting }];
     });
   }).pipe(Effect.orDie);
 
@@ -316,24 +384,27 @@ export const make = (sql: SqlClient.SqlClient) => {
       ORDER BY r.asked_at, r.request`;
 
     return rows.flatMap((row) => {
-      const line = {
-        ...JSON.parse(row.asked),
+      const facts = recordOf(row.asked);
+
+      // The audit can't say what an unreadable record asked
+      if (facts === undefined) return [];
+
+      const line = Struct.assign(facts, {
         harness: "opencode",
         ...(row.held !== null && { held: row.held }),
         ...(row.kind !== null && { kind: row.kind }),
-      };
+      });
 
       const asked = decodeRecord({ ...line, event: "asked", at: row.asked_at });
+      const ending = objectOf(row.ended);
 
-      return row.ended === null
+      return ending === undefined
         ? [asked]
         : [
             asked,
-            decodeRecord({
-              ...line,
-              ...JSON.parse(row.ended),
-              at: row.ended_at,
-            }),
+            decodeRecord(
+              Struct.assign(Struct.assign(line, ending), { at: row.ended_at }),
+            ),
           ];
     });
   }, Effect.orDie);
@@ -348,7 +419,7 @@ export const make = (sql: SqlClient.SqlClient) => {
     const now = yield* DateTime.now;
     const week = DateTime.formatIso(DateTime.subtract(now, { days: 7 }));
 
-    const counted = sql`required = 0
+    const counted = sql`required = 0 AND json_valid(asked)
       AND json_extract(asked, '$.role') IS NOT NULL
       AND json_extract(asked, '$.parent') IS NULL`;
 
@@ -373,16 +444,20 @@ export const make = (sql: SqlClient.SqlClient) => {
 
     return {
       kind: this_.kind,
-      requests: same.map((row) => {
-        const facts: RecordedPermission = JSON.parse(row.asked);
+      requests: same.flatMap((row) => {
+        const facts = recordOf(row.asked);
 
         const ending: Ending | undefined =
           row.ended === null ? undefined : JSON.parse(row.ended);
 
-        return Struct.assign(facts, {
-          at: row.asked_at,
-          ...(ending !== undefined && { ending }),
-        });
+        return facts === undefined
+          ? []
+          : [
+              Struct.assign(facts, {
+                at: row.asked_at,
+                ...(ending !== undefined && { ending }),
+              }),
+            ];
       }),
     };
   }, Effect.orDie);
