@@ -537,6 +537,14 @@ export const layerSql = Layer.effectContext(
                         ? "listed"
                         : "unrecorded";
 
+                // What the card says when an answer it might have isn't there
+                const lacking =
+                  before.length + after.length === 0
+                    ? `No "Always allow" or "Allow for" here: ${request?.lasting?.why ?? "Upkeep can't tell exactly what's asked"}.`
+                    : request?.lasting?.whyLimited === undefined
+                      ? undefined
+                      : `No "Allow for" here: ${request.lasting.whyLimited}.`;
+
                 const context =
                   input.kind === "permission" && prompt !== undefined
                     ? encodeContext(
@@ -548,9 +556,7 @@ export const layerSql = Layer.effectContext(
                           }),
                           ...(permission &&
                             vouched &&
-                            before.length + after.length === 0 && {
-                              noLasting: `No "Always allow" or "Allow for" here: ${request?.lasting?.why ?? "Upkeep can't tell exactly what's asked"}.`,
-                            }),
+                            lacking !== undefined && { noLasting: lacking }),
                         }),
                       )
                     : undefined;

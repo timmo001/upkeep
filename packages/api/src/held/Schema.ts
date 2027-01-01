@@ -1006,8 +1006,9 @@ export const PermissionContext = Schema.Struct({
    */
   pull: Schema.optionalKey(Schema.Boolean),
   /**
-   * The line a card with no lasting answer says why in, for a request that
-   * isn't the user's alone. The server sets it and drops any it's given.
+   * The line a card says why in when it has no lasting answer, or no "Allow
+   * for", for a request that isn't the user's alone. The server sets it and
+   * drops any it's given.
    */
   noLasting: Schema.optionalKey(Schema.NonEmptyString),
   /** The GitHub repository of the session's folder, from its `origin`. */

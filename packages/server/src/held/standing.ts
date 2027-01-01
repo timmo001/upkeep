@@ -17,7 +17,11 @@ import {
   namedRepository,
   whyNoLasting,
 } from "@upkeep/api/held/kinds";
-import { limitedKinds } from "@upkeep/api/held/limited";
+import {
+  limitedKinds,
+  readingCommands,
+  whyNoLimited,
+} from "@upkeep/api/held/limited";
 import { redactSecrets } from "@upkeep/api/held/redact";
 import type * as Log from "@upkeep/api/log/Service";
 import { DateTime, Effect, Predicate, Schema } from "effect";
@@ -46,6 +50,8 @@ export interface Lasting {
   readonly work?: string | undefined;
   /** What an answer that ends with its agent or work would cover. */
   readonly limited?: ReadonlyArray<string> | undefined;
+  /** Why there's none. */
+  readonly whyLimited?: string | undefined;
   readonly workRepos: ReadonlyArray<string>;
   /** Every part as a kind, with `@` for a repository the call names. */
   readonly kinds?: ReadonlyArray<string> | undefined;
@@ -229,7 +235,9 @@ export const lastingOf = Effect.fnUntraced(function* (
   return {
     ...facts,
     why: whyNoLasting(input),
-    ...(limited !== undefined && { limited }),
+    ...(limited !== undefined
+      ? { limited }
+      : { whyLimited: redactSecrets(whyNoLimited(input)) }),
     ...(kinds !== undefined &&
       kinds.length > 0 && {
         kinds: kinds.map((kind) =>
@@ -319,6 +327,23 @@ const limitedWords = (kinds: ReadonlyArray<string>) => {
       detail: `Access to that folder and all in it, whatever is run there. ${theirs}`,
     };
 
+  const main = kinds.filter((kind) => !kind.startsWith("help "));
+
+  // A line that only asks about programs, which any such answer covers
+  if (main.length === 0)
+    return {
+      what: `every ${list(
+        kinds.map((kind) => {
+          const name = kind.slice("help ".length);
+
+          return code(
+            name === "which" || name === "command -v" ? name : `${name} --help`,
+          );
+        }),
+      )}`,
+      detail: `Only what a program says about itself or where it is, as every such answer covers. ${theirs}`,
+    };
+
   if (first.startsWith("tool ")) {
     const action = first.slice("tool ".length);
 
@@ -328,15 +353,23 @@ const limitedWords = (kinds: ReadonlyArray<string>) => {
     const name =
       namespace === undefined
         ? (mcpScriptTool(action) ?? action)
-        : `${namespace}.${tool}`;
+        : `${namespace} ${tool}`;
 
     return {
-      what: `every ${code(name)} call${access === "bot" ? " as the bot" : ""}`,
+      what: `every ${code(name)}${access === "bot" ? " as the bot" : ""}`,
       detail: `Any input it's given. ${theirs}`,
     };
   }
 
-  const { label, also } = named(kinds);
+  const { label, also } = named(
+    main.flatMap((kind) => {
+      const commands = readingCommands(kind.replace(/^shell /, ""));
+
+      return commands.length > 0
+        ? commands.map((command) => `${kind} ${command}`)
+        : [kind];
+    }),
+  );
 
   return {
     what: `every ${label}`,
@@ -404,6 +437,33 @@ export const choicesFor = (lasting: Lasting | undefined) => {
       folderDetail(lasting.action, exact.folder, lasting.machine),
     );
 
+  if (what !== undefined) {
+    const work = workOf(lasting);
+
+    if (work !== undefined)
+      offer(before, "allow-work", `Always allow ${what} in ${list(work)}`);
+
+    if (repository !== undefined) {
+      const owner = repository.split("/").at(-2);
+
+      offer(
+        after,
+        "allow-owner",
+        `Always allow ${what} in all ${owner} repositories`,
+      );
+    }
+
+    const machines = "Also asks Machines to put it in every agent's rules.";
+
+    offer(
+      after,
+      "allow-everywhere",
+      `Always allow ${what} everywhere`,
+      also === undefined ? machines : `${also} ${machines}`,
+    );
+  }
+
+  // After the others before Deny, and first below it
   if (limited !== undefined) {
     const words = limitedWords(limited);
 
@@ -416,39 +476,12 @@ export const choicesFor = (lasting: Lasting | undefined) => {
       );
 
     if (lasting.work !== undefined)
-      offer(
-        after,
-        "allow-until-done",
-        `Allow ${words.what} on this work until it's done`,
-        words.detail,
-      );
+      after.unshift({
+        id: "allow-until-done",
+        label: `Allow ${words.what} on this work until it's done`,
+        detail: words.detail,
+      });
   }
-
-  if (what === undefined) return { before, after };
-
-  const work = workOf(lasting);
-
-  if (work !== undefined)
-    offer(before, "allow-work", `Always allow ${what} in ${list(work)}`);
-
-  if (repository !== undefined) {
-    const owner = repository.split("/").at(-2);
-
-    offer(
-      after,
-      "allow-owner",
-      `Always allow ${what} in all ${owner} repositories`,
-    );
-  }
-
-  const machines = "Also asks Machines to put it in every agent's rules.";
-
-  offer(
-    after,
-    "allow-everywhere",
-    `Always allow ${what} everywhere`,
-    also === undefined ? machines : `${also} ${machines}`,
-  );
 
   return { before, after };
 };
@@ -561,13 +594,20 @@ const covers = (saved: Saved, lasting: Lasting) => {
 
   const { kinds, session, work } = saved.answer;
 
-  const asked =
-    (session === undefined && work === undefined
-      ? lasting.kinds
-      : lasting.limited) ?? [];
+  if (session === undefined && work === undefined) {
+    const asked = lasting.kinds ?? [];
 
-  // `every` of nothing is true, so no kinds is never covered
-  return asked.length > 0 && asked.every((kind) => kinds.includes(kind));
+    // `every` of nothing is true, so no kinds is never covered
+    return asked.length > 0 && asked.every((kind) => kinds.includes(kind));
+  }
+
+  const asked = lasting.limited ?? [];
+
+  // Any answer for a while covers what a program says about itself
+  return (
+    asked.length > 0 &&
+    asked.every((kind) => kind.startsWith("help ") || kinds.includes(kind))
+  );
 };
 
 export const make = (

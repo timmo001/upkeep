@@ -1,7 +1,7 @@
 /** What hides behind a program's name, and what an answer for one never covers. */
 import { expect, test } from "bun:test";
 
-import { limitedKinds } from "./limited.ts";
+import { limitedKinds, whyNoLimited } from "./limited.ts";
 
 const shell = (command: string) =>
   limitedKinds({
@@ -31,11 +31,106 @@ test("a line of plainly named programs is those programs, whatever they're given
     "shell find",
     "shell sed",
   ]);
-  expect(shell("cat a | sed -E 's/x+/y/g' | sort -u")).toEqual([
-    "shell cat",
-    "shell sed",
-    "shell sort",
+  // The recorded requests' own kinds of line
+  expect(
+    shell(
+      "nice termctrl video a.termctrl --font-family 'A Mono' -o a.mp4; ionice -c 3 termctrl markers a.termctrl",
+    ),
+  ).toEqual(["shell termctrl"]);
+});
+
+test("the everyday commands a saved answer names are part of one, with no repository", () => {
+  expect(shell("git add a && git commit -m x && git status -sb")).toEqual([
+    "shell git add",
+    "shell git commit",
+    "shell git status",
   ]);
+  expect(shell("cd sub && mise run check")).toEqual([
+    "shell cd",
+    "shell mise run check",
+  ]);
+
+  // The folder the line runs in, when that's outside the session's own
+  const elsewhere = (command: string, workdir: string) =>
+    limitedKinds({
+      action: "shell",
+      command,
+      resources: [],
+      directory: "/tmp/work",
+      workdir,
+    });
+
+  expect(elsewhere("git fetch -q", "/home/someone/files")).toEqual([
+    "shell git fetch",
+  ]);
+  expect(elsewhere("git fetch -q", "/home/someone")).toBeUndefined();
+  expect(
+    elsewhere("cd .. && git add -A", "/home/someone/files"),
+  ).toBeUndefined();
+
+  for (const command of [
+    "git add -f a",
+    "git push --force origin main",
+    "git checkout -- a",
+    "git worktree remove wt",
+    "git -C /tmp/other status",
+    "cd /home/someone/other && git add -A",
+    "git status && rm a",
+  ])
+    expect(shell(command)).toBeUndefined();
+});
+
+test("a program that has reading commands is covered for those and nothing that types or runs", () => {
+  expect(
+    shell(
+      "termctrl show --recording a.termctrl --at-marker one; termctrl list --all",
+    ),
+  ).toEqual(["shell termctrl"]);
+
+  for (const command of [
+    "termctrl start demo -- sh",
+    "termctrl send demo text:rm",
+    "termctrl show -- rm a",
+    "termctrl show demo --send enter",
+    "termctrl show demo -senter",
+    "termctrl show --pipe -- rm a",
+    "termctrl stop demo",
+  ])
+    expect(shell(command)).toBeUndefined();
+});
+
+test("asking about a program is its own kind, and only when it asks nothing else", () => {
+  expect(
+    shell("rm --help; sh --version; termctrl start --help; which rm sh"),
+  ).toEqual(["help rm", "help sh", "help termctrl", "help which"]);
+  expect(shell("command -v rm")).toEqual(["help command -v"]);
+
+  for (const command of [
+    "rm a --help",
+    "sh script --help",
+    "ssh host rm --help",
+    "env rm --help",
+    "./tool --help",
+    "tool.sh --help",
+    "omarchy-restart-waybar --help",
+    "termctrl start demo --help",
+    "command rm a",
+  ])
+    expect(shell(command)).toBeUndefined();
+});
+
+test("what only runs a command is judged by the command", () => {
+  expect(shell("ionice -c3 nice -n 5 timeout 9 ffmpeg -i a b")).toEqual([
+    "shell ffmpeg",
+  ]);
+
+  for (const command of [
+    "ionice -c 3 rm a",
+    "ionice -p 123",
+    "time sh x",
+    "timeout 9 termctrl start demo",
+  ])
+    expect(shell(command)).toBeUndefined();
 });
 
 test("anything that could run or remove more than its name says is covered by none", () => {
@@ -53,9 +148,9 @@ test("anything that could run or remove more than its name says is covered by no
     "python3.12 x",
     "gcc-14 a.c",
     "omarchy-restart-waybar",
-    "git status",
+    "git show HEAD",
     "gh pr list",
-    "mise run check",
+    "mise exec -- rm a",
     "docker ps",
     "awk '{print}' a",
     "ssh host ls",
@@ -115,7 +210,7 @@ test("what the resources ask has to be in the line, and it has to be the user's 
   expect(limitedKinds({ ...asked, action: "shell.listed" })).toBeUndefined();
 });
 
-test("a tool is that tool alone, and not one that acts on anything or removes", () => {
+test("a tool is that tool alone, and not one that runs anything, can't be undone, posts words or runs a service", () => {
   const tool = (action: string) =>
     limitedKinds({
       action,
@@ -124,10 +219,43 @@ test("a tool is that tool alone, and not one that acts on anything or removes", 
       directory: "/tmp/work",
     });
 
+  expect(tool("gh.write repo_create a private")).toEqual([
+    "tool gh.write repo_create",
+  ]);
   expect(tool("git.write fetch")).toEqual(["tool git.write fetch"]);
-  expect(tool("git.write worktree_remove /tmp/x")).toBeUndefined();
-  expect(tool("ha-bridge.write call_action light.turn_on")).toBeUndefined();
-  expect(tool("browse.write click")).toBeUndefined();
-  expect(tool("mise.write run check")).toBeUndefined();
-  expect(tool("edit")).toBeUndefined();
+
+  for (const action of [
+    "gh.write api POST repos/a/b",
+    "gh.write repo_delete a",
+    "gh.write pr_comment 5",
+    "gh.write pr_review 5",
+    "systemd.write unit_start a.service",
+    "pitchfork.write stop dev",
+    "mise.write run check",
+    "edit",
+  ])
+    expect(tool(action)).toBeUndefined();
+});
+
+test("a card can say why there's no allow for", () => {
+  const why = (command: string) =>
+    whyNoLimited({
+      action: "shell",
+      command,
+      resources: [],
+      directory: "/tmp/work",
+    });
+
+  expect(why("python3 x.py && ffmpeg a")).toBe(
+    "this line runs a script, which could do anything",
+  );
+  expect(why("for f in *; do sh $f; done")).toBe(
+    "this line runs a script, which could do anything",
+  );
+  expect(why("ffmpeg a > out")).toStartWith(
+    "this line has more than plain commands",
+  );
+  expect(why("git show HEAD")).toStartWith("`git show` as written here");
+  expect(why("ffmpeg a | ssh host")).toStartWith("`ssh` can run");
+  expect(why("find . -delete")).toStartWith("`find` is told to");
 });

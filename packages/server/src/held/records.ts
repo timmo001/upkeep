@@ -65,6 +65,7 @@ const isLasting = Schema.is(
     session: Schema.optional(Schema.String),
     work: Schema.optional(Schema.String),
     limited: Schema.optional(Schema.Array(Schema.String)),
+    whyLimited: Schema.optional(Schema.String),
     workRepos: Schema.Array(Schema.String),
     kinds: Schema.optional(Schema.Array(Schema.String)),
     exact: Schema.optional(

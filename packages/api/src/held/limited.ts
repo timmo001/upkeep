@@ -7,11 +7,14 @@ import {
   coversScript,
   isShell,
   type KindRequest,
+  lastingCommand,
   lastingFolder,
   mayLast,
   mcpScriptTool,
+  placeOf,
   plainCommands,
 } from "./kinds.ts";
+import { commandsOf, unwrap } from "./shell.ts";
 
 const words = (text: string) => new Set(text.split(" "));
 
@@ -187,6 +190,15 @@ const inside = (
     if (rest[0] === "-n" || rest[0] === "--adjustment") at = 2;
     else if (/^(?:-\d+|-n-?\d+|--adjustment=-?\d+)$/.test(rest[0] ?? ""))
       at = 1;
+  } else if (first === "ionice") {
+    // Never `-p`, which changes a process that's already running
+    for (; rest[at]?.startsWith("-"); at++) {
+      const option = rest[at] ?? "";
+
+      if (option === "-c" || option === "-n") at++;
+      else if (!/^(?:-[cn]\d+|-t|--(?:class|classdata)=\w+)$/.test(option))
+        return undefined;
+    }
   } else if (first === "timeout") {
     for (; rest[at]?.startsWith("-"); at++) {
       const option = rest[at] ?? "";
@@ -212,19 +224,131 @@ const inside = (
     : inside(left);
 };
 
-const programOf = (command: ReadonlyArray<string>) => {
-  const [name, ...args] = inside(command) ?? [];
+/**
+ * Programs with commands of their own, where these only read or render, and
+ * the flags each may take: nothing that types into or runs a terminal.
+ */
+const readers = new Map([
+  [
+    "termctrl",
+    new Map([
+      ["markers", words("--json")],
+      [
+        "show",
+        words(
+          "--recording --at-marker --at-ms --input --format --cols --rows " +
+            "--cell-width --cell-height --padding --font-family --pixel-ratio " +
+            "--hide-cursor",
+        ),
+      ],
+      [
+        "video",
+        words(
+          "--pointer-overlay --pointer-reduced-motion --cell-width " +
+            "--cell-height --padding --font-family --pixel-ratio -o --out " +
+            "--hide-cursor --footer --fps --edit --tail-ms --include-startup",
+        ),
+      ],
+      ["list", words("--all --running --state --command --cwd --json")],
+    ]),
+  ],
+]);
+
+/** The commands a program's answer names, for its label. */
+export const readingCommands = (program: string) => [
+  ...(readers.get(program)?.keys() ?? []),
+];
+
+const reads = (program: string, args: ReadonlyArray<string>) => {
+  const [command = "", ...rest] = args;
+  const flags = readers.get(program)?.get(command);
+
+  return (
+    flags !== undefined &&
+    rest.every(
+      (arg) =>
+        !arg.startsWith("-") || flags.has(arg.replace(/^(--[^=]+)=.*$/, "$1")),
+    )
+  );
+};
+
+/** Programs whose everyday commands `lastingCommand` already names. */
+const vetted = words("git bun mise dot");
+
+/** A script on the `PATH` under these reads no flags, so `--help` runs it. */
+const unread = /^(?:omarchy|dot|upkeep)-/;
+
+/** A command that only says what a program is or where: `help` kinds. */
+const asksAbout = (name: string, args: ReadonlyArray<string>) => {
+  const about = (arg: string | undefined) =>
+    arg === "--help" || arg === "--version";
+
+  const named = (each: string) => plainName.test(each);
+
+  if (name === "which")
+    return args.every((arg) => arg === "-a" || named(arg))
+      ? "help which"
+      : undefined;
+
+  if (name === "command")
+    return /^-[vV]$/.test(args[0] ?? "") && args.slice(1).every(named)
+      ? "help command -v"
+      : undefined;
+
+  if (!named(name) || scriptName.test(name) || unread.test(name))
+    return undefined;
+
+  if (args.length === 1 && about(args[0])) return `help ${name}`;
+
+  // Only where the program is known to read its flags before its command runs
+  return readers.has(name) &&
+    args.length === 2 &&
+    /^[a-z][a-z-]*$/.test(args[0] ?? "") &&
+    about(args[1])
+    ? `help ${name}`
+    : undefined;
+};
+
+/** A command as what an answer covers; `place` is gone once a `cd` leaves. */
+const covered = (
+  command: ReadonlyArray<string>,
+  at: { place: ReturnType<typeof placeOf> },
+) => {
+  const run = inside(command);
+  const [name, ...args] = run ?? [];
+
+  if (run === undefined || name === undefined) return undefined;
+
+  const about = asksAbout(name, args);
+
+  if (about !== undefined) return about;
 
   // Harmless beside others, so `named` with the programs they're beside
-  if (name === "cd" || name === "echo") return `shell ${name}`;
+  if (name === "cd") {
+    if (at.place && lastingCommand(run, at.place) === undefined)
+      at.place = undefined;
 
-  if (name === undefined || neverNamed(name)) return undefined;
+    return "shell cd";
+  }
+
+  if (name === "echo") return "shell echo";
+
+  if (vetted.has(name)) {
+    const kind = at.place && lastingCommand(run, at.place);
+
+    // One that forces or deletes is never for a while
+    return kind && !/ --(?:force|delete)\b/.test(kind) ? kind : undefined;
+  }
+
+  if (readers.has(name)) return reads(name, args) ? `shell ${name}` : undefined;
+
+  if (neverNamed(name)) return undefined;
 
   return guarded.get(name)?.(args) === false ? undefined : `shell ${name}`;
 };
 
-/** A shell line's programs; nothing unless every command is a plain one. */
-const programsOf = (request: KindRequest) => {
+/** A shell line's commands as read; nothing unless every one is plain. */
+const commandsIn = (request: KindRequest) => {
   if (request.command === undefined) return undefined;
 
   const commands = plainCommands(request.command);
@@ -235,52 +359,66 @@ const programsOf = (request: KindRequest) => {
 
   const written = new Set(commands.map((each) => JSON.stringify(each)));
 
-  if (
-    asked
-      .flatMap((each) => each ?? [])
-      .some((each) => !written.has(JSON.stringify(each)))
-  )
-    return undefined;
+  return asked
+    .flatMap((each) => each ?? [])
+    .some((each) => !written.has(JSON.stringify(each)))
+    ? undefined
+    : commands;
+};
 
-  return commands.map(programOf);
+/**
+ * Where the vetted commands are judged: under the session's folder, or else the
+ * folder the line runs in, as no repository is needed.
+ */
+const folderOf = (request: KindRequest) =>
+  placeOf(request) ??
+  (request.workdir === undefined
+    ? undefined
+    : placeOf({ ...request, directory: request.workdir, workdir: undefined }));
+
+const programsOf = (request: KindRequest) => {
+  const at = { place: folderOf(request) };
+
+  return commandsIn(request)?.map((command) => covered(command, at));
 };
 
 /** A Code Mode or MCP tool's action, without what it acts on. */
 const toolAction = /^([a-z0-9-]+)\.(write|bot) ([a-z0-9_]+)(?= |$)/;
 
-/**
- * Tools no such answer covers, past those a script's answer can't: ones that
- * press and type in the user's apps, act on a home or a machine, or remove,
- * stop, publish or hand out access.
- */
-const neverTool =
-  /^(?:browse|automation|jobs|hyprctl|ha-bridge|home-assistant|spook|system-bridge|opencode|systemd|pitchfork|omarchy|upkeep)[._]|(?:delete|remove|uninstall|clear|discard|drop|reset|restore|clean|prune|close|kill|stop|restart|merge|push|publish|release|secret|variable|transfer|archive|visibility|rename|move|edit|update|write|set|create|fork|import|copy|upload|run|exec|eval|dispatch|api|graphql|action|command|send|post)/;
+/** Past what a script's answer can't cover: words as the user, and services. */
+const postsWords = /comment|review|reply/;
+
+const runsServices =
+  /^(?:systemd\.unit_(?:start|stop|restart|reload|enable|disable)|(?:dot\.services_|pitchfork\.)(?:start|stop|restart|act))/;
+
+const toolName = (action: string) => {
+  const [, namespace, , name] = toolAction.exec(action) ?? [];
+
+  return namespace === undefined
+    ? mcpScriptTool(action)
+    : `${namespace}.${name}`;
+};
 
 const toolOf = (request: KindRequest) => {
-  const [action, namespace, access, name] =
-    toolAction.exec(request.action) ?? [];
-
-  const tool =
-    namespace === undefined
-      ? mcpScriptTool(request.action)
-      : `${namespace}.${name}`;
+  const tool = toolName(request.action);
 
   if (
     tool === undefined ||
     // With no input there's no telling what it does
     request.input === undefined ||
-    neverTool.test(tool) ||
+    postsWords.test(tool) ||
+    runsServices.test(tool) ||
     !coversScript({ ...request, tool })
   )
     return undefined;
 
-  return `tool ${access === undefined ? request.action : action}`;
+  return `tool ${toolAction.exec(request.action)?.[0] ?? request.action}`;
 };
 
 /**
  * Every part of a request as what an answer for an agent or a piece of work
- * covers: `shell ffmpeg`, `tool git.write fetch` or a folder's kind. Nothing
- * when any one part has none.
+ * covers: `shell ffmpeg`, `help rm`, `tool git.write fetch` or a folder's
+ * kind. Nothing when any one part has none.
  */
 export const limitedKinds = (
   request: KindRequest,
@@ -298,4 +436,86 @@ export const limitedKinds = (
   const found = kinds.flatMap((kind) => kind ?? []);
 
   return found.length === kinds.length ? [...new Set(found)] : undefined;
+};
+
+/** What runs whatever a file or an argument says. */
+const scripting =
+  /^(?:(?:ba|z|da|fi|k)?sh|python[\d.]*|node|deno|bunx|ruby|perl|php|luajit|lua[\d.]*|source|\.|eval|g?awk)$/;
+
+const runsScript = (name: string) =>
+  scripting.test(name) || scriptName.test(name) || name.includes("/");
+
+const unclear = "Upkeep can't tell exactly what's asked";
+
+const aScript = "this line runs a script, which could do anything";
+
+const whyNotLine = (request: KindRequest) => {
+  const commands = commandsIn(request);
+
+  if (commands === undefined) {
+    if (request.command === undefined) return unclear;
+
+    // Read loosely, only to say which it is
+    return commandsOf(request.command).some((each) =>
+      runsScript(unwrap(each.words)[0] ?? ""),
+    )
+      ? aScript
+      : "this line has more than plain commands, such as a variable, a loop or writing to a file";
+  }
+
+  const at = { place: folderOf(request) };
+  const refused = commands.find((each) => covered(each, at) === undefined);
+  const [name = "", sub] = inside(refused ?? []) ?? refused ?? [];
+
+  if (refused === undefined) return unclear;
+
+  if (runsScript(name) && !name.includes("=")) return aScript;
+
+  // Only a plain name is said back: anything else may hold a secret
+  if (!plainName.test(name))
+    return "this line sets a variable or runs something that isn't a plain command";
+
+  if (vetted.has(name) && at.place === undefined)
+    return `\`${name}\` runs here from a folder that's no project, such as your home folder`;
+
+  if (vetted.has(name) || readers.has(name)) {
+    const said = /^[a-z][a-z-]*$/.test(sub ?? "") ? `${name} ${sub}` : name;
+
+    return vetted.has(name)
+      ? `\`${said}\` as written here isn't one of the everyday commands an answer can name`
+      : `\`${said}\` as written here does more than read or render`;
+  }
+
+  return guarded.has(name) && !neverNamed(name)
+    ? `\`${name}\` is told to run, write or delete something here`
+    : `\`${name}\` can run or change more than its name says`;
+};
+
+/** Why a request has no answer for a while, as its card finishes the line. */
+export const whyNoLimited = (request: KindRequest) => {
+  const { action } = request;
+
+  if (isShell(action)) return whyNotLine(request);
+
+  if (action === "external_directory")
+    return "that folder holds sign-ins or too much of the machine";
+
+  if (action === "edit" || action === "write" || action === "patch")
+    return "a file's name doesn't say what gets written to it";
+
+  const tool = toolName(action);
+
+  // Code Mode's own names for a tool, such as `opencode_session_prompt`
+  if (tool === undefined)
+    return action.includes("_")
+      ? "Upkeep can't tell what else that tool would do"
+      : "only a command, a tool or a folder can be allowed for a while";
+
+  if (request.input === undefined) return unclear;
+
+  if (postsWords.test(tool)) return "it posts words as you";
+
+  if (runsServices.test(tool)) return "it starts or stops a service";
+
+  return "that tool runs whatever it's given, or what it does can't be undone";
 };

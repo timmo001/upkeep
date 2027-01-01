@@ -311,6 +311,7 @@ test("limit 3: always is that kind in the project, only is the exact command, wi
     ["allow-project", "Always allow `git push` in timmo001/app"],
     ["allow-exact", "Always allow only `git push origin main` in timmo001/app"],
     ["allow-work", "Always allow `git push` in timmo001/app and timmo001/lib"],
+    ["allow-agent", "Allow every `git push` from this agent until it ends"],
     ["deny", "Deny"],
     ["allow-owner", "Always allow `git push` in all timmo001 repositories"],
     ["allow-everywhere", "Always allow `git push` everywhere"],
@@ -321,6 +322,7 @@ test("limit 3: always is that kind in the project, only is the exact command, wi
     undefined,
     "Only these exact words, from the same folder.",
     undefined,
+    "Any files and options, so it can overwrite files. What's always yours still asks.",
     undefined,
     undefined,
     "Also asks Machines to put it in every agent's rules.",
@@ -335,6 +337,10 @@ test("limit 3: always is that kind in the project, only is the exact command, wi
     ["allow-once", undefined],
     ["allow-project", also],
     ["allow-exact", "Only these exact words, from the same folder."],
+    [
+      "allow-agent",
+      `Any files and options, so it can overwrite files. What's always yours still asks. ${also}`,
+    ],
     ["deny", undefined],
     ["allow-owner", also],
     [
@@ -702,8 +708,14 @@ test("one press answers every other open request it covers, and says so on each"
   expect(result.other.answer?.standing).toBe(result.saved?.id);
   expect(result.left.state).toBe("open");
 
-  // gh.pr_close deleting its branch has no kind, only the exact answer
-  expect(ids(result.uncovered)).toEqual(["allow-once", "allow-exact", "deny"]);
+  // gh.pr_close deleting its branch has no kind, only the exact answer and one
+  // for the tool until the agent ends
+  expect(ids(result.uncovered)).toEqual([
+    "allow-once",
+    "allow-exact",
+    "allow-agent",
+    "deny",
+  ]);
 
   expect(
     result.records
@@ -909,8 +921,8 @@ test("writing or moving a note has no kind, as its path can be any repository's 
   );
 
   expect(result.own).toEqual([
-    ["allow-once", "allow-exact", "deny"],
-    ["allow-once", "allow-exact", "deny"],
+    ["allow-once", "allow-exact", "allow-agent", "deny"],
+    ["allow-once", "allow-exact", "allow-agent", "deny"],
   ]);
   expect(result.again.every((each) => each !== undefined)).toBe(true);
   expect(result.another).toEqual([undefined, undefined]);
@@ -1327,6 +1339,43 @@ test("only the user's own answer allows for an agent or a work", async () => {
 
   expect(result.tries).toEqual(result.tries.map(() => "InvalidAnswer"));
   expect(result.saved).toEqual([]);
+});
+
+test("a line that only asks about a program offers that, and any answer for a while covers asking", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const help = scratch("rm --help");
+      const { card } = yield* ask(help);
+      const saved = yield* save(yield* onWork(), "allow-agent");
+
+      return {
+        card,
+        saved,
+        covered: yield* covering([
+          scratch("rm --help; which sh"),
+          scratch("ssh --version | grep -c x"),
+        ]),
+        asks: yield* covering([scratch("rm a --help"), scratch("rm --help x")]),
+      };
+    }),
+  );
+
+  expect(result.card.choices.map((each) => each.label)).toContain(
+    "Allow every `rm --help` from this agent until it ends",
+  );
+  expect(result.covered).toEqual([result.saved.id, result.saved.id]);
+  expect(result.asks).toEqual([undefined, undefined]);
+});
+
+test("a card with a lasting answer and no allow for says why not", async () => {
+  const script = scratch("python3 x.py");
+
+  const result = await run(ask(script, { permission: drawn(script) }));
+
+  expect(ids(result.card)).toContain("allow-folder");
+  expect(result.card.permission?.noLasting).toBe(
+    'No "Allow for" here: this line runs a script, which could do anything.',
+  );
 });
 
 test("a card with no lasting answer says why, and one with an answer doesn't", async () => {

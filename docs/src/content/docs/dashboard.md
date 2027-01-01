@@ -477,25 +477,37 @@ what it covers before you give it:
   than one.
 - Below **Deny**, the kind in all of the owner's repositories, or everywhere.
 
-Where every command in a line is a plainly named program, and for a tool or a
-folder, two answers end by themselves:
+Where every command in a line can be named, and for a tool or a folder, two
+answers end by themselves:
 
 - **Allow every** `ffmpeg` and `grep` **from this agent until it ends**. A fresh
   session of a coordinator is another agent.
 - Below **Deny**, the same **on this work until it's done**, for any agent on it.
 
-They cover any files and options, so such a program can overwrite files. Each
-later request is still read afresh: it asks again when any command in it is
-another one, or when it's yours alone. A tool's covers that tool, and a folder's
-that folder, and neither covers another kind of request. Nothing that runs what
-it's given is ever covered, such as a shell, an interpreter, `env`, `sudo`,
-`ssh`, `xargs`, `docker`, a task runner, a script by path, `gh` or `curl`, nor
-what removes, moves or stops, such as `rm`, `mv`, `chmod` or `kill`. `timeout`,
-`nice`, `nohup` and `time` are looked through to the command inside. `find`
-and `sed` are covered only without what would make them run or write something
-else.
+A command is named as:
 
-A card with no lasting answer to offer says why in one line.
+- A plainly named program, with any files and options, so it can overwrite
+  files. Never one that runs what it's given, such as a shell, an interpreter,
+  `env`, `sudo`, `ssh`, `xargs`, `docker`, a script by path, `gh` or `curl`, nor
+  one that removes, moves or stops, such as `rm`, `mv`, `chmod` or `kill`.
+  `find` and `sed` are covered only without what would make them run or write
+  something else.
+- The everyday `git`, `bun` and `mise` commands a saved answer names, such as
+  `git commit`, without needing a repository. Never one that forces or deletes.
+- The commands of a program that only read or render: `termctrl markers`,
+  `show`, `video` and `list`, never `start`, `send` or keys sent with `show`.
+- `--help` or `--version` on its own, `which` and `command -v`. Every such answer
+  covers these too.
+
+`timeout`, `nice`, `ionice`, `nohup` and `time` are looked through to the command
+inside. A Code Mode or MCP tool's answer covers that tool with any input, such as
+**Allow every** `gh repo_create`: never one that runs whatever it's given, can't
+be undone, posts a comment or review, or starts or stops a service. Each later
+request is still read afresh: it asks again when any command in it isn't covered,
+or when it's yours alone.
+
+A card with no lasting answer, or a lasting one but no **Allow for**, says why in
+one line.
 
 On the card, **Allow once** and **Deny** share one row right under the command,
 which stays at the foot while it would be out of view; the lasting answers

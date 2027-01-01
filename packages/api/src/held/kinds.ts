@@ -2589,7 +2589,7 @@ interface Place {
 }
 
 /** The folder a command may be judged in, or nothing when it has no project. */
-const placeOf = (request: KindRequest): Place | undefined => {
+export const placeOf = (request: KindRequest): Place | undefined => {
   const project = request.directory?.replace(/(?<=.)\/+$/, "");
 
   // Everything is inside a home folder or `/`, so neither is a project
@@ -2608,7 +2608,7 @@ const placeOf = (request: KindRequest): Place | undefined => {
   return cwd === undefined ? undefined : { project, cwd };
 };
 
-const lastingCommand = (words: ReadonlyArray<string>, place: Place) => {
+export const lastingCommand = (words: ReadonlyArray<string>, place: Place) => {
   const [program = "", ...args] = words;
   const { project } = place;
 
