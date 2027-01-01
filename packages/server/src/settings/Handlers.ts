@@ -4,6 +4,7 @@
  * profiles is for the dashboard, the CLI, the plugin and workers, and the
  * recommendations are written by a worker's model-check (or the CLI or plugin).
  */
+import { CurrentCaller } from "@upkeep/api/auth";
 import * as Coordinators from "@upkeep/api/coordinators/Service";
 import { SettingsRefused, type SettingsSave } from "@upkeep/api/infra/Schema";
 import * as Infra from "@upkeep/api/infra/Service";
@@ -20,7 +21,20 @@ export const layer = Layer.mergeAll(
     "infra.settings",
     Effect.map(
       Effect.service(Infra.Service),
-      (infra) => () => infra.settings(),
+      (infra) => () =>
+        Effect.gen(function* () {
+          const { scope } = yield* CurrentCaller;
+          const settings = yield* infra.settings();
+
+          if (scope !== "worker") return settings;
+
+          // A worker reads no load limits, and one from before processor
+          // waiting can't read them without `loadMultiple`. Goes once every
+          // machine has updated.
+          const { loadLimits: _unread, ...rest } = settings;
+
+          return rest;
+        }),
     ),
   ),
   ServerRpcs.toLayerHandler(
