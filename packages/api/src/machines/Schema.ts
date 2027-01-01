@@ -251,6 +251,8 @@ export const PlaceRequest = Schema.Struct({
   runner: Schema.optionalKey(Runner),
   tools: Schema.optionalKey(Schema.Array(Schema.NonEmptyString)),
   machine: Schema.optionalKey(MachineId),
+  /** Taken first while it has room, and considered even off the `prefer` list. */
+  wish: Schema.optionalKey(MachineId),
   /** Only these machines, tried in this order. Left out or empty, any machine. */
   prefer: Schema.optionalKey(Schema.Array(MachineId)),
 });

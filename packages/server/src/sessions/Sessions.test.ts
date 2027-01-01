@@ -7007,7 +7007,7 @@ const limitAgents = (fixture: Fixture["Service"], machine: string, n: number) =>
     },
   });
 
-test("a worker past a machine's limit on agents waits, named or not, unless another machine has room", async () => {
+test("a worker past a machine's limit on agents waits, and a wish takes the first machine with room", async () => {
   const result = await run(
     Effect.gen(function* () {
       const fixture = yield* ready;
@@ -7021,46 +7021,31 @@ test("a worker past a machine's limit on agents waits, named or not, unless anot
       yield* fixture.connect("beta");
       yield* limitAgents(fixture, "beta", 1);
 
-      const elsewhere = yield* begin({ title: "Elsewhere" });
-
-      yield* TestClock.adjust("1 second");
-
+      // Those already waiting go first, so the wish takes beta's place
       const unnamed = yield* begin({ title: "Unnamed" });
+      const before = yield* sessions.list({});
 
       yield* sessions.observe({ session: first.id, state: "idle" });
       yield* TestClock.adjust("15 seconds");
       yield* drained;
 
-      const afterOne = yield* sessions.list({});
-
-      yield* sessions.observe({ session: elsewhere.id, state: "idle" });
-      yield* TestClock.adjust("15 seconds");
-      yield* drained;
-
-      return {
-        named,
-        elsewhere,
-        unnamed,
-        afterOne,
-        all: yield* sessions.list({}),
-      };
+      return { named, unnamed, before, after: yield* sessions.list({}) };
     }),
   );
 
-  const { named, elsewhere, unnamed, afterOne, all } = result;
+  const { named, unnamed, before, after } = result;
 
   expect(named).toMatchObject({
     queued: true,
     until: "Waiting: alpha has 1 agent at work, its limit",
   });
-  expect(elsewhere.machine).toBe(MachineId.make("beta"));
+  expect(before.find((each) => each.replaces === named.id)).toMatchObject({
+    machine: beta,
+    wished: { machine: alpha, why: "has 1 agent at work, its limit" },
+  });
   expect(unnamed.queued).toBe(true);
-  expect(afterOne.find((each) => each.replaces === named.id)?.machine).toBe(
+  expect(after.find((each) => each.replaces === unnamed.id)?.machine).toBe(
     alpha,
-  );
-  expect(afterOne.find((each) => each.id === unnamed.id)?.queued).toBe(true);
-  expect(all.find((each) => each.replaces === unnamed.id)?.machine).toBe(
-    MachineId.make("beta"),
   );
 });
 
@@ -7109,75 +7094,82 @@ const stationAndLaptop = Effect.gen(function* () {
   return fixture;
 });
 
-test("a named start that waits at its machine's limit says where there's room, and waits there", async () => {
-  const waiting = await run(
+test("a wish for a machine at its limit or full starts on another, and says why", async () => {
+  const starts = await run(
     Effect.gen(function* () {
       const fixture = yield* stationAndLaptop;
 
       yield* limitAgents(fixture, "alpha", 1);
-      yield* begin({ machine: alpha });
+      const there = yield* begin({ machine: alpha });
+      const limit = yield* begin({ title: "Limit", machine: alpha });
 
-      return yield* begin({ title: "Named", machine: alpha });
+      yield* limitAgents(fixture, "alpha", 9);
+      yield* fullByProcessor(fixture, "alpha");
+      const full = yield* begin({ title: "Full", machine: alpha });
+
+      return [there, limit, full];
     }),
   );
 
-  expect(waiting).toMatchObject({
-    queued: true,
+  expect(starts.map((each) => [each.machine, each.hint])).toEqual([
+    [alpha, undefined],
+    [beta, "Started on Laptop: Station has 1 agent at work, its limit"],
+    [beta, "Started on Laptop: Station is full (processor)"],
+  ]);
+  expect(starts[2]?.wished).toEqual({
     machine: alpha,
-    hint: "Station has 1 agent at work, its limit. Laptop has room now: unless the work needs Station, end this start and start it again without machine.",
+    why: "is full (processor)",
   });
 });
 
-test("a named start on a full machine starts there and says where there's room", async () => {
-  const started = await run(
+test("a need, and a worktree, wait for their full machine and start there after 20 minutes", async () => {
+  const result = await run(
     Effect.gen(function* () {
       const fixture = yield* stationAndLaptop;
+      const sessions = yield* Service;
 
       yield* fullByProcessor(fixture, "alpha");
 
-      return yield* begin({ machine: alpha });
-    }),
-  );
-
-  expect(started).toMatchObject({
-    machine: alpha,
-    state: "running",
-    hint: "Station is full (processor). Laptop has room now: unless the work needs Station, leave machine out.",
-  });
-});
-
-test("a named start has no hint unless its machine is busy and one on the coordinator's list has room", async () => {
-  const starts = await run(
-    Effect.gen(function* () {
-      const fixture = yield* stationAndLaptop;
-      const coordinators = yield* Coordinators.Service;
-
-      const roomThere = yield* begin({ machine: alpha });
-
-      yield* fullByProcessor(fixture, "alpha");
-      yield* fixture.busy("beta", true);
-
-      const noRoomElsewhere = yield* begin({ machine: alpha });
-
-      yield* fixture.busy("beta", false);
-      yield* coordinators.update({
-        coordinator: kestrel,
-        workerMachines: [alpha],
+      const needed = yield* begin({
+        machine: alpha,
+        needs: { what: "hardware", why: "Needs it for the Android emulator" },
       });
 
-      const work = yield* newWork(kestrel);
-      const offTheList = yield* begin({ work: work.id, machine: alpha });
+      const worktree = yield* begin({
+        title: "Worktree",
+        machine: alpha,
+        directory: "/repos/upkeep-worktrees/wish",
+      });
 
-      return [roomThere, noRoomElsewhere, offTheList];
+      yield* TestClock.adjust("19 minutes");
+      yield* drained;
+      const before = yield* sessions.list({});
+
+      yield* TestClock.adjust("2 minutes");
+      yield* drained;
+
+      return {
+        needed,
+        worktree,
+        before,
+        after: yield* sessions.list({}),
+      };
     }),
   );
 
-  expect(starts.map((each) => each.hint)).toEqual([
-    undefined,
-    undefined,
-    undefined,
-  ]);
-});
+  const { needed, worktree, before, after } = result;
+
+  expect(needed.until).toMatch(
+    /^Waiting for Station, which is full\. Needs it for the Android emulator\. Starts by \d\d:\d\d at the latest\.$/,
+  );
+  expect(worktree.until).toContain("Needs it for the folder it works in.");
+  expect(before.filter((each) => each.queued === true)).toHaveLength(2);
+  expect(
+    [needed, worktree].map(
+      (start) => after.find((each) => each.replaces === start.id)?.machine,
+    ),
+  ).toEqual([alpha, alpha]);
+}, 30_000);
 
 test("a coordinator's session and the home coordinator's worker start past a machine's limit on agents", async () => {
   const result = await run(

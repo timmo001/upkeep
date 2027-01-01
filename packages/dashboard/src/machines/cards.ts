@@ -12,6 +12,7 @@ import "@timmo001/groundwork-ui/define/gw-dot.ts";
 import "@timmo001/groundwork-ui/define/gw-facts.ts";
 import { awayDoing } from "@upkeep/api/machines/away";
 import type { Machine } from "@upkeep/api/machines/Schema";
+import { wentElsewhereText } from "@upkeep/api/sessions/placed";
 import { DateTime } from "effect";
 import { css, html, LitElement, nothing } from "lit";
 import { repeat } from "lit/directives/repeat.js";
@@ -19,6 +20,7 @@ import { Clock, since } from "../live/support.ts";
 import { webLink } from "../needs/view.ts";
 import { restartText } from "../settings/restart.ts";
 import { movingContext } from "../shell/moves.ts";
+import { namesOf } from "../sessions/moves.ts";
 import { meters, meterStyles } from "./meters.ts";
 import {
   answerTime,
@@ -186,10 +188,28 @@ export class MachineCards extends LitElement {
     new Clock(this);
   }
 
+  /** How many starts that asked for it went to another machine lately. */
+  private wentElsewhere(machine: Machine, now: number) {
+    const { machines = [], wished = [] } = this.moving.value ?? {};
+
+    const to = wished.flatMap((session) =>
+      session.wished?.machine === machine.id &&
+      session.machine !== machine.id &&
+      now - DateTime.toEpochMillis(session.startedAt) < 60 * 60 * 1000
+        ? [session.machine]
+        : [],
+    );
+
+    const names = namesOf(machines);
+
+    return wentElsewhereText(to, (id) => names.get(id) ?? id);
+  }
+
   private card(machine: Machine) {
     const now = Date.now();
     const load = drawnLoad(machine);
     const why = reason(machine, now);
+    const elsewhere = this.wentElsewhere(machine, now);
 
     const bridge = machine.connected
       ? webLink(machine.systemBridge)
@@ -242,6 +262,11 @@ export class MachineCards extends LitElement {
             }
           </div>
           ${why === undefined ? nothing : html`<p data-reason>${why}</p>`}
+          ${
+            elsewhere === undefined
+              ? nothing
+              : html`<p data-elsewhere>${elsewhere}</p>`
+          }
           ${load === undefined ? nothing : meters(load)}
           ${
             machine.connected

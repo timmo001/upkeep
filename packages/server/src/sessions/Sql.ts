@@ -119,6 +119,7 @@ import {
   type SetModel,
   type SubagentModels,
   type Started,
+  type Need,
   StartSpec,
   Stopped,
   TakesNoMessages,
@@ -134,6 +135,7 @@ import {
 import { NotDelivered } from "@upkeep/api/requests/Schema";
 import { Service } from "@upkeep/api/sessions/Service";
 import { chatOf, forChat, skillsRefusal } from "@upkeep/api/sessions/catalog";
+import { startedElsewhereText } from "@upkeep/api/sessions/placed";
 import { whoEnded } from "@upkeep/api/sessions/ended";
 import { pictureTypes, type RequestFile, videoTypes } from "@upkeep/api/files";
 import { uploadThread, userThread } from "../requests/thread.ts";
@@ -253,6 +255,7 @@ interface Row {
   readonly moved: string | null;
   readonly stopped: string | null;
   readonly queued: number | null;
+  readonly wished: string | null;
   readonly switching: string | null;
   readonly picked: number | null;
   readonly follow: number | null;
@@ -279,12 +282,15 @@ const decodeSpec = Schema.decodeUnknownSync(SpecJson);
 /** What a waiting start says it's waiting for. */
 const waitingForRoom = "Waiting for a machine with room";
 
-/** How a machine at or past its limit on agents reads. */
-const limitText = (machine: Machine, count: number) => {
+/** How a machine at or past its limit on agents reads after its name. */
+const limitWords = (machine: Machine, count: number) => {
   const limit = machine.placement.agents ?? count;
 
-  return `${machine.name ?? machine.id} has ${count} ${count === 1 ? "agent" : "agents"} at work, ${count > limit ? `over its limit of ${limit}` : "its limit"}`;
+  return `has ${count} ${count === 1 ? "agent" : "agents"} at work, ${count > limit ? `over its limit of ${limit}` : "its limit"}`;
 };
+
+const limitText = (machine: Machine, count: number) =>
+  `${machine.name ?? machine.id} ${limitWords(machine, count)}`;
 
 const heldBy: Record<MachineHold, string> = {
   battery: "on battery",
@@ -293,19 +299,58 @@ const heldBy: Record<MachineHold, string> = {
   stale: "it stopped reporting its load",
 };
 
-/** Why a machine takes only what names it; undefined when it takes anything, or has dropped off. */
-const busyText = (machine: Machine) => {
-  if (canTakeWork(machine)) return undefined;
+/** What's against a machine taking this start now, as it reads after its name. */
+const against = (
+  machine: Machine,
+  spec: StartSpec,
+  atWork: number,
+  held: boolean,
+) => {
+  if (!machine.connected) return "isn't connected";
 
-  const name = machine.name ?? machine.id;
+  if (
+    !machine.placement.takesSessions ||
+    (spec.runner !== undefined &&
+      !machine.capabilities.runners.includes(spec.runner))
+  )
+    return "can't run it";
+
+  if (
+    held &&
+    machine.placement.agents !== undefined &&
+    atWork >= machine.placement.agents
+  )
+    return limitWords(machine, atWork);
 
   if (machine.hold !== undefined)
-    return `${name} takes no new work (${heldBy[machine.hold]})`;
+    return `takes no new work (${heldBy[machine.hold]})`;
+
+  if (canTakeWork(machine)) return "has just been given all it can take";
 
   const cause = machine.load?.cause;
 
-  return cause === undefined ? undefined : `${name} is full (${cause})`;
+  return cause === undefined ? "is full" : `is full (${cause})`;
 };
+
+/** How long a need waits for the machine it names to have room. */
+const needsWaitFor = Duration.minutes(20);
+
+const folderNeed: Need = {
+  what: "checkout",
+  why: "Needs it for the folder it works in.",
+};
+
+/** A worktree is its branch's own, whatever another machine keeps at that path. */
+const worktreeFolder = /(^|\/)[^/]*worktrees?\//;
+
+/** What the machines are asked for a start: `spec` loses the machine it named when that's only wished for or waited for. */
+interface Aim {
+  readonly spec: StartSpec;
+  readonly prefer: ReadonlyArray<MachineId>;
+  readonly held: boolean;
+  readonly wish?: MachineId;
+  readonly need?: Need;
+}
 
 /** How often waiting starts are tried again: a reservation running out announces nothing. */
 const retryQueuedEvery = Duration.seconds(15);
@@ -431,6 +476,7 @@ const toSession = (row: Row): Session =>
       ["contextPct", row.context_pct],
       ["stateSince", row.state_at],
       ["queued", row.queued === 1 ? true : null],
+      ["wished", row.wished === null ? null : decodeJson(row.wished)],
     ]),
   );
 
@@ -1574,14 +1620,15 @@ export const layerSql = Layer.effectContext(
 
     const writeSession = (session: Session, compactedAt?: string) =>
       Effect.gen(function* () {
-        yield* sql`INSERT INTO sessions (id, title, role, owner, owner_coordinator, owner_work, owner_run, parent, why, until, profile, machine, runner, directory, state, started_at, ended_at, replaces, compacted_at, state_at, models, position, queued, model_at, ended)
+        yield* sql`INSERT INTO sessions (id, title, role, owner, owner_coordinator, owner_work, owner_run, parent, why, until, profile, machine, runner, directory, state, started_at, ended_at, replaces, compacted_at, state_at, models, position, queued, model_at, ended, wished)
           VALUES (${session.id}, ${session.title}, ${session.role}, ${encodeJson(session.owner)}, ${session.owner.coordinator},
             ${session.owner.work ?? null}, ${session.owner.run ?? null}, ${session.owner.parent ?? null}, ${session.why},
             ${session.until ?? null}, ${session.profile}, ${session.machine}, ${session.runner}, ${session.directory},
             ${session.state}, ${DateTime.formatIso(session.startedAt)}, ${session.endedAt === undefined ? null : DateTime.formatIso(session.endedAt)},
             ${session.replaces ?? null}, ${compactedAt ?? null}, ${DateTime.formatIso(session.startedAt)},
             ${session.models === undefined ? null : encodeJson(session.models)}, ${session.position ?? null}, ${session.queued === true ? 1 : null},
-            ${DateTime.formatIso(session.startedAt)}, ${session.ended === undefined ? null : encodeJson(session.ended)})
+            ${DateTime.formatIso(session.startedAt)}, ${session.ended === undefined ? null : encodeJson(session.ended)},
+            ${session.wished === undefined ? null : encodeJson(session.wished)})
           ON CONFLICT (id) DO NOTHING`;
 
         yield* sql`DELETE FROM sessions_search WHERE id = ${session.id}`;
@@ -2519,15 +2566,17 @@ export const layerSql = Layer.effectContext(
     });
 
     const requestFor = Effect.fnUntraced(function* (
-      spec: StartSpec,
-      prefer: ReadonlyArray<MachineId>,
-      /** The start as asked, when `spec` names a machine it didn't. */
-      asked: StartSpec = spec,
+      aim: Pick<Aim, "spec" | "prefer" | "wish">,
+      /** The start as asked, when `aim.spec` names a machine it didn't, or not the one it did. */
+      asked: StartSpec = aim.spec,
     ): Effect.fn.Return<PlaceRequest> {
+      const { spec, prefer, wish } = aim;
+
       return {
         kind: yield* kindOf(asked),
         ...(spec.runner !== undefined && { runner: spec.runner }),
         ...(spec.machine !== undefined && { machine: spec.machine }),
+        ...(wish !== undefined && { wish }),
         ...(prefer.length > 0 && { prefer }),
       };
     });
@@ -2537,26 +2586,21 @@ export const layerSql = Layer.effectContext(
      * coordinator takes one with room, else any that can run it. `arrived` is
      * run once the session is recorded, or when its scope closes.
      */
-    const placeStart = (
-      spec: StartSpec,
-      prefer: ReadonlyArray<MachineId>,
-      held: boolean,
-      asked: StartSpec = spec,
-    ) =>
+    const placeStart = (aim: Aim, asked: StartSpec = aim.spec) =>
       Effect.acquireRelease(
         placing.withPermits(1)(
           Effect.gen(function* () {
-            const request = yield* requestFor(spec, prefer, asked);
+            const request = yield* requestFor(aim, asked);
             const live = yield* liveByMachine;
 
             const machine = yield* machines
               .place(request, live, {
                 reserve: true,
-                ...(held && { atWork: yield* atWorkByMachine }),
+                ...(aim.held && { atWork: yield* atWorkByMachine }),
               })
               .pipe(
                 Effect.catchTag("NoMachine", (error) =>
-                  spec.role === "coordinator" && error.busy === true
+                  aim.spec.role === "coordinator" && error.busy === true
                     ? machines.place(request, live, {
                         reserve: true,
                         anyLoad: true,
@@ -2582,21 +2626,130 @@ export const layerSql = Layer.effectContext(
         ({ arrived }) => arrived,
       );
 
-    /** Why a waiting start waits: the limit on agents when only that holds it. */
-    const waitingOn = Effect.fnUntraced(function* (
+    const clock = (at: DateTime.Utc) => {
+      const parts = DateTime.toParts(DateTime.setZone(at, config.zone));
+      const two = (value: number) => String(value).padStart(2, "0");
+
+      return `${two(parts.hour)}:${two(parts.minute)}`;
+    };
+
+    /** The machines a session has run in a folder on: as far as the server knows, the ones that have it. */
+    const holdersOf = (directory: string) =>
+      sql<{
+        readonly machine: string;
+      }>`SELECT DISTINCT machine FROM sessions WHERE directory = ${directory} AND queued IS NULL`.pipe(
+        Effect.orDie,
+        Effect.map((rows) => rows.map((row) => MachineId.make(row.machine))),
+      );
+
+    /**
+     * What a start that names a machine means by it. A coordinator's and a
+     * run's agent mean that machine. A need takes it alone, waiting for room
+     * until `needsWaitFor` after it was asked. Anything else is a wish: that
+     * machine while it has room, else one of its coordinator's.
+     */
+    const aimFor = Effect.fnUntraced(function* (
       spec: StartSpec,
       prefer: ReadonlyArray<MachineId>,
       held: boolean,
+      askedAt: DateTime.Utc,
+      coordinator: CoordinatorId,
+    ): Effect.fn.Return<Aim> {
+      const named = spec.machine;
+      const exact: Aim = { spec, prefer, held };
+
+      if (
+        named === undefined ||
+        spec.role === "coordinator" ||
+        (yield* kindOf(spec)) === "run"
+      )
+        return exact;
+
+      // One nobody knows is a mistake to say, not a wish to pass over
+      if (!(yield* machines.list()).some((each) => each.id === named))
+        return exact;
+
+      const { machine: _named, ...unnamed } = spec;
+
+      const found = yield* coordinators
+        .get({ coordinator })
+        .pipe(Effect.option);
+
+      const list = Option.getOrUndefined(found)?.workerMachines ?? [];
+      const { directory } = spec;
+
+      const holders =
+        directory === undefined ? undefined : yield* holdersOf(directory);
+
+      // The others a wish may go to: any on the list, or those with its folder
+      const others =
+        holders === undefined
+          ? undefined
+          : (list.length === 0
+              ? holders
+              : list.filter((each) => holders.includes(each))
+            ).filter((each) => each !== named);
+
+      const need =
+        spec.needs ??
+        (directory !== undefined &&
+        (worktreeFolder.test(directory) || others?.length === 0)
+          ? folderNeed
+          : undefined);
+
+      if (need === undefined)
+        return {
+          spec: unnamed,
+          prefer: others === undefined ? list : [...others, named],
+          held,
+          wish: named,
+        };
+
+      const waited =
+        DateTime.toEpochMillis(yield* DateTime.now) -
+        DateTime.toEpochMillis(askedAt);
+
+      return waited >= Duration.toMillis(needsWaitFor)
+        ? { spec, prefer: [], held: false, need }
+        : { spec: unnamed, prefer: [named], held, wish: named, need };
+    });
+
+    /** Why a waiting start waits: for the machine it needs, or for the limit on agents when only that holds it. */
+    const waitingOn = Effect.fnUntraced(function* (
+      aim: Aim,
+      asked: StartSpec,
+      askedAt: DateTime.Utc,
     ) {
-      if (!held) return waitingForRoom;
-
       const atWork = yield* atWorkByMachine;
+      const known = yield* machines.list();
+      const named = known.find((each) => each.id === asked.machine);
 
-      const at = fullFor(
-        yield* requestFor(spec, prefer),
-        yield* machines.list(),
-        atWork,
-      );
+      if (aim.need !== undefined && named !== undefined) {
+        const why = against(
+          named,
+          asked,
+          atWork.get(named.id) ?? 0,
+          aim.held,
+        ).replace(/^is full \(.*\)$/, "is full");
+
+        const startsBy = DateTime.addDuration(askedAt, needsWaitFor);
+
+        const by =
+          named.connected &&
+          DateTime.isGreaterThan(startsBy, yield* DateTime.now)
+            ? ` Starts by ${clock(startsBy)} at the latest.`
+            : "";
+
+        const need = /[.!?]$/.test(aim.need.why)
+          ? aim.need.why
+          : `${aim.need.why}.`;
+
+        return `Waiting for ${named.name ?? named.id}, which ${why}. ${need}${by}`;
+      }
+
+      if (!aim.held) return waitingForRoom;
+
+      const at = fullFor(yield* requestFor(aim, asked), known, atWork);
 
       if (at.length === 0) return waitingForRoom;
 
@@ -2607,65 +2760,37 @@ export const layerSql = Layer.effectContext(
       return `Waiting: ${each.join("; ")}`;
     });
 
-    /**
-     * Said to whoever named a busy machine, when the same start without one
-     * would go to another now. Nothing is moved: it waits or runs as asked.
-     */
-    const roomElsewhere = Effect.fnUntraced(function* (
-      spec: StartSpec,
-      coordinator: CoordinatorId,
-      queued: boolean,
+    /** What to keep on a session wished onto one machine and placed on another. */
+    const passedOnto = Effect.fnUntraced(function* (
+      aim: Aim,
+      placed: MachineId,
     ) {
-      if (spec.machine === undefined) return undefined;
+      const named = (yield* machines.list()).find(
+        (each) => each.id === aim.wish,
+      );
 
-      const known = yield* machines.list();
-      const named = known.find((each) => each.id === spec.machine);
+      if (named === undefined || named.id === placed) return undefined;
 
-      if (named === undefined) return undefined;
+      const count = (yield* atWorkByMachine).get(named.id) ?? 0;
 
-      const atWork = yield* atWorkByMachine;
-      const count = atWork.get(named.id) ?? 0;
-
-      // One that started was under its limit, so only load can have been against it
-      const busy = !queued
-        ? busyText(named)
-        : named.placement.agents !== undefined &&
-            count >= named.placement.agents
-          ? limitText(named, count)
-          : undefined;
-
-      if (busy === undefined) return undefined;
-
-      const { machine: _named, ...unnamed } = spec;
-      const { prefer } = yield* bounded(unnamed, coordinator);
-
-      const other = yield* machines
-        .place(yield* requestFor(unnamed, prefer), yield* liveByMachine, {
-          atWork,
-        })
-        .pipe(Effect.option);
-
-      if (Option.isNone(other) || other.value === named.id) return undefined;
-
-      const room =
-        known.find((each) => each.id === other.value)?.name ?? other.value;
-
-      const name = named.name ?? named.id;
-
-      return `${busy}. ${room} has room now: unless the work needs ${name}, ${queued ? "end this start and start it again without machine" : "leave machine out"}.`;
+      return {
+        machine: named.id,
+        why: against(named, aim.spec, count, aim.held),
+      };
     });
+
+    const machineNames = Effect.map(
+      machines.list(),
+      (known) => (id: MachineId) =>
+        known.find((each) => each.id === id)?.name ?? id,
+    );
 
     /**
      * `placeStart`, waiting for a machine whose link has just dropped. A start
      * that queues doesn't wait when every capable machine is busy.
      */
-    const placeOrWait = (
-      spec: StartSpec,
-      prefer: ReadonlyArray<MachineId>,
-      queues = false,
-      held = false,
-    ) =>
-      placeStart(spec, prefer, held).pipe(
+    const placeOrWait = (aim: Aim, queues = false, asked?: StartSpec) =>
+      placeStart(aim, asked).pipe(
         Effect.retry({
           schedule: Schedule.spaced(retryEvery),
           times: startWaits,
@@ -2891,7 +3016,11 @@ export const layerSql = Layer.effectContext(
       const files = yield* attached(fileIds);
       const { spec, prefer } = yield* bounded(asked, coordinator);
 
-      const { machine } = yield* placeOrWait(spec, prefer).pipe(
+      const { machine } = yield* placeOrWait({
+        spec,
+        prefer,
+        held: false,
+      }).pipe(
         Effect.catchTag("NoMachine", (error) =>
           unplaced(spec, prefer, error.request.kind),
         ),
@@ -3218,19 +3347,27 @@ export const layerSql = Layer.effectContext(
 
       const held = yield* limited(session.role, owner);
 
-      const target =
-        under === undefined
-          ? spec
-          : Object.assign({}, spec, { machine: under });
-
-      const limit = under === undefined ? prefer : [];
-
-      const placement = yield* placeStart(target, limit, held, spec).pipe(
-        Effect.result,
+      const aim = yield* aimFor(
+        spec,
+        prefer,
+        held,
+        session.startedAt,
+        coordinator,
       );
 
+      const target =
+        under === undefined
+          ? aim
+          : {
+              spec: Object.assign({}, spec, { machine: under }),
+              prefer: [],
+              held: aim.held,
+            };
+
+      const placement = yield* placeStart(target, spec).pipe(Effect.result);
+
       if (Result.isFailure(placement)) {
-        const until = yield* waitingOn(target, limit, held);
+        const until = yield* waitingOn(target, spec, session.startedAt);
 
         if (until !== row.until) {
           yield* state.withPermits(1)(
@@ -3290,6 +3427,7 @@ export const layerSql = Layer.effectContext(
       }
 
       const { started, profile, position, refused } = attempt.success;
+      const wished = yield* passedOnto(target, started.machine);
       const now = yield* DateTime.now;
       const at = DateTime.formatIso(now);
 
@@ -3314,6 +3452,7 @@ export const layerSql = Layer.effectContext(
             state: started.state,
             startedAt: now,
             replaces: session.id,
+            ...(wished !== undefined && { wished }),
           };
 
           yield* sql
@@ -3357,13 +3496,17 @@ export const layerSql = Layer.effectContext(
 
       const after = yield* requireRow(successor.id).pipe(Effect.orDie);
 
-      const why =
-        row.until === null || row.until === waitingForRoom
+      const why = row.until?.startsWith("Waiting: ")
+        ? `, ${row.until.replace("Waiting: ", "while ").replaceAll(" has ", " had ")}`
+        : "";
+
+      const elsewhere =
+        wished === undefined
           ? ""
-          : `, ${row.until.replace("Waiting: ", "while ").replaceAll(" has ", " had ")}`;
+          : `. ${startedElsewhereText(wished, successor.machine, yield* machineNames)}`;
 
       yield* note(
-        `Started ${session.role} ${after.title} on ${successor.machine} (waited ${minutes < 1 ? "under a minute" : `${minutes} min`}${why})${skipped(profile, position)}`,
+        `Started ${session.role} ${after.title} on ${successor.machine} (waited ${minutes < 1 ? "under a minute" : `${minutes} min`}${why})${skipped(profile, position)}${elsewhere}`,
         after,
         successor.owner.flagged === undefined ? "info" : "warn",
       );
@@ -3415,11 +3558,26 @@ export const layerSql = Layer.effectContext(
             caller.value.scope === "worker")
         ) && (yield* limited(spec.role, owner));
 
-      // A worker waits for a machine with room. One that names its machine bypasses load, so only a limit on agents makes it wait
+      // A worker waits for a machine with room. A run's agent, and what's picked on the dashboard, goes to the machine it names however loaded it is
       const waits = spec.role !== "coordinator";
 
+      const bound = yield* bounded(spec, owner.coordinator);
+      const { prefer } = bound;
+
+      const meant =
+        Option.isSome(caller) &&
+        (caller.value.scope === "dashboard" || caller.value.scope === "worker")
+          ? { spec: bound.spec, prefer, held }
+          : yield* aimFor(
+              bound.spec,
+              prefer,
+              held,
+              yield* DateTime.now,
+              owner.coordinator,
+            );
+
       const queuesFirst =
-        spec.machine === undefined
+        meant.spec.machine === undefined
           ? waits
           : held &&
             (yield* machines.list()).find((each) => each.id === spec.machine)
@@ -3430,15 +3588,8 @@ export const layerSql = Layer.effectContext(
         yield* Fiber.join(yield* drainQueued.pipe(Effect.forkIn(scope)));
 
       const files = yield* attached(fileIds);
-      const bound = yield* bounded(spec, owner.coordinator);
-      const { prefer } = bound;
 
-      const placement = yield* placeOrWait(
-        bound.spec,
-        prefer,
-        waits,
-        held,
-      ).pipe(
+      const placement = yield* placeOrWait(meant, waits, bound.spec).pipe(
         Effect.map(Option.some),
         Effect.catchTag("NoMachine", (error) =>
           waits && error.busy === true
@@ -3448,20 +3599,13 @@ export const layerSql = Layer.effectContext(
       );
 
       if (Option.isNone(placement)) {
-        const queued = yield* enqueue(
+        return yield* enqueue(
           spec,
           fileIds,
           owner,
           models,
           prefer,
-          yield* waitingOn(bound.spec, prefer, held),
-        );
-
-        return hinted(
-          queued,
-          held
-            ? yield* roomElsewhere(spec, owner.coordinator, true)
-            : undefined,
+          yield* waitingOn(meant, bound.spec, yield* DateTime.now),
         );
       }
 
@@ -3475,6 +3619,8 @@ export const layerSql = Layer.effectContext(
         owner.coordinator,
         files,
       );
+
+      const wished = yield* passedOnto(meant, started.machine);
 
       const session: Session = {
         id: started.id,
@@ -3490,6 +3636,7 @@ export const layerSql = Layer.effectContext(
         directory: started.directory,
         state: started.state,
         startedAt: yield* DateTime.now,
+        ...(wished !== undefined && { wished }),
       };
 
       if (!(yield* commit)) {
@@ -3504,18 +3651,20 @@ export const layerSql = Layer.effectContext(
 
       const row = yield* requireRow(session.id).pipe(Effect.orDie);
 
+      const elsewhere =
+        wished === undefined
+          ? undefined
+          : startedElsewhereText(wished, session.machine, yield* machineNames);
+
       yield* note(
-        `Started ${spec.role} ${spec.title} for ${owner.coordinator}: ${spec.why}${skipped(profile, position)}`,
+        `Started ${spec.role} ${spec.title} for ${owner.coordinator}: ${spec.why}${skipped(profile, position)}${elsewhere === undefined ? "" : `. ${elsewhere}`}`,
         row,
         owner.flagged === undefined ? "info" : "warn",
       );
 
       if (owner.flagged !== undefined) yield* holdUnowned(session);
 
-      return hinted(
-        toSession(row),
-        held ? yield* roomElsewhere(spec, owner.coordinator, false) : undefined,
-      );
+      return hinted(toSession(row), elsewhere);
     }, Effect.scoped);
 
     /** A start's uploads, bound to it so they last as long as it waits: an unbound one goes after an hour. */

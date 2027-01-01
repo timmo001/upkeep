@@ -35,7 +35,8 @@
  * worker that reported a stuck script. `sessions.start`'s `hint` didn't: an
  * older client ignores it, and an older server never sends it. Nor did its
  * `files`: an older CLI sends none, and an older server would drop them, so the
- * server is updated first.
+ * server is updated first. Nor did its `needs`, which an older server drops,
+ * or a session's `wished`, which an older client ignores.
  * `sessions.follow`'s `after`, a transcript message's `unfinished` and the
  * follow's `AfterNotFound` didn't: an older server or worker drops `after`, so
  * it never answers that error and follows as it did; an older server or

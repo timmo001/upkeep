@@ -19,6 +19,7 @@ import * as Coordinators from "@upkeep/api/coordinators/Service";
 import type { CoordinatorId } from "@upkeep/api/ids";
 import type { Session } from "@upkeep/api/sessions/Schema";
 import { movedText } from "@upkeep/api/sessions/moved";
+import { wishedText } from "@upkeep/api/sessions/placed";
 import type { Work } from "@upkeep/api/work/Schema";
 import type { BriefPages } from "@upkeep/api/wiki/Schema";
 import * as Wiki from "@upkeep/api/wiki/Service";
@@ -188,6 +189,16 @@ export class About extends Sheet {
       this.load(this.coordinator.id);
   }
 
+  /** Its machine's name, and why it isn't on the one it asked for. */
+  private machineText({ machine, wished }: Session) {
+    const names = namesOf(this.moving.value?.machines ?? []);
+    const name = (id: string) => names.get(id) ?? id;
+
+    return wished === undefined || wished.machine === machine
+      ? name(machine)
+      : wishedText(wished, machine, name);
+  }
+
   private agentFacts(session: Session): ReadonlyArray<Fact> {
     const answerer =
       session.state === "waiting"
@@ -214,15 +225,7 @@ export class About extends Sheet {
       { label: "Role", value: session.role },
       ...(session.queued === true
         ? []
-        : [
-            {
-              label: "Machine",
-              value:
-                this.moving.value?.machines.find(
-                  (machine) => machine.id === session.machine,
-                )?.name ?? session.machine,
-            },
-          ]),
+        : [{ label: "Machine", value: this.machineText(session) }]),
       { label: "Model", value: modelOf(session) },
       ...(session.moved === undefined
         ? []

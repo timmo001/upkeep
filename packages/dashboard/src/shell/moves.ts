@@ -18,9 +18,12 @@ import type { Machine } from "@upkeep/api/machines/Schema";
 import type { Move, Moves } from "@upkeep/api/moves/Schema";
 import * as MovesService from "@upkeep/api/moves/Service";
 import { unauthorized } from "@upkeep/api/remote";
+import type { Session } from "@upkeep/api/sessions/Schema";
+import * as SessionsService from "@upkeep/api/sessions/Service";
 import {
   type Cause,
-  type DateTime,
+  DateTime,
+  Duration,
   Effect,
   Fiber,
   Option,
@@ -39,6 +42,8 @@ export interface Moving {
   readonly since?: DateTime.Utc | undefined;
   readonly keeper?: MachineId | undefined;
   readonly machines: ReadonlyArray<Machine>;
+  /** Sessions that asked for one machine and started on another, those of the last hour among them. */
+  readonly wished: ReadonlyArray<Session>;
   readonly connection: Connection;
   /** Loads the moves and targets again, for a menu that is about to open. */
   readonly refresh: () => void;
@@ -48,6 +53,7 @@ export const emptyMoving: Moving = {
   moves: [],
   targets: [],
   machines: [],
+  wished: [],
   connection: "unpaired",
   refresh: () => undefined,
 };
@@ -163,6 +169,19 @@ export class MovesFeed {
     const follow = Effect.gen({ self: this }, function* () {
       const moves = yield* MovesService.Service;
       const machines = yield* MachinesService.Service;
+      const sessions = yield* SessionsService.Service;
+      const wished = new Map<string, Session>();
+
+      const keep = (all: ReadonlyArray<Session>) => {
+        const found = all.filter((each) => each.wished !== undefined);
+
+        if (found.length === 0) return false;
+
+        for (const each of found) wished.set(each.id, each);
+
+        return true;
+      };
+
       // Changes that land before the lists do are applied over them
       const early: Array<Move> = [];
       let latest: ReadonlyArray<Machine> | undefined;
@@ -186,9 +205,27 @@ export class MovesFeed {
         Effect.forkChild({ startImmediately: true }),
       );
 
-      const [list, all] = yield* Effect.all([moves.list(), machines.list()], {
-        concurrency: 2,
-      });
+      const starting = yield* sessions.changes().pipe(
+        Stream.runForEach((session) =>
+          Effect.sync(() => {
+            if (keep([session]) && listed)
+              this.set({ ...this.state, wished: [...wished.values()] });
+          }),
+        ),
+        Effect.forkChild({ startImmediately: true }),
+      );
+
+      const hourAgo = DateTime.subtractDuration(
+        yield* DateTime.now,
+        Duration.hours(1),
+      );
+
+      const [list, all, recent] = yield* Effect.all(
+        [moves.list(), machines.list(), sessions.list({ since: hourAgo })],
+        { concurrency: 3 },
+      );
+
+      keep(recent);
 
       this.set({
         ...this.state,
@@ -197,6 +234,7 @@ export class MovesFeed {
         since: list.since,
         keeper: list.keeper,
         machines: latest ?? all,
+        wished: [...wished.values()],
         connection: "connected",
       });
 
@@ -204,7 +242,10 @@ export class MovesFeed {
 
       listed = true;
 
-      yield* Effect.raceFirst(Fiber.join(following), Fiber.join(watching));
+      yield* Effect.raceFirst(
+        Fiber.join(following),
+        Effect.raceFirst(Fiber.join(watching), Fiber.join(starting)),
+      );
     }).pipe(
       Effect.tapCause((cause) => Effect.sync(() => failed(cause))),
       Effect.sandbox,

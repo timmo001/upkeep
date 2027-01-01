@@ -179,17 +179,38 @@ export const Session = Schema.Struct({
   movingTo: Schema.optionalKey(MachineId),
   /** A start waiting for a machine with room: nothing runs yet, `machine` is only where it's likely to go, and the session it becomes `replaces` it. */
   queued: Schema.optionalKey(Schema.Boolean),
+  /** Set when it named one machine and started on another. */
+  wished: Schema.optionalKey(
+    Schema.Struct({
+      machine: MachineId,
+      /** What was against it, as it reads after its name: `is full`. */
+      why: Schema.String,
+    }),
+  ),
 });
 
 export interface Session extends Schema.Schema.Type<typeof Session> {}
 
-/** What `start` answers: `hint` says another machine has room when the one named is busy. It isn't part of the session, so nothing keeps it. */
+export type Wished = NonNullable<Session["wished"]>;
+
+/** What `start` answers: `hint` says where it started and why, when that isn't the machine named. It isn't part of the session, so nothing keeps it. */
 export const Started = Schema.Struct({
   ...Session.fields,
   hint: Schema.optionalKey(Schema.String),
 });
 
 export interface Started extends Schema.Schema.Type<typeof Started> {}
+
+/** Why a start must run on the machine it names. */
+export const Need = Schema.Struct({
+  what: Schema.Literals(["hardware", "service", "checkout"]),
+  why: Schema.NonEmptyString.check(Schema.isMaxLength(200)).annotate({
+    description:
+      "A plain sentence people will read, such as 'Needs it for the Android emulator.'",
+  }),
+});
+
+export interface Need extends Schema.Schema.Type<typeof Need> {}
 
 /** What `start` takes. `coordinator` is only for a coordinator's own session. */
 export const StartSpec = Schema.Struct({
@@ -201,7 +222,18 @@ export const StartSpec = Schema.Struct({
   work: Schema.optionalKey(WorkId),
   run: Schema.optionalKey(RunId),
   coordinator: Schema.optionalKey(CoordinatorId),
-  machine: Schema.optionalKey(MachineId),
+  machine: Schema.optionalKey(
+    MachineId.annotate({
+      description:
+        "A wish: with no room there it starts on another machine that has some. Say needs if it can only run there",
+    }),
+  ),
+  needs: Schema.optionalKey(
+    Need.annotate({
+      description:
+        "Only with machine: it goes only there, and waits while it's full for 20 minutes at most",
+    }),
+  ),
   runner: Schema.optionalKey(Runner),
   directory: Schema.optionalKey(Schema.String),
   files: Schema.optionalKey(

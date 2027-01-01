@@ -159,4 +159,6 @@ export const columns: ReadonlyArray<Column> = [
   { table: "sessions", name: "model_at", type: "TEXT" },
   /** Who ended it and why (JSON); empty on sessions from before this was kept. */
   { table: "sessions", name: "ended", type: "TEXT" },
+  /** The machine it named and what was against it (JSON), set when it started on another. */
+  { table: "sessions", name: "wished", type: "TEXT" },
 ];

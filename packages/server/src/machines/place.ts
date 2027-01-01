@@ -2,7 +2,8 @@
  * Where a run's step or a session goes, decided without I/O from the machines
  * as they stand: only a connected machine that takes this kind of work and
  * has the runner, every tool and the step is a candidate, and with a `prefer`
- * list only the machines on it, unless the request names one. A named machine
+ * list only the machines on it, unless the request names one. A `wish` is a
+ * candidate too, and comes first among those that can take it now. A named machine
  * takes it however loaded, and a run's step or agent even when it takes no
  * runs, as it already has the run. Otherwise one that's full, stressed or held back is
  * passed over, and so is one just given as many sessions as it has lanes (one
@@ -33,7 +34,9 @@ const listed = (request: PlaceRequest) => request.prefer ?? [];
 const accepts = (request: PlaceRequest, machine: Machine) =>
   machine.connected &&
   (request.machine === undefined
-    ? listed(request).length === 0 || listed(request).includes(machine.id)
+    ? request.wish === machine.id ||
+      listed(request).length === 0 ||
+      listed(request).includes(machine.id)
     : machine.id === request.machine) &&
   (request.kind === "run"
     ? request.machine !== undefined || machine.placement.takesRuns
@@ -78,9 +81,13 @@ const byRoom = (a: number | undefined, b: number | undefined) =>
     ? Number(a === undefined) - Number(b === undefined)
     : b - a;
 
+const wished = (request: PlaceRequest, machine: Machine) =>
+  request.wish === machine.id ? 0 : 1;
+
 const compare =
   (request: PlaceRequest, counts: Counts) =>
   (a: Machine, b: Machine): number =>
+    wished(request, a) - wished(request, b) ||
     preferred(request, a) - preferred(request, b) ||
     listed(request).indexOf(a.id) - listed(request).indexOf(b.id) ||
     byRoom(room(a, counts), room(b, counts)) ||

@@ -4243,9 +4243,15 @@ export class Chat extends LitElement {
   }
 
   private queuedBanner(session: Session) {
+    const until = session.until ?? "Waiting for a machine with room";
+
+    // A start that needs its machine is whole sentences, with when it starts
     return html`<gw-alert class="move" tone="info" data-banner="queued"
-      >Waiting for a machine with room. It starts automatically once one is
-      free.<gw-button
+      >${
+        until.endsWith(".")
+          ? until
+          : `${until}. It starts automatically once one is free.`
+      }<gw-button
         slot="actions"
         size="small"
         appearance="outlined"

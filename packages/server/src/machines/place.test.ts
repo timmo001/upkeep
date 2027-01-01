@@ -238,6 +238,41 @@ propTest(
 );
 
 propTest(
+  "a wish never lands on a held machine while another it may go to has room, and a need lands nowhere else",
+  property(fleet, request, list, list, (specs, raw, names, busy) => {
+    const full = new Set<string>(busy);
+
+    const machines = asMachines(specs).map((each) =>
+      full.has(each.id)
+        ? Object.assign({}, each, { hold: "battery" as const })
+        : each,
+    );
+
+    const prefer = [...new Set(names)].map((name) => decodeMachineId(name));
+    const wish = decodeMachineId(raw.machine ?? "a");
+
+    const req = Object.assign(
+      asRequest({ ...raw, kind: "session", runner: "headless", machine: null }),
+      { prefer, wish },
+    );
+
+    const open = candidates(req, machines)
+      .map((m) => m.id)
+      .filter((id) => (id === wish || prefer.includes(id)) && !full.has(id));
+
+    const placed = place(req, machines);
+
+    if (open.includes(wish)) expect(placed).toBe(wish);
+    else if (open.length === 0) expect(placed).toBeUndefined();
+    else expect(open).toContain(placed ?? wish);
+
+    const need = place(Object.assign({}, req, { prefer: [wish] }), machines);
+
+    expect(need).toBe(open.includes(wish) ? wish : undefined);
+  }),
+);
+
+propTest(
   "without a list, among equal lanes the fewest live sessions win",
   property(fleet, request, list, (specs, raw, busy) => {
     const machines = asMachines(specs.map((spec) => ({ ...spec, lanes: 2 })));

@@ -290,15 +290,28 @@ without an agent runner never gets an agent step.
 
 A coordinator can have an ordered list of machines for its workers, set beside
 its remit in **Settings**. A worker started without naming a machine goes to
-the first one on the list that can take it now, and doesn't start if none can; a
-start that names a machine goes there, however loaded it is. When that machine
-is busy and the same start without one would go to another, the answer's `hint`
-says which has room. Without a list it
+the first one on the list that can take it now, and waits if none can. Without a
+list it
 goes to the machine with the most room under its load limits, ahead of one that
 reports no load. **Coordinators run on**, under Times and rules, starts every
 coordinator's own session on one machine: a fresh session moves there, and its
 workers stay where they are. Forgetting a machine takes it off every list, and
 clears **Coordinators run on** if it named it.
+
+A start that names a machine treats the name as a wish. It goes there while
+that machine has room; otherwise it goes to another on the list that has some,
+and waits for any of them when none has. The answer says where it started and
+why, as `Started on Laptop: Station is full`, the agent's view says the same,
+and the asked machine's card counts the starts that went elsewhere in the last
+hour.
+
+A start that can run nowhere else says so with `needs`: `what` is `hardware`,
+`service` or `checkout`, and `why` is a sentence for whoever reads the waiting
+list. It goes only to the machine it names, waits while that's full for 20
+minutes at most, then starts anyway. A `directory` that's a worktree, or that
+no other machine has had a session in, counts as a `checkout` need by itself.
+A coordinator's own session, a run's agent and what you start on the dashboard
+go to the machine named, however loaded it is.
 
 A start can carry files. `sessions start` takes `files`, full paths on the
 caller's machine, such as the brief, a spec or pictures. The server keeps them
@@ -362,11 +375,8 @@ stale, as its own update and clean-up are what clear that. On battery or with
 something full screen it waits, unless you started it by hand or it's landing
 your answer to a review. An answer an agent gave waits as other runs do. The
 live view says when a run is waiting for its machine to come on, be plugged in
-or close a full-screen app. A session that
-names a machine goes to it however it is, and so does a coordinator's session
-when no machine with room can run it. A worker someone starts on a named machine
-that's full or at its limit on agents still waits or runs there, and
-`sessions start` answers with a `hint` when another has room.
+or close a full-screen app. A coordinator's session goes to the machine set for
+it when no machine with room can run it.
 
 Whether a machine takes sessions is about agents from outside its runs, such as a
 coordinator's workers. A run's own agent starts on the machine running it, and if
