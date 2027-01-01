@@ -1049,10 +1049,11 @@ export const updatesFor = (
   now: number,
   repository?: string,
 ): Plan => {
-  const withSource: Dependency =
-    dependency.sourceUrl === undefined && metadata.sourceUrl !== undefined
-      ? { ...dependency, sourceUrl: metadata.sourceUrl }
-      : dependency;
+  const withSource: Dependency = {
+    ...dependency,
+    sourceUrl: dependency.sourceUrl ?? metadata.sourceUrl ?? undefined,
+    currentValue: metadata.currentValue ?? dependency.currentValue,
+  };
 
   const context = { repository };
   const settings = settingsFor(policy, withSource, context);

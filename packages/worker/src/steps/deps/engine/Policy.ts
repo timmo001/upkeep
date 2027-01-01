@@ -268,6 +268,8 @@ export interface Releases {
   /** npm's `latest` dist-tag. */
   readonly latest?: string | undefined;
   readonly sourceUrl?: string | null | undefined;
+  /** The version a pinned commit stands for, where the file names none. */
+  readonly currentValue?: string | undefined;
 }
 
 /** Where a repository is being read from. */

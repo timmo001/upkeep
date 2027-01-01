@@ -392,6 +392,12 @@ const olderThan = (name: string, floor: string | undefined) => {
 /** The tags newer than this many get their commit dates read. */
 const datedTags = 10;
 
+/** A release named for its day, such as `20261230.1`. */
+const datedRelease = /^(?<day>\d{8})\.\d+$/;
+
+/** The lookup for a submodule that follows its repository's release tags. */
+const submoduleTags = "submodule-tags";
+
 /** An update's release notes, and where they and its changes are. */
 export interface Notes {
   /** The notes of each release it takes in, newest first, empty when none have any. */
@@ -1153,6 +1159,46 @@ export class Datasources extends Context.Service<
               sourceUrl: url,
             } satisfies Releases;
 
+          if (datasource === submoduleTags) {
+            // `ref` is the pinned commit here
+            const pinned = yield* commitDate(repository, ref);
+            const day = pinned.date?.slice(0, 10).replaceAll("-", "");
+
+            if (day === undefined)
+              return yield* new DepsError({
+                message: `no date for ${repository}@${ref}`,
+              });
+
+            const named = (yield* list(
+              `repos/${repository}/tags`,
+              Tag,
+              (tag) => tag.name,
+              `${day}.0`,
+            )).flatMap((tag) => {
+              const tagged = datedRelease.exec(tag.name)?.groups?.day;
+
+              return tagged === undefined ? [] : [{ tag, day: tagged }];
+            });
+
+            const current = named.find(({ tag }) => tag.commit.sha === ref);
+
+            return {
+              // An untagged commit can only move to a release of a later day,
+              // never back to one cut before it
+              releases: named
+                .filter(
+                  (release) => current !== undefined || release.day > day,
+                )
+                .map(({ tag, day: tagged }): Release => ({
+                  version: tag.name,
+                  digest: tag.commit.sha,
+                  date: `${tagged.slice(0, 4)}-${tagged.slice(4, 6)}-${tagged.slice(6)}T00:00:00Z`,
+                })),
+              currentValue: current?.tag.name ?? `${day}.0`,
+              sourceUrl: url,
+            } satisfies Releases;
+          }
+
           if (datasource === "github-tags")
             return {
               releases: yield* tags(repository, ref),
@@ -1305,6 +1351,18 @@ export class Datasources extends Context.Service<
                 }),
             );
           }
+
+          if (
+            dependency.manager === "git-submodules" &&
+            dependency.datasource === "github-tags"
+          )
+            return lookupKept(
+              [
+                submoduleTags,
+                dependency.packageName,
+                dependency.currentDigest,
+              ].join("\u0000"),
+            );
 
           return lookupKept(
             [

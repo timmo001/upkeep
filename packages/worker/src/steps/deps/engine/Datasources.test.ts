@@ -74,6 +74,70 @@ test("one run shares what it looked up", async () => {
   expect(fetched).toBe(1);
 });
 
+test("a submodule that follows release tags moves only to a release of a later day than its commit", async () => {
+  const pinned = "a".repeat(40);
+
+  const http = HttpClient.make((request) =>
+    Effect.sync(() =>
+      HttpClientResponse.fromWeb(
+        request,
+        new Response(
+          JSON.stringify(
+            request.url.includes("/commits/")
+              ? {
+                  sha: pinned,
+                  commit: { committer: { date: "2026-10-12T09:00:00Z" } },
+                }
+              : ["20261230.1", "20261012.0", "20261001.0", "nightly"].map(
+                  (name) => ({ name, commit: { sha: `sha-${name}` } }),
+                ),
+          ),
+          { headers: { "content-type": "application/json" } },
+        ),
+      ),
+    ),
+  );
+
+  const dependency: Dependency = {
+    manager: "git-submodules",
+    file: ".gitmodules",
+    depName: "vendor/frontend",
+    packageName: "https://github.com/acme/frontend.git",
+    datasource: "github-tags",
+    depType: "submodule",
+    currentValue: "HEAD",
+    currentDigest: pinned,
+  };
+
+  const found = await Effect.runPromise(
+    Datasources.use((datasources) => datasources.lookup(dependency)).pipe(
+      Effect.provide(clients(http)),
+    ),
+  );
+
+  const policy = toPolicy(
+    {
+      "git-submodules": { enabled: true },
+      packageRules: [
+        {
+          matchManagers: ["git-submodules"],
+          versioning: "regex:^(?<major>\\d{8})\\.(?<patch>\\d+)$",
+        },
+      ],
+    },
+    "renovate.json",
+    [],
+  );
+
+  expect(
+    updatesFor(policy, dependency, found, 0).updates.map((update) => [
+      update.from,
+      update.to,
+      update.digest,
+    ]),
+  ).toEqual([["20261012.0", "20261230.1", "sha-20261230.1"]]);
+});
+
 test("an npm package's recorded response gives its releases, latest and source", async () => {
   const http = HttpClient.make((request) =>
     Effect.sync(() =>

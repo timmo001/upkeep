@@ -23,7 +23,7 @@ import { Yaml } from "effect/encoding";
 import * as Lockfiles from "./Lockfiles.ts";
 import type { CustomManager, Dependency, Policy } from "./Policy.ts";
 import { decodePyProject, requirementTables } from "./PyProject.ts";
-import { matchesPattern } from "./Rules.ts";
+import { matchesPattern, settingsFor } from "./Rules.ts";
 
 /** Files each manager reads, as Renovate's default managerFilePatterns. */
 const filePatterns = {
@@ -910,6 +910,7 @@ export const parseGitmodules = (text: string) => {
  * submodule commits the repository's tree records.
  */
 const extractSubmodules = (
+  policy: Policy,
   file: string,
   text: string,
   gitlinks: ReadonlyMap<string, string>,
@@ -940,7 +941,7 @@ const extractSubmodules = (
       continue;
     }
 
-    dependencies.push({
+    const dependency: Dependency = {
       manager: "git-submodules",
       file,
       depName: path,
@@ -949,7 +950,16 @@ const extractSubmodules = (
       depType: "submodule",
       currentValue: branch ?? "HEAD",
       currentDigest: digest,
-    });
+    };
+
+    // A rule giving a submodule its own versioning means its release tags are
+    // what it follows, rather than a branch
+    dependencies.push(
+      settingsFor(policy, dependency).versioning?.startsWith("regex:") &&
+        url.startsWith("https://github.com/")
+        ? { ...dependency, datasource: "github-tags" }
+        : dependency,
+    );
   }
 
   return { dependencies, notes };
@@ -1478,7 +1488,7 @@ export const extract = Effect.fnUntraced(function* (
       matchesFiles(file, filePatterns["git-submodules"]) &&
       enabled(policy, "git-submodules")
     )
-      attempt(file, () => extractSubmodules(file, text, gitlinks));
+      attempt(file, () => extractSubmodules(policy, file, text, gitlinks));
 
     if (
       matchesFiles(file, filePatterns.dockerfile) &&
