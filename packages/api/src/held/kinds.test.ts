@@ -967,6 +967,19 @@ test("a comment, reply or review is the user's alone, through any tool", () => {
   expect(others.filter(alwaysTheirs)).toEqual([]);
 });
 
+test("a tool that says it always asks gets no lasting answer", () => {
+  const push = tool("git.push_with_lease");
+  const discard = tool("git.discard", "work");
+
+  for (const each of [push, discard]) {
+    expect(mayLast(each)).toBe(true);
+    expect(mayLast({ ...each, save: [] })).toBe(false);
+    expect(lastingKinds({ ...each, save: [] })).toBeUndefined();
+    // A coordinator may still allow it once
+    expect(alwaysTheirs({ ...each, save: [] })).toBe(false);
+  }
+});
+
 test("what's on the user's list never lasts", () => {
   const listed = { ...shell("git status"), action: "shell.listed" };
   const required = { ...tool("gh.pr_create"), required: true };

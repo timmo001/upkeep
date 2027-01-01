@@ -471,7 +471,8 @@ each was given and last used, and **Remove**.
 
 Upkeep keeps these answers itself and allows a covered request at once, on
 every machine, with no card. The permission log records each time one did. It
-never offers one for a request that's yours alone, one that would bring down Home
+never offers one for a request that's yours alone, one from a tool that says it
+always asks (`git.discard`, `git.push_with_lease`), one that would bring down Home
 Assistant, one reaching into a folder that holds sign-ins, a whole home folder,
 `/`, `/etc`, `/proc` or `/run`, or a call it can't read whole, and if Upkeep
 can't be reached the prompt asks. It reads a command, a task, a unit, a URL or a

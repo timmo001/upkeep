@@ -1447,24 +1447,31 @@ export const layerSql = Layer.effectContext(
     // An older server's open requests are judged before anyone can answer them
     yield* records.rejudge;
 
-    /** Their cards, brought into line and passed to the user. */
-    const yoursAlone = Effect.gen(function* () {
-      const rows = yield* sql<Row>`SELECT held.* FROM held
+    /** Their cards, brought into line: the user's own are passed to them. */
+    const bringIntoLine = Effect.gen(function* () {
+      const rows = yield* sql<
+        Row & { readonly theirs: number }
+      >`SELECT held.*, asked.required AS theirs FROM held
         JOIN permission_records AS asked
         ON held.key = 'permission:' || asked.session || ':' || asked.request
         WHERE held.state = 'open' AND held.kind = 'permission'
-        AND asked.required = 1 AND asked.ended IS NULL
-        AND json_extract(held.permission, '$.required') IS NOT 1`.pipe(
-        Effect.orDie,
-      );
+        AND asked.ended IS NULL AND (asked.required = 1
+          OR json_array_length(asked.asked, '$.save') = 0)`.pipe(Effect.orDie);
 
       for (const row of rows) {
         const held = toHeld(row);
+        const theirs = row.theirs === 1;
 
         const choices = held.choices.filter(
           (choice) =>
             choice.id === "allow-once" || !choice.id.startsWith("allow-"),
         );
+
+        if (
+          choices.length === held.choices.length &&
+          (!theirs || held.permission?.required === true)
+        )
+          continue;
 
         const passed = JSON.stringify({
           reason: "Only you can answer this one.",
@@ -1479,26 +1486,26 @@ export const layerSql = Layer.effectContext(
               );
 
         yield* moved(
-          sql<Row>`UPDATE held SET choices = ${JSON.stringify(choices)},
-            permission = ${permission},
-            passed_on = CASE WHEN with_coordinator IS NULL THEN passed_on
-              ELSE ${passed} END,
-            with_coordinator = NULL, ask_user_at = NULL
-            WHERE id = ${row.id} AND state = 'open' RETURNING *`,
+          theirs
+            ? sql<Row>`UPDATE held SET choices = ${JSON.stringify(choices)},
+                permission = ${permission},
+                passed_on = CASE WHEN with_coordinator IS NULL THEN passed_on
+                  ELSE ${passed} END,
+                with_coordinator = NULL, ask_user_at = NULL
+                WHERE id = ${row.id} AND state = 'open' RETURNING *`
+            : sql<Row>`UPDATE held SET choices = ${JSON.stringify(choices)}
+                WHERE id = ${row.id} AND state = 'open' RETURNING *`,
         );
       }
     }).pipe(
       Effect.catchCause((cause) =>
-        Effect.logError(
-          "Bringing the user's own cards into line failed",
-          cause,
-        ),
+        Effect.logError("Bringing permission cards into line failed", cause),
       ),
     );
 
     // Waits first, so the Inbox and the notifications are listening by then
     yield* Effect.sleep(retryAfter).pipe(
-      Effect.andThen(yoursAlone),
+      Effect.andThen(bringIntoLine),
       Effect.andThen(Effect.forever(passOnLate)),
       Effect.forkScoped,
     );

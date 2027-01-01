@@ -230,9 +230,9 @@ export const make = (sql: SqlClient.SqlClient) => {
   }, Effect.orDie);
 
   /**
-   * Marks the open requests an older server wrote down that are the user's
-   * alone, judged on what their records keep: no command or input, so a call
-   * that only its input showed to be harmless is theirs.
+   * Brings the open requests an older server wrote down up to today's rules,
+   * judged on what their records keep: no command or input, so a call that only
+   * its input showed to be harmless is the user's alone.
    */
   const rejudge = Effect.gen(function* () {
     const rows = yield* sql<{
@@ -245,12 +245,14 @@ export const make = (sql: SqlClient.SqlClient) => {
 
     for (const row of rows) {
       const record: RecordedPermission = JSON.parse(row.asked);
+      const theirs = alwaysTheirs(record);
 
-      if (!alwaysTheirs(record)) continue;
+      // Nothing lasting covers either
+      if (!theirs && record.save?.length !== 0) continue;
 
       yield* sql`UPDATE permission_records
-        SET asked = ${JSON.stringify(Struct.assign(record, { required: true }))},
-        required = 1, lasting = NULL
+        SET asked = ${JSON.stringify(theirs ? Struct.assign(record, { required: true }) : record)},
+        required = ${theirs ? 1 : 0}, lasting = NULL
         WHERE session = ${row.session} AND request = ${row.request}`;
     }
   }).pipe(Effect.orDie);

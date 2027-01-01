@@ -3274,6 +3274,141 @@ test("an older worker's request is the user's alone: it puts nothing on record, 
     });
 });
 
+test("what's the user's alone however it's asked takes no coordinator's answer: a restart or a comment through any tool", async () => {
+  const note = { verdict: "none" as const, why: "Just this once" };
+
+  // As each tool asks, under its real action name and with its input
+  const asks = {
+    bridgeRestart: {
+      action: "ha-bridge.write call_action homeassistant.restart",
+      resources: ["ha-bridge_call_action homeassistant.restart"],
+      input: { action: "homeassistant.restart" },
+    },
+    serverRestart: {
+      action: "home-assistant_homeassistant__call_action",
+      resources: ["*"],
+      save: ["*"],
+      input: { action: "homeassistant.restart" },
+    },
+    comment: {
+      action: "gh.write issue_comment someone/else",
+      resources: ["gh_issue_comment someone/else"],
+      save: ["gh_issue_comment someone/else"],
+      input: { repo: "someone/else", number: 1, body: "Thanks" },
+    },
+    pull: {
+      action: "gh.write pr_create someone/else",
+      resources: ["gh_pr_create someone/else"],
+      save: ["gh_pr_create someone/else"],
+      input: { repo: "someone/else", title: "Fix" },
+    },
+    discard: {
+      action: "git.write discard",
+      resources: ["git_discard"],
+      save: [],
+      input: { paths: ["src/a.ts"] },
+    },
+    push: {
+      action: "git.write push_with_lease",
+      resources: ["git_push_with_lease"],
+      save: [],
+      input: { remote: "origin" },
+    },
+  };
+
+  const result = await run(
+    Effect.gen(function* () {
+      const scoped = yield* tokens;
+      const lead = SessionId.make("ses_upkeep_lead");
+      const worker = SessionId.make("ses_upkeep_worker");
+      const repository = RepoSlug.make("timmo001/app");
+
+      yield* team(scoped, lead, worker);
+
+      return yield* Effect.forEach(
+        Object.entries(asks),
+        Effect.fnUntraced(function* ([request, asked]) {
+          yield* outcomeValue(
+            Effect.flatMap(HeldService, (held) =>
+              held.asked({
+                ...asked,
+                session: worker,
+                request,
+                machine: MachineId.make("box"),
+                directory: "/home/someone/repos/app",
+                repository,
+              }),
+            ),
+            scoped.worker,
+          );
+
+          const held = yield* outcomeValue(
+            Effect.flatMap(HeldService, (service) =>
+              service.hold(
+                Struct.assign(card(worker, request), {
+                  permission: {
+                    ...card(worker, request).permission,
+                    action: asked.action,
+                    resources: asked.resources,
+                  },
+                }),
+              ),
+            ),
+            scoped.worker,
+          );
+
+          const answered = yield* outcome(
+            Effect.flatMap(HeldService, (service) =>
+              service.answer({
+                held: held.id,
+                choice: "allow-once",
+                from: "session",
+                session: lead,
+                note,
+              }),
+            ),
+            scoped.plugin,
+            "http",
+            fromTool,
+          );
+
+          return [
+            request,
+            {
+              coordinator: held.withCoordinator?.coordinator,
+              choices: held.choices.map((choice) => choice.id),
+              answered,
+            },
+          ] as const;
+        }),
+      );
+    }),
+  );
+
+  const theirs = {
+    coordinator: undefined,
+    choices: ["allow-once", "deny"],
+    answered: expect.stringContaining("only they answer it"),
+  };
+
+  const coordinators = {
+    coordinator: CoordinatorId.make("upkeep"),
+    answered: expect.not.stringContaining("only they answer it"),
+  };
+
+  expect(Object.fromEntries(result)).toEqual({
+    bridgeRestart: theirs,
+    serverRestart: theirs,
+    comment: theirs,
+    pull: {
+      ...coordinators,
+      choices: expect.arrayContaining(["allow-once", "allow-project", "deny"]),
+    },
+    discard: { ...coordinators, choices: ["allow-once", "deny"] },
+    push: { ...coordinators, choices: ["allow-once", "deny"] },
+  });
+});
+
 test("a request on the user's list takes no agent's answer by any route; a coordinator answers the rest once, with a note, or passes it on", async () => {
   const result = await run(
     Effect.gen(function* () {

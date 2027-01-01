@@ -151,7 +151,20 @@ test("a restart asked through a tool is the user's at once, and one an older ser
             json_remove(permission, '$.action', '$.resources')
             WHERE id = ${old.id}`;
 
-          return { fresh, old };
+          // One from a tool that always asks, which was offered a lasting answer
+          yield* onRecord(session, "per_once");
+
+          const once = yield* asking.hold(card("per_once"), upkeep);
+
+          yield* sql`UPDATE permission_records SET asked =
+            json_remove(json_set(asked, '$.save', json('[]')), '$.judged')
+            WHERE request = 'per_once'`;
+
+          yield* sql`UPDATE held SET choices = json_insert(choices, '$[#]',
+            json('{"id":"allow-everywhere","label":"Always"}'))
+            WHERE id = ${once.id}`;
+
+          return { fresh, old, once };
         }),
       );
 
@@ -162,7 +175,11 @@ test("a restart asked through a tool is the user's at once, and one an older ser
 
           yield* TestClock.adjust("1 minute");
 
-          return { theirs, old: yield* service.get({ held: held.old.id }) };
+          return {
+            theirs,
+            old: yield* service.get({ held: held.old.id }),
+            once: yield* service.get({ held: held.once.id }),
+          };
         }),
       );
 
@@ -170,6 +187,11 @@ test("a restart asked through a tool is the user's at once, and one an older ser
     }),
   );
 
+  expect(result.once.withCoordinator?.coordinator).toBe(upkeep);
+  expect(result.once.choices.map((choice) => choice.id)).toEqual([
+    "allow-once",
+    "deny",
+  ]);
   expect(result.old.permission?.required).toBe(true);
   expect(result.theirs).toBe(true);
 

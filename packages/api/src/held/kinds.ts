@@ -32,6 +32,11 @@ export interface KindRequest {
   readonly repository?: string | undefined;
   /** The one repository a push to `origin` from `workdir` can go to. */
   readonly pushRepository?: string | undefined;
+  /**
+   * What OpenCode's "always" would save. Empty says nothing may be, as a tool
+   * that always asks does; unset says nothing either way.
+   */
+  readonly save?: ReadonlyArray<string> | undefined;
   /** It's the user's alone: on their list (`metadata.required`), or the server said so. */
   readonly required?: boolean | undefined;
 }
@@ -940,6 +945,9 @@ export const mayLast = (request: KindRequest) => {
   const { action, resources } = request;
 
   if (request.required === true || action === "shell.listed") return false;
+
+  // It says it always asks, so no answer to it may last
+  if (request.save?.length === 0) return false;
 
   if (alwaysTheirs(request) || pushesElsewhere(request)) return false;
 
