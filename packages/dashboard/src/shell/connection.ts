@@ -20,6 +20,8 @@ import {
 import { Effect, Layer, ManagedRuntime, Schedule } from "effect";
 import { RpcClient, RpcSerialization } from "effect/rpc";
 import { Socket } from "effect/socket";
+import { wake } from "../sessions/watch.ts";
+import { noticeDead } from "./alive.ts";
 import { versionQuery } from "./build-version.ts";
 import type { Transport } from "./contexts.ts";
 import { overHttp } from "./http.ts";
@@ -70,6 +72,8 @@ const checkingConstructor = (watch: VersionWatch) =>
           () => void Effect.runPromise(watch.check),
         );
 
+        noticeDead(socket);
+
         return socket;
       };
     }),
@@ -92,6 +96,13 @@ export const reconnecting = (watch: Pick<VersionWatch, "changed">) =>
 
 const overSocket = (server: string, token: string, watch: VersionWatch) =>
   RpcClient.layerProtocolSocket({ retryPolicy: reconnecting(watch) }).pipe(
+    // What waits to try again goes as soon as the socket is back
+    Layer.provide(
+      Layer.succeed(RpcClient.ConnectionHooks, {
+        onConnect: Effect.sync(wake),
+        onDisconnect: Effect.void,
+      }),
+    ),
     Layer.provide(
       Socket.layerWebSocket(socketUrl(server), {
         protocols: offeredProtocols(token),

@@ -1153,6 +1153,7 @@ export class Chat extends LitElement {
       this.folding = undefined;
     });
     this.stopStreaming = watchStreaming(this.restream);
+    document.addEventListener("visibilitychange", this.returned);
   }
 
   override disconnectedCallback() {
@@ -1162,6 +1163,7 @@ export class Chat extends LitElement {
     this.stopDisplay?.();
     this.stopDisplay = undefined;
     this.stopStreaming?.();
+    document.removeEventListener("visibilitychange", this.returned);
     this.stopStreaming = undefined;
     this.buttons.removeEventListener("change", this.onButtons);
     window.clearTimeout(this.lineTimer);
@@ -1435,6 +1437,11 @@ export class Chat extends LitElement {
     this.sessionFiber = remote.runFork(
       reconnecting(this.session(following), () => undefined),
     );
+  };
+
+  /** The page is shown again: follow afresh from what's held, as what was followed may have died unnoticed. */
+  private readonly returned = () => {
+    if (document.visibilityState === "visible") this.restream();
   };
 
   /** Shows the session the page now asks for, keeping where he was in the one it leaves. */
