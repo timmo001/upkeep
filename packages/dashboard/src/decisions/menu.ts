@@ -13,6 +13,7 @@ import type { CardAnswer } from "./card.ts";
 import {
   asksQuestion,
   choicesOf,
+  isPullCall,
   type Link,
   linksOf,
   reviewOf,
@@ -49,7 +50,8 @@ const answersOf = (
       : action;
   };
 
-  if (item.kind !== "permission") return choicesOf(item).map(choose);
+  if (item.kind !== "permission" || isPullCall(item))
+    return choicesOf(item).map(choose);
 
   const lasting = new Map(
     lastingItems(item, host.me).map((each) => [each.value, each]),
@@ -123,20 +125,27 @@ export const heldActions = (
   return [
     ...answersOf(item, host),
     ...links,
-    host.sent === undefined
-      ? {
-          value: "send",
-          label: "Send to Inbox",
-          separator: true,
-          run: host.preview,
-        }
-      : {
-          value: "sent",
-          label: "In the Inbox",
-          disabled: true,
-          separator: true,
-          run: () => {},
-        },
+    // The server posts a pull request's own Inbox message and refuses another
+    ...(host.sent !== undefined
+      ? [
+          {
+            value: "sent",
+            label: "In the Inbox",
+            disabled: true,
+            separator: true,
+            run: () => {},
+          },
+        ]
+      : isPullCall(item)
+        ? []
+        : [
+            {
+              value: "send",
+              label: "Send to Inbox",
+              separator: true,
+              run: host.preview,
+            },
+          ]),
     ...(item.choices.length === 0
       ? [
           {

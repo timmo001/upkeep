@@ -364,6 +364,47 @@ propTest(
 );
 
 propTest(
+  "a permission that carries a pull request is answered only on its full card: Review opens it, no answer is drawn or given from its card or row, and any press leads there; without the mark it's answered as it was",
+  property(
+    item,
+    gen.constantFrom("allow-once", "deny", "other", undefined),
+    gen.constantFrom(true, false),
+    (held, picked, pull) => {
+      const made = patched(held, {
+        kind: "permission" as const,
+        choices: [
+          { id: "allow-once", label: "Allow once" },
+          { id: "deny", label: "Deny" },
+        ],
+        recommendation: "allow-once",
+        permission: {
+          code: "gh.pr_create octocat/repo",
+          sentence: "Open a pull request",
+          required: true,
+          ...(pull && { pull: true }),
+        },
+      });
+
+      expect(isPull(made)).toBe(pull);
+      expect(quickChoiceOf(made)).toBeUndefined();
+      expect(reviewOf(made)?.place).toEqual(
+        pull ? { kind: "review", held: made.id } : undefined,
+      );
+      expect(choicesOf(made).map((choice) => choice.id)).toEqual(
+        pull ? [] : ["allow-once", "deny"],
+      );
+      expect(settleOf(made, picked)?.kind).toBe(
+        pull
+          ? "review"
+          : picked === "allow-once" || picked === "deny"
+            ? "answer"
+            : undefined,
+      );
+    },
+  ),
+);
+
+propTest(
   "a wiki-change batch and a pull request are never settled with Approve from a card, whatever is selected or recommended: Approve is not offered, and Do it or an empty Answer opens the Review sheet; every other kind answers exactly the choices it offers",
   property(
     item,

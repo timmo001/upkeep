@@ -58,6 +58,7 @@ import {
   choicesOf,
   type Entry,
   heldOf,
+  isPullCall,
   type Link,
   linksOf,
   coordinatorHas,
@@ -583,6 +584,14 @@ export class HeldCard extends LitElement {
    * it bars.
    */
   private permissionAnswering(item: Held) {
+    // An agent's own pull request is answered only on its full card
+    if (isPullCall(item))
+      return html`<div class="answering" role="group" aria-label="Answer this">
+        <gw-row class="answers foot">
+          ${this.review(item)} ${this.overflow()}
+        </gw-row>
+      </div>`;
+
     const me = this.held.value?.signIn;
     const listed = item.permission?.required === true;
     const widening = hasLasting(item);
@@ -956,8 +965,11 @@ export class HeldCard extends LitElement {
     ${
       item.permission?.required === true
         ? html`<p class="who" data-listed>
-            Only you can answer this: it's on your list, could bring down Home
-            Assistant, posts a comment or isn't on record.
+            ${
+              isPullCall(item)
+                ? "Only you can answer this, on its full card."
+                : "Only you can answer this: it's on your list, could bring down Home Assistant, posts a comment or isn't on record."
+            }
           </p>`
         : nothing
     }`;

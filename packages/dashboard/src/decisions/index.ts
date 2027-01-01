@@ -92,11 +92,13 @@ import {
   everything,
   groupsOf,
   heldOf,
+  isPullCall,
   kindLabel,
   type Link,
   neighbour,
   quickChoiceOf,
   revealing,
+  reviewOf,
   shownEntries,
   shortTitle,
   splitOf,
@@ -1002,6 +1004,19 @@ export class Decisions extends Sheet implements AnswerHost {
   private quick(item: Held, entry: Entry) {
     const busy = this.answers.busy.has(item.id);
     const stop = (event: Event) => event.stopPropagation();
+    const full = isPullCall(item) ? reviewOf(item) : undefined;
+
+    if (full !== undefined)
+      return html`<gw-row class="quick" data-quick="review" @click=${stop}>
+        <gw-button
+          size="small"
+          appearance="filled"
+          variant="neutral"
+          data-open=${full.place.kind}
+          @click=${() => this.follow(full, entry)}
+          >${full.label}</gw-button
+        >
+      </gw-row>`;
 
     if (item.kind === "permission")
       return html`<gw-row

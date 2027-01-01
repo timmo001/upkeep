@@ -718,7 +718,10 @@ export class Review extends Sheet implements AnswerHost {
     const found =
       wanted === undefined
         ? items.find(
-            (each) => each.kind === "wiki-change" || each.kind === "review",
+            (each) =>
+              each.kind === "wiki-change" ||
+              each.kind === "review" ||
+              isPull(each),
           )
         : items.find((each) => each.id === wanted);
 

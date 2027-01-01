@@ -325,10 +325,15 @@ export interface Link {
   readonly place: Place;
 }
 
-/** The Review button of an item that has something to look at: a wiki change, a review, a skill change. It opens the review sheet at the item. */
+/** An agent's own `gh.pr_create` or `gh.pr_edit`, waiting on its permission. */
+export const isPullCall = (item: Held) =>
+  item.kind === "permission" && item.permission?.pull === true;
+
+/** The Review button of an item that has something to look at: a wiki change, a review, a skill change, an agent's own pull request. It opens the review sheet at the item. */
 export const reviewOf = (item: Held): Link | undefined =>
   item.kind === "wiki-change" ||
   item.kind === "review" ||
+  isPullCall(item) ||
   (item.kind === "failure" && isSkillsSubject(item.about.subject))
     ? { label: "Review", place: { kind: "review", held: item.id } }
     : undefined;
@@ -336,9 +341,10 @@ export const reviewOf = (item: Held): Link | undefined =>
 /** The choice that approves a wiki-change batch or a pull request. */
 const approval = "approve";
 
-/** A held pull request, which the server marks by what it's about. */
+/** A held pull request: a handed-in one, which the server marks by what it's about, or an agent's own call. */
 export const isPull = (item: Held) =>
-  item.kind === "review" && item.about.subject?.startsWith("pull:") === true;
+  isPullCall(item) ||
+  (item.kind === "review" && item.about.subject?.startsWith("pull:") === true);
 
 /** Approved only on what shows all of it: a wiki-change batch and a pull request. */
 const approvedInReview = (item: Held) =>
@@ -349,12 +355,16 @@ const approvedInReview = (item: Held) =>
  * from a card: approving all of it can drop notes that replace the same
  * section, so Approve is given only in the Review sheet, where each note shows.
  * Nor is a pull request: Approve opens it in the user's name, so it's only on
- * the card that shows what would be sent.
+ * the card that shows what would be sent. An agent's own call is answered
+ * only there, so its card draws no answer at all.
  */
-export const choicesOf = (item: Held): Held["choices"] =>
-  approvedInReview(item)
+export const choicesOf = (item: Held): Held["choices"] => {
+  if (isPullCall(item)) return [];
+
+  return approvedInReview(item)
     ? item.choices.filter((choice) => choice.id !== approval)
     : item.choices;
+};
 
 /** What settling an item with a choice does from its card: answers it, or for a wiki-change batch or a pull request (whatever is picked or not) opens the Review sheet for anything but a choice it offers. */
 export type Settling =
