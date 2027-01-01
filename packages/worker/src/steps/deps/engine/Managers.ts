@@ -653,8 +653,19 @@ const images = (results: ReadonlyArray<Dependency | string>): Extraction => ({
 const extractDockerfile = (file: string, text: string): Extraction => {
   const stages = new Set<string>();
   const found: Array<Dependency | string> = [];
+  // Defaults of the `ARG`s above the first `FROM`, the only ones a `FROM` sees
+  const args = new Map<string, string>();
+  let global = true;
 
   for (const line of text.replace(/\\\r?\n/g, " ").split(/\r?\n/)) {
+    const arg =
+      /^\s*ARG\s+(?<name>\w+)=(?<quote>["']?)(?<value>[^\s"']+)\k<quote>\s*$/i.exec(
+        line,
+      )?.groups;
+
+    if (global && arg?.name !== undefined && arg.value !== undefined)
+      args.set(arg.name, arg.value);
+
     const from =
       /^\s*FROM\s+(?:--\w[\w-]*=\S+\s+)*(?<image>\S+)(?:\s+AS\s+(?<stage>\S+))?/i.exec(
         line,
@@ -662,8 +673,19 @@ const extractDockerfile = (file: string, text: string): Extraction => {
 
     if (from?.image === undefined) continue;
 
-    if (from.image !== "scratch" && !stages.has(from.image.toLowerCase()))
-      found.push(imageDependency("dockerfile", file, "stage", from.image));
+    global = false;
+
+    // Only an image that is one variable: its whole reference is on the `ARG`
+    // line, where an update can be written
+    const variable = /^\$(?:\{(?<braced>\w+)\}|(?<bare>\w+))$/.exec(
+      from.image,
+    )?.groups;
+
+    const image =
+      args.get(variable?.braced ?? variable?.bare ?? "") ?? from.image;
+
+    if (image !== "scratch" && !stages.has(image.toLowerCase()))
+      found.push(imageDependency("dockerfile", file, "stage", image));
 
     if (from.stage !== undefined) stages.add(from.stage.toLowerCase());
   }

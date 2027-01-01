@@ -233,6 +233,38 @@ test("submodules are read from .gitmodules with the commits the tree pins", () =
   ]);
 });
 
+test("a FROM that is one variable is read from the ARG above the first FROM", () => {
+  const extraction = Effect.runSync(
+    Managers.extract(
+      toPolicy({}, "renovate.json", []),
+      new Map([
+        [
+          "Dockerfile",
+          [
+            'ARG DEBIAN="debian:trixie-slim"',
+            "ARG TAG=1",
+            "FROM ${DEBIAN} AS build",
+            "ARG LATE=alpine:3",
+            "FROM $LATE",
+            "FROM node:${TAG}",
+          ].join("\n"),
+        ],
+      ]),
+    ),
+  );
+
+  expect(
+    extraction.dependencies.map((dependency) => [
+      dependency.depName,
+      dependency.currentValue,
+    ]),
+  ).toEqual([["debian", "trixie-slim"]]);
+  expect(extraction.notes).toEqual([
+    "Dockerfile: image $LATE uses a variable",
+    "Dockerfile: image node:${TAG} uses a variable",
+  ]);
+});
+
 test("Dockerfiles, Compose files and workflow containers give their images", () => {
   const extraction = Effect.runSync(
     Managers.extract(
