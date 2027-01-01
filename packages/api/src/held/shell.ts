@@ -7,7 +7,12 @@
 export interface Command {
   readonly words: Array<string>;
   readonly heredocs: Array<string>;
+  /** The words and here-documents the shell still expands something in. */
+  readonly expanded: Set<string>;
 }
+
+/** What the shell expands: a variable, a substitution or backticks. */
+const expansion = /^(?:\$[\w{(@*#?$![-]|`)/;
 
 const ansi = new Map([
   ["n", "\n"],
@@ -18,11 +23,24 @@ const ansi = new Map([
 export const commandsOf = (text: string): ReadonlyArray<Command> => {
   const commands: Array<Command> = [];
 
-  const pending: Array<{ delimiter: string; tabs: boolean; into: Command }> =
-    [];
+  const pending: Array<{
+    delimiter: string;
+    tabs: boolean;
+    quoted: boolean;
+    into: Command;
+  }> = [];
 
-  let command: Command = { words: [], heredocs: [] };
+  const empty = (): Command => ({
+    words: [],
+    heredocs: [],
+    expanded: new Set(),
+  });
+
+  let command = empty();
   let word: string | undefined;
+  let expands = false;
+  /** The next word is a here-string, read as a here-document. */
+  let herestring = false;
   /** The next word is a redirect's target, not an argument. */
   let target = false;
   let at = 0;
@@ -35,8 +53,13 @@ export const commandsOf = (text: string): ReadonlyArray<Command> => {
     if (word === undefined) return;
 
     if (!target) command.words.push(word);
+    else if (herestring) command.heredocs.push(word);
+
+    if (expands) command.expanded.add(word);
 
     target = false;
+    herestring = false;
+    expands = false;
     word = undefined;
   };
 
@@ -48,7 +71,7 @@ export const commandsOf = (text: string): ReadonlyArray<Command> => {
     else if (pending.some((each) => each.into === command))
       commands.push(command);
 
-    command = { words: [], heredocs: [] };
+    command = empty();
   };
 
   /** From a `(`, everything to its match, quotes and all. */
@@ -74,6 +97,8 @@ export const commandsOf = (text: string): ReadonlyArray<Command> => {
     const char = text.charAt(at);
     const next = text.charAt(at + 1);
 
+    if (expansion.test(char + next)) expands = true;
+
     if (char === " " || char === "\t") endWord();
     else if (char === "\n") {
       endCommand();
@@ -94,7 +119,12 @@ export const commandsOf = (text: string): ReadonlyArray<Command> => {
           body.push(line);
         }
 
-        here.into.heredocs.push(body.join("\n"));
+        const document = body.join("\n");
+
+        here.into.heredocs.push(document);
+
+        if (!here.quoted && /\$[\w{(]|`/.test(document))
+          here.into.expanded.add(document);
       }
     } else if (char === "#" && word === undefined) {
       const end = text.indexOf("\n", at);
@@ -123,6 +153,8 @@ export const commandsOf = (text: string): ReadonlyArray<Command> => {
         }
 
         if (inner === '"' && depth === 0) break;
+
+        if (expansion.test(inner + after)) expands = true;
 
         if (inner === "$" && after === "(") depth++;
         else if (inner === ")" && depth > 0) depth--;
@@ -162,6 +194,7 @@ export const commandsOf = (text: string): ReadonlyArray<Command> => {
       pending.push({
         delimiter: found[2] ?? found[3] ?? found[4] ?? "",
         tabs: found[1] === "-",
+        quoted: found[4] === undefined || found[0].includes("\\"),
         into: command,
       });
       at += found[0].length - 1;
@@ -170,6 +203,8 @@ export const commandsOf = (text: string): ReadonlyArray<Command> => {
       if (word !== undefined && /^\d$/.test(word)) word = undefined;
 
       endWord();
+
+      herestring = text.startsWith("<<<", at);
 
       while ("<>&|".includes(text.charAt(at + 1)) && at + 1 < text.length) at++;
 
@@ -284,11 +319,12 @@ export const unwrap = (words: ReadonlyArray<string>): ReadonlyArray<string> => {
   }
 
   const separator = words.indexOf("--");
+  const runner = basename(first);
 
   if (
     separator !== -1 &&
-    ((first === "dot" && second === "run") ||
-      (first === "mise" && (second === "exec" || second === "x")))
+    ((runner === "dot" && second === "run") ||
+      (runner === "mise" && (second === "exec" || second === "x")))
   )
     return unwrap(words.slice(separator + 1));
 
@@ -399,6 +435,7 @@ const scriptsIn = (command: Command, depth: number): Array<Script> => {
               {
                 words: commandsOf(remote.join(" "))[0]?.words ?? [],
                 heredocs: [input],
+                expanded: new Set(),
               },
               depth + 1,
             );

@@ -802,6 +802,16 @@ const bridgeHarmless = (args: string, line: string) => {
 
   if (words.includes("--help") || words.includes("-h")) return true;
 
+  const named = words.findIndex((word) => !word.startsWith("-"));
+
+  // An option it doesn't know before its first word may take that word as a value
+  if (
+    words
+      .slice(0, named < 0 ? words.length : named)
+      .some((word) => !/^(?:--version|-v)$/.test(word))
+  )
+    return false;
+
   const [first = "", second = ""] = words.filter(
     (word) => !word.startsWith("-"),
   );
@@ -1041,9 +1051,9 @@ const ghPosts =
 /** Those that post a comment only when they're given one. */
 const ghCloses = /^(?:issue|pr)_(?:close|reopen)$/;
 
-/** A REST path that takes a comment, a reply or a review. */
+/** A REST path that takes a comment, a reply, a review or a discussion. */
 const postingEndpoint =
-  /(?:^|\/)(?:comments|replies|reviews|dismissals)(?:[/?#]|$)/i;
+  /(?:^|\/)(?:comments|replies|reviews|dismissals|discussions)(?:[/?#]|$)/i;
 
 /** GraphQL's address. */
 const graphqlAddress = /(?:^|\/)graphql\/?(?:[?#]|$)/i;
@@ -1077,9 +1087,17 @@ const quietDocument = (document: string | undefined) => {
   );
 };
 
-/** Whether a write to this address may post one: `%` and a variable can't be read. */
+/** An address's owner and repository name, which may each be a variable. */
+const repositoryAddress =
+  /^((?:https:\/\/api\.github\.com)?\/?repos\/)(?:\$\w+|\$\{\w+\}|[^/$`]+)\/(?:\$\w+|\$\{\w+\}|[^/$`]+)(?=\/|$)/;
+
+/**
+ * Whether a write to this address may post one: `%`, and a variable anywhere
+ * but the owner or the repository's name, can't be read.
+ */
 const mayTakeComment = (address: string) =>
-  postingEndpoint.test(address) || /%|^\$|\$[^/]*$/.test(address);
+  postingEndpoint.test(address) ||
+  /[%$`]/.test(address.replace(repositoryAddress, "$1o/r"));
 
 /** Whether a call to GitHub's API is the user's, from the shell or a tool. */
 const apiPosts = (
@@ -1096,7 +1114,10 @@ const ghValued =
   /^(?:-i*[XfFHqtpR]|--(?:method|field|raw-field|header|input|jq|template|hostname|cache|preview|repo))$/;
 
 /** Whether `gh api` with these words is the user's. */
-const ghApiPosts = (args: ReadonlyArray<string>) => {
+const ghApiPosts = (
+  args: ReadonlyArray<string>,
+  expanded: ReadonlySet<string>,
+) => {
   const methods = args.flatMap((word, at) => {
     const [, joined] =
       /^(?:-[a-zA-Z]*X|--method)=?([A-Za-z]+)$/.exec(word) ?? [];
@@ -1117,12 +1138,17 @@ const ghApiPosts = (args: ReadonlyArray<string>) => {
 
   const documents = args.some((word) => word.startsWith("--input"))
     ? []
-    : args.flatMap(
-        (word) =>
+    : args.flatMap((word) => {
+        const document =
           /^(?:-[a-zA-Z]*[fF]=?|--(?:raw-)?field=)?query=(.*)$/s.exec(
             word,
-          )?.[1] ?? [],
-      );
+          )?.[1];
+
+        // What the shell still fills in isn't there to read
+        return document === undefined
+          ? []
+          : [expanded.has(word) ? "" : document];
+      });
 
   return apiPosts(
     args.filter(
@@ -1142,14 +1168,17 @@ const couldComment =
   /comment|repl(?:y|ies)|review|dismissal|mutation|query=\s*[@$]|graphql[^\n]*--input|--input[^\n]*graphql|(?<![\w-])(?:close|reopen)(?![\w-])[^\n;&|]*(?<!\S)-[a-zA-Z]*c/i;
 
 /** Whether `gh` with these words posts a comment, a reply or a review. */
-const ghWordsPost = (args: ReadonlyArray<string>) => {
+const ghWordsPost = (
+  args: ReadonlyArray<string>,
+  expanded: ReadonlySet<string>,
+) => {
   const [group = "", verb = ""] = args.filter(
     (word, at) =>
       !word.startsWith("-") &&
       !/^(?:-R|--repo|--hostname)$/.test(args[at - 1] ?? ""),
   );
 
-  if (group === "api") return ghApiPosts(args);
+  if (group === "api") return ghApiPosts(args, expanded);
 
   if (!ghGroups.test(group)) return couldComment.test(args.join(" "));
 
@@ -1177,13 +1206,13 @@ const readOptions = {
     alone:
       /^(?:-[sSfLiIvkgNG46]+|--(?:silent|show-error|fail|fail-with-body|location|include|head|verbose|insecure|compressed|globoff|no-buffer|no-progress-meter|get|http1\.1|http2))$/,
     valued:
-      /^(?:-[sSfLiIvkgNG46]*([HAmuoweXd])|--(header|user-agent|max-time|user|output|write-out|referer|request|connect-timeout|retry|retry-delay|max-redirs|url|data|data-raw|data-binary|json)(?![\w-]))=?(.*)$/s,
+      /^(?:-[sSfLiIvkgNG46]*([HAmuoweXd])|--(header|user-agent|max-time|user|output|write-out|referer|request|connect-timeout|retry|retry-delay|max-redirs|url|data|data-raw|data-binary|json)(?![\w-]))(=?)(.*)$/s,
   },
   wget: {
     alone:
       /^(?:-[qSnv46]+|--(?:quiet|no-verbose|server-response|spider|no-check-certificate|content-on-error))$/,
     valued:
-      /^(?:-[qSnv46]*([OTtUPo])|--(output-document|header|user-agent|timeout|tries|method|user|password|post-data|body-data)(?![\w-]))=?(.*)$/s,
+      /^(?:-[qSnv46]*([OTtUPo])|--(output-document|header|user-agent|timeout|tries|method|user|password|post-data|body-data)(?![\w-]))(=?)(.*)$/s,
   },
 };
 
@@ -1212,12 +1241,13 @@ const onlyReads = (
 
     if (alone.test(word)) continue;
 
-    const [, short, long, joined] = valued.exec(word) ?? [];
+    const [, short, long, equals, joined] = valued.exec(word) ?? [];
     const name = short ?? long;
 
     if (name === undefined) return false;
 
-    const value = joined || (args[++at] ?? "");
+    // After `=` the value is there, even when it's empty
+    const value = joined || equals ? (joined ?? "") : (args[++at] ?? "");
 
     const fits = /^(?:X|request|method)$/.test(name)
       ? (calls ? /^(?:GET|HEAD|POST)$/i : /^(?:GET|HEAD)$/i).test(value)
@@ -1262,8 +1292,9 @@ const programAsks = (
   program: string,
   args: ReadonlyArray<string>,
   line: string,
+  expanded: ReadonlySet<string>,
 ) => {
-  if (program === "gh") return ghWordsPost(args);
+  if (program === "gh") return ghWordsPost(args, expanded);
 
   if (program === "curl" || program === "wget") return fetchAsks(program, args);
 
@@ -1273,31 +1304,77 @@ const programAsks = (
 /** A command inside another: `$(…)` or in backticks. */
 const substituted = /\$\(((?:[^()]|\((?:[^()]|\([^()]*\))*\))*)\)|`([^`]*)`/g;
 
-/** Whether a command line runs one that is, here, inside or handed on to another shell. */
-const commandAsks = (text: string, depth = 0): boolean =>
-  depth < 4 &&
-  (commandsOf(text).some(({ words, heredocs }) => {
-    const [first = "", ...args] = unwrap(words);
-    const program = programOf(first) ?? "";
+/** What runs the words after its own, so any of them may be the program run. */
+const runsItsWords = /^(?:flock|stdbuf|ionice|taskset|systemd-run)$/;
 
-    if (judged.test(program)) return programAsks(program, args, text);
+/** Whether one command is, or hands on to one that is. */
+const wordsAsk = (
+  { words, heredocs, expanded }: Command,
+  text: string,
+  depth: number,
+): boolean => {
+  const [first = "", ...args] = unwrap(words);
+  const program = programOf(first) ?? "";
 
-    if (!/^(?:sh|bash|zsh|dash|ssh|eval|xargs|watch)$/.test(program))
-      return false;
+  if (judged.test(program)) return programAsks(program, args, text, expanded);
 
-    const at = args.findIndex((word) => judged.test(programOf(word) ?? ""));
-    const [handed = "", ...rest] = at < 0 ? [] : args.slice(at);
-
-    return (
-      programAsks(programOf(handed) ?? "", rest, text) ||
-      args.some((word) => /\s/.test(word) && commandAsks(word, depth + 1)) ||
-      heredocs.some((script) => commandAsks(script, depth + 1))
+  // Their own options are many, so each word after is tried as the program
+  if (runsItsWords.test(program))
+    return args.some((word, at) =>
+      program === "flock" && /^(?:-[a-zA-Z]*c|--command)$/.test(word)
+        ? commandAsks(args[at + 1] ?? "", depth + 1)
+        : !runsItsWords.test(programOf(word) ?? "") &&
+          wordsAsk({ words: args.slice(at), heredocs, expanded }, text, depth),
     );
+
+  if (!/^(?:sh|bash|zsh|dash|ssh|eval|xargs|watch)$/.test(program))
+    return false;
+
+  return (
+    args.some((word, at) => {
+      const handed = programOf(word) ?? "";
+
+      return (
+        judged.test(handed) &&
+        programAsks(handed, args.slice(at + 1), text, expanded)
+      );
+    }) ||
+    args.some(
+      (word) =>
+        /\s/.test(word) && commandAsks(word, depth + 1, expanded.has(word)),
+    ) ||
+    // These join their words into a line, which may hold several commands
+    (/^(?:eval|watch|ssh)$/.test(program) &&
+      args.length > 1 &&
+      commandAsks(
+        args.join(" "),
+        depth + 1,
+        args.some((word) => expanded.has(word)),
+      )) ||
+    heredocs.some((script) =>
+      commandAsks(script, depth + 1, expanded.has(script)),
+    )
+  );
+};
+
+/**
+ * Whether a command line runs one that is, here, inside or handed on to another
+ * shell. `filled` says the shell outside already put something into it.
+ */
+const commandAsks = (text: string, depth = 0, filled = false): boolean =>
+  depth < 4 &&
+  (commandsOf(text).some((command) => {
+    if (filled)
+      for (const word of [...command.words, ...command.heredocs])
+        if (/[$`]/.test(word)) command.expanded.add(word);
+
+    return wordsAsk(command, text, depth);
   }) ||
     // A line that's read whole holds none: its quoted words only say something
     (readWhole(text) === undefined &&
       [...text.replace(saidHeredoc, said).matchAll(substituted)].some(
-        ([, inner, ticked]) => commandAsks(inner ?? ticked ?? "", depth + 1),
+        ([, inner, ticked]) =>
+          commandAsks(inner ?? ticked ?? "", depth + 1, filled),
       )));
 
 // What a line runs
@@ -1419,23 +1496,34 @@ const postsComment = (request: KindRequest) => {
     );
 
   const [first = "", second = ""] = rest.split(" ");
+  const fields = fieldsOf(input);
 
   if (tool === "api") {
-    const fields = fieldsOf(input);
-    const document = fieldsOf(fields?.["body"])?.["query"];
+    const method = first || spoken(fields?.["method"] ?? "");
+    const document = (fieldsOf(fields?.["body"]) ?? fields)?.["query"];
 
-    return apiPosts(
-      [second, spoken(fields?.["endpoint"] ?? "")],
-      !/^(?:GET|HEAD|DELETE)?$/.test(first),
-      Predicate.isString(document) ? document : undefined,
+    return (
+      method === "" ||
+      apiPosts(
+        [second, spoken(fields?.["endpoint"] ?? "")],
+        !/^(?:GET|HEAD|DELETE)$/.test(method),
+        Predicate.isString(document) ? document : undefined,
+      )
     );
   }
 
-  return (
-    tool === "graphql" &&
+  if (tool !== "graphql") return false;
+
+  if (
     first === "mutation" &&
     !second.split(",").every((name) => quietMutation.test(name))
-  );
+  )
+    return true;
+
+  const query = fields?.["query"];
+
+  // With no query to read and nothing said of it, it could be anything
+  return Predicate.isString(query) ? !quietDocument(query) : first === "";
 };
 
 /**

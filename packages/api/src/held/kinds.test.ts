@@ -1202,6 +1202,57 @@ test("a call to GitHub's API is read the same from the shell and from a tool", (
   expect(others.filter(alwaysTheirs)).toEqual([]);
 });
 
+test("a way round a call that's yours is closed", () => {
+  const hub = "https://api.github.com";
+  const off = "/opt/tools/ha-bridge switch turn_off switch.plug";
+
+  const theirs = [
+    // An empty value after `=` takes no next word
+    shell(`curl --user-agent= -XPOST ${hub}/repos/o/r/forks`),
+    // A variable anywhere but the repository's name hides where a write goes
+    shell('gh api "repos/o/r/pulls/1/$SUB/events" -f event=APPROVE'),
+    shell("gh api -X POST orgs/o/teams/t/discussions -f body=hi"),
+    // The shell fills the document in
+    shell('gh api graphql -f query="query { $OP }"'),
+    shell("sh -c \"gh api graphql -f query='{ $OP }'\""),
+    // A tool's method and query are read from its input
+    tool("gh.api", undefined, { endpoint: "repos/o/r/forks" }),
+    tool("gh.api", undefined, {
+      method: "POST",
+      endpoint: "repos/o/r/issues/1/comments",
+    }),
+    tool("gh.graphql", undefined, {
+      query: "mutation { addStar(input:{}) { id } }",
+    }),
+    // A here-string is read, and every command that's handed on
+    shell(`bash <<< '${off}'`),
+    shell(`eval gh auth status \\; gh pr comment 1 -b hi`),
+    // Any word after a wrapper may be what it runs
+    shell(`flock /tmp/a.lock ${off}`),
+    shell(`systemd-run --user -- ${off}`),
+    shell(`/home/a/.local/bin/mise exec -- ${off}`),
+    // An option it doesn't know may take the word after it
+    shell("/opt/tools/ha-bridge -s get switch turn_off switch.plug"),
+  ];
+
+  const others = [
+    shell(`curl --user-agent= -s ${hub}/repos/o/r`),
+    shell('gh api -X POST "repos/$OWNER/$REPO/labels" -f name=a'),
+    shell(
+      "gh api graphql -f query='query($n:Int!) { node(n:$n) { id } }' -F n=\"$N\"",
+    ),
+    tool("gh.api", undefined, {
+      method: "GET",
+      endpoint: "repos/o/r/issues/1/comments",
+    }),
+    shell("flock /tmp/a.lock mise run check"),
+    shell("/opt/tools/ha-bridge --log-level debug get light.desk"),
+  ];
+
+  expect(theirs.filter((each) => !alwaysTheirs(each))).toEqual([]);
+  expect(others.filter(alwaysTheirs)).toEqual([]);
+});
+
 test("curl and wget to GitHub or Home Assistant are the user's unless they plainly read", () => {
   const hub = "https://api.github.com";
   const home = "http://box:8123/api";
