@@ -1702,6 +1702,23 @@ export class Chat extends LitElement {
     return Effect.gen(function* () {
       const sessions = yield* SessionsService.Service;
       const works = yield* WorkService.Service;
+      const early: Array<TranscriptMessage> = [];
+      let listed = false;
+
+      // The messages are asked for at the press, beside the session itself,
+      // with the follow first so nothing lands between the two
+      const followed = yield* sessions
+        .follow({ session: id, ...(readStreaming() && { live: true }) })
+        .pipe(
+          Stream.runForEach((message) =>
+            Effect.sync(() => (listed ? apply(message) : early.push(message))),
+          ),
+          Effect.forkScoped({ startImmediately: true }),
+        );
+
+      const newest = yield* sessions
+        .transcript({ session: id, limit: pageSize })
+        .pipe(Effect.forkScoped({ startImmediately: true }));
 
       const found = yield* Effect.result(sessions.get({ session: id }));
 
@@ -1712,25 +1729,10 @@ export class Chat extends LitElement {
       }
 
       const session = found.success;
-      const early: Array<TranscriptMessage> = [];
-      let listed = false;
+      // One that has ended writes nothing more, so it's read once
+      const following = session.state === "ended" ? undefined : followed;
 
-      const following =
-        session.state === "ended"
-          ? undefined
-          : yield* sessions
-              .follow({
-                session: id,
-                ...(readStreaming() && { live: true }),
-              })
-              .pipe(
-                Stream.runForEach((message) =>
-                  Effect.sync(() =>
-                    listed ? apply(message) : early.push(message),
-                  ),
-                ),
-                Effect.forkScoped({ startImmediately: true }),
-              );
+      if (following === undefined) yield* Fiber.interrupt(followed);
 
       // The session's own state, as it changes, for the composer's working
       // lane, and its coordinator's other sessions', for the agents it started
@@ -1781,9 +1783,9 @@ export class Chat extends LitElement {
 
       listedWork(yield* works.list({ states: openWork }));
 
-      const page = yield* sessions
-        .transcript({ session: id, limit: pageSize })
-        .pipe(Effect.tapError(() => Effect.sync(() => unreachable(session))));
+      const page = yield* Fiber.join(newest).pipe(
+        Effect.tapError(() => Effect.sync(() => unreachable(session))),
+      );
 
       loaded(session, work, page);
 
