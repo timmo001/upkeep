@@ -279,6 +279,14 @@ export const layer = Layer.unwrap(
           return yield* sessions.scriptStuck(input);
         }),
       ),
+      ServerRpcs.toLayerHandler("sessions.leftOvers", (input) =>
+        Effect.gen(function* () {
+          yield* requireScope("worker");
+          yield* requireMachine(input.machine);
+
+          return yield* sessions.leftOvers(input);
+        }),
+      ),
       ServerRpcs.toLayerHandler("sessions.nudgeFailed", (input) =>
         Effect.gen(function* () {
           yield* requireScope("worker");

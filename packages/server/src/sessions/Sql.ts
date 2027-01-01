@@ -64,6 +64,7 @@ import {
 } from "@upkeep/api/ids";
 import * as Infra from "@upkeep/api/infra/Service";
 import type { Models, Profiles } from "@upkeep/api/infra/Schema";
+import { defaultLeftLimits } from "@upkeep/api/infra/Schema";
 import { modelsFor, positionOf } from "@upkeep/api/infra/models";
 import * as Log from "@upkeep/api/log/Service";
 import type { NewEntry } from "@upkeep/api/log/Schema";
@@ -125,6 +126,9 @@ import {
   TakesNoMessages,
   type Ended,
   type EndSession,
+  type LeftAnswer,
+  type LeftOvers,
+  type LeftReport,
   type LeftRunning,
   UserUnanswered,
   type TranscriptMessage,
@@ -648,6 +652,14 @@ const limitsKeptFor = Duration.minutes(5);
 
 /** How long a session that failed over is quiet about going idle while the retry starts. */
 const recoveringFor = Duration.seconds(60);
+
+/** Processor time in the largest whole unit that says something. */
+const usedTime = (seconds: number) =>
+  seconds >= 3600
+    ? `${(seconds / 3600).toFixed(1)} h`
+    : seconds >= 60
+      ? `${Math.round(seconds / 60)} min`
+      : `${Math.round(seconds)} s`;
 
 const wordsOf = (text: string) =>
   text
@@ -4412,6 +4424,150 @@ export const layerSql = Layer.effectContext(
       return left === undefined || left.size === 0
         ? undefined
         : { leftRunning: [...left.values()] };
+    });
+
+    const leftDid = {
+      stopped: "Stopped",
+      slowed: "Slowed to the lowest priority",
+      paused: "Paused",
+      resumed: "Resumed",
+      left: "Left alone",
+    } as const;
+
+    /** One Log row for each thing done with a left-over, and its coordinator asked about one still working. */
+    const reportLeft = Effect.fnUntraced(function* (
+      machine: MachineId,
+      name: string,
+      report: LeftReport,
+    ) {
+      // A browser nothing says the owner of has no session
+      const row =
+        report.session === undefined ? undefined : yield* rowOf(report.session);
+
+      if (report.session !== undefined && row === undefined) return;
+
+      const used = [
+        report.processor === undefined
+          ? undefined
+          : `${usedTime(report.processor)} of processor`,
+        report.memory === undefined
+          ? undefined
+          : `at most ${(report.memory / 1024 ** 3).toFixed(1)} GB of memory`,
+      ].filter((part) => part !== undefined);
+
+      const facts = [
+        report.why,
+        used.length === 0 ? undefined : `It used ${used.join(" and ")}.`,
+        report.output === undefined
+          ? undefined
+          : `Its output is in ${report.output}.`,
+      ]
+        .filter((part) => part !== undefined)
+        .join(" ");
+
+      const coordinator =
+        row === undefined
+          ? undefined
+          : decodeCoordinatorId(row.owner_coordinator);
+
+      const what =
+        row === undefined
+          ? `a browser with no known owner on ${name}`
+          : `a command left by ${row.title} on ${name}`;
+
+      yield* log.append({
+        kind: row === undefined ? "system" : "session",
+        text: `${leftDid[report.outcome]}: ${what}: ${report.command}. ${facts}`,
+        notable: false,
+        level: "info",
+        ...(coordinator !== undefined && { coordinator }),
+        ...(row !== undefined && { session: decodeSessionId(row.id) }),
+        key: `left:${machine}:${report.group}:${report.outcome}`,
+        data: {
+          leftRunning: {
+            machine,
+            group: report.group,
+            outcome: report.outcome,
+            command: report.command,
+            session: report.session ?? null,
+            processor: report.processor ?? null,
+            memory: report.memory ?? null,
+            output: report.output ?? null,
+          },
+        },
+      });
+
+      if (report.outcome !== "slowed" && report.outcome !== "paused") return;
+
+      if (row === undefined || coordinator === undefined) return;
+
+      const asked = yield* liveSessionOf(coordinator);
+
+      if (asked === undefined) return;
+
+      yield* wake({
+        session: decodeSessionId(asked.id),
+        reason: "check",
+        message: [
+          `A command left running by ${row.title}, which has ended, is still working or waiting to, so it's ${report.outcome === "paused" ? "paused (the machine is full)" : "at the lowest priority"}: ${report.command}`,
+          `On ${name}. ${facts}`,
+          `To let it go on, run there: ${report.outcome === "paused" ? `systemctl --user thaw ${report.group} && ` : ""}systemctl --user set-property --runtime ${report.group} CPUWeight= IOWeight=`,
+          `To stop it: ${report.outcome === "paused" ? `systemctl --user thaw ${report.group} && ` : ""}systemctl --user stop ${report.group}`,
+          "Without an answer it stays as it is.",
+        ].join("\n"),
+      }).pipe(logged("asking about a command left running"));
+    });
+
+    const leftOvers = Effect.fn("Sessions.leftOvers")(function* (
+      input: LeftOvers,
+    ) {
+      const machine = (yield* machines.list()).find(
+        (each) => each.id === input.machine,
+      );
+
+      const agents: Array<LeftAnswer["agents"][number]> = [];
+
+      for (const session of input.sessions) {
+        const row = yield* rowOf(session);
+
+        if (row === undefined) continue;
+
+        // One a fresh session replaced, moved or waiting to carry on hasn't ended
+        const latest = yield* latestSuccessor(row);
+
+        const endedAt =
+          latest.state !== "ended" ||
+          (latest.role === "coordinator" &&
+            (yield* liveSessionOf(
+              decodeCoordinatorId(latest.owner_coordinator),
+            )) !== undefined)
+            ? null
+            : latest.ended_at;
+
+        agents.push({
+          session,
+          ...(endedAt !== null && {
+            endedAt: DateTime.makeUnsafe(endedAt),
+          }),
+        });
+      }
+
+      for (const report of input.reports)
+        yield* reportLeft(
+          input.machine,
+          machine?.name ?? input.machine,
+          report,
+        );
+
+      return {
+        limits:
+          (yield* infra.settings()).loadLimits?.leftRunning ??
+          defaultLeftLimits,
+        full:
+          machine?.load?.state === "full" ||
+          machine?.load?.state === "stressed",
+        agents,
+      };
     });
 
     // Stops the turn through the worker's `interruptSession` and leaves the
@@ -8446,6 +8602,7 @@ export const layerSql = Layer.effectContext(
         observe,
         failed,
         scriptStuck,
+        leftOvers,
         nudgeFailed,
         recordMedia,
         transcript,

@@ -219,6 +219,7 @@ export const sessionsLayer = (recording: Recording) =>
 
         return Effect.void;
       },
+      leftOvers: unused,
       scriptStuck: (input) =>
         Effect.suspend(() => {
           if (recording.unheard > 0) {

@@ -87,6 +87,8 @@ export const Shells = Schema.Struct({
       ),
       metadata: Schema.Struct({
         sessionID: Schema.optionalKey(Schema.String),
+        /** Started to outlive its agent. */
+        persistent: Schema.optionalKey(Schema.Boolean),
       }),
     }),
   ),

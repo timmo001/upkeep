@@ -22,6 +22,8 @@ import type {
   Ended,
   EndAnswer,
   EndSession,
+  LeftAnswer,
+  LeftOvers,
   Failed,
   NudgeFailed,
   ScriptStuck,
@@ -137,6 +139,13 @@ export interface Interface {
   readonly scriptStuck: (
     input: ScriptStuck,
   ) => Effect.Effect<void, SessionNotFound>;
+  /**
+   * A worker's minute on the groups of commands it has: which of their agents
+   * have ended, its machine's limits and whether it's full. What it reports
+   * doing gets one Log row each, and a coordinator is asked about one still
+   * working that it slowed or paused.
+   */
+  readonly leftOvers: (input: LeftOvers) => Effect.Effect<LeftAnswer>;
   /** A worker's report that telling a session to carry on after OpenCode restarted failed. */
   readonly nudgeFailed: (
     input: NudgeFailed,

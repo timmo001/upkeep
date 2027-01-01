@@ -20,6 +20,8 @@ export interface Command {
   readonly output?: string;
   /** In milliseconds. */
   readonly started?: number;
+  /** Started to outlive its agent. */
+  readonly persistent?: boolean;
 }
 
 /**
@@ -57,6 +59,9 @@ export const running = (oc: OpenCode["Service"]) =>
                           ...(file !== undefined && { output: file }),
                           ...(time?.started !== undefined && {
                             started: time.started,
+                          }),
+                          ...(metadata.persistent === true && {
+                            persistent: true,
                           }),
                         },
                       ]

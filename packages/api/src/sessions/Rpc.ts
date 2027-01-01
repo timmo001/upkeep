@@ -20,6 +20,8 @@ import {
   Commanded,
   EndAnswer,
   EndSession,
+  LeftAnswer,
+  LeftOvers,
   Failed,
   NudgeFailed,
   ScriptStuck,
@@ -144,6 +146,10 @@ export class Rpcs extends RpcGroup.make(
   Rpc.make("sessions.scriptStuck", {
     payload: ScriptStuck,
     error: SessionNotFound,
+  }),
+  Rpc.make("sessions.leftOvers", {
+    payload: LeftOvers,
+    success: LeftAnswer,
   }),
   Rpc.make("sessions.nudgeFailed", {
     payload: NudgeFailed,
@@ -278,6 +284,7 @@ export const layerRemote = Layer.effect(
       observe: (input) => call(client["sessions.observe"](input)),
       failed: (input) => call(client["sessions.failed"](input)),
       scriptStuck: (input) => call(client["sessions.scriptStuck"](input)),
+      leftOvers: (input) => call(client["sessions.leftOvers"](input)),
       nudgeFailed: (input) => call(client["sessions.nudgeFailed"](input)),
       recordMedia: (input) => call(client["sessions.recordMedia"](input)),
       transcript: (input) => call(client["sessions.transcript"](input)),

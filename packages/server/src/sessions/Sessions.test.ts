@@ -1829,6 +1829,35 @@ test("an ended session stays ended when observed again, so a turn in it after a 
   expect(result.after.endedAt).toEqual(result.before.endedAt);
 });
 
+test("what a replaced agent left running is its successor's: it hasn't ended until that has", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      yield* ready;
+
+      const sessions = yield* Service;
+      const work = yield* newWork(kestrel);
+      const old = yield* begin({ work: work.id });
+
+      const successor = yield* sessions.fresh({
+        session: old.id,
+        handover: "Carry on",
+      });
+
+      const ask = sessions
+        .leftOvers({ machine: old.machine, sessions: [old.id], reports: [] })
+        .pipe(Effect.map(({ agents }) => agents[0]?.endedAt !== undefined));
+
+      const carried = yield* ask;
+
+      yield* sessions.end({ session: successor.id });
+
+      return { carried, after: yield* ask };
+    }),
+  );
+
+  expect(result).toEqual({ carried: false, after: true });
+});
+
 test("fresh keeps the title and owner, ends the old session and moves its pending wakes, and a wake for the old one follows", async () => {
   const result = await run(
     Effect.gen(function* () {

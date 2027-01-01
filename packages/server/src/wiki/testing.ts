@@ -64,6 +64,7 @@ const sessionsStandIn = Layer.effect(
       failed: () => unused,
       scriptStuck: () => unused,
       nudgeFailed: () => unused,
+      leftOvers: () => unused,
       recordMedia: () => unused,
       transcript: () => unused,
       message: () => unused,

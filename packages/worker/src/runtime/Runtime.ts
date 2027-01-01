@@ -65,6 +65,7 @@ import * as DoorWatcher from "../door/Watcher.ts";
 import * as SessionMovers from "../moves/Mover.ts";
 import * as Snapshotter from "../moves/Snapshotter.ts";
 import * as Cutoff from "../cutoff/Cutoff.ts";
+import * as LeftRunning from "../cutoff/leftRunning.ts";
 import * as Guard from "../cutoff/Guard.ts";
 import * as Transfers from "../moves/Transfer.ts";
 import * as Registry from "../steps/registry.ts";
@@ -314,7 +315,9 @@ export const layerOn = <E, EL>(
       const tools = yield* toolsOf(yield* WorkerConfig);
 
       return tools.includes("opencode")
-        ? Cutoff.layer.pipe(Layer.provide(AnswerTimes.timing(OpenCode.layer)))
+        ? Layer.mergeAll(Cutoff.layer, LeftRunning.layer).pipe(
+            Layer.provide(AnswerTimes.timing(OpenCode.layer)),
+          )
         : Cutoff.layerNone;
     }),
   );

@@ -1730,6 +1730,7 @@ export class Server {
         failed: unused,
         scriptStuck: unused,
         nudgeFailed: unused,
+        leftOvers: unused,
         recordMedia: unused,
         transcript: unused,
         message: unused,

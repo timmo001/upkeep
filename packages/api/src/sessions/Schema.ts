@@ -298,6 +298,75 @@ export const EndAnswer = Schema.UndefinedOr(
 
 export type EndAnswer = typeof EndAnswer.Type;
 
+/** A machine's times and limits for what its ended agents leave running. */
+export const LeftLimits = Schema.Struct({
+  /** Idle is under this share of one core, in percent, over `idleMinutes`. */
+  idlePercent: Schema.Finite,
+  idleMinutes: Schema.Finite,
+  /** How long its agent has ended before an idle one is stopped. */
+  endedMinutes: Schema.Finite,
+  /** How long one is watched before it counts as still working. */
+  busyMinutes: Schema.Finite,
+  /** How long after SIGTERM before SIGKILL. */
+  killSeconds: Schema.Finite,
+});
+
+export interface LeftLimits extends Schema.Schema.Type<typeof LeftLimits> {}
+
+/** What a worker did with a command an ended agent left running. */
+export const LeftOutcome = Schema.Literals([
+  "stopped",
+  "slowed",
+  "paused",
+  "resumed",
+  "left",
+]);
+
+export type LeftOutcome = typeof LeftOutcome.Type;
+
+/** One left-over, for its Log row. */
+export const LeftReport = Schema.Struct({
+  session: Schema.optionalKey(SessionId),
+  group: Schema.String,
+  outcome: LeftOutcome,
+  command: Schema.String,
+  /** Why, where the outcome alone doesn't say. */
+  why: Schema.optionalKey(Schema.String),
+  /** Seconds of processor it has used. */
+  processor: Schema.optionalKey(Schema.Finite),
+  /** The most memory it has held, in bytes. */
+  memory: Schema.optionalKey(Schema.Finite),
+  /** The file its output is kept in. */
+  output: Schema.optionalKey(Schema.String),
+});
+
+export interface LeftReport extends Schema.Schema.Type<typeof LeftReport> {}
+
+/** What a worker asks each minute it has agents' commands running, and what it did. */
+export const LeftOvers = Schema.Struct({
+  machine: MachineId,
+  /** The sessions the groups belong to, and those they're subagents of. */
+  sessions: Schema.Array(SessionId),
+  reports: Schema.Array(LeftReport),
+});
+
+export interface LeftOvers extends Schema.Schema.Type<typeof LeftOvers> {}
+
+export const LeftAnswer = Schema.Struct({
+  limits: LeftLimits,
+  /** The machine takes no new work: it's full or short of memory. */
+  full: Schema.Boolean,
+  /** Those of the sessions asked about that the server knows, with `endedAt` only once the agent has ended and nothing carries it on. */
+  agents: Schema.Array(
+    Schema.Struct({
+      session: SessionId,
+      endedAt: Schema.optionalKey(Instant),
+    }),
+  ),
+});
+
+export interface LeftAnswer extends Schema.Schema.Type<typeof LeftAnswer> {}
+
 /** Renames a session; the title is trimmed and can't be empty. */
 export const Rename = Schema.Struct({
   session: SessionId,

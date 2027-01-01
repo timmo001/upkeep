@@ -82,6 +82,7 @@ export const restricted: Readonly<
   "sessions.observe": ["worker"],
   "sessions.failed": ["worker"],
   "sessions.scriptStuck": ["worker"],
+  "sessions.leftOvers": ["worker"],
   "sessions.nudgeFailed": ["worker"],
   "sessions.recordMedia": ["worker"],
   "sessions.command": ["dashboard", "cli", "worker"],

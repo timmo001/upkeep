@@ -7,7 +7,7 @@
 import { Effect, Schema, SchemaGetter, Struct } from "effect";
 import { CoordinatorId, Instant, MachineId, RepoSlug } from "../ids.ts";
 import { ColourName } from "../marks.ts";
-import { Profile, Role } from "../sessions/Schema.ts";
+import { LeftLimits, Profile, Role } from "../sessions/Schema.ts";
 
 /** The generation the rebuild's baseline writes. Legacy stores have none. */
 export const schemaGeneration = "rebuild-1";
@@ -56,12 +56,22 @@ export const LoadLimits = Schema.Struct({
   ),
   /** Under this much free disk a machine takes nothing new; 0 is no floor. Left out, `defaultMinFreeDiskGb`. */
   minFreeDiskGb: Schema.optionalKey(Schema.Finite),
+  /** What's done with the commands an ended agent leaves running. Left out, `defaultLeftLimits`. */
+  leftRunning: Schema.optionalKey(LeftLimits),
 });
 
 export interface LoadLimits extends Schema.Schema.Type<typeof LoadLimits> {}
 
 const defaultProcessorWaiting = 30;
 const defaultOpencodeAnswerSeconds = 1;
+
+export const defaultLeftLimits: LeftLimits = {
+  idlePercent: 1,
+  idleMinutes: 30,
+  endedMinutes: 60,
+  busyMinutes: 10,
+  killSeconds: 60,
+};
 
 export const defaultLoadLimits: LoadLimits = {
   full: { memory: 75, swap: 55 },

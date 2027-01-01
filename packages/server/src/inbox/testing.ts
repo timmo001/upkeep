@@ -122,6 +122,7 @@ export const sessionsLayer = Layer.effect(
       failed: unused("failed"),
       scriptStuck: unused("scriptStuck"),
       nudgeFailed: unused("nudgeFailed"),
+      leftOvers: unused("leftOvers"),
       recordMedia: unused("recordMedia"),
       transcript: unused("transcript"),
       message: unused("message"),
