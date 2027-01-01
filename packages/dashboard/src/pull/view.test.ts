@@ -17,6 +17,7 @@ import {
   githubText,
   piecesOf,
   referencesOf,
+  unpictured,
 } from "./view.ts";
 
 const lists = gen.constantFrom(undefined, [], ["one"], ["one", "two"]);
@@ -153,6 +154,17 @@ test("draws a blank by name until its number is known, and leaves code alone", (
     ]),
   ).toBe(
     "[home-assistant/home-assistant.io#7](https://github.com/home-assistant/home-assistant.io/pull/7), [#2](https://github.com/octocat/repo/pull/2)",
+  );
+});
+
+test("draws no picture for a file the call attaches, with or without `./`", () => {
+  expect(
+    unpictured("![A](./before.png) ![B](shots/after.png) ![C](other.png)", [
+      { path: "before.png", sha256: "", size: 1 },
+      { path: "./shots/after.png", sha256: "", size: 1 },
+    ]),
+  ).toBe(
+    "`file to attach: before.png` `file to attach: after.png` ![C](other.png)",
   );
 });
 

@@ -986,7 +986,8 @@ export class Pull extends Sheet {
           before.title === card.title
             ? nothing
             : html`<p>
-                Title before: ${before.title}<br />After: ${card.title}
+                Title before: ${shown(before.title)}<br />After:
+                ${shown(card.title)}
               </p>`
         }
         ${
@@ -997,27 +998,31 @@ export class Pull extends Sheet {
                 <code>${card.base}</code>
               </p>`
         }
-        <ul class="ticks">
-          ${card.boxes.map((box) => {
-            const on = this.ticked.has(box.line);
+        ${
+          card.boxes.length === 0
+            ? nothing
+            : html`<ul class="ticks">
+                ${card.boxes.map((box) => {
+                  const on = this.ticked.has(box.line);
 
-            return html`<li class=${on ? "on" : ""} data-box=${box.line}>
-              <span class="was" aria-label="Now: empty">☐</span>
-              <span aria-hidden="true">→</span>
-              ${this.box(
-                box.line,
-                box.label,
-                githubText(
-                  `${box.label}\n\n${references}`,
-                  card.repo,
-                  card.blanks,
-                ),
-                !open,
-              )}
-              <span class="muted">line ${box.line}</span>
-            </li>`;
-          })}
-        </ul>
+                  return html`<li class=${on ? "on" : ""} data-box=${box.line}>
+                    <span class="was" aria-label="Now: empty">☐</span>
+                    <span aria-hidden="true">→</span>
+                    ${this.box(
+                      box.line,
+                      box.label,
+                      githubText(
+                        `${box.label}\n\n${references}`,
+                        card.repo,
+                        card.blanks,
+                      ),
+                      !open,
+                    )}
+                    <span class="muted">line ${box.line}</span>
+                  </li>`;
+                })}
+              </ul>`
+        }
       </section>
       ${this.also(card)}
       ${

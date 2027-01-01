@@ -286,14 +286,18 @@ export const stepsOf = (card: PullCard) => {
 export const unpictured = (
   text: string,
   attachments: ReadonlyArray<PullAttachment>,
-) =>
-  text.replace(
+) => {
+  // A leading `./` names the same file, as the upload matches it
+  const bare = (path: string) => path.replace(/^\.\//, "");
+
+  return text.replace(
     /!\[[^\]]*\]\(\s*<?([^)\s>]+)[^)]*\)/g,
     (picture: string, target: string) =>
-      attachments.some(({ path }) => path === target)
-        ? `\`attached file: ${target.split("/").at(-1)}\``
+      attachments.some(({ path }) => bare(path) === bare(target))
+        ? `\`file to attach: ${target.split("/").at(-1)}\``
         : picture,
   );
+};
 
 /** The labels and people an agent's own call also sends, adds or removes: each list that has any, named. */
 export const alsoOf = (call: PullCall) =>
