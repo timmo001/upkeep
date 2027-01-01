@@ -896,10 +896,12 @@ export interface Read {
 export const permissionContext = (read: Read): PermissionContext => {
   const part = pendingPart(read.request, read.messages);
   const call = pullCallOf(read.request);
+
   const { asked: what, input } =
     call === undefined
       ? asked(read.request, part, read.directory)
       : pullAsked(call);
+
   const said = saidOf(read.messages);
   const recent = recentOf(read.messages, part?.id ?? "");
   const refs = refsOf(input, what.code, read.directory, read.messages);

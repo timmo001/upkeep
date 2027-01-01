@@ -512,6 +512,7 @@ const opened = Effect.fnUntraced(function* (
   card: PullCard,
 ) {
   const github = yield* asUser;
+
   const owner =
     call.headRepo === call.repo ? "" : `${call.headRepo.split("/")[0]}:`;
 
@@ -596,25 +597,26 @@ export const gatherCall = (call: PermissionCall) => {
       : yield* edited(call.number, card);
   }).pipe(
     Effect.timeout(callBudget),
-    Effect.catchCause((cause) =>
-      Effect.succeed({
+    Effect.catchCause((cause) => {
+      const error = Cause.squash(cause);
+
+      const why = Cause.isTimeoutError(error)
+        ? `GitHub took longer than ${callBudget}`
+        : Predicate.isError(error)
+          ? error.message
+          : String(error);
+
+      return Effect.succeed({
         card:
           call.tool === "pr_create"
-            ? Struct.assign(card, { noDiff: noDiff(why(Cause.squash(cause))) })
+            ? Struct.assign(card, { noDiff: noDiff(why) })
             : card,
         commits: [],
         diff: "",
-      } satisfies PullGathered),
-    ),
+      } satisfies PullGathered);
+    }),
   );
 };
-
-const why = (error: unknown) =>
-  Cause.isTimeoutError(error)
-    ? `GitHub took longer than ${callBudget}`
-    : Predicate.isError(error)
-      ? error.message
-      : String(error);
 
 export const gather = (ask: PullAsk) =>
   Effect.gen(function* () {

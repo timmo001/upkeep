@@ -1591,6 +1591,7 @@ test("a direct pr_create is held with the whole pull request and GitHub's diff, 
   const { base, relay, raise, carded, detail } = reading(
     compared(new Response(patch)),
   );
+
   const { pass } = await relay;
 
   raise(opening);
@@ -1649,6 +1650,7 @@ test("a direct pr_edit is held with before and after, claiming only what changes
   const { base, relay, raise, carded, detail } = reading(
     compared(new Response(patch)),
   );
+
   const { pass } = await relay;
 
   raise(
@@ -1722,6 +1724,7 @@ test("a GitHub that hangs holds up no other permission, and its card is held aft
   const { base, relay, session, raise, carded, detail } = reading(
     () => undefined,
   );
+
   const { pass, cards } = await relay;
 
   await base.runPromise(Effect.forkDetach(cards));

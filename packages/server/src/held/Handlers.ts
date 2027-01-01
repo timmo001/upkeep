@@ -169,6 +169,7 @@ const hold = ServerRpcs.toLayerHandler(
       // which `permissions` has just checked; Upkeep writes any other itself,
       // from what it read
       const given = input.detail?.pull;
+
       const carried =
         input.kind === "permission" &&
         input.key !== undefined &&
