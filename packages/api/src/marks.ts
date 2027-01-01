@@ -67,7 +67,11 @@ export const MarkColour = Schema.Struct({
 
 export interface MarkColour extends Schema.Schema.Type<typeof MarkColour> {}
 
-/** A `data:` address for each background, the same when there's only one image. */
+/**
+ * A `data:` address for each background, the same when there's only one image.
+ * It's the repository's own file, unfiltered, and an SVG can hold scripts and
+ * outside addresses: draw it only in an `<img>`, which runs and loads neither.
+ */
 export const Logo = Schema.Struct({
   light: Schema.NonEmptyString,
   dark: Schema.NonEmptyString,
