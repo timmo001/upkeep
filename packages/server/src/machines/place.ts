@@ -6,8 +6,9 @@
  * takes it however loaded, and a run's step or agent even when it takes no
  * runs, as it already has the run. Otherwise one that's full, stressed or held back is
  * passed over, and so is one just given as many sessions as it has lanes (one
- * while in use). A Herdr runner prefers the `herdrHome` machine. Then the
- * list's order; without one, a machine that reports its load before one that
+ * while in use). A machine at its limit on agents is passed over too, even when
+ * named, for starts the limit holds. A Herdr runner prefers the `herdrHome`
+ * machine. Then the list's order; without one, a machine that reports its load before one that
  * doesn't, then the most room under its limits, and between those that don't
  * report, the fewest sessions per lane and the most lanes. The lowest id
  * settles a tie, so the same inputs always give the same answer.
@@ -96,20 +97,47 @@ const ready = (request: PlaceRequest, machine: Machine, counts: Counts) =>
         ? 1
         : Math.max(1, machine.placement.lanes)));
 
+/** Whether it has as many agents at work as its limit allows; a run's agent has its lane instead. */
+const full = (
+  request: PlaceRequest,
+  machine: Machine,
+  atWork: ReadonlyMap<MachineId, number> | undefined,
+) =>
+  request.kind === "session" &&
+  atWork !== undefined &&
+  machine.placement.agents !== undefined &&
+  (atWork.get(machine.id) ?? 0) >= machine.placement.agents;
+
+/** The machines that would take it, when every one of them is at its limit on agents; otherwise none. */
+export const fullFor = (
+  request: PlaceRequest,
+  machines: ReadonlyArray<Machine>,
+  atWork: ReadonlyMap<MachineId, number>,
+): ReadonlyArray<Machine> => {
+  const capable = machines.filter((machine) => accepts(request, machine));
+
+  return capable.every((machine) => full(request, machine, atWork))
+    ? capable
+    : [];
+};
+
 export const placeWithReason = (
   request: PlaceRequest,
   machines: ReadonlyArray<Machine>,
   live: ReadonlyMap<MachineId, number> = new Map(),
   reserved: ReadonlyMap<MachineId, number> = new Map(),
   limits: LoadLimits = defaultLoadLimits,
+  /** Given, a machine at its limit on agents takes no more, named or not. */
+  atWork?: ReadonlyMap<MachineId, number>,
 ): Choice => {
   const counts = { live, reserved, limits };
   const capable = machines.filter((machine) => accepts(request, machine));
+  const under = capable.filter((machine) => !full(request, machine, atWork));
 
   const open =
     request.machine === undefined
-      ? capable.filter((machine) => ready(request, machine, counts))
-      : capable;
+      ? under.filter((machine) => ready(request, machine, counts))
+      : under;
 
   const [chosen] = open.toSorted(compare(request, counts));
 

@@ -14,6 +14,7 @@ import {
   type StopScript,
   WorkerRpcs,
 } from "@upkeep/api/channel";
+import { defaultLoadLimits } from "@upkeep/api/infra/Schema";
 import { CoordinatorId, MachineId, SessionId } from "@upkeep/api/ids";
 import {
   MachineNotFound,
@@ -165,7 +166,7 @@ export class Fixture extends Context.Service<
     /** Replaces what holds a machine back, and what it's called, as a reading or a rename would. */
     readonly report: (
       machine: string,
-      state: Partial<Pick<Machine, "hold" | "name">>,
+      state: Partial<Pick<Machine, "hold" | "name" | "placement">>,
     ) => Effect.Effect<void>;
     /** `startSession` fails `RunnerFailed` with the message here for a profile that has one, as OpenCode refusing that model does. */
     readonly refusals: Ref.Ref<ReadonlyMap<string, string>>;
@@ -1060,6 +1061,9 @@ export const standIns = Layer.effectContext(
                 ? machines.map(({ load: _load, hold: _hold, ...rest }) => rest)
                 : machines,
               live,
+              new Map(),
+              defaultLoadLimits,
+              options?.atWork,
             );
           }),
           Effect.flatMap((placed) =>

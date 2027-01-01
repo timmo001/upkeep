@@ -30,6 +30,8 @@ export const Capabilities = Schema.Struct({
 
 export interface Capabilities extends Schema.Schema.Type<typeof Capabilities> {}
 
+const AgentLimit = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1));
+
 /** How much a machine takes on, set from the dashboard. */
 export const Placement = Schema.Struct({
   lanes: Schema.Int,
@@ -37,6 +39,8 @@ export const Placement = Schema.Struct({
   takesSessions: Schema.Boolean,
   /** The one machine for Herdr sessions, unless a spec names another. */
   herdrHome: Schema.Boolean,
+  /** The most agents at work here at once, past which a worker's start waits. Left out, no limit. */
+  agents: Schema.optionalKey(AgentLimit),
 });
 
 export interface Placement extends Schema.Schema.Type<typeof Placement> {}
@@ -204,9 +208,13 @@ export const MachineRef = Schema.Struct({ machine: MachineId });
 
 export interface MachineRef extends Schema.Schema.Type<typeof MachineRef> {}
 
+/** `agents` keeps what's stored when left out, so a client that doesn't know it can't clear it. `null` clears it. */
 export const SetPlacement = Schema.Struct({
   machine: MachineId,
-  placement: Placement,
+  placement: Schema.Struct({
+    ...Placement.fields,
+    agents: Schema.optionalKey(Schema.NullOr(AgentLimit)),
+  }),
 });
 
 export interface SetPlacement extends Schema.Schema.Type<typeof SetPlacement> {}

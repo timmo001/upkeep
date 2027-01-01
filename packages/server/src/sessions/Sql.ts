@@ -157,7 +157,7 @@ import { SqlClient } from "effect/sql";
 import { CoordinatorHooks } from "../coordinators/Hooks.ts";
 import { Channel, type WorkerClient } from "../machines/Channel.ts";
 import { canTakeWork } from "../machines/load.ts";
-import { place } from "../machines/place.ts";
+import { fullFor, place } from "../machines/place.ts";
 import { placedAs, whyNot } from "./runAgent.ts";
 import * as SignedOut from "./signedOut.ts";
 import { userWords } from "./userWords.ts";
@@ -2447,34 +2447,122 @@ export const layerSql = Layer.effectContext(
         ? ""
         : ` (on ${profile}: the first ${position} in its list ${position === 1 ? "is" : "are"} cooled down, not signed in there or too small)`;
 
-    /**
-     * Picks a machine for a session and reserves its place there. A
-     * coordinator takes one with room, else any that can run it.
-     */
-    const placeStart = Effect.fnUntraced(function* (
+    /** Starts given a place that have no session yet, which count toward a machine's limit on agents. */
+    const starting = new Map<MachineId, number>();
+    const placing = yield* Semaphore.make(1);
+
+    const startingOn = (machine: MachineId, by: number) =>
+      starting.set(machine, (starting.get(machine) ?? 0) + by);
+
+    /** Each machine's agents at work or about to be. */
+    const atWorkByMachine = Effect.gen(function* () {
+      const live = yield* liveByMachine;
+
+      for (const [machine, count] of starting)
+        live.set(machine, (live.get(machine) ?? 0) + count);
+
+      return live;
+    });
+
+    /** Whether a machine's limit on agents holds this start: not a coordinator's own, nor a worker someone at home waits on. A run's agent is let through by its kind. */
+    const limited = Effect.fnUntraced(function* (role: Role, owner: Owner) {
+      if (role === "coordinator") return false;
+
+      const { homeCoordinator } = yield* infra.settings();
+
+      return owner.coordinator !== homeCoordinator;
+    });
+
+    const requestFor = Effect.fnUntraced(function* (
       spec: StartSpec,
       prefer: ReadonlyArray<MachineId>,
       /** The start as asked, when `spec` names a machine it didn't. */
       asked: StartSpec = spec,
-    ) {
-      const request: PlaceRequest = {
+    ): Effect.fn.Return<PlaceRequest> {
+      return {
         kind: yield* kindOf(asked),
         ...(spec.runner !== undefined && { runner: spec.runner }),
         ...(spec.machine !== undefined && { machine: spec.machine }),
         ...(prefer.length > 0 && { prefer }),
       };
+    });
 
-      const live = yield* liveByMachine;
+    /**
+     * Picks a machine for a session and reserves its place there. A
+     * coordinator takes one with room, else any that can run it. `arrived` is
+     * run once the session is recorded, or when its scope closes.
+     */
+    const placeStart = (
+      spec: StartSpec,
+      prefer: ReadonlyArray<MachineId>,
+      held: boolean,
+      asked: StartSpec = spec,
+    ) =>
+      Effect.acquireRelease(
+        placing.withPermits(1)(
+          Effect.gen(function* () {
+            const request = yield* requestFor(spec, prefer, asked);
+            const live = yield* liveByMachine;
 
-      return yield* machines
-        .place(request, live, { reserve: true })
-        .pipe(
-          Effect.catchTag("NoMachine", (error) =>
-            spec.role === "coordinator" && error.busy === true
-              ? machines.place(request, live, { reserve: true, anyLoad: true })
-              : Effect.fail(error),
-          ),
-        );
+            const machine = yield* machines
+              .place(request, live, {
+                reserve: true,
+                ...(held && { atWork: yield* atWorkByMachine }),
+              })
+              .pipe(
+                Effect.catchTag("NoMachine", (error) =>
+                  spec.role === "coordinator" && error.busy === true
+                    ? machines.place(request, live, {
+                        reserve: true,
+                        anyLoad: true,
+                      })
+                    : Effect.fail(error),
+                ),
+              );
+
+            startingOn(machine, 1);
+
+            let counted = true;
+
+            const arrived = Effect.sync(() => {
+              if (!counted) return;
+
+              counted = false;
+              startingOn(machine, -1);
+            });
+
+            return { machine, arrived };
+          }),
+        ),
+        ({ arrived }) => arrived,
+      );
+
+    /** Why a waiting start waits: the limit on agents when only that holds it. */
+    const waitingOn = Effect.fnUntraced(function* (
+      spec: StartSpec,
+      prefer: ReadonlyArray<MachineId>,
+      held: boolean,
+    ) {
+      if (!held) return waitingForRoom;
+
+      const atWork = yield* atWorkByMachine;
+
+      const at = fullFor(
+        yield* requestFor(spec, prefer),
+        yield* machines.list(),
+        atWork,
+      );
+
+      if (at.length === 0) return waitingForRoom;
+
+      const each = at.map((machine) => {
+        const count = atWork.get(machine.id) ?? 0;
+        const limit = machine.placement.agents ?? count;
+
+        return `${machine.name ?? machine.id} has ${count} ${count === 1 ? "agent" : "agents"} at work, ${count > limit ? `over its limit of ${limit}` : "its limit"}`;
+      });
+
+      return `Waiting: ${each.join("; ")}`;
     });
 
     /**
@@ -2485,8 +2573,9 @@ export const layerSql = Layer.effectContext(
       spec: StartSpec,
       prefer: ReadonlyArray<MachineId>,
       queues = false,
+      held = false,
     ) =>
-      placeStart(spec, prefer).pipe(
+      placeStart(spec, prefer, held).pipe(
         Effect.retry({
           schedule: Schedule.spaced(retryEvery),
           times: startWaits,
@@ -2701,7 +2790,7 @@ export const layerSql = Layer.effectContext(
         ),
       );
 
-    /** Places the session and starts it, or fails: what `start` doesn't queue. */
+    /** Places the session and starts it, or fails: what `start` doesn't queue. It replaces one, so no limit on agents holds it. */
     const launch = Effect.fnUntraced(function* (
       asked: StartSpec,
       models: Models,
@@ -2712,14 +2801,14 @@ export const layerSql = Layer.effectContext(
       const files = yield* attached(fileIds);
       const { spec, prefer } = yield* bounded(asked, coordinator);
 
-      const placed = yield* placeOrWait(spec, prefer).pipe(
+      const { machine } = yield* placeOrWait(spec, prefer).pipe(
         Effect.catchTag("NoMachine", (error) =>
           unplaced(spec, prefer, error.request.kind),
         ),
       );
 
-      return yield* startOn(placed, spec, models, brief, coordinator, files);
-    });
+      return yield* startOn(machine, spec, models, brief, coordinator, files);
+    }, Effect.scoped);
 
     const briefFor = Effect.fnUntraced(function* (
       role: Role,
@@ -2779,11 +2868,13 @@ export const layerSql = Layer.effectContext(
       owner: Owner,
       models: Models,
       prefer: ReadonlyArray<MachineId>,
+      until: string,
     ) {
       // Only where it's likely to go: nothing counts a waiting start against it
       const known = yield* machines.list();
 
       const machine =
+        spec.machine ??
         prefer.find((id) => known.some((each) => each.id === id)) ??
         known.find(
           (each) =>
@@ -2801,7 +2892,7 @@ export const layerSql = Layer.effectContext(
         role: spec.role,
         owner,
         why: spec.why,
-        until: waitingForRoom,
+        until,
         profile: models[0],
         models,
         position: 0,
@@ -2834,7 +2925,7 @@ export const layerSql = Layer.effectContext(
       const row = yield* requireRow(session.id).pipe(Effect.orDie);
 
       yield* note(
-        `Queued ${spec.role} ${spec.title} for ${owner.coordinator}: every machine is busy`,
+        `Queued ${spec.role} ${spec.title} for ${owner.coordinator}: ${until === waitingForRoom ? "every machine is busy" : until.replace("Waiting: ", "")}`,
         row,
         owner.flagged === undefined ? "info" : "warn",
       );
@@ -3017,6 +3108,13 @@ export const layerSql = Layer.effectContext(
           ? listed
           : decodeMachineIds(waiting.machines);
 
+      if (
+        under === undefined &&
+        spec.machine !== undefined &&
+        !isKnown(spec.machine)
+      )
+        return yield* giveUp(row, `${spec.machine} has been forgotten`);
+
       if (under === undefined && prefer.length > 0 && !prefer.some(isKnown))
         return yield* giveUp(
           row,
@@ -3028,15 +3126,35 @@ export const layerSql = Layer.effectContext(
           Effect.orDie,
         );
 
-      const placing = yield* (
+      const held = yield* limited(session.role, owner);
+
+      const target =
         under === undefined
-          ? placeStart(spec, prefer)
-          : placeStart(Object.assign({}, spec, { machine: under }), [], spec)
-      ).pipe(Effect.result);
+          ? spec
+          : Object.assign({}, spec, { machine: under });
 
-      if (Result.isFailure(placing)) return;
+      const limit = under === undefined ? prefer : [];
 
-      const placed = placing.success;
+      const placement = yield* placeStart(target, limit, held, spec).pipe(
+        Effect.result,
+      );
+
+      if (Result.isFailure(placement)) {
+        const until = yield* waitingOn(target, limit, held);
+
+        if (until !== row.until) {
+          yield* state.withPermits(1)(
+            sql`UPDATE sessions SET until = ${until} WHERE id = ${row.id} AND queued = 1`.pipe(
+              Effect.orDie,
+            ),
+          );
+          yield* publish(row.id);
+        }
+
+        return;
+      }
+
+      const { machine: placed, arrived } = placement.success;
       let saved = waiting.attempt_key;
 
       // Saved before the machine is asked, so a restart asks with the same one
@@ -3123,6 +3241,8 @@ export const layerSql = Layer.effectContext(
         }),
       );
 
+      yield* arrived;
+
       // Cancelled while the machine was starting it
       if (successor === undefined) {
         yield* viaWorker(placed, (worker) =>
@@ -3147,14 +3267,19 @@ export const layerSql = Layer.effectContext(
 
       const after = yield* requireRow(successor.id).pipe(Effect.orDie);
 
+      const why =
+        row.until === null || row.until === waitingForRoom
+          ? ""
+          : `, ${row.until.replace("Waiting: ", "while ")}`;
+
       yield* note(
-        `Started ${session.role} ${after.title} on ${successor.machine} (waited ${minutes < 1 ? "under a minute" : `${minutes} min`})${skipped(profile, position)}`,
+        `Started ${session.role} ${after.title} on ${successor.machine} (waited ${minutes < 1 ? "under a minute" : `${minutes} min`}${why})${skipped(profile, position)}`,
         after,
         successor.owner.flagged === undefined ? "info" : "warn",
       );
 
       if (successor.owner.flagged !== undefined) yield* holdUnowned(successor);
-    });
+    }, Effect.scoped);
 
     /** Launches every waiting start a machine has room for, oldest first; one that must wait doesn't hold up those behind it. */
     const drainQueued: Effect.Effect<void> = draining.withPermits(1)(
@@ -3190,32 +3315,63 @@ export const layerSql = Layer.effectContext(
 
       const models = yield* profileFor(spec.role, owner);
       const brief = yield* briefFor(spec.role, owner.coordinator);
-      // Only a worker that names no machine waits: what names one bypasses load
-      const waits = spec.role !== "coordinator" && spec.machine === undefined;
+      const caller = yield* Effect.serviceOption(CurrentCaller);
+
+      // Never held by a limit on agents: what the user starts from the dashboard, and what a worker starts, which is always a run's agent
+      const held =
+        !(
+          Option.isSome(caller) &&
+          (caller.value.scope === "dashboard" ||
+            caller.value.scope === "worker")
+        ) && (yield* limited(spec.role, owner));
+
+      // A worker waits for a machine with room. One that names its machine bypasses load, so only a limit on agents makes it wait
+      const waits = spec.role !== "coordinator";
+
+      const queuesFirst =
+        spec.machine === undefined
+          ? waits
+          : held &&
+            (yield* machines.list()).find((each) => each.id === spec.machine)
+              ?.placement.agents !== undefined;
 
       // Those already waiting go first; a caller that gives up doesn't cut their launch short
-      if (waits && (yield* anyQueued))
+      if (queuesFirst && (yield* anyQueued))
         yield* Fiber.join(yield* drainQueued.pipe(Effect.forkIn(scope)));
 
       const files = yield* attached(fileIds);
       const bound = yield* bounded(spec, owner.coordinator);
       const { prefer } = bound;
 
-      const placed = yield* placeOrWait(bound.spec, prefer, waits).pipe(
+      const placement = yield* placeOrWait(
+        bound.spec,
+        prefer,
+        waits,
+        held,
+      ).pipe(
         Effect.map(Option.some),
         Effect.catchTag("NoMachine", (error) =>
           waits && error.busy === true
-            ? Effect.succeed(Option.none<MachineId>())
+            ? Effect.succeed(Option.none())
             : unplaced(bound.spec, prefer, error.request.kind),
         ),
       );
 
-      if (Option.isNone(placed))
-        return yield* enqueue(spec, fileIds, owner, models, prefer);
+      if (Option.isNone(placement))
+        return yield* enqueue(
+          spec,
+          fileIds,
+          owner,
+          models,
+          prefer,
+          yield* waitingOn(bound.spec, prefer, held),
+        );
+
+      const { machine: placed, arrived } = placement.value;
 
       const { started, profile, position, refused } = yield* startOn(
-        placed.value,
-        yield* inHome(bound.spec, owner, placed.value),
+        placed,
+        yield* inHome(bound.spec, owner, placed),
         models,
         brief,
         owner.coordinator,
@@ -3245,6 +3401,7 @@ export const layerSql = Layer.effectContext(
       }
 
       yield* insertSession(session);
+      yield* arrived;
       yield* passedOver(session.id, models, profile, position, refused);
 
       const row = yield* requireRow(session.id).pipe(Effect.orDie);
@@ -3258,7 +3415,7 @@ export const layerSql = Layer.effectContext(
       if (owner.flagged !== undefined) yield* holdUnowned(session);
 
       return toSession(row);
-    });
+    }, Effect.scoped);
 
     const start = Effect.fn("Sessions.start")(function* (spec: StartSpec) {
       return yield* startWith(spec, undefined);

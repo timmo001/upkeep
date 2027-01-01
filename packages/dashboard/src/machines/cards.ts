@@ -58,7 +58,7 @@ const lastSeen = (machine: Machine, now: number) => {
 
 const facts = (machine: Machine) => {
   const reading = drawnLoad(machine)?.reading;
-  const { lanes } = machine.placement;
+  const { lanes, agents } = machine.placement;
 
   return [
     ...(reading === undefined
@@ -86,7 +86,7 @@ const facts = (machine: Machine) => {
         ]),
     {
       label: "Takes",
-      value: `${takes(machine.placement)} · ${lanes} ${lanes === 1 ? "lane" : "lanes"}`,
+      value: `${takes(machine.placement)} · ${lanes} ${lanes === 1 ? "lane" : "lanes"}${agents === undefined ? "" : ` · up to ${agents} ${agents === 1 ? "agent" : "agents"}`}`,
     },
     {
       label: "Version",

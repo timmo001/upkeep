@@ -370,32 +370,46 @@ export const layerService = Layer.effect(
     const setPlacement = Effect.fn("Machines.setPlacement")(function* (
       input: SetPlacement,
     ) {
-      const done = yield* sql
+      const saved = yield* sql
         .withTransaction(
           Effect.gen(function* () {
             const row =
               (yield* sql<Row>`SELECT * FROM machines WHERE id = ${input.machine}`)[0];
 
-            if (row === undefined) return false;
+            if (row === undefined) return undefined;
 
-            yield* sql`UPDATE machines SET placement = ${encodePlacement(input.placement)} WHERE id = ${input.machine}`;
+            const { agents: sent, ...rest } = input.placement;
 
-            if (input.placement.herdrHome)
+            const agents =
+              sent === undefined
+                ? toMachine(row, false).placement.agents
+                : (sent ?? undefined);
+
+            const placement: Placement = Object.assign(
+              {},
+              rest,
+              agents !== undefined && { agents },
+            );
+
+            yield* sql`UPDATE machines SET placement = ${encodePlacement(placement)} WHERE id = ${input.machine}`;
+
+            if (placement.herdrHome)
               yield* sql`UPDATE machines SET placement = json_set(placement, '$.herdrHome', json('false'))
                 WHERE id != ${input.machine}`;
 
-            return true;
+            return placement;
           }),
         )
         .pipe(Effect.orDie);
 
-      if (!done) return yield* new MachineNotFound({ machine: input.machine });
+      if (saved === undefined)
+        return yield* new MachineNotFound({ machine: input.machine });
 
       yield* connections.touch;
 
       yield* log.append({
         kind: "system",
-        text: `Placement of ${input.machine} changed: ${input.placement.lanes} lanes, ${input.placement.takesRuns ? "takes runs" : "no runs"}, ${input.placement.takesSessions ? "takes sessions" : "no sessions"}${input.placement.herdrHome ? ", Herdr home" : ""}`,
+        text: `Placement of ${input.machine} changed: ${saved.lanes} lanes, ${saved.takesRuns ? "takes runs" : "no runs"}, ${saved.takesSessions ? "takes sessions" : "no sessions"}${saved.herdrHome ? ", Herdr home" : ""}${saved.agents === undefined ? "" : `, up to ${saved.agents} agents`}`,
         notable: true,
         level: "info",
       });
@@ -450,6 +464,7 @@ export const layerService = Layer.effect(
             live,
             options.anyLoad === true ? new Map() : reserved,
             loadLimits,
+            options.atWork,
           );
 
           if (!Choice.$is("Placed")(placed))

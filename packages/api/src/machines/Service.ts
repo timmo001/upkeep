@@ -57,6 +57,8 @@ export interface PlaceOptions {
   readonly reserve?: boolean;
   /** For a question that starts no work: any capable machine, however loaded or held back. */
   readonly anyLoad?: boolean;
+  /** The agents at work or starting on each machine: one at its limit takes no more. Left out, no limit applies. */
+  readonly atWork?: ReadonlyMap<MachineId, number>;
 }
 
 export class Service extends Context.Service<Service, Interface>()(

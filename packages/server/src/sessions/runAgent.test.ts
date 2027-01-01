@@ -129,6 +129,40 @@ for (const takesRuns of [true, false])
       });
     });
 
+test("a run's own agent isn't held by a machine's limit on agents", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const { fixture, own } = yield* placedWith({});
+
+      yield* fixture.report("alpha", {
+        placement: {
+          lanes: 2,
+          takesRuns: true,
+          takesSessions: true,
+          herdrHome: false,
+          agents: 1,
+        },
+      });
+
+      const first = yield* Service.use((sessions) =>
+        sessions.start(agent(undefined, alpha)),
+      );
+
+      const ordinary = yield* Service.use((sessions) =>
+        sessions.start(agent(undefined, alpha)),
+      );
+
+      const theirs = yield* Service.use((sessions) =>
+        sessions.start(agent(own, alpha)),
+      );
+
+      return [first.queued, ordinary.queued, theirs.queued];
+    }),
+  );
+
+  expect(result).toEqual([undefined, true, undefined]);
+});
+
 test("a machine that takes no sessions still refuses a run's agent that names no machine", async () => {
   const result = await run(
     Effect.gen(function* () {

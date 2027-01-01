@@ -539,6 +539,32 @@ test("a machine's name is trimmed, kept over a later hello, cleared by a blank o
   });
 });
 
+test("a placement saved without a limit on agents keeps it, and null clears it", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const machines = yield* Machines;
+      const id = machineId("alpha");
+
+      yield* sayHello(yield* attach(id));
+
+      const saved = (agents?: number | null) =>
+        machines
+          .setPlacement({
+            machine: id,
+            placement: {
+              ...placement,
+              ...(agents !== undefined && { agents }),
+            },
+          })
+          .pipe(Effect.map((machine) => machine.placement.agents));
+
+      return [yield* saved(10), yield* saved(), yield* saved(null)];
+    }),
+  );
+
+  expect(result).toEqual([10, 10, undefined]);
+});
+
 test("setting herdrHome clears it on the other machines, and writes a notable row", async () => {
   const result = await run(
     Effect.gen(function* () {

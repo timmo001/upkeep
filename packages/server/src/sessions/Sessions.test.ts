@@ -6936,6 +6936,122 @@ const drained = Effect.gen(function* () {
   for (let turn = 0; turn < 300; turn++) yield* Effect.yieldNow;
 });
 
+/** Alpha with a limit on the agents at work on it. */
+const limitAgents = (fixture: Fixture["Service"], machine: string, n: number) =>
+  fixture.report(machine, {
+    placement: {
+      lanes: 2,
+      takesRuns: true,
+      takesSessions: true,
+      herdrHome: false,
+      agents: n,
+    },
+  });
+
+test("a worker past a machine's limit on agents waits, named or not, unless another machine has room", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const sessions = yield* Service;
+
+      yield* limitAgents(fixture, "alpha", 1);
+
+      const first = yield* begin({ machine: alpha });
+      const named = yield* begin({ title: "Named", machine: alpha });
+
+      yield* fixture.connect("beta");
+      yield* limitAgents(fixture, "beta", 1);
+
+      const elsewhere = yield* begin({ title: "Elsewhere" });
+
+      yield* TestClock.adjust("1 second");
+
+      const unnamed = yield* begin({ title: "Unnamed" });
+
+      yield* sessions.observe({ session: first.id, state: "idle" });
+      yield* TestClock.adjust("15 seconds");
+      yield* drained;
+
+      const afterOne = yield* sessions.list({});
+
+      yield* sessions.observe({ session: elsewhere.id, state: "idle" });
+      yield* TestClock.adjust("15 seconds");
+      yield* drained;
+
+      return {
+        named,
+        elsewhere,
+        unnamed,
+        afterOne,
+        all: yield* sessions.list({}),
+      };
+    }),
+  );
+
+  const { named, elsewhere, unnamed, afterOne, all } = result;
+
+  expect(named).toMatchObject({
+    queued: true,
+    until: "Waiting: alpha has 1 agent at work, its limit",
+  });
+  expect(elsewhere.machine).toBe(MachineId.make("beta"));
+  expect(unnamed.queued).toBe(true);
+  expect(afterOne.find((each) => each.replaces === named.id)?.machine).toBe(
+    alpha,
+  );
+  expect(afterOne.find((each) => each.id === unnamed.id)?.queued).toBe(true);
+  expect(all.find((each) => each.replaces === unnamed.id)?.machine).toBe(
+    MachineId.make("beta"),
+  );
+});
+
+test("a burst of starts can't pass a machine's limit on agents", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+
+      yield* limitAgents(fixture, "alpha", 2);
+
+      return yield* Effect.all(
+        [1, 2, 3, 4].map((n) => begin({ title: `${n}`, machine: alpha })),
+        { concurrency: "unbounded" },
+      );
+    }),
+  );
+
+  expect(result.filter((each) => each.queued === true)).toHaveLength(2);
+});
+
+test("a coordinator's session and the home coordinator's worker start past a machine's limit on agents", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const infra = yield* Infra.Service;
+
+      yield* infra.setSettings(
+        Object.assign({}, yield* infra.settings(), {
+          homeCoordinator: kestrel,
+        }),
+      );
+      yield* limitAgents(fixture, "alpha", 1);
+      yield* begin({ machine: alpha });
+
+      const theirs = yield* newWork(kestrel);
+      const others = yield* newWork(upkeep);
+
+      return {
+        coordinator: yield* coordinatorOf(general),
+        home: yield* begin({ work: theirs.id, machine: alpha }),
+        other: yield* begin({ work: others.id, machine: alpha }),
+      };
+    }),
+  );
+
+  expect(result.coordinator.queued).toBeUndefined();
+  expect(result.home.queued).toBeUndefined();
+  expect(result.other.queued).toBe(true);
+});
+
 test("a start with every machine busy waits, counted on none of them, and launches oldest first once there's room", async () => {
   const result = await run(
     Effect.gen(function* () {
