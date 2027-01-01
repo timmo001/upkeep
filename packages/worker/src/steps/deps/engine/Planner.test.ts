@@ -257,6 +257,21 @@ test("an image's tag only moves to tags with its suffix and its number of parts"
   ]);
 });
 
+test("a dated image tag only moves to a newer date under the same prefix", () => {
+  const arch = { ...node, currentValue: "base-20260419.0.517065" };
+
+  const releases = [
+    "base-20260101.0.1",
+    "base-20261227.0.654923",
+    "base-devel-20261231.0.654999",
+    "20261231.0.654999",
+  ].map((version) => ({ version }));
+
+  expect(planned(updatesFor(policy, arch, { releases }, 0))).toEqual([
+    ["minor", arch.currentValue, "base-20261227.0.654923", undefined],
+  ]);
+});
+
 test("a pinned image keeps its digest through a new tag, and moves it on its own tag", () => {
   const pinned = { ...node, currentDigest: "sha256:old" };
 

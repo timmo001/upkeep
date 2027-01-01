@@ -41,6 +41,21 @@ const partialVersion = /^v?\d+(?:\.\d+)?$/;
 export const dockerVersion = (tag: string): DockerVersion | undefined => {
   if (/^[a-f\d]{7,40}$/.test(tag) && !/^\d+$/.test(tag)) return undefined;
 
+  // A dated snapshot, such as `base-20260419.0.517065`: the leading 0 keeps a
+  // newer date from reading as a major update, and the prefix's trailing `-`
+  // keeps it apart from every ordinary suffix
+  const dated =
+    /^(?<prefix>[a-z]+(?:-[a-z]+)*)-(?<version>\d{8}(?:\.\d+)+)$/.exec(
+      tag,
+    )?.groups;
+
+  if (dated?.version !== undefined)
+    return {
+      parts: [0, ...dated.version.split(".").map(Number)],
+      prerelease: undefined,
+      suffix: `${dated.prefix}-`,
+    };
+
   const [prefix = "", ...suffix] = tag.replace(/^v/, "").split("-");
 
   const groups = /^(?<version>\d+(?:\.\d+)*)(?<prerelease>\w*)$/.exec(
