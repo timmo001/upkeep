@@ -1264,7 +1264,7 @@ test("what only reads, and a $ that hides nothing, aren't yours", () => {
     'UPKEEP_TOKEN="$(cat /var/tmp/token)" bun run packages/cli/src/index.ts github shepherd-add',
     // What only reads, whatever it looks for
     'rg -n "homeassistant\\.restart$" src | head > "$OUT"',
-    "pytest -q -p no:cacheprovider tests/test_core.py -k restart > run.log",
+    "pytest -q tests/test_core.py -k restart > run.log",
     "for n in 41 42; do gh api repos/o/r/issues/$n/comments --jq length; done",
     // The bridge's harmless calls, whatever their words
     "ha-bridge label delete restart",

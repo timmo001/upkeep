@@ -1709,9 +1709,6 @@ const runsChosenTests = (program: string, args: ReadonlyArray<string>) => {
     else if (/^(?:-[kmt]|--test-name-pattern)$/.test(word)) {
       chosen = true;
       at++;
-    } else if (word === "-p") {
-      // Any other plugin is code it's told to run
-      if (!rest?.[++at]?.startsWith("no:")) return false;
     } else if (/^(?:-[nW]|--(?:deselect|ignore|timeout))$/.test(word)) at++;
     else if (
       !/^(?:-[qvxs]+|-r[a-zA-Z]+|--(?:no-header|lf|ff|co|collect-only|exitfirst|quiet|verbose|only|bail)|--(?:tb|show-capture|durations|maxfail|color|timeout|bail)=[\w-]+)$/.test(
@@ -1757,7 +1754,8 @@ const ghApiReads = (
 
     if (/^(?:-[fF]|--(?:raw-)?field)$/.test(option)) {
       // The shell fills in a document, and `@` reads a file
-      if (/^query=/.test(value) && expanded.has(args[at] ?? "")) return false;
+      if (value.startsWith("query=") && expanded.has(args[at] ?? ""))
+        return false;
 
       fields.push(value);
     }
