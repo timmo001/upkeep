@@ -262,6 +262,8 @@ import {
   madeSince,
   mergeLatest,
   prependPage,
+  fromPage,
+  settledUpTo,
   saidText,
   textPrint,
   textWithSkills,
@@ -1751,6 +1753,13 @@ export class Chat extends LitElement {
     const shown = () =>
       this.following === id && this.view.transcript.messages.length > 0;
 
+    const onScreen = () =>
+      this.following === id ? this.view.transcript.messages : [];
+
+    /** What the chat held was too far behind to follow from, so a fresh page takes its place. */
+    const replaced = (page: Page) =>
+      this.revise(id, (view) => ({ ...view, transcript: fromPage(page) }));
+
     /** The rest of the first page is coming, so scrolling up doesn't ask for it too. */
     const filling = () => {
       if (this.following === id) this.loadingOlder = true;
@@ -1822,33 +1831,52 @@ export class Chat extends LitElement {
     return Effect.gen(function* () {
       const sessions = yield* SessionsService.Service;
       const works = yield* WorkService.Service;
-      const early: Array<TranscriptMessage> = [];
-      let listed = false;
-      // A chat already on screen is read as far as before, so nothing leaves it
+      // A chat already on screen only needs what landed since
       const held = shown();
 
-      // The messages are asked for at the press, beside the session itself,
-      // with the follow first so nothing lands between the two
-      const followed = yield* sessions
-        .follow({
-          session: id,
-          brief: true,
-          ...(readStreaming() && { live: true }),
-        })
-        .pipe(
-          Stream.runForEach((message) =>
-            Effect.sync(() => (listed ? apply(message) : early.push(message))),
-          ),
-          Effect.forkScoped({ startImmediately: true }),
-        );
+      /**
+       * Brings what the chat doesn't hold: everything after `from`, as it
+       * lands, or a fresh page first when that's too far back to follow from.
+       */
+      const follow = (from: string | undefined) =>
+        Effect.gen(function* () {
+          let after = from;
 
-      const newest = yield* sessions
-        .transcript({
-          session: id,
-          limit: held ? pageSize : firstSize,
-          brief: true,
-        })
-        .pipe(Effect.forkScoped({ startImmediately: true }));
+          for (;;) {
+            const missed = yield* sessions
+              .follow({
+                session: id,
+                brief: true,
+                ...(readStreaming() && { live: true }),
+                ...(after !== undefined && { after }),
+              })
+              .pipe(
+                Stream.runForEach((message) =>
+                  Effect.sync(() => apply(message)),
+                ),
+                Effect.as(false),
+                Effect.catchTag("AfterNotFound", () => Effect.succeed(true)),
+              );
+
+            if (!missed) return;
+
+            const page = yield* sessions.transcript({
+              session: id,
+              limit: pageSize,
+              brief: true,
+            });
+
+            replaced(page);
+            after = settledUpTo(fromPage(page).messages);
+          }
+        }).pipe(Effect.forkScoped({ startImmediately: true }));
+
+      // The newest messages are asked for at the press, beside the session itself
+      const newest = held
+        ? undefined
+        : yield* sessions
+            .transcript({ session: id, limit: firstSize, brief: true })
+            .pipe(Effect.forkScoped({ startImmediately: true }));
 
       const found = yield* Effect.result(sessions.get({ session: id }));
 
@@ -1860,9 +1888,7 @@ export class Chat extends LitElement {
 
       const session = found.success;
       // One that has ended writes nothing more, so it's read once
-      const following = session.state === "ended" ? undefined : followed;
-
-      if (following === undefined) yield* Fiber.interrupt(followed);
+      const ended = session.state === "ended";
 
       // The session's own state, as it changes, for the composer's working
       // lane, and its coordinator's other sessions', for the agents it started
@@ -1898,21 +1924,60 @@ export class Chat extends LitElement {
         Effect.forkScoped({ startImmediately: true }),
       );
 
-      const page = yield* Fiber.join(newest).pipe(
-        Effect.tapError(() => Effect.sync(() => unreachable(session))),
+      let following: Fiber.Fiber<void, unknown> | undefined;
+      // Only the newest are asked for at first, so the rest of the page follows
+      let rest: string | undefined;
+
+      const failed = Effect.tapError(() =>
+        Effect.sync(() => unreachable(session)),
       );
 
-      // Only the newest were asked for, so the rest of the page follows
-      const rest = held ? undefined : page.next;
+      if (newest === undefined && !ended) {
+        changed(session);
 
-      if (rest !== undefined) filling();
+        following = yield* follow(settledUpTo(onScreen()));
 
-      loaded(session, page, rest !== undefined);
+        // Says the machine answers, which a follow with nothing new doesn't
+        yield* failed(
+          sessions.transcript({ session: id, limit: 1, brief: true }),
+        );
 
-      for (const message of early) apply(message);
+        status("live");
+      } else {
+        const page = yield* failed(
+          newest === undefined
+            ? sessions.transcript({
+                session: id,
+                limit: pageSize,
+                brief: true,
+              })
+            : Fiber.join(newest),
+        );
 
-      listed = true;
-      early.length = 0;
+        rest = newest === undefined ? undefined : page.next;
+
+        if (rest !== undefined) filling();
+
+        loaded(session, page, rest !== undefined);
+
+        if (!ended) {
+          const after = settledUpTo(fromPage(page).messages);
+
+          following = yield* follow(after);
+
+          // With nothing to follow from, what landed between is read again
+          if (after === undefined)
+            yield* sessions
+              .transcript({ session: id, limit: firstSize, brief: true })
+              .pipe(
+                Effect.tap((again) =>
+                  Effect.sync(() => loaded(session, again, false)),
+                ),
+                Effect.ignore,
+                Effect.forkScoped,
+              );
+        }
+      }
 
       // Everything else is asked for once the messages are on screen
       yield* drawn;

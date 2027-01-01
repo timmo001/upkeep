@@ -138,6 +138,8 @@ const same = (a: TranscriptMessage, b: TranscriptMessage) =>
   a === b ||
   (a.role === b.role &&
     a.text === b.text &&
+    // Dropped once it's finished, which is where a follow can then start from
+    a.unfinished === b.unfinished &&
     a.command?.name === b.command?.name &&
     a.command?.text === b.command?.text &&
     DateTime.toEpochMillis(a.at) === DateTime.toEpochMillis(b.at) &&
@@ -162,6 +164,13 @@ export const applyMessage = (
     ...transcript,
     messages: transcript.messages.with(index, message),
   };
+};
+
+/** The newest message with nothing unfinished before it, which a follow starts after. */
+export const settledUpTo = (messages: ReadonlyArray<TranscriptMessage>) => {
+  const unfinished = messages.findIndex((each) => each.unfinished === true);
+
+  return messages[(unfinished === -1 ? messages.length : unfinished) - 1]?.id;
 };
 
 /** The first page read: its messages put oldest first. */
