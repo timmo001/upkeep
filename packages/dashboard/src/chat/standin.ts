@@ -7,7 +7,9 @@
  * `WorkerRpcs` client, served in process, on the server's own connection
  * state, as a worker's hello would: the server then reaches it the way it
  * reaches a real one. It keeps each session's transcript, answers the
- * newest page first with a cursor, replays nothing on `follow`, and takes
+ * newest page first with a cursor, replays on `follow` what came after the
+ * message it's asked to follow from, cuts long tool results when asked for
+ * `brief` pages, and takes
  * what he says as a user message, and stops a session it holds when the
  * server ends one. A suite also makes the runner write: a
  * `worker.message` whose key is `write:<role>:<id>` is the runner's own
@@ -20,13 +22,24 @@
  */
 import { NotRunningHere, WorkerRpcs } from "@upkeep/api/channel";
 import { MachineId, type SessionId } from "@upkeep/api/ids";
-import type {
-  ModelInfo,
-  ModelRef,
-  TranscriptMessage,
+import {
+  AfterNotFound,
+  MessageNotFound,
+  type ModelInfo,
+  type ModelRef,
+  type TranscriptMessage,
 } from "@upkeep/api/sessions/Schema";
 import { Connections, type WorkerClient } from "@upkeep/system-test/harness";
-import { DateTime, Effect, Option, PubSub, Ref, Scope, Stream } from "effect";
+import {
+  DateTime,
+  Effect,
+  Option,
+  PubSub,
+  Ref,
+  Schema,
+  Scope,
+  Stream,
+} from "effect";
 import { RpcTest } from "effect/rpc";
 
 export const machine = MachineId.make("stand-in");
@@ -39,7 +52,55 @@ export interface Line {
   readonly parts?: TranscriptMessage["parts"];
   /** The sessions its tool calls started. */
   readonly children?: TranscriptMessage["children"];
+  /** Whether reading it whole finds nothing, as a message since gone does. */
+  readonly lost?: true;
 }
+
+/** A result longer than this is cut to its ends when a page is asked for `brief`. */
+const longest = 4096;
+
+const Result = Schema.Struct({
+  type: Schema.Literal("tool"),
+  state: Schema.StructWithRest(
+    Schema.Struct({
+      content: Schema.Tuple([
+        Schema.Struct({ type: Schema.Literal("text"), text: Schema.String }),
+      ]),
+    }),
+    [Schema.Record(Schema.String, Schema.Json)],
+  ),
+});
+
+const resultOf = Schema.decodeUnknownOption(Result);
+
+/** The message with its long tool results cut to their ends, as the worker's `brief` does. */
+const brief = (message: TranscriptMessage): TranscriptMessage =>
+  Array.isArray(message.parts)
+    ? Object.assign({}, message, {
+        parts: message.parts.map((part: Schema.Json) =>
+          Option.match(resultOf(part), {
+            onNone: () => part,
+            onSome: ({ state }) => {
+              const [{ text }] = state.content;
+
+              return text.length <= longest
+                ? part
+                : Object.assign({}, part, {
+                    state: Object.assign({}, state, {
+                      content: [
+                        {
+                          type: "text",
+                          text: `${text.slice(0, 1024)}\n…\n${text.slice(-1024)}`,
+                          size: text.length,
+                        },
+                      ],
+                    }),
+                  });
+            },
+          }),
+        ),
+      })
+    : message;
 
 const unused = () => Effect.die("not used by the chat suite");
 
@@ -128,6 +189,12 @@ export const connect = Effect.fnUntraced(function* (
   yield* Ref.set(switched, []);
   yield* Ref.set(followed, []);
   const now = DateTime.toEpochMillis(yield* DateTime.now);
+
+  const lost = new Set(
+    seeds.flatMap(([, lines]) =>
+      lines.filter((line) => line.lost === true).map((line) => line.id),
+    ),
+  );
 
   const book = yield* Ref.make<
     ReadonlyMap<SessionId, ReadonlyArray<TranscriptMessage>>
@@ -231,8 +298,17 @@ export const connect = Effect.fnUntraced(function* (
           at,
         });
       }),
-    "worker.transcriptMessage": () => Effect.die("not used by this stand-in"),
-    "worker.transcript": ({ session, before, limit }) =>
+    "worker.transcriptMessage": ({ session, message }) =>
+      known(session).pipe(
+        Effect.flatMap((messages) => {
+          const found = messages.find((each) => each.id === message);
+
+          return found === undefined || lost.has(message)
+            ? Effect.fail(new MessageNotFound({ session, message }))
+            : Effect.succeed(found);
+        }),
+      ),
+    "worker.transcript": ({ session, before, limit, brief: cut }) =>
       known(session).pipe(
         Effect.map((messages) => {
           const end =
@@ -247,27 +323,41 @@ export const connect = Effect.fnUntraced(function* (
 
           return {
             session,
-            messages: page,
+            messages: cut === true ? page.map(brief) : page,
             ...(from > 0 && oldest !== undefined && { next: oldest.id }),
           };
         }),
       ),
-    "worker.followSession": ({ session, live: streaming }) =>
+    "worker.followSession": ({ session, after, brief: cut, live: streaming }) =>
       Stream.unwrap(
-        known(session).pipe(
-          Effect.tap(() =>
-            Ref.update(followed, (all) => [
-              ...all,
-              { session, live: streaming === true },
-            ]),
-          ),
-          Effect.map(() =>
-            Stream.fromPubSub(live).pipe(
-              Stream.filter((each) => each.session === session),
-              Stream.map((each) => each.message),
+        Effect.gen(function* () {
+          // Subscribed before the read, so nothing falls between the two
+          const landing = yield* PubSub.subscribe(live);
+          const messages = yield* known(session);
+
+          const from =
+            after === undefined
+              ? messages.length
+              : messages.findIndex((each) => each.id === after) + 1;
+
+          if (after !== undefined && from === 0)
+            return yield* new AfterNotFound({ session, after });
+
+          yield* Ref.update(followed, (all) => [
+            ...all,
+            { session, live: streaming === true },
+          ]);
+
+          return Stream.fromIterable(messages.slice(from)).pipe(
+            Stream.concat(
+              Stream.fromSubscription(landing).pipe(
+                Stream.filter((each) => each.session === session),
+                Stream.map((each) => each.message),
+              ),
             ),
-          ),
-        ),
+            Stream.map((message) => (cut === true ? brief(message) : message)),
+          );
+        }),
       ),
     "worker.compact": unused,
     "worker.catalog": unused,
