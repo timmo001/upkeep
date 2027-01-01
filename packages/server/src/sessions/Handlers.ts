@@ -119,6 +119,9 @@ export const layer = Layer.unwrap(
       ServerRpcs.toLayerHandler("sessions.transcript", (input) =>
         sessions.transcript(input),
       ),
+      ServerRpcs.toLayerHandler("sessions.message", (input) =>
+        sessions.message(input),
+      ),
       ServerRpcs.toLayerHandler("sessions.follow", (input) =>
         sessions.follow(input),
       ),

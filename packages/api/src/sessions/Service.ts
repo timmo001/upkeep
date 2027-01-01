@@ -25,6 +25,8 @@ import type {
   ScriptStuck,
   Fresh,
   AfterNotFound,
+  MessageNotFound,
+  ReadMessage,
   FocusFailed,
   Focus,
   Focused,
@@ -148,6 +150,13 @@ export interface Interface {
   readonly transcript: (
     input: ReadTranscript,
   ) => Effect.Effect<Transcript, SessionNotFound | NoRunner>;
+  /** One message whole, by its id, from its machine. */
+  readonly message: (
+    input: ReadMessage,
+  ) => Effect.Effect<
+    TranscriptMessage,
+    SessionNotFound | NoRunner | MessageNotFound | WorkerOutdated
+  >;
   /**
    * New and changed transcript messages as they're written, from its
    * machine. Fails `AfterNotFound` when the caller's `after` can't be found.

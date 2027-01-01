@@ -38,6 +38,11 @@
  * it never answers that error and follows as it did; an older server or
  * dashboard drops `unfinished`, an older worker never sends it, and an older
  * dashboard sends no `after` and takes a message sent again in its place.
+ * `brief` and `sessions.message` didn't either. An older worker sends messages
+ * whole and answers `sessions.message` with `WorkerOutdated`; an older server
+ * drops the page's `brief` and asks a newer worker for neither; and an older
+ * page asks for neither. The page is bundled into its server, so it's newer
+ * than it only after a rollback, until it's loaded again.
  * 32: attached files upload over plain HTTP, and messages carry them by id.
  * 33: workers report every permission request and how it ended, and held items
  * carry who has a permission and answers from OpenCode.

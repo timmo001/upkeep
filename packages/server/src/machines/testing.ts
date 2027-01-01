@@ -199,6 +199,7 @@ export const StandInRpcs = WorkerRpcs.omit(
   "worker.catalog",
   "worker.command",
   "worker.transcript",
+  "worker.transcriptMessage",
   "worker.followSession",
   "worker.compact",
   "worker.stopSession",

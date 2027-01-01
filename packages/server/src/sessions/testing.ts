@@ -36,6 +36,7 @@ import {
   type Runner,
   type Session,
   type TranscriptMessage,
+  MessageNotFound,
 } from "@upkeep/api/sessions/Schema";
 import {
   Context,
@@ -468,6 +469,17 @@ export const standIns = Layer.effectContext(
             Effect.andThen(Ref.get(transcript)),
             Effect.map((messages) => ({ session, messages })),
           ),
+        "worker.transcriptMessage": ({ session, message }) =>
+          hereOrGone(machine, session).pipe(
+            Effect.andThen(Ref.get(transcript)),
+            Effect.flatMap((messages) => {
+              const found = messages.find((each) => each.id === message);
+
+              return found === undefined
+                ? Effect.fail(new MessageNotFound({ session, message }))
+                : Effect.succeed(found);
+            }),
+          ),
         "worker.followSession": ({ session }) =>
           Stream.unwrap(
             hereOrGone(machine, session).pipe(
@@ -774,6 +786,8 @@ export const standIns = Layer.effectContext(
             Effect.die("Unknown request tag: worker.models"),
           "worker.setSessionModel": () =>
             Effect.die("Unknown request tag: worker.setSessionModel"),
+          "worker.transcriptMessage": () =>
+            Effect.die("Unknown request tag: worker.transcriptMessage"),
         }),
         "worker.startSession": (input, options) =>
           Ref.update(startAttempts, (all) => [...all, input.key]).pipe(

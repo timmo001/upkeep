@@ -14,6 +14,8 @@ import { SessionId } from "@upkeep/api/ids";
 import {
   AfterNotFound,
   type ImagePart,
+  MessageNotFound,
+  type ReadMessage,
   type Transcript,
   TranscriptMessage,
   type ReadTranscript,
@@ -38,6 +40,7 @@ import {
 } from "effect";
 import * as Delta from "./Delta.ts";
 import { splitFiles } from "./Attachments.ts";
+import { brief } from "./Brief.ts";
 
 const pageSize = 50;
 const maxPages = 100;
@@ -244,7 +247,8 @@ export const read = Effect.fn("Transcript.read")(function* (
     if (cursor === undefined || page.messages.length === 0) break;
   }
 
-  const shown = found.slice(0, limit);
+  const page = found.slice(0, limit);
+  const shown = input.brief === true ? page.map(brief) : page;
   const oldest = shown[shown.length - 1];
 
   // Ahead of the newest page only, and outside what it pages by
@@ -258,6 +262,35 @@ export const read = Effect.fn("Transcript.read")(function* (
     messages: [...waiting, ...shown],
     ...(found.length > limit && oldest !== undefined && { next: oldest.id }),
   };
+});
+
+/** One message whole, marked when it's unfinished. */
+export const one = Effect.fn("Transcript.one")(function* (
+  oc: OpenCode["Service"],
+  input: ReadMessage,
+): Effect.fn.Return<TranscriptMessage, SessionError | MessageNotFound> {
+  const message = yield* oc.message(input.session, input.message).pipe(
+    // OpenCode's 404 says the same for a message it lacks as for a session
+    Effect.catchTag("SessionGone", () =>
+      Effect.andThen(
+        oc.get(input.session),
+        Effect.fail(new MessageNotFound(input)),
+      ),
+    ),
+  );
+
+  // Only one still open needs to know whether a turn followed it
+  const later =
+    isUnfinished(message, false) &&
+    !(yield* newer(oc, input.session, message.id)).fresh.some(
+      (each) => each.message.id === message.id && !each.later,
+    );
+
+  const shown = shownAs(message, later);
+
+  if (Option.isNone(shown)) return yield* new MessageNotFound(input);
+
+  return shown.value;
 });
 
 /**
@@ -389,6 +422,8 @@ const lastFinished = Effect.fnUntraced(function* (
 
 /** What one follower has been sent. */
 interface Follower {
+  /** Whether it takes messages cut down, as `brief` does. */
+  readonly brief: boolean;
   /** The newest message with nothing unfinished at or before it: looks read what came after. */
   mark: string | undefined;
   /** What was last sent under each id that may still change. */
@@ -400,8 +435,9 @@ interface Follower {
 /** The message to send the follower, unless it already has it as it is. */
 const send = (
   follower: Follower,
-  message: TranscriptMessage,
+  whole: TranscriptMessage,
 ): ReadonlyArray<TranscriptMessage> => {
+  const message = follower.brief ? brief(whole) : whole;
   const last = follower.sent.get(message.id);
 
   // A rewrite can be further on than a read that was under way
@@ -647,6 +683,7 @@ export const follow = (
   options: {
     readonly live?: boolean | undefined;
     readonly after?: string | undefined;
+    readonly brief?: boolean | undefined;
   } = {},
 ): Stream.Stream<TranscriptMessage, SessionError | AfterNotFound> =>
   Stream.unwrap(
@@ -654,6 +691,7 @@ export const follow = (
       const { live, after } = options;
 
       const follower: Follower = {
+        brief: options.brief === true,
         mark: after ?? (yield* lastFinished(oc, session)),
         sent: new Map(),
         settled: new Set(),

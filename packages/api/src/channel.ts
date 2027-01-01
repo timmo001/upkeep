@@ -45,6 +45,8 @@ import { Notification } from "./notifier/Schema.ts";
 import {
   AfterNotFound,
   Commanded,
+  MessageNotFound,
+  ReadMessage,
   FollowSession,
   Listed,
   ModelInfo,
@@ -315,6 +317,12 @@ export class WorkerRpcs extends RpcGroup.make(
     payload: ReadTranscript,
     success: Transcript,
     error: Schema.Union([NotRunningHere, RunnerFailed]),
+  }),
+  /** One message whole, by its id. */
+  Rpc.make("worker.transcriptMessage", {
+    payload: ReadMessage,
+    success: TranscriptMessage,
+    error: Schema.Union([NotRunningHere, RunnerFailed, MessageNotFound]),
   }),
   /** New transcript messages as the runner writes them. */
   Rpc.make("worker.followSession", {

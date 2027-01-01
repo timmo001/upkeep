@@ -231,6 +231,7 @@ export const connect = Effect.fnUntraced(function* (
           at,
         });
       }),
+    "worker.transcriptMessage": () => Effect.die("not used by this stand-in"),
     "worker.transcript": ({ session, before, limit }) =>
       known(session).pipe(
         Effect.map((messages) => {

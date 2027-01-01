@@ -14,6 +14,8 @@ import {
   AfterNotFound,
   Catalog,
   CatalogSource,
+  MessageNotFound,
+  ReadMessage,
   CommandFailed,
   Commanded,
   EndSession,
@@ -154,6 +156,20 @@ export class Rpcs extends RpcGroup.make(
     success: Transcript,
     error: Schema.Union([SessionNotFound, NoRunner]),
   }),
+  /**
+   * One message of a session whole, read from its machine, for what `brief`
+   * cut. A worker too old to answer is `WorkerOutdated`.
+   */
+  Rpc.make("sessions.message", {
+    payload: ReadMessage,
+    success: TranscriptMessage,
+    error: Schema.Union([
+      SessionNotFound,
+      NoRunner,
+      MessageNotFound,
+      WorkerOutdated,
+    ]),
+  }),
   Rpc.make("sessions.follow", {
     payload: FollowSession,
     success: TranscriptMessage,
@@ -262,6 +278,7 @@ export const layerRemote = Layer.effect(
       nudgeFailed: (input) => call(client["sessions.nudgeFailed"](input)),
       recordMedia: (input) => call(client["sessions.recordMedia"](input)),
       transcript: (input) => call(client["sessions.transcript"](input)),
+      message: (input) => call(client["sessions.message"](input)),
       follow: (input) => stream(client["sessions.follow"](input)),
       models: (input) => call(client["sessions.models"](input)),
       setModel: (input) => call(client["sessions.setModel"](input)),

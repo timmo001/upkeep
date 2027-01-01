@@ -338,6 +338,8 @@ export const FollowSession = Schema.Struct({
   session: SessionId,
   live: Schema.optionalKey(Schema.Boolean),
   after: Schema.optionalKey(Schema.NonEmptyString),
+  /** As `ReadTranscript`'s. */
+  brief: Schema.optionalKey(Schema.Boolean),
 });
 
 export interface FollowSession extends Schema.Schema.Type<
@@ -555,11 +557,24 @@ export const ReadTranscript = Schema.Struct({
   session: SessionId,
   before: Schema.optionalKey(Schema.NonEmptyString),
   limit: Schema.Int,
+  /**
+   * Long tool results and inputs come cut to their ends with their whole
+   * `size`, and held pictures and files without their data.
+   */
+  brief: Schema.optionalKey(Schema.Boolean),
 });
 
 export interface ReadTranscript extends Schema.Schema.Type<
   typeof ReadTranscript
 > {}
+
+/** One message, whole. */
+export const ReadMessage = Schema.Struct({
+  session: SessionId,
+  message: Schema.NonEmptyString,
+});
+
+export interface ReadMessage extends Schema.Schema.Type<typeof ReadMessage> {}
 
 export const Transcript = Schema.Struct({
   session: SessionId,
@@ -763,6 +778,12 @@ export interface Fresh extends Schema.Schema.Type<typeof Fresh> {}
 export class SessionNotFound extends Schema.TaggedError<SessionNotFound>()(
   "SessionNotFound",
   { session: SessionId },
+) {}
+
+/** A failed look at one message: it isn't there, or isn't one a chat shows. */
+export class MessageNotFound extends Schema.TaggedError<MessageNotFound>()(
+  "MessageNotFound",
+  { session: SessionId, message: Schema.NonEmptyString },
 ) {}
 
 /**

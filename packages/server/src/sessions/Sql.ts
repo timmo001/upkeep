@@ -85,6 +85,8 @@ import {
   type ScriptStuck,
   type Fresh,
   type FollowSession,
+  MessageNotFound,
+  type ReadMessage,
   type AfterNotFound,
   type Link,
   LinkFailed,
@@ -765,6 +767,7 @@ export const layerSql = Layer.effectContext(
       session: string,
       worker: WorkerClient,
       messages: Stream.Stream<TranscriptMessage, E>,
+      brief?: boolean,
     ) =>
       Stream.unwrap(
         Effect.gen(function* () {
@@ -775,6 +778,7 @@ export const layerSql = Layer.effectContext(
             worker["worker.transcript"]({
               session: decodeSessionId(session),
               limit: 40,
+              ...(brief !== undefined && { brief }),
             }).pipe(
               Effect.map((page) =>
                 page.messages.find((each) => each.id === id),
@@ -6140,6 +6144,38 @@ export const layerSql = Layer.effectContext(
       return { ...page, messages: yield* withAdded(read.id, page.messages) };
     });
 
+    const message = Effect.fn("Sessions.message")(function* (
+      input: ReadMessage,
+    ) {
+      const row = yield* requireRow(input.session);
+      const read = row.queued === 1 ? row : yield* readable(row);
+
+      // Never started, so it has no message
+      if (row.queued === 1 || waitingStart(read.id))
+        return yield* new MessageNotFound(input);
+
+      const found = yield* viaNewerWorker(
+        read.machine,
+        "read one message",
+        (worker) =>
+          worker["worker.transcriptMessage"]({
+            session: decodeSessionId(read.id),
+            message: input.message,
+          }),
+      ).pipe(
+        Effect.mapError((error) =>
+          Predicate.isTagged(error, "WorkerOutdated") ||
+          Predicate.isTagged(error, "MessageNotFound")
+            ? error
+            : noRunner(read),
+        ),
+      );
+
+      const [shown] = yield* withAdded(read.id, [found]);
+
+      return shown ?? found;
+    });
+
     const recordMedia = Effect.fn("Sessions.recordMedia")(function* (
       { session, message, media }: RecordMedia,
       uploader?: string,
@@ -6230,6 +6266,7 @@ export const layerSql = Layer.effectContext(
                               session: decodeSessionId(row.id),
                             }),
                           ),
+                          input.brief,
                         ).pipe(
                           Stream.mapError((error) =>
                             Predicate.isTagged(error, "AfterNotFound")
@@ -8149,6 +8186,7 @@ export const layerSql = Layer.effectContext(
         nudgeFailed,
         recordMedia,
         transcript,
+        message,
         follow,
         say,
         catalog,

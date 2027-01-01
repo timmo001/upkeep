@@ -1442,6 +1442,33 @@ test("a worker built before the catalogue methods is WorkerOutdated", async () =
 
 const desktop = { tools: ["hc", "herdr-app"] } as const;
 
+test("one message is read from its session's machine, and a worker too old for that is WorkerOutdated", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* Fixture;
+      const sessions = yield* Service;
+
+      yield* fixture.connect("alpha", { outdated: true });
+
+      const worker = yield* begin({ title: "On the old worker" });
+
+      const old = yield* Effect.flip(
+        sessions.message({ session: worker.id, message: "msg_1" }),
+      );
+
+      yield* fixture.connect("alpha");
+
+      const missing = yield* Effect.flip(
+        sessions.message({ session: worker.id, message: "msg_1" }),
+      );
+
+      return [old._tag, missing._tag];
+    }),
+  );
+
+  expect(result).toEqual(["WorkerOutdated", "MessageNotFound"]);
+});
+
 test("bring to front picks the Herdr home, then the session's own machine, then the first by name, or the one asked for, and says what Herdr refused", async () => {
   const result = await run(
     Effect.gen(function* () {

@@ -278,6 +278,7 @@ export const layer = WorkerRpcs.toLayer(
       "worker.catalog": (input) => runner.catalog(input),
       "worker.command": (input) => runner.command(input),
       "worker.transcript": (input) => runner.transcript(input),
+      "worker.transcriptMessage": (input) => runner.transcriptMessage(input),
       "worker.followSession": (input) => runner.follow(input),
       "worker.compact": (input) => runner.compact(input),
       "worker.stopSession": (input) => runner.stop(input),

@@ -66,6 +66,7 @@ const sessionsStandIn = Layer.effect(
       nudgeFailed: () => unused,
       recordMedia: () => unused,
       transcript: () => unused,
+      message: () => unused,
       follow: () => Stream.die("unused"),
       say: () => unused,
       catalog: () => unused,

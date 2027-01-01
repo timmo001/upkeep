@@ -124,6 +124,7 @@ export const sessionsLayer = Layer.effect(
       nudgeFailed: unused("nudgeFailed"),
       recordMedia: unused("recordMedia"),
       transcript: unused("transcript"),
+      message: unused("message"),
       follow: () =>
         Stream.die(new Error("The Sessions stand-in doesn't follow")),
       say: unused("say"),
@@ -192,6 +193,7 @@ export const DoorRpcs = WorkerRpcs.omit(
   "worker.catalog",
   "worker.command",
   "worker.transcript",
+  "worker.transcriptMessage",
   "worker.followSession",
   "worker.compact",
   "worker.stopSession",

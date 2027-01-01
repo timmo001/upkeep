@@ -48,7 +48,12 @@ import { SessionRunner } from "../../runtime/Ports.ts";
 import { Guard } from "../../cutoff/Guard.ts";
 import { Attachments, type Prompt } from "./Attachments.ts";
 import * as Catalog from "./Catalog.ts";
-import { onService, onSession, streamOnSession } from "./errors.ts";
+import {
+  onService,
+  onSession,
+  onSessionOrMissing,
+  streamOnSession,
+} from "./errors.ts";
 import { agentEntered } from "../../checkouts/block.ts";
 import * as LoadedFolders from "../LoadedFolders.ts";
 import * as Headless from "./Headless.ts";
@@ -623,8 +628,10 @@ export const layer = Layer.effect(
         ),
       transcript: (input) =>
         Transcript.read(oc, input).pipe(onSession(input.session)),
-      follow: ({ session, live, after }) =>
-        Transcript.follow(oc, session, { live, after }).pipe(
+      transcriptMessage: (input) =>
+        Transcript.one(oc, input).pipe(onSessionOrMissing(input.session)),
+      follow: ({ session, live, after, brief }) =>
+        Transcript.follow(oc, session, { live, after, brief }).pipe(
           streamOnSession(session),
         ),
       compact: ({ session }) =>

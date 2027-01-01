@@ -1732,6 +1732,7 @@ export class Server {
         nudgeFailed: unused,
         recordMedia: unused,
         transcript: unused,
+        message: unused,
         follow: () => Stream.die("not used"),
         say: unused,
         catalog: unused,

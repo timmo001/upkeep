@@ -38,7 +38,9 @@ import type {
   Commanded,
   FollowSession,
   Listed,
+  MessageNotFound,
   ModelInfo,
+  ReadMessage,
   ReadTranscript,
   Runner,
   Session,
@@ -69,6 +71,12 @@ export class SessionRunner extends Context.Service<
     readonly transcript: (
       input: ReadTranscript,
     ) => Effect.Effect<Transcript, NotRunningHere | RunnerFailed>;
+    readonly transcriptMessage: (
+      input: ReadMessage,
+    ) => Effect.Effect<
+      TranscriptMessage,
+      NotRunningHere | RunnerFailed | MessageNotFound
+    >;
     readonly follow: (
       input: FollowSession,
     ) => Stream.Stream<
@@ -125,6 +133,8 @@ export class SessionRunner extends Context.Service<
         ),
       command: ({ session }) => Effect.fail(new NotRunningHere({ session })),
       transcript: ({ session }) => Effect.fail(new NotRunningHere({ session })),
+      transcriptMessage: ({ session }) =>
+        Effect.fail(new NotRunningHere({ session })),
       follow: ({ session }) => Stream.fail(new NotRunningHere({ session })),
       compact: ({ session }) => Effect.fail(new NotRunningHere({ session })),
       stop: ({ session }) => Effect.fail(new NotRunningHere({ session })),

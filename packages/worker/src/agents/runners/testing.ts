@@ -181,6 +181,7 @@ export const sessionsLayer = (recording: Recording) =>
       link: unused,
       wake: (input) => Effect.sync(() => void recording.woken.push(input)),
       compact: unused,
+      message: unused,
       fresh: unused,
       end: unused,
       interrupt: unused,

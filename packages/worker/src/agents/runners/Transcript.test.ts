@@ -29,7 +29,7 @@ import {
   register,
 } from "@upkeep/opencode-client/testing";
 import { withFiles } from "./Attachments.ts";
-import { follow, read, toTranscript } from "./Transcript.ts";
+import { follow, one, read, toTranscript } from "./Transcript.ts";
 
 const user = (
   text: string | undefined,
@@ -457,6 +457,102 @@ test("an after too far back, or gone, ends the follow saying so", async () => {
     expect(follower.ended).toEqual(["AfterNotFound"]);
     expect(follower.sent).toEqual([]);
   }
+});
+
+test("brief cuts a long result, a long input and a picture's data, and leaving it out changes nothing", async () => {
+  const output = `${"é".repeat(3_000)}END`;
+  const picture = "iVBO".repeat(120);
+  const patch = `+${"line\n+".repeat(1_500)}`;
+
+  fake.write(session, "user", "look", {
+    files: [{ name: "a.png", mime: "image/png", data: picture }],
+  });
+
+  const reply = write("assistant", "", { open: true });
+
+  const state = {
+    status: "completed",
+    input: { path: "a.txt", content: output },
+    metadata: { files: [{ file: "a.txt", patch }] },
+    content: [
+      { type: "text", text: output },
+      {
+        type: "file",
+        name: "shot.png",
+        mime: "image/png",
+        uri: `data:image/png;base64,${picture}`,
+      },
+    ],
+  };
+
+  rewrite(reply, { type: "tool", id: "tool_1", name: "write", state });
+  fake.complete(session, reply);
+
+  const briefly = () =>
+    runtime.runPromise(
+      Effect.flatMap(OpenCode, (oc) =>
+        read(oc, { session, limit: 40, brief: true }),
+      ),
+    );
+
+  const [cut, asked] = (await briefly()).messages;
+  const size = Buffer.byteLength(output);
+  const ends = `${"é".repeat(512)}\n…\n${"é".repeat(510)}END`;
+
+  expect(asked?.parts).toEqual([
+    { type: "image", mime: "image/png", name: "a.png", size: 360 },
+  ]);
+  expect(cut?.parts).toEqual([
+    {
+      type: "tool",
+      id: "tool_1",
+      name: "write",
+      state: {
+        status: "completed",
+        input: { path: "a.txt", content: ends },
+        metadata: { files: [{ file: "a.txt", patch }] },
+        content: [
+          { type: "text", text: ends, size },
+          { type: "file", name: "shot.png", mime: "image/png", size: 360 },
+        ],
+      },
+    },
+  ]);
+
+  // Without it, every message is as `toTranscript` reads it
+  expect((await page()).messages[0]?.parts).toEqual([
+    { type: "tool", id: "tool_1", name: "write", state },
+  ]);
+
+  // A follow cuts the same way, and one message read by its id is whole
+  const follower = await followed({ brief: true, after: asked?.id });
+
+  await until(() => follower.held.has(reply));
+  expect(follower.held.get(reply)).toEqual(cut);
+
+  const whole = await runtime.runPromise(
+    Effect.flatMap(OpenCode, (oc) => one(oc, { session, message: reply })),
+  );
+
+  expect([whole]).toEqual((await page()).messages.slice(0, 1));
+});
+
+test("one message read by its id says when it's unfinished, or that it isn't there", async () => {
+  const reply = write("assistant", "Half", { open: true });
+
+  const read = (message: string) =>
+    runtime.runPromise(
+      Effect.flatMap(OpenCode, (oc) => one(oc, { session, message })).pipe(
+        Effect.map((found): ReadonlyArray<unknown> => said(found)),
+        Effect.catch((error) => Effect.succeed([error._tag])),
+      ),
+    );
+
+  expect(await read(reply)).toEqual(["Half", true]);
+  expect(await read("msg_gone")).toEqual(["MessageNotFound"]);
+
+  write("user", "go on");
+  expect(await read(reply)).toEqual(["Half", false]);
 });
 
 test("a live follower who joins midway has the words from before, and never fewer than it was sent", async () => {

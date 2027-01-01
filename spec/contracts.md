@@ -197,24 +197,25 @@ Each worker dials one WebSocket to the server and Effect RPC runs both ways
 over it. The worker calls `ServerRpcs`; the server calls `WorkerRpcs`
 (`src/channel.ts`) on the same socket:
 
-| Tag                    | Does                                                                               |
-| ---------------------- | ---------------------------------------------------------------------------------- |
-| `worker.describe`      | What the worker runs now: machine, version, protocol, free lanes, runs, sessions   |
-| `worker.nudge`         | There may be runs to claim; the worker calls `runs.claim`                          |
-| `worker.cancelRun`     | Stops a run here, or `NotRunningHere`                                              |
-| `worker.followRun`     | The run's log as it's written, from the start (stream)                             |
-| `worker.startSession`  | Starts a session; repeating its `key` returns the one already started              |
-| `worker.message`       | Sends a session a message, keyed                                                   |
-| `worker.catalog`       | The commands, skills, agents and references a folder's OpenCode lists              |
-| `worker.command`       | Runs a slash command in a session, keyed                                           |
-| `worker.transcript`    | A session's transcript, recent first, for `sessions.transcript`                    |
-| `worker.followSession` | A session's new messages as the runner writes them (stream), for `sessions.follow` |
-| `worker.compact`       | Compacts a session                                                                 |
-| `worker.stopSession`   | Stops a session                                                                    |
-| `worker.notify`        | A desktop notification on this machine, or its take-back                           |
-| `worker.inboxSend`     | Sends through this machine's Inbox door, keyed                                     |
-| `worker.inboxWithdraw` | Withdraws a message through this machine's door                                    |
-| `worker.selfUpdate`    | Updates the worker to a version                                                    |
+| Tag                        | Does                                                                               |
+| -------------------------- | ---------------------------------------------------------------------------------- |
+| `worker.describe`          | What the worker runs now: machine, version, protocol, free lanes, runs, sessions   |
+| `worker.nudge`             | There may be runs to claim; the worker calls `runs.claim`                          |
+| `worker.cancelRun`         | Stops a run here, or `NotRunningHere`                                              |
+| `worker.followRun`         | The run's log as it's written, from the start (stream)                             |
+| `worker.startSession`      | Starts a session; repeating its `key` returns the one already started              |
+| `worker.message`           | Sends a session a message, keyed                                                   |
+| `worker.catalog`           | The commands, skills, agents and references a folder's OpenCode lists              |
+| `worker.command`           | Runs a slash command in a session, keyed                                           |
+| `worker.transcript`        | A session's transcript, recent first, for `sessions.transcript`                    |
+| `worker.transcriptMessage` | One message whole, for `sessions.message`                                          |
+| `worker.followSession`     | A session's new messages as the runner writes them (stream), for `sessions.follow` |
+| `worker.compact`           | Compacts a session                                                                 |
+| `worker.stopSession`       | Stops a session                                                                    |
+| `worker.notify`            | A desktop notification on this machine, or its take-back                           |
+| `worker.inboxSend`         | Sends through this machine's Inbox door, keyed                                     |
+| `worker.inboxWithdraw`     | Withdraws a message through this machine's door                                    |
+| `worker.selfUpdate`        | Updates the worker to a version                                                    |
 
 Transcripts stay on the session's machine. The dashboard reads and writes
 them through Sessions (`transcript`, `follow`, `say`), which reaches the

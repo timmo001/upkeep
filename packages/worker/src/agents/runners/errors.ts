@@ -5,7 +5,10 @@
  */
 import { NotRunningHere, RunnerFailed } from "@upkeep/api/channel";
 import type { SessionId } from "@upkeep/api/ids";
-import type { AfterNotFound } from "@upkeep/api/sessions/Schema";
+import type {
+  AfterNotFound,
+  MessageNotFound,
+} from "@upkeep/api/sessions/Schema";
 import type { CallError, SessionError } from "@upkeep/opencode-client/Client";
 import { Effect, Predicate, Stream } from "effect";
 
@@ -27,6 +30,20 @@ export const onSession =
         ? new NotRunningHere({ session })
         : failed(error),
     );
+
+/** `onSession` for a read of one message, which can also be missing. */
+export const onSessionOrMissing =
+  (session: SessionId) =>
+  <A>(
+    effect: Effect.Effect<A, SessionError | MessageNotFound>,
+  ): Effect.Effect<A, NotRunningHere | RunnerFailed | MessageNotFound> =>
+    Effect.mapError(effect, (error) => {
+      if (Predicate.isTagged(error, "MessageNotFound")) return error;
+
+      return Predicate.isTagged(error, "SessionGone")
+        ? new NotRunningHere({ session })
+        : failed(error);
+    });
 
 /** A call that names no session. */
 export const onService = <A>(
