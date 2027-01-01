@@ -32,7 +32,7 @@ export interface KindRequest {
   readonly repository?: string | undefined;
   /** The one repository a push to `origin` from `workdir` can go to. */
   readonly pushRepository?: string | undefined;
-  /** It's on the user's list (`metadata.required`). */
+  /** It's the user's alone: on their list (`metadata.required`), or the server said so. */
   readonly required?: boolean | undefined;
 }
 
@@ -482,6 +482,26 @@ const mcpBringsDown =
 /** Home Assistant's own MCP servers, whose tools are judged by what they do: an entity's or a label's settings take any words. */
 const homeAssistantServers = /^(?:home-assistant|homeassistant|ha)$/;
 
+/** Home Assistant's servers and the bridge to it. */
+const homeAssistantBridges =
+  /^(?:home-assistant|homeassistant|ha|ha-bridge|hass)$/;
+
+/** One of their tools under a name without `__`: its server, then the tool. */
+const homeAssistantTool =
+  /^(home-assistant|homeassistant|ha|ha-bridge|hass)_([A-Za-z0-9_]+)$/;
+
+/** What a tool's input asks of Home Assistant that takes it down, whatever the tool is called. */
+const stopsHomeAssistant =
+  /(?:homeassistant|hassio)\.(?:restart|stop|host_(?:reboot|shutdown)|(?:addon|app)_(?:stop|restart|update))|domain (?:homeassistant|hassio) service (?:restart|stop|host_)|update\.install|backup\.restore/i;
+
+/** What runs whatever it was set up to run: a script, an automation, a shell command or an event. */
+const runsOnHomeAssistant =
+  /api\/services\/(?:script|automation|shell_command|python_script|rest_command)\/|(?<![\w-])ha-bridge +(?:--?[\w-]+(?:[= ][^\s;&|-]\S*)? +)*(?:script|automation|shell_command|python_script|rest_command|event +fire)(?![\w-])(?![^\n;&|]*(?:--help| -h(?![\w-])))(?! +(?:get|list|show|search))/;
+
+/** Actions that can't bring anything down. A switch can be a plug something needs, so none of those. */
+const harmlessAction =
+  /^(?:light\.(?:turn_on|turn_off|toggle)|media_player\.(?:media_(?:play|pause|play_pause|stop|next_track|previous_track)|volume_(?:set|up|down|mute))|notify\.(?:mobile_app_\w+|persistent_notification)|persistent_notification\.(?:create|dismiss)|tts\.speak|assist_satellite\.announce)$/;
+
 /** Input that's something to say, not something to run. */
 const sayings = new Set(["message", "title", "body"]);
 
@@ -665,6 +685,7 @@ const bringsDown = (request: KindRequest) => {
       return (
         hasPowerWord(words) ||
         restApi.test(flat) ||
+        (namespace === undefined && runsOnHomeAssistant.test(said)) ||
         (remote.test(flat) && (ours || stops)) ||
         (ours && stops) ||
         tasksIn(said).some((word) => stopWords.has(word))
@@ -673,9 +694,97 @@ const bringsDown = (request: KindRequest) => {
   );
 };
 
+/** An MCP tool's server and name. */
+const serverTool = (action: string) => {
+  const [, server, tool = ""] =
+    mcpAction.exec(action) ?? homeAssistantTool.exec(action) ?? [];
+
+  return { server, tool };
+};
+
+/** Whether a request might bring Home Assistant or a machine down. */
+const mayBringDown = (request: KindRequest) => {
+  const { action, input } = request;
+  const { server, tool } = serverTool(action);
+
+  if (server !== undefined) {
+    const said = `${tool} ${spoken(input ?? "")}`;
+
+    if (homeAssistantServers.test(server))
+      return mcpBringsDown.test(tool) || stopsHomeAssistant.test(said);
+
+    return (
+      hasPowerWord(wordsIn(said)) ||
+      (namesHomeAssistant(server) &&
+        (mcpBringsDown.test(tool) || hasStopWord(wordsIn(said))))
+    );
+  }
+
+  const namespace = toolAction.exec(action)?.[1];
+
+  if (!isShell(action) && namespace === undefined) {
+    // An MCP tool's name without `__`: all that shows is whether it says power
+    if (!action.includes("_") || action === "external_directory") return false;
+
+    const fields = fieldsOf(input) ?? {};
+
+    return hasPowerWord(
+      wordsIn(
+        `${action} ${spoken(
+          Object.fromEntries(
+            Object.entries(fields).filter(([name]) => !sayings.has(name)),
+          ),
+        )}`,
+      ),
+    );
+  }
+
+  // A repository is no machine
+  if (namespace === "gh" || namespace === "git") return false;
+
+  return bringsDown(request);
+};
+
+/**
+ * Whether the input plainly names something that can't bring Home Assistant
+ * down: one of the harmless actions, or a tool of its server that only reads.
+ */
+const plainlyHarmless = ({ action, input }: KindRequest) => {
+  const { server, tool } = serverTool(action);
+  const [, namespace, , named = ""] = toolAction.exec(action) ?? [];
+  const from = server ?? namespace;
+
+  if (from === undefined || !homeAssistantBridges.test(from)) return false;
+
+  const name = server === undefined ? named : tool;
+
+  if (server !== undefined && /^(?:[a-z]+__)?(?:get|list|search)_/.test(name))
+    return !stopsHomeAssistant.test(spoken(input ?? ""));
+
+  const fields = fieldsOf(input);
+  const called = fields?.["action"];
+
+  return (
+    /(?:^|__)call_action$/.test(name) &&
+    Predicate.isString(called) &&
+    harmlessAction.test(called) &&
+    Object.keys(fields ?? {}).every((key) =>
+      /^(?:action|target|data|return_response)$/.test(key),
+    )
+  );
+};
+
+/**
+ * Whether a request is the user's alone, however it's asked: no coordinator is
+ * asked, no agent answers it and no answer to it lasts. The server says so from
+ * the whole request as it arrives: when it can't tell, it says yes.
+ */
+export const alwaysTheirs = (request: KindRequest) =>
+  mayBringDown(request) && !plainlyHarmless(request);
+
 /**
  * Whether any lasting answer may be offered or matched for a request, the exact
- * one included. Not for what's on the user's list, nor for what might bring Home
+ * one included. Not for what's the user's alone, nor for what might bring Home
  * Assistant down, nor for a push that may go elsewhere: when it can't tell, it
  * says no.
  */
@@ -684,34 +793,13 @@ export const mayLast = (request: KindRequest) => {
 
   if (request.required === true || action === "shell.listed") return false;
 
-  if (pushesElsewhere(request)) return false;
+  if (alwaysTheirs(request) || pushesElsewhere(request)) return false;
 
   // A folder's answer is for whatever reaches into it, so no kind, no answer
   if (action === "external_directory")
     return resources.every((path) => lastingFolder(path) !== undefined);
 
-  const [, server, mcp = ""] = mcpAction.exec(action) ?? [];
-
-  if (server !== undefined) {
-    if (homeAssistantServers.test(server)) return !mcpBringsDown.test(mcp);
-
-    const said = `${mcp} ${spoken(request.input ?? "")}`;
-
-    return !(
-      hasPowerWord(wordsIn(said)) ||
-      (namesHomeAssistant(server) &&
-        (mcpBringsDown.test(mcp) || hasStopWord(wordsIn(said))))
-    );
-  }
-
-  const namespace = toolAction.exec(action)?.[1];
-
-  // Only a command or a tool brings anything down, and a repository is neither
-  if (!isShell(action) && namespace === undefined) return true;
-
-  if (namespace === "gh" || namespace === "git") return true;
-
-  return !bringsDown(request);
+  return !mayBringDown(request);
 };
 
 // Lasting answers

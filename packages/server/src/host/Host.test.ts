@@ -3187,7 +3187,7 @@ test("only a machine's own worker holds a permission, and only the user answers 
   );
   expect(result.uncounted).toEqual(
     result.doubted.map(() =>
-      expect.stringContaining("can't answer a request on your list"),
+      expect.stringContaining("can't answer a request that's yours alone"),
     ),
   );
   expect(result.theirs).toBe("ok");
@@ -3268,7 +3268,9 @@ test("an older worker's request is the user's alone: it puts nothing on record, 
   for (const said of result.answers)
     expect(said).toEqual({
       coordinator: expect.stringContaining("only they answer it"),
-      unclaimed: expect.stringContaining("can't answer a request on your list"),
+      unclaimed: expect.stringContaining(
+        "can't answer a request that's yours alone",
+      ),
     });
 });
 
@@ -3419,7 +3421,9 @@ test("a request on the user's list takes no agent's answer by any route; a coord
     cli: theirs,
     cliDeny: theirs,
     worker: theirs,
-    dashboard: expect.stringContaining("can't answer a request on your list"),
+    dashboard: expect.stringContaining(
+      "can't answer a request that's yours alone",
+    ),
   });
   expect(result.rest).toEqual({
     lasting: expect.stringContaining("once at a time"),

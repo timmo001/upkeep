@@ -7,6 +7,7 @@ import { expect, test } from "bun:test";
 import {
   countedKind,
   lastingKinds,
+  alwaysTheirs,
   mayLast,
   type KindRequest,
 } from "./kinds.ts";
@@ -859,6 +860,60 @@ test("a task that may stop something doesn't last in Home Assistant", () => {
   expect(
     lastingKinds({ ...shell("bun run lint:markdown"), directory }),
   ).toEqual(["shell bun run lint:markdown"]);
+});
+
+test("what could bring Home Assistant down is the user's alone, however it's asked", () => {
+  const called = (action: string) => ({ action, target: {} });
+
+  const mcp = (action: string, input?: KindRequest["input"]): KindRequest => ({
+    action,
+    resources: ["*"],
+    input,
+  });
+
+  const theirs = [
+    shell("ha core restart"),
+    shell("ha-bridge homeassistant restart"),
+    shell("ha-bridge script bedtime"),
+    shell("ssh root@ha reboot"),
+    shell("curl -X POST http://box/api/services/script/turn_on"),
+    tool("dot.homeassistant_stop"),
+    tool(
+      "ha-bridge.call_action",
+      "homeassistant.restart",
+      called("homeassistant.restart"),
+    ),
+    tool("ha-bridge.call_action", "script.bedtime", called("script.turn_on")),
+    // With no input there's no telling what's called
+    mcp("home-assistant_homeassistant__call_action"),
+    mcp("home-assistant_homeassistant__call_action", called("switch.turn_off")),
+    mcp("home-assistant_homeassistant__call_action", {
+      action: "light.turn_on",
+      also: "homeassistant.restart",
+    }),
+    mcp("home-assistant_config__reload_config_entry"),
+    mcp("home-assistant_automation__update_automation", {
+      actions: [{ action: "homeassistant.restart" }],
+    }),
+    mcp("ha-bridge_call_action", called("homeassistant.stop")),
+    mcp("home-assistant_HassRunScript"),
+    mcp("system-bridge_power_control", { action: "shutdown" }),
+  ];
+
+  expect(theirs.filter((each) => !alwaysTheirs(each))).toEqual([]);
+  expect(theirs.filter(mayLast)).toEqual([]);
+
+  const harmless = [
+    mcp("home-assistant_homeassistant__call_action", called("light.turn_on")),
+    mcp("ha-bridge_call_action", called("light.toggle")),
+    mcp("home-assistant_update__get_updates"),
+    tool("ha-bridge.call_action", "light.turn_on", called("light.turn_on")),
+    tool("gh.pr_create", "home-assistant/core"),
+    shell("ha-bridge light turn_on light.kitchen"),
+    shell("git status"),
+  ];
+
+  expect(harmless.filter(alwaysTheirs)).toEqual([]);
 });
 
 test("what's on the user's list never lasts", () => {

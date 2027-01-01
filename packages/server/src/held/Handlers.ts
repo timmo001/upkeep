@@ -251,7 +251,7 @@ const answer = ServerRpcs.toLayerHandler(
 
           if (me.approves !== true)
             return yield* new Unauthorized({
-              message: `This sign-in (“${me.name}”) can't answer a request on your list, or one Upkeep has no matching record of: it isn't one you've made or said is yours, so an agent could have made it. ${me.claims === true ? "Say which sign-ins are yours, once, from here" : "From a sign-in that can, such as your phone's, make this one count"}`,
+              message: `This sign-in (“${me.name}”) can't answer a request that's yours alone, or one Upkeep has no matching record of: it isn't one you've made or said is yours, so an agent could have made it. ${me.claims === true ? "Say which sign-ins are yours, once, from here" : "From a sign-in that can, such as your phone's, make this one count"}`,
             });
         }
 

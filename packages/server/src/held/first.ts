@@ -132,7 +132,7 @@ export const agentAnswer = Effect.fnUntraced(function* (
   if (yield* asking.theirs(item.id))
     return yield* new Unauthorized({
       message:
-        "This is on the user's list, or its record can't vouch for its card, so only they answer it, on the dashboard or in the Inbox",
+        "This one is the user's alone, or its record can't vouch for its card, so only they answer it, on the dashboard or in the Inbox",
     });
 
   yield* byTool(scope, headers);

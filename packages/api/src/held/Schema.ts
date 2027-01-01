@@ -861,7 +861,8 @@ export const PermissionContext = Schema.Struct({
   save: Schema.optionalKey(Schema.Array(Schema.String)),
   /**
    * `metadata.required`: it's on the user's list, so only the user answers.
-   * The server sets it too where no record bears the card out.
+   * The server sets it too where a request is theirs alone however it's asked,
+   * or no record bears the card out.
    */
   required: Schema.optionalKey(Schema.Boolean),
   /** The GitHub repository of the session's folder, from its `origin`. */

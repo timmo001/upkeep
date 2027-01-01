@@ -943,7 +943,7 @@ export class HeldCard extends LitElement {
       </gw-row>`;
   }
 
-  /** Who has a permission, and what a request on the user's list needs, before they press. */
+  /** Who has a permission, and why one is the user's alone, before they press. */
   private asked(item: Held) {
     // It's the item's own coordinator, or General
     const who = whoHasIt(item, (id) =>
@@ -956,7 +956,8 @@ export class HeldCard extends LitElement {
     ${
       item.permission?.required === true
         ? html`<p class="who" data-listed>
-            On your list, or not on record, so only you can answer it.
+            Only you can answer this: it's on your list, could bring down Home
+            Assistant, posts a comment or isn't on record.
           </p>`
         : nothing
     }`;

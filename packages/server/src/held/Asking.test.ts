@@ -7,7 +7,8 @@ import { expect, test } from "bun:test";
 import type { NewHeld } from "@upkeep/api/held/Schema";
 import { Service } from "@upkeep/api/held/Service";
 import { CoordinatorId, MachineId, SessionId } from "@upkeep/api/ids";
-import { Effect, Layer } from "effect";
+import { Effect, Layer, Struct } from "effect";
+import { SqlClient } from "effect/sql";
 import { TestClock } from "effect/testing";
 import { Asking } from "./Asking.ts";
 import { layerSql } from "./Sql.ts";
@@ -37,7 +38,9 @@ const permission = (required: boolean): NewHeld => ({
 });
 
 /** A server's Held over the test's store, gone again when `body` ends. */
-const server = <A, E>(body: Effect.Effect<A, E, Service | Asking>) =>
+const server = <A, E>(
+  body: Effect.Effect<A, E, Service | Asking | SqlClient.SqlClient>,
+) =>
   Effect.scoped(
     Layer.build(Layer.fresh(layerSql)).pipe(
       Effect.flatMap((built) => Effect.provideContext(body, built)),
@@ -104,6 +107,80 @@ test("a request on the user's list is theirs at once and offers only once and de
     "allow-once",
     "deny",
   ]);
+});
+
+test("a restart asked through a tool is the user's at once, and one an older server wrote down becomes so", async () => {
+  const restart = (request: string) =>
+    Service.use((held) =>
+      held.asked({
+        session,
+        machine: MachineId.make("box"),
+        request,
+        action: "ha-bridge.write call_action homeassistant.restart",
+        resources: ["ha-bridge_call_action homeassistant.restart"],
+      }),
+    );
+
+  const card = (request: string): NewHeld =>
+    Struct.assign(permission(false), {
+      key: `permission:ses_worker:${request}`,
+    });
+
+  const result = await run(
+    Effect.gen(function* () {
+      const held = yield* server(
+        Effect.gen(function* () {
+          const asking = yield* Asking;
+
+          yield* restart("per_new");
+
+          const fresh = yield* asking.hold(card("per_new"), upkeep);
+
+          // As an older server left one: with its coordinator, not required
+          yield* onRecord(session, "per_old");
+
+          const old = yield* asking.hold(card("per_old"), upkeep);
+          const sql = yield* SqlClient.SqlClient;
+
+          yield* sql`UPDATE permission_records SET asked = json_remove(
+            json_set(asked, '$.action',
+              'ha-bridge.write call_action homeassistant.restart'), '$.judged')
+            WHERE request = 'per_old'`;
+
+          yield* sql`UPDATE held SET permission =
+            json_remove(permission, '$.action', '$.resources')
+            WHERE id = ${old.id}`;
+
+          return { fresh, old };
+        }),
+      );
+
+      const after = yield* server(
+        Effect.gen(function* () {
+          const service = yield* Service;
+          const theirs = yield* (yield* Asking).theirs(held.old.id);
+
+          yield* TestClock.adjust("1 minute");
+
+          return { theirs, old: yield* service.get({ held: held.old.id }) };
+        }),
+      );
+
+      return { ...held, ...after };
+    }),
+  );
+
+  expect(result.old.permission?.required).toBe(true);
+  expect(result.theirs).toBe(true);
+
+  for (const item of [result.fresh, result.old]) {
+    expect(item.withCoordinator).toBeUndefined();
+    expect(item.permission?.required).toBe(true);
+    expect(item.choices.map((choice) => choice.id)).toEqual([
+      "allow-once",
+      "deny",
+    ]);
+  }
 });
 
 test("the third request of a kind in a week is raised once, and neither the user's list nor the audit's counts", async () => {

@@ -15,7 +15,7 @@ import {
   replyFor,
   type SettledPermission,
 } from "@upkeep/api/held/Schema";
-import { countedKind } from "@upkeep/api/held/kinds";
+import { alwaysTheirs, countedKind } from "@upkeep/api/held/kinds";
 import { redactSecrets } from "@upkeep/api/held/redact";
 import { DateTime, Effect, Schema, Struct } from "effect";
 import type { SqlClient } from "effect/sql";
@@ -180,10 +180,15 @@ export const make = (sql: SqlClient.SqlClient) => {
       "pushRepository",
     ]);
 
+    // Judged from the whole request, before anything of it is hidden or cut
+    const theirs = input.required === true || alwaysTheirs(input);
+
     const facts = Struct.assign(request, {
       action: masked(input.action),
       resources: input.resources.map(masked),
       ...(input.save !== undefined && { save: input.save.map(masked) }),
+      ...(theirs && { required: true }),
+      judged: true,
     });
 
     const kind = countedKind({
@@ -195,7 +200,7 @@ export const make = (sql: SqlClient.SqlClient) => {
     yield* sql`INSERT INTO permission_records
       (session, request, machine, asked_at, asked, required, kind, lasting, standing)
       VALUES (${input.session}, ${input.request}, ${input.machine}, ${at},
-        ${JSON.stringify(facts)}, ${input.required === true ? 1 : 0},
+        ${JSON.stringify(facts)}, ${theirs ? 1 : 0},
         ${kind ?? null},
         ${lasting === undefined ? null : JSON.stringify(lasting)},
         ${standing ?? null})
@@ -223,6 +228,32 @@ export const make = (sql: SqlClient.SqlClient) => {
 
     return { record, lasting, standing: row?.standing ?? undefined };
   }, Effect.orDie);
+
+  /**
+   * Marks the open requests an older server wrote down that are the user's
+   * alone, judged on what their records keep: no command or input, so a call
+   * that only its input showed to be harmless is theirs.
+   */
+  const rejudge = Effect.gen(function* () {
+    const rows = yield* sql<{
+      readonly session: string;
+      readonly request: string;
+      readonly asked: string;
+    }>`SELECT session, request, asked FROM permission_records
+      WHERE ended IS NULL AND required = 0
+      AND json_extract(asked, '$.judged') IS NULL`;
+
+    for (const row of rows) {
+      const record: RecordedPermission = JSON.parse(row.asked);
+
+      if (!alwaysTheirs(record)) continue;
+
+      yield* sql`UPDATE permission_records
+        SET asked = ${JSON.stringify(Struct.assign(record, { required: true }))},
+        required = 1, lasting = NULL
+        WHERE session = ${row.session} AND request = ${row.request}`;
+    }
+  }).pipe(Effect.orDie);
 
   /** The open requests a lasting answer could cover, by their cards' keys. */
   const waiting = Effect.gen(function* () {
@@ -354,5 +385,5 @@ export const make = (sql: SqlClient.SqlClient) => {
     };
   }, Effect.orDie);
 
-  return { asked, end, list, often, byKey, waiting, coveredBy };
+  return { asked, end, list, often, byKey, waiting, coveredBy, rejudge };
 };

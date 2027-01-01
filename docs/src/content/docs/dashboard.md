@@ -421,7 +421,13 @@ when, and you can answer it there, but it isn't in Needs you or the Inbox and
 nothing notifies you. After 5 minutes, or at once when no coordinator can be
 woken, it comes to you, saying why. General's own requests come straight to you.
 
-A request on your always-ask list (one OpenCode marks as required) comes
+Some requests are yours alone, however they're asked: one on your always-ask
+list (one OpenCode marks as required), and anything that could bring down Home
+Assistant, whether by a command, a tool or an MCP server. The server decides
+from the whole request, and when it can't tell, it's yours. A call that plainly
+names something harmless, such as `light.turn_on`, still goes to a coordinator.
+
+A request that's yours alone comes
 straight to you, offers only **Allow once** and **Deny**, and no agent can
 answer it. From the dashboard it takes a sign-in you've said is yours, as
 approving a pull request does. In the Inbox you answer it as usual. A push for
@@ -436,7 +442,7 @@ A coordinator's answer comes with a note for the weekly audit: whether a lasting
 rule makes sense, which one and why. The third request of a kind in 7 days also
 goes to the Machines coordinator, once a week for each kind.
 
-Once it's yours, a request off your list offers **Allow once** and **Deny**,
+Once it's yours, any other request offers **Allow once** and **Deny**,
 and, where Upkeep can tell exactly what was asked, lasting answers, each saying
 what it covers before you give it:
 
@@ -463,7 +469,7 @@ each was given and last used, and **Remove**.
 
 Upkeep keeps these answers itself and allows a covered request at once, on
 every machine, with no card. The permission log records each time one did. It
-never offers one for a request on your list, one that would bring down Home
+never offers one for a request that's yours alone, one that would bring down Home
 Assistant, one reaching into a folder that holds sign-ins, a whole home folder,
 `/`, `/etc`, `/proc` or `/run`, or a call it can't read whole, and if Upkeep
 can't be reached the prompt asks. It reads a command, a task, a unit, a URL or a
