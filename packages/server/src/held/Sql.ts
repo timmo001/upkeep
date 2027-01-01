@@ -65,6 +65,7 @@ import { redactSecrets } from "@upkeep/api/held/redact";
 import { Asking, coordinatorTime, retryAfter } from "./Asking.ts";
 import { inboxChoices, isStanding } from "./permission.ts";
 import {
+  asksFor,
   cardKey,
   type Ending,
   endingOf,
@@ -1572,6 +1573,11 @@ export const layerSql = Layer.effectContext(
         passOn,
         handOn,
         theirs,
+        asksFor: (key, pull) =>
+          records.byKey(key).pipe(
+            Effect.map(({ record }) => asksFor(record, pull)),
+            Effect.orDie,
+          ),
         often: records.often,
       }),
     );

@@ -3274,7 +3274,7 @@ test("an older worker's request is the user's alone: it puts nothing on record, 
     });
 });
 
-test("what's the user's alone however it's asked takes no coordinator's answer: a restart or a comment through any tool", async () => {
+test("what's the user's alone however it's asked takes no coordinator's answer: a restart, a comment or a pull request through any tool", async () => {
   const note = { verdict: "none" as const, why: "Just this once" };
 
   // As each tool asks, under its real action name and with its input
@@ -3400,10 +3400,7 @@ test("what's the user's alone however it's asked takes no coordinator's answer: 
     bridgeRestart: theirs,
     serverRestart: theirs,
     comment: theirs,
-    pull: {
-      ...coordinators,
-      choices: expect.arrayContaining(["allow-once", "allow-project", "deny"]),
-    },
+    pull: theirs,
     discard: { ...coordinators, choices: ["allow-once", "deny"] },
     push: { ...coordinators, choices: ["allow-once", "deny"] },
   });
@@ -4560,40 +4557,66 @@ test("a pull request on a permission is taken only from its session's worker, an
         call: {},
       };
 
-      const hold = Effect.flatMap(HeldService, (held) =>
-        held.hold({
-          key: `permission:${session}:per_1`,
-          kind: "permission",
-          coordinator: CoordinatorId.make("general"),
-          title: "Open a pull request",
-          summary: "",
-          choices: [],
-          about: { session },
-          urgent: true,
-          permission: {
-            id: "per_1",
-            sentence: "Open a pull request on `o/r`",
-            tool: "gh.pr_create",
-            code: "await tools.gh.pr_create({});",
-            language: "js",
-            sessionTitle: "Build",
-            machine: "box",
-          },
-          detail: {
-            repo,
-            branch: "change",
-            base: "main",
-            commits: [],
-            patch: "",
-            pull,
-          },
-        }),
-      );
+      // What the worker records of each call, from a session whose folder is a
+      // fork of the repository the call names
+      const asked = (request: string, action: string) =>
+        outcomeValue(
+          Effect.flatMap(HeldService, (held) =>
+            held.asked({
+              session,
+              request,
+              machine: MachineId.make("box"),
+              repository: RepoSlug.make("someone/r"),
+              action: `gh.write ${action}`,
+              resources: [`gh_${action}`],
+            }),
+          ),
+          scoped.worker,
+        );
 
-      const fromDashboard = yield* outcome(hold, scoped.dashboard);
-      const fromPlugin = yield* outcome(hold, scoped.plugin);
+      const hold = (request: string) =>
+        Effect.flatMap(HeldService, (held) =>
+          held.hold({
+            key: `permission:${session}:${request}`,
+            kind: "permission",
+            coordinator: CoordinatorId.make("general"),
+            title: "Open a pull request",
+            summary: "",
+            choices: [],
+            about: { session },
+            urgent: true,
+            permission: {
+              id: request,
+              sentence: "Open a pull request on `o/r`",
+              tool: "gh.pr_create",
+              code: "await tools.gh.pr_create({});",
+              language: "js",
+              sessionTitle: "Build",
+              machine: "box",
+              repo: "someone/r",
+            },
+            detail: {
+              repo,
+              branch: "change",
+              base: "main",
+              commits: [],
+              patch: "",
+              pull,
+            },
+          }),
+        );
 
-      const item = yield* outcomeValue(hold, scoped.worker);
+      yield* asked("per_1", "pr_create o/r");
+      yield* asked("per_2", "pr_create o/other");
+      yield* asked("per_3", "pr_edit o/r");
+
+      const fromDashboard = yield* outcome(hold("per_1"), scoped.dashboard);
+      const fromPlugin = yield* outcome(hold("per_1"), scoped.plugin);
+      const otherRepo = yield* outcome(hold("per_2"), scoped.worker);
+      const otherTool = yield* outcome(hold("per_3"), scoped.worker);
+      const noRecord = yield* outcome(hold("per_4"), scoped.worker);
+
+      const item = yield* outcomeValue(hold("per_1"), scoped.worker);
 
       const answer = (from: "dashboard" | "cli" | "session") =>
         Effect.flatMap(HeldService, (held) =>
@@ -4609,6 +4632,9 @@ test("a pull request on a permission is taken only from its session's worker, an
       return {
         fromDashboard,
         fromPlugin,
+        otherRepo,
+        otherTool,
+        noRecord,
         item,
         cli: yield* outcome(answer("cli"), scoped.cli),
         plugin: yield* outcome(answer("session"), scoped.plugin),
@@ -4619,6 +4645,9 @@ test("a pull request on a permission is taken only from its session's worker, an
 
   expect(result.fromDashboard).toStartWith("Unauthorized");
   expect(result.fromPlugin).toStartWith("Unauthorized");
+  expect(result.otherRepo).toStartWith("Unauthorized");
+  expect(result.otherTool).toStartWith("Unauthorized");
+  expect(result.noRecord).toStartWith("Unauthorized");
   expect(result.item).toMatchObject({
     permission: { pull: true, required: true },
     about: { thread: "o/r: Add a change" },

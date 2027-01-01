@@ -1905,6 +1905,12 @@ const onlyBridge = (text: string) => {
   );
 };
 
+/**
+ * `gh.pr_create` and `gh.pr_edit`, as their actions and resources name them:
+ * each puts a title and text up in the user's name.
+ */
+const writesPull = /^gh(?:[._]|\.(?:write|bot) )pr_(?:create|edit)(?![\w-])/;
+
 /** A line without what `alwaysTheirs` excuses. */
 const spared = (text: string) => {
   if (readsOnly(text) || onlyBridge(text)) return "";
@@ -1944,7 +1950,8 @@ const readTheirs = (asked: KindRequest, excused: boolean) => {
       [command ?? "", ...resources].some(
         (text) => asksHomeAssistant(text) || commandAsks(text, excused),
       )) ||
-    postsComment(request)
+    postsComment(request) ||
+    [action, ...resources].some((each) => writesPull.test(each))
   );
 };
 
@@ -2444,10 +2451,6 @@ const lastingFolder = (path: string) => {
  */
 const lastingTools = new Map(
   Object.entries({
-    "gh.pr_create": "repo title body base head draft assignees labels",
-    "gh.pr_edit":
-      "repo number title body base addLabels removeLabels addAssignees " +
-      "removeAssignees addReviewers removeReviewers",
     "gh.pr_ready": "repo number",
     "gh.pr_reopen": "repo number",
     "gh.pr_checkout": "number branch",

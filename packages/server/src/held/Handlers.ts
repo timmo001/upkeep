@@ -189,6 +189,14 @@ const hold = ServerRpcs.toLayerHandler(
             "Hand a pull request in as `pull`, not as a card of your own",
         });
 
+      if (
+        carried !== undefined &&
+        !(yield* asking.asksFor(input.key ?? "", carried))
+      )
+        return yield* new Unauthorized({
+          message: "The pull request isn't the one its permission asks for",
+        });
+
       if (input.pull === undefined) {
         const item = yield* placed(input);
         const first = yield* firstAsked(sessions, item);

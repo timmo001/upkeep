@@ -2,7 +2,12 @@
  * Who a permission is asked of, and when: a coordinator first, then the user.
  * The server's own side of `held`, provided by its layer.
  */
-import type { Held, NewHeld, Recorder } from "@upkeep/api/held/Schema";
+import type {
+  Held,
+  NewHeld,
+  PullCard,
+  Recorder,
+} from "@upkeep/api/held/Schema";
 import type { CoordinatorId, HeldId } from "@upkeep/api/ids";
 import { Context, Duration, type Effect } from "effect";
 import type { make as makeRecords } from "./records.ts";
@@ -39,6 +44,8 @@ export class Asking extends Context.Service<
      * so, or there's none that bears its card out.
      */
     readonly theirs: (held: HeldId) => Effect.Effect<boolean>;
+    /** Whether the record under a card's key asks for the pull request the card carries. */
+    readonly asksFor: (key: string, pull: PullCard) => Effect.Effect<boolean>;
     readonly often: ReturnType<typeof makeRecords>["often"];
   }
 >()("upkeep/server/held/Asking") {}

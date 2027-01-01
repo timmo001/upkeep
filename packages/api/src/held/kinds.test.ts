@@ -242,7 +242,6 @@ test("a Code Mode tool is a kind only when its name says enough", () => {
   expect(lastingKinds(tool("gh.release_create", "a/b"))).toEqual([
     "gh.release_create a/b",
   ]);
-  expect(lastingKinds(tool("gh.pr_create"))).toEqual(["gh.pr_create"]);
   expect(lastingKinds(tool("gh.repo_create", "a/b public"))).toEqual([
     "gh.repo_create a/b public",
   ]);
@@ -291,7 +290,7 @@ test("a Code Mode tool is a kind only when its name says enough", () => {
     tool("bun.test", "/elsewhere/x.test.ts"),
     tool("gh.stack_link", "/elsewhere"),
     tool("who.knows"),
-    { ...tool("gh.pr_create"), resources: ["gh_repo_delete a/b"] },
+    { ...tool("gh.issue_create"), resources: ["gh_repo_delete a/b"] },
     { action: "gh.bot pr_create", resources: ["gh_pr_create"] },
     { action: "read", resources: [".env"] },
     { action: "spook_spook__sign_out", resources: ["*"] },
@@ -330,8 +329,8 @@ test("a tool's call is read whole", () => {
     tool("mise.run", "check", { tasks: ["check", "deploy"] }),
     tool("gh.workflow_dispatch", "a/b", { inputs: { to: "live" } }),
     tool("gh.release_create", "a/b", { assets: ["dist.tar"] }),
-    tool("gh.pr_create", undefined, { bodyFile: "/home/someone/.netrc" }),
-    tool("gh.pr_create", "a/b", { repo: "c/d" }),
+    tool("gh.issue_create", undefined, { bodyFile: "/home/someone/.netrc" }),
+    tool("gh.issue_create", "a/b", { repo: "c/d" }),
     tool("git.add", undefined, { paths: ["/elsewhere/a"] }),
     tool("git.add", undefined, { directory: "/elsewhere" }),
     tool("git.worktree_remove", undefined, { path: "w", force: true }),
@@ -910,7 +909,6 @@ test("what could bring Home Assistant down is the user's alone, however it's ask
     mcp("ha-bridge_call_action", called("light.toggle")),
     mcp("home-assistant_update__get_updates"),
     tool("ha-bridge.call_action", "light.turn_on", called("light.turn_on")),
-    tool("gh.pr_create", "home-assistant/core"),
     shell("ha-bridge light turn_on light.kitchen"),
     shell("git status"),
   ];
@@ -918,7 +916,7 @@ test("what could bring Home Assistant down is the user's alone, however it's ask
   expect(harmless.filter(alwaysTheirs)).toEqual([]);
 });
 
-test("a comment, reply or review is the user's alone, through any tool", () => {
+test("a comment, reply, review or pull request is the user's alone, through any tool", () => {
   const gh = (action: string, input?: KindRequest["input"]): KindRequest => ({
     ...origin,
     action,
@@ -948,14 +946,18 @@ test("a comment, reply or review is the user's alone, through any tool", () => {
     shell("gh api repos/timmo001/app/issues/1/comments -f body=Done"),
     shell("bash -c 'gh issue comment 1 -b Done'"),
     shell("ssh box gh pr comment 1 -b Done"),
+    // Opening or editing a pull request, its host named or not
+    tool("gh.pr_create", "home-assistant/core"),
+    tool("gh.pr_create", "timmo001/app"),
+    tool("gh.pr_edit", "timmo001/app"),
+    gh("gh.bot pr_create timmo001/app"),
+    gh("gh.write pr_edit github.com/timmo001/app"),
   ];
 
   expect(theirs.filter((each) => !alwaysTheirs(each))).toEqual([]);
   expect(theirs.filter(mayLast)).toEqual([]);
 
   const others = [
-    tool("gh.pr_create", "timmo001/app"),
-    tool("gh.pr_edit", "timmo001/app"),
     tool("gh.pr_close", "timmo001/app"),
     tool("gh.pr_merge", "timmo001/app"),
     tool("gh.label_create", "timmo001/app"),
@@ -1424,7 +1426,7 @@ test("a tool that says it always asks gets no lasting answer", () => {
 
 test("what's on the user's list never lasts", () => {
   const listed = { ...shell("git status"), action: "shell.listed" };
-  const required = { ...tool("gh.pr_create"), required: true };
+  const required = { ...tool("gh.issue_create"), required: true };
 
   expect([listed, required].map(mayLast)).toEqual([false, false]);
   expect([listed, required].map(lastingKinds)).toEqual([undefined, undefined]);
@@ -1447,7 +1449,7 @@ test("ordinary work in a folder called home-assistant still lasts", () => {
       (command) => !lastingKinds({ ...shell(command), directory }),
     ),
   ).toEqual([]);
-  expect(lastingKinds(tool("gh.pr_create", "home-assistant/core"))).toEqual([
-    "gh.pr_create home-assistant/core",
+  expect(lastingKinds(tool("gh.pr_close", "home-assistant/core"))).toEqual([
+    "gh.pr_close home-assistant/core",
   ]);
 });

@@ -11,6 +11,7 @@ import {
   type PermissionRecordFilter,
   permissionRecordDays,
   type PermissionReply,
+  type PullCard,
   RecordedPermission,
   replyFor,
   type SettledPermission,
@@ -110,6 +111,21 @@ export const vouches = (
       card.resources.every(
         (each, index) => masked(each) === record.resources[index],
       )));
+
+/** Whether a request's record asks for what a pull request card would send. */
+export const asksFor = (
+  record: RecordedPermission | undefined,
+  card: PullCard,
+) => {
+  if (record === undefined || card.call === undefined) return false;
+
+  // The call's own repository: the session's folder says nothing of it
+  const named = `${card.number === undefined ? "pr_create" : "pr_edit"} ${card.repo}`;
+
+  return [record.action, ...record.resources].some(
+    (each) => each === `gh.write ${named}` || each === `gh_${named}`,
+  );
+};
 
 /** The key a session's card for a request is held under. */
 export const cardKey = (session: string, request: string) =>
