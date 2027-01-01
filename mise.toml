@@ -9,7 +9,6 @@ node = "26.15.1"
 bun = "1.5.0"
 # The linters the shared hk pre-push hook runs, matching CI.
 uv = "0.14.0"
-# yamllint's PyYAML has no wheels for Python 3.15 yet, which mise lock needs.
 python = "3.14.11"
 "pipx:yamllint" = "1.38.0"
 "npm:markdownlint-cli2" = "0.25.0"
