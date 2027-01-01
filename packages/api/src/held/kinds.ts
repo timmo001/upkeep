@@ -1006,6 +1006,31 @@ const harmlessConfig = ({ input }: KindRequest) => {
   return runs.length > 0 && runs.every((key) => harmlessSteps(fields[key]));
 };
 
+/** The bridge's tools that organise Home Assistant, which bring nothing down: deleting a label or a category included. */
+const organising = new Map([
+  ["create_label", "name icon color description"],
+  ["update_label", "label name icon color description"],
+  ["delete_label", "label"],
+  ["create_category", "scope name icon"],
+  ["update_category", "scope category name icon"],
+  ["delete_category", "scope category"],
+  ["set_category", "entity_id scope category"],
+  ["set_device_area", "device_id area"],
+  ["set_entity_area", "entity_id area"],
+  ["change_labels", "entity_id device_id area_id add remove"],
+]);
+
+const organises = ({ action, input }: KindRequest) => {
+  const [, namespace, , tool = ""] = toolAction.exec(action) ?? [];
+  const takes = namespace === "ha-bridge" ? organising.get(tool) : undefined;
+
+  if (takes === undefined) return false;
+
+  const known = wordSet(takes);
+
+  return Object.keys(fieldsOf(input) ?? {}).every((key) => known.has(key));
+};
+
 /** GitHub's tools whose whole job is a comment, a reply or a review. */
 const ghPosts =
   /^(?:issue_comment|pr_comment|discussion_comment|comment_edit|pr_review|review_thread_reply)$/;
@@ -1319,7 +1344,9 @@ export const alwaysTheirs = (request: KindRequest) => {
   const { action, command, resources } = request;
 
   return (
-    (mayBringDown(request) && !plainlyHarmless(request)) ||
+    (mayBringDown(request) &&
+      !plainlyHarmless(request) &&
+      !organises(request)) ||
     (isShell(action) &&
       [command ?? "", ...resources].some(asksHomeAssistant)) ||
     postsComment(request)

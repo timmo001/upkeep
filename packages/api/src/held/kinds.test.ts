@@ -1119,6 +1119,38 @@ test("an automation or a script saved through a tool is the user's unless all it
   expect(others.filter(alwaysTheirs)).toEqual([]);
 });
 
+test("the bridge's labels, categories and areas stay with a coordinator", () => {
+  const organise = [
+    tool("ha-bridge.update_label", undefined, { label: "a", name: "Lights" }),
+    tool("ha-bridge.update_category", undefined, {
+      scope: "automation",
+      category: "a",
+      name: "Lights",
+    }),
+    tool("ha-bridge.change_labels", undefined, {
+      entity_id: ["light.a"],
+      remove: ["a"],
+    }),
+    tool("ha-bridge.delete_label", undefined, { label: "a" }),
+    tool("ha-bridge.delete_category", undefined, {
+      scope: "automation",
+      category: "a",
+    }),
+  ];
+
+  expect(organise.filter(alwaysTheirs)).toEqual([]);
+
+  expect(
+    [
+      tool("ha-bridge.delete_entity_config", undefined, {
+        domain: "script",
+        entity_id: "script.a",
+      }),
+      tool("ha-bridge.delete_label", undefined, { label: "a", also: "b" }),
+    ].filter((each) => !alwaysTheirs(each)),
+  ).toEqual([]);
+});
+
 test("a tool that says it always asks gets no lasting answer", () => {
   const push = tool("git.push_with_lease");
   const discard = tool("git.discard", "work");
