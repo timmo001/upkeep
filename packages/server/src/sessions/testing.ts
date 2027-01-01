@@ -166,7 +166,7 @@ export class Fixture extends Context.Service<
     /** Replaces what holds a machine back, and what it's called, as a reading or a rename would. */
     readonly report: (
       machine: string,
-      state: Partial<Pick<Machine, "hold" | "name" | "placement">>,
+      state: Partial<Pick<Machine, "hold" | "load" | "name" | "placement">>,
     ) => Effect.Effect<void>;
     /** `startSession` fails `RunnerFailed` with the message here for a profile that has one, as OpenCode refusing that model does. */
     readonly refusals: Ref.Ref<ReadonlyMap<string, string>>;

@@ -68,7 +68,11 @@ import { modelsFor, positionOf } from "@upkeep/api/infra/models";
 import * as Log from "@upkeep/api/log/Service";
 import type { NewEntry } from "@upkeep/api/log/Schema";
 import * as Machines from "@upkeep/api/machines/Service";
-import type { PlaceRequest } from "@upkeep/api/machines/Schema";
+import type {
+  Machine,
+  MachineHold,
+  PlaceRequest,
+} from "@upkeep/api/machines/Schema";
 import * as Runs from "@upkeep/api/runs/Service";
 import { RunChange } from "@upkeep/api/runs/Schema";
 import { parkSubjectCause, pushNowAutomation } from "@upkeep/api/runs/heal";
@@ -111,6 +115,7 @@ import {
   type SessionRef,
   type SetModel,
   type SubagentModels,
+  type Started,
   StartSpec,
   Stopped,
   TakesNoMessages,
@@ -257,12 +262,44 @@ interface QueuedRow {
   readonly machines: string | null;
 }
 
+/** `start`'s answer: the session, with a hint only when there's one. */
+const hinted = (session: Session, hint: string | undefined): Started =>
+  hint === undefined ? session : Object.assign({}, session, { hint });
+
 const SpecJson = Schema.fromJsonString(StartSpec);
 const encodeSpec = Schema.encodeSync(SpecJson);
 const decodeSpec = Schema.decodeUnknownSync(SpecJson);
 
 /** What a waiting start says it's waiting for. */
 const waitingForRoom = "Waiting for a machine with room";
+
+/** How a machine at or past its limit on agents reads. */
+const limitText = (machine: Machine, count: number) => {
+  const limit = machine.placement.agents ?? count;
+
+  return `${machine.name ?? machine.id} has ${count} ${count === 1 ? "agent" : "agents"} at work, ${count > limit ? `over its limit of ${limit}` : "its limit"}`;
+};
+
+const heldBy: Record<MachineHold, string> = {
+  battery: "on battery",
+  fullscreen: "a full-screen app is up",
+  disk: "its disk is nearly full",
+  stale: "it stopped reporting its load",
+};
+
+/** Why a machine takes only what names it; undefined when it takes anything, or has dropped off. */
+const busyText = (machine: Machine) => {
+  if (canTakeWork(machine)) return undefined;
+
+  const name = machine.name ?? machine.id;
+
+  if (machine.hold !== undefined)
+    return `${name} takes no new work (${heldBy[machine.hold]})`;
+
+  const cause = machine.load?.cause;
+
+  return cause === undefined ? undefined : `${name} is full (${cause})`;
+};
 
 /** How often waiting starts are tried again: a reservation running out announces nothing. */
 const retryQueuedEvery = Duration.seconds(15);
@@ -2555,14 +2592,59 @@ export const layerSql = Layer.effectContext(
 
       if (at.length === 0) return waitingForRoom;
 
-      const each = at.map((machine) => {
-        const count = atWork.get(machine.id) ?? 0;
-        const limit = machine.placement.agents ?? count;
-
-        return `${machine.name ?? machine.id} has ${count} ${count === 1 ? "agent" : "agents"} at work, ${count > limit ? `over its limit of ${limit}` : "its limit"}`;
-      });
+      const each = at.map((machine) =>
+        limitText(machine, atWork.get(machine.id) ?? 0),
+      );
 
       return `Waiting: ${each.join("; ")}`;
+    });
+
+    /**
+     * Said to whoever named a busy machine, when the same start without one
+     * would go to another now. Nothing is moved: it waits or runs as asked.
+     */
+    const roomElsewhere = Effect.fnUntraced(function* (
+      spec: StartSpec,
+      coordinator: CoordinatorId,
+      queued: boolean,
+    ) {
+      if (spec.machine === undefined) return undefined;
+
+      const known = yield* machines.list();
+      const named = known.find((each) => each.id === spec.machine);
+
+      if (named === undefined) return undefined;
+
+      const atWork = yield* atWorkByMachine;
+      const count = atWork.get(named.id) ?? 0;
+
+      // One that started was under its limit, so only load can have been against it
+      const busy = !queued
+        ? busyText(named)
+        : named.placement.agents !== undefined &&
+            count >= named.placement.agents
+          ? limitText(named, count)
+          : undefined;
+
+      if (busy === undefined) return undefined;
+
+      const { machine: _named, ...unnamed } = spec;
+      const { prefer } = yield* bounded(unnamed, coordinator);
+
+      const other = yield* machines
+        .place(yield* requestFor(unnamed, prefer), yield* liveByMachine, {
+          atWork,
+        })
+        .pipe(Effect.option);
+
+      if (Option.isNone(other) || other.value === named.id) return undefined;
+
+      const room =
+        known.find((each) => each.id === other.value)?.name ?? other.value;
+
+      const name = named.name ?? named.id;
+
+      return `${busy}. ${room} has room now: unless the work needs ${name}, ${queued ? "end this start and start it again without machine" : "leave machine out"}.`;
     });
 
     /**
@@ -3357,8 +3439,8 @@ export const layerSql = Layer.effectContext(
         ),
       );
 
-      if (Option.isNone(placement))
-        return yield* enqueue(
+      if (Option.isNone(placement)) {
+        const queued = yield* enqueue(
           spec,
           fileIds,
           owner,
@@ -3366,6 +3448,14 @@ export const layerSql = Layer.effectContext(
           prefer,
           yield* waitingOn(bound.spec, prefer, held),
         );
+
+        return hinted(
+          queued,
+          held
+            ? yield* roomElsewhere(spec, owner.coordinator, true)
+            : undefined,
+        );
+      }
 
       const { machine: placed, arrived } = placement.value;
 
@@ -3414,7 +3504,10 @@ export const layerSql = Layer.effectContext(
 
       if (owner.flagged !== undefined) yield* holdUnowned(session);
 
-      return toSession(row);
+      return hinted(
+        toSession(row),
+        held ? yield* roomElsewhere(spec, owner.coordinator, false) : undefined,
+      );
     }, Effect.scoped);
 
     const start = Effect.fn("Sessions.start")(function* (spec: StartSpec) {

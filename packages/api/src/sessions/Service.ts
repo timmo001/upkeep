@@ -49,6 +49,7 @@ import type {
   SetModel,
   SubagentModels,
   SkillsRefused,
+  Started,
   StartSpec,
   TakesNoMessages,
   Transcript,
@@ -63,7 +64,7 @@ export interface Interface {
   readonly start: (
     input: StartSpec,
   ) => Effect.Effect<
-    Session,
+    Started,
     LinkFailed | NoRunner | WorkNotFound | CoordinatorNotFound
   >;
   readonly get: (input: SessionRef) => Effect.Effect<Session, SessionNotFound>;

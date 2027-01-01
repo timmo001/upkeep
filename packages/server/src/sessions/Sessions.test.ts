@@ -7022,6 +7022,104 @@ test("a burst of starts can't pass a machine's limit on agents", async () => {
   expect(result.filter((each) => each.queued === true)).toHaveLength(2);
 });
 
+/** A machine its load keeps unnamed work off, for its processor. */
+const fullByProcessor = (fixture: Fixture["Service"], machine: string) =>
+  fixture.report(machine, {
+    load: {
+      reading: {
+        at: DateTime.makeUnsafe(0),
+        memory: { used: 1, total: 10 },
+        swap: { used: 0, total: 0 },
+        loadAverage: 16,
+        threads: 8,
+      },
+      state: "full",
+      since: DateTime.makeUnsafe(0),
+      cause: "processor",
+    },
+  });
+
+/** Alpha called Station and beta called Laptop, both connected. */
+const stationAndLaptop = Effect.gen(function* () {
+  const fixture = yield* ready;
+
+  yield* fixture.connect("beta");
+  yield* fixture.report("alpha", { name: "Station" });
+  yield* fixture.report("beta", { name: "Laptop" });
+
+  return fixture;
+});
+
+test("a named start that waits at its machine's limit says where there's room, and waits there", async () => {
+  const waiting = await run(
+    Effect.gen(function* () {
+      const fixture = yield* stationAndLaptop;
+
+      yield* limitAgents(fixture, "alpha", 1);
+      yield* begin({ machine: alpha });
+
+      return yield* begin({ title: "Named", machine: alpha });
+    }),
+  );
+
+  expect(waiting).toMatchObject({
+    queued: true,
+    machine: alpha,
+    hint: "Station has 1 agent at work, its limit. Laptop has room now: unless the work needs Station, end this start and start it again without machine.",
+  });
+});
+
+test("a named start on a full machine starts there and says where there's room", async () => {
+  const started = await run(
+    Effect.gen(function* () {
+      const fixture = yield* stationAndLaptop;
+
+      yield* fullByProcessor(fixture, "alpha");
+
+      return yield* begin({ machine: alpha });
+    }),
+  );
+
+  expect(started).toMatchObject({
+    machine: alpha,
+    state: "running",
+    hint: "Station is full (processor). Laptop has room now: unless the work needs Station, leave machine out.",
+  });
+});
+
+test("a named start has no hint unless its machine is busy and one on the coordinator's list has room", async () => {
+  const starts = await run(
+    Effect.gen(function* () {
+      const fixture = yield* stationAndLaptop;
+      const coordinators = yield* Coordinators.Service;
+
+      const roomThere = yield* begin({ machine: alpha });
+
+      yield* fullByProcessor(fixture, "alpha");
+      yield* fixture.busy("beta", true);
+
+      const noRoomElsewhere = yield* begin({ machine: alpha });
+
+      yield* fixture.busy("beta", false);
+      yield* coordinators.update({
+        coordinator: kestrel,
+        workerMachines: [alpha],
+      });
+
+      const work = yield* newWork(kestrel);
+      const offTheList = yield* begin({ work: work.id, machine: alpha });
+
+      return [roomThere, noRoomElsewhere, offTheList];
+    }),
+  );
+
+  expect(starts.map((each) => each.hint)).toEqual([
+    undefined,
+    undefined,
+    undefined,
+  ]);
+});
+
 test("a coordinator's session and the home coordinator's worker start past a machine's limit on agents", async () => {
   const result = await run(
     Effect.gen(function* () {

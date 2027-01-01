@@ -45,6 +45,7 @@ import {
   SetModel,
   SubagentModels,
   SkillsRefused,
+  Started,
   StartSpec,
   TakesNoMessages,
   Transcript,
@@ -58,7 +59,7 @@ import { Service } from "./Service.ts";
 export class Rpcs extends RpcGroup.make(
   Rpc.make("sessions.start", {
     payload: StartSpec,
-    success: Session,
+    success: Started,
     error: Schema.Union([
       LinkFailed,
       NoRunner,

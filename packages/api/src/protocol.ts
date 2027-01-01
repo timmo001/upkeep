@@ -31,7 +31,8 @@
  * `sessions.scriptStuck` and `sessions.nudgeFailed` didn't either: an older
  * worker never calls them, and a newer one logs that an older server refused
  * its report. Nor did `worker.stopScript`, which the server only asks of a
- * worker that reported a stuck script.
+ * worker that reported a stuck script. `sessions.start`'s `hint` didn't: an
+ * older client ignores it, and an older server never sends it.
  * 32: attached files upload over plain HTTP, and messages carry them by id.
  * 33: workers report every permission request and how it ended, and held items
  * carry who has a permission and answers from OpenCode.

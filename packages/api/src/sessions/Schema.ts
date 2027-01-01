@@ -183,6 +183,14 @@ export const Session = Schema.Struct({
 
 export interface Session extends Schema.Schema.Type<typeof Session> {}
 
+/** What `start` answers: `hint` says another machine has room when the one named is busy. It isn't part of the session, so nothing keeps it. */
+export const Started = Schema.Struct({
+  ...Session.fields,
+  hint: Schema.optionalKey(Schema.String),
+});
+
+export interface Started extends Schema.Schema.Type<typeof Started> {}
+
 /** What `start` takes. `coordinator` is only for a coordinator's own session. */
 export const StartSpec = Schema.Struct({
   title: Schema.NonEmptyString,

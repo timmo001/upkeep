@@ -248,7 +248,9 @@ without an agent runner never gets an agent step.
 A coordinator can have an ordered list of machines for its workers, set beside
 its remit in **Settings**. A worker started without naming a machine goes to
 the first one on the list that can take it now, and doesn't start if none can; a
-start that names a machine goes there, however loaded it is. Without a list it
+start that names a machine goes there, however loaded it is. When that machine
+is busy and the same start without one would go to another, the answer's `hint`
+says which has room. Without a list it
 goes to the machine with the most room under its load limits, ahead of one that
 reports no load. **Coordinators run on**, under Times and rules, starts every
 coordinator's own session on one machine: a fresh session moves there, and its
@@ -305,7 +307,9 @@ your answer to a review. An answer an agent gave waits as other runs do. The
 live view says when a run is waiting for its machine to come on, be plugged in
 or close a full-screen app. A session that
 names a machine goes to it however it is, and so does a coordinator's session
-when no machine with room can run it.
+when no machine with room can run it. A worker someone starts on a named machine
+that's full or at its limit on agents still waits or runs there, and
+`sessions start` answers with a `hint` when another has room.
 
 Whether a machine takes sessions is about agents from outside its runs, such as a
 coordinator's workers. A run's own agent starts on the machine running it, and if
