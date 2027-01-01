@@ -30,6 +30,7 @@ import {
   type Recorder,
   isLasting,
   lastingScope,
+  scriptChoice,
   type LastingChoice,
   type RecordedPermission,
 } from "@upkeep/api/held/Schema";
@@ -72,6 +73,7 @@ import {
   make as makeRecords,
   vouches,
 } from "./records.ts";
+import { make as makeScripts, offersScript } from "./scripts.ts";
 import { choicesFor, lastingOf, make as makeStanding } from "./standing.ts";
 import { takesWords } from "./stopped.ts";
 import {
@@ -227,6 +229,13 @@ const allowOnce: Choice = { id: "allow-once", label: "Allow once" };
 
 const deny: Choice = { id: "deny", label: "Deny" };
 
+const allowScript = (tool: string): Choice => ({
+  id: scriptChoice,
+  label: `Allow \`${tool}\` until this script ends`,
+  detail:
+    "Later calls to it won't ask, whatever their values. Anything only you can answer still asks.",
+});
+
 /** The error for an item that can't be answered because it isn't open. */
 const settled = (held: Held) =>
   held.state === "answered" && held.answer !== undefined
@@ -269,6 +278,7 @@ const inboxBody = (held: Held, reviewNotes?: string, heldBecause?: string) => {
       choices: offered,
       recommended,
       stakes,
+      scriptOpen: held.choices.some((choice) => choice.id === scriptChoice),
     });
 
     return held.passedOn === undefined
@@ -328,6 +338,7 @@ export const layerSql = Layer.effectContext(
 
     const records = makeRecords(sql);
     const standing = makeStanding(sql, log);
+    const scripts = makeScripts();
 
     const find = (id: string) =>
       sql<Row>`SELECT * FROM held WHERE id = ${id}`.pipe(
@@ -486,9 +497,26 @@ export const layerSql = Layer.effectContext(
 
                 const { before, after } = choicesFor(lasting);
 
+                // Only with the whole script on the card, to be read first
+                const scripted =
+                  permission &&
+                  vouched &&
+                  prompt?.scripts !== undefined &&
+                  prompt.truncated === undefined
+                    ? request?.record
+                    : undefined;
+
                 const choices = !permission
                   ? input.choices
-                  : [allowOnce, ...before, deny, ...after];
+                  : [
+                      allowOnce,
+                      ...(scripted?.scriptTool === undefined
+                        ? []
+                        : [allowScript(scripted.scriptTool)]),
+                      ...before,
+                      deny,
+                      ...after,
+                    ];
 
                 const asked = vouched ? first : undefined;
 
@@ -545,7 +573,19 @@ export const layerSql = Layer.effectContext(
                   ${context === undefined ? null : JSON.stringify(context)},
                   ${asked ?? null},
                   ${asked === undefined ? null : DateTime.formatIso(DateTime.addDuration(at, coordinatorTime))}
-                )`;
+                  )`;
+
+                // Asked before the script's answer and held after it: it's
+                // covered already, so it's no card to answer
+                const given =
+                  scripted === undefined
+                    ? undefined
+                    : scripts.covering(scripted, at);
+
+                if (given !== undefined && input.key !== undefined) {
+                  yield* coverCard(input.key, given, at);
+                  yield* records.coveredBy(input.key, given.standing);
+                }
 
                 const superseded: Array<Held> = [];
                 const skipped: Array<string> = [];
@@ -624,8 +664,13 @@ export const layerSql = Layer.effectContext(
         .pipe(Effect.catchTag("SqlError", Effect.die));
 
       // An imported item (one with its own time) was held before the switch:
-      // writing that now would put it in the Log on the wrong day
-      if (outcome.created && input.at === undefined) {
+      // writing that now would put it in the Log on the wrong day. One a
+      // script's answer covered was never held for him
+      if (
+        outcome.created &&
+        input.at === undefined &&
+        outcome.held.state === "open"
+      ) {
         const { held } = outcome;
 
         if (held.kind === "decision" && held.recommendation === undefined)
@@ -715,6 +760,52 @@ export const layerSql = Layer.effectContext(
 
       return true;
     });
+
+    /** Answers an open card as a script's answer covers it, if it's still open. */
+    const coverCard = (
+      key: string,
+      given: { readonly standing: string; readonly from: Answer["from"] },
+      at: DateTime.Utc,
+    ) =>
+      sql<Row>`UPDATE held SET state = 'answered', answer = ${JSON.stringify(
+        encodeAnswer({
+          choice: "allow-once",
+          from: given.from,
+          standing: given.standing,
+          at,
+        }),
+      )},
+        settled_at = ${DateTime.formatIso(at)},
+        with_coordinator = NULL, ask_user_at = NULL
+        WHERE key = ${key} AND state = 'open' AND kind = 'permission'
+        AND EXISTS (SELECT 1 FROM json_each(held.choices)
+          WHERE json_extract(value, '$.id') = ${scriptChoice})
+        RETURNING *`;
+
+    /**
+     * Answers each other open card of the script's tool that the answer now
+     * covers, from calls made side by side. Their Log line is the answer's.
+     */
+    const settleScript = (session: string) =>
+      lock.withPermit(
+        Effect.gen(function* () {
+          for (const record of yield* records.scripted(session)) {
+            const at = yield* DateTime.now;
+            const given = scripts.covering(record, at);
+
+            if (given === undefined) continue;
+
+            const key = cardKey(record.session, record.request);
+
+            const [row] = yield* coverCard(key, given, at).pipe(Effect.orDie);
+
+            if (row === undefined) continue;
+
+            yield* records.coveredBy(key, given.standing);
+            yield* PubSub.publish(changes, toHeld(row));
+          }
+        }),
+      );
 
     /** Answers each other open request a lasting answer now covers. */
     const settleCovered = lock.withPermit(
@@ -817,13 +908,16 @@ export const layerSql = Layer.effectContext(
                 ? input.choice
                 : undefined;
 
+            const forScript =
+              current.kind === "permission" && input.choice === scriptChoice;
+
             const source =
               input.from === "dashboard" || input.from === "inbox"
                 ? input.from
                 : undefined;
 
             if (
-              lasting !== undefined &&
+              (lasting !== undefined || forScript) &&
               (source === undefined ||
                 input.decidedBy !== undefined ||
                 input.recordedBy !== undefined)
@@ -909,9 +1003,9 @@ export const layerSql = Layer.effectContext(
               answer.note = input.note;
 
             // OpenCode, and a worker that knows no other, is told once
-            if (lasting !== undefined) {
+            if (lasting !== undefined || forScript) {
               answer.choice = "allow-once";
-              answer.picked = lasting;
+              answer.picked = lasting ?? scriptChoice;
             }
 
             const facts =
@@ -920,6 +1014,15 @@ export const layerSql = Layer.effectContext(
             if (lasting !== undefined && facts === undefined)
               return yield* invalid(
                 "Its request is no longer on record, so nothing can be saved: answer allow-once or deny",
+              );
+
+            const scripted = forScript
+              ? (yield* records.byKey(yield* keyOf(current.id))).record
+              : undefined;
+
+            if (forScript && scripted?.scriptTool === undefined)
+              return yield* invalid(
+                "Its request is no longer on record, so it can't cover the script: answer allow-once or deny",
               );
 
             const encoded = encodeAnswer(answer);
@@ -947,6 +1050,9 @@ export const layerSql = Layer.effectContext(
             if (lasting !== undefined && source !== undefined)
               yield* keep(held, lasting, source);
 
+            if (scripted !== undefined)
+              scripts.allow(scripted, held.id, input.from, at);
+
             yield* PubSub.publish(changes, held);
 
             return held;
@@ -955,6 +1061,11 @@ export const layerSql = Layer.effectContext(
         .pipe(Effect.tapError(() => (savedLate ? settleCovered : Effect.void)));
 
       if (isLasting(answered.answer?.picked)) yield* settleCovered;
+
+      const session = answered.about.session;
+
+      if (answered.answer?.picked === scriptChoice && session !== undefined)
+        yield* settleScript(session);
 
       const reply =
         answered.answer?.text !== undefined &&
@@ -1344,6 +1455,10 @@ export const layerSql = Layer.effectContext(
     const settledRequest = Effect.fn("Held.settled")(function* (
       input: SettledPermission,
     ) {
+      // Its script went with it
+      if (input.endedBy === "stopped" || input.sessionEnded !== undefined)
+        scripts.forget(input.session);
+
       const rows = yield* sql<Row>`SELECT * FROM held
         WHERE key = ${cardKey(input.session, input.request)}`.pipe(
         Effect.orDie,
@@ -1547,13 +1662,20 @@ export const layerSql = Layer.effectContext(
       const lasting = yield* lastingOf(input);
       const found = yield* standing.find(lasting);
 
-      yield* records.asked(input, lasting, found?.id);
+      // A script's answer judges each later call afresh, from the whole of it
+      const covered =
+        found?.id ??
+        (offersScript(input)
+          ? scripts.covering(input, yield* DateTime.now)?.standing
+          : undefined);
 
-      if (found === undefined) return {};
+      yield* records.asked(input, lasting, covered);
 
-      yield* standing.used(found.id);
+      if (covered === undefined) return {};
 
-      return { standing: found.id };
+      if (found !== undefined) yield* standing.used(found.id);
+
+      return { standing: covered };
     });
 
     const service = Service.of({
@@ -1592,6 +1714,7 @@ export const layerSql = Layer.effectContext(
             Effect.orDie,
           ),
         often: records.often,
+        endScripts: (session) => Effect.sync(() => scripts.forget(session)),
       }),
     );
   }),

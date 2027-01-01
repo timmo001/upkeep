@@ -5,7 +5,9 @@
  * `allow-for` answer with that scope.
  */
 import {
+  coveredByScript,
   isLasting,
+  isScriptStanding,
   PermissionScope,
   type Choice,
   type Held,
@@ -30,7 +32,10 @@ export const answerLabel = (item: Held) => {
 
   if (answer === undefined) return undefined;
 
-  if (answer.standing !== undefined) return "Allowed by your lasting answer";
+  if (answer.standing !== undefined)
+    return isScriptStanding(answer.standing)
+      ? coveredByScript
+      : "Allowed by your lasting answer";
 
   if (answer.choice === "allow-for" && answer.scope !== undefined)
     return scopeLabels[answer.scope];

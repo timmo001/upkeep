@@ -21,6 +21,7 @@ import { redactSecrets } from "@upkeep/api/held/redact";
 import { DateTime, Effect, Option, Schema, Struct } from "effect";
 import type { SqlClient } from "effect/sql";
 
+import { offersScript } from "./scripts.ts";
 import type { Lasting } from "./standing.ts";
 
 /** How much of a heredoc or a long quoted string is kept. */
@@ -242,6 +243,7 @@ export const make = (sql: SqlClient.SqlClient) => {
       "workRepos",
       "pushRepository",
       "reason",
+      "scriptTool",
     ]);
 
     // Judged from the whole request, before anything of it is hidden or cut
@@ -249,6 +251,8 @@ export const make = (sql: SqlClient.SqlClient) => {
     const theirs = reason !== undefined;
 
     const facts = Struct.assign(request, {
+      // Kept only where one answer may cover the script's later calls
+      ...(offersScript(input) && { scriptTool: input.scriptTool }),
       action: masked(input.action),
       resources: input.resources.map(masked),
       ...(input.save !== undefined && { save: input.save.map(masked) }),
@@ -359,6 +363,20 @@ export const make = (sql: SqlClient.SqlClient) => {
         : [{ key: cardKey(row.session, row.request), lasting }];
     });
   }).pipe(Effect.orDie);
+
+  /** A session's requests no answer covers yet that one for a script could. */
+  const scripted = Effect.fnUntraced(function* (session: string) {
+    const rows = yield* sql<{ readonly asked: string }>`SELECT asked
+      FROM permission_records
+      WHERE session = ${session} AND ended IS NULL AND standing IS NULL
+      ORDER BY asked_at`;
+
+    return rows.flatMap((row) => {
+      const record = recordOf(row.asked);
+
+      return record?.scriptTool === undefined ? [] : [record];
+    });
+  }, Effect.orDie);
 
   /** Marks the answer that covers a request, as its card is answered by it. */
   const coveredBy = Effect.fnUntraced(function* (key: string, id: string) {
@@ -480,5 +498,15 @@ export const make = (sql: SqlClient.SqlClient) => {
     };
   }, Effect.orDie);
 
-  return { asked, end, list, often, byKey, waiting, coveredBy, rejudge };
+  return {
+    asked,
+    end,
+    list,
+    often,
+    byKey,
+    waiting,
+    scripted,
+    coveredBy,
+    rejudge,
+  };
 };

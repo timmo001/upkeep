@@ -2959,6 +2959,8 @@ test("a card from before the update takes allow-always and allow-for only from a
       const unclaimed = {
         always: yield* answer(always, "allow-always"),
         forRepos: yield* answer(forRepos, "allow-for"),
+        // An answer for the rest of a script takes the same sign-in
+        forScript: yield* answer(always, "allow-script"),
       };
 
       yield* Effect.flatMap(InfraService, (infra) =>
@@ -2987,7 +2989,11 @@ test("a card from before the update takes allow-always and allow-for only from a
 
   const refused = expect.stringContaining("can't save a lasting answer");
 
-  expect(result.unclaimed).toEqual({ always: refused, forRepos: refused });
+  expect(result.unclaimed).toEqual({
+    always: refused,
+    forRepos: refused,
+    forScript: refused,
+  });
   expect(result.claimed).toEqual({ always: "ok", forRepos: "ok" });
 });
 

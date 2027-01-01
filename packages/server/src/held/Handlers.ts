@@ -24,6 +24,7 @@ import {
   isLasting,
   type NewHeld,
   replyFor,
+  scriptChoice,
   StoreFailed,
 } from "@upkeep/api/held/Schema";
 import { Service as Coordinators } from "@upkeep/api/coordinators/Service";
@@ -34,7 +35,7 @@ import { Unauthorized } from "@upkeep/api/infra/Schema";
 import * as Infra from "@upkeep/api/infra/Service";
 import { ServerRpcs } from "@upkeep/api/server";
 import { Service as Sessions } from "@upkeep/api/sessions/Service";
-import { Effect, Layer, Struct } from "effect";
+import { Effect, Layer, Stream, Struct } from "effect";
 import { SqlError } from "effect/sql";
 import { live, speaker } from "../sessions/speaker.ts";
 import { requireMachine, requireScope } from "../tokens/scope.ts";
@@ -308,8 +309,13 @@ const answer = ServerRpcs.toLayerHandler(
         }
 
         // A lasting answer is the user's alone, so it takes a sign-in that
-        // counts as theirs; so do an older card's, which OpenCode keeps
-        if (isLasting(input.choice) || replyFor(input.choice) === "always") {
+        // counts as theirs; so do an older card's, which OpenCode keeps, and
+        // one for the rest of a script
+        if (
+          isLasting(input.choice) ||
+          input.choice === scriptChoice ||
+          replyFor(input.choice) === "always"
+        ) {
           const me = yield* infra.whoami();
 
           if (me.approves !== true)
@@ -789,7 +795,25 @@ const records = ServerRpcs.toLayerHandler(
   }),
 );
 
+/** Nothing is left running in a session that ended, so its scripts' answers go. */
+const ending = Layer.effectDiscard(
+  Effect.gen(function* () {
+    const sessions = yield* Sessions;
+    const asking = yield* Asking;
+
+    yield* sessions.changes().pipe(
+      Stream.runForEach((session) =>
+        session.ended === undefined
+          ? Effect.void
+          : asking.endScripts(session.id),
+      ),
+      Effect.forkScoped({ startImmediately: true }),
+    );
+  }),
+);
+
 export const layer = Layer.mergeAll(
+  ending,
   asked,
   standing,
   removeStanding,

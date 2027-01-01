@@ -47,5 +47,7 @@ export class Asking extends Context.Service<
     /** Whether the record under a card's key asks for the pull request the card carries. */
     readonly asksFor: (key: string, pull: PullCard) => Effect.Effect<boolean>;
     readonly often: ReturnType<typeof makeRecords>["often"];
+    /** Drops the answers a session's scripts were given, as it ends. */
+    readonly endScripts: (session: string) => Effect.Effect<void>;
   }
 >()("upkeep/server/held/Asking") {}
