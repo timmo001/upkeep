@@ -48,7 +48,7 @@ import { formattedText } from "@timmo001/groundwork-ui/styles.ts";
 import { Copies, messageHeader, messageRowStyles } from "./message-row.ts";
 import { jumpPill, jumpStyles } from "./jump.ts";
 import { pendingMessage, pendingStyles } from "./pending.ts";
-import { emptyView, loadingView, stateStyles } from "./states.ts";
+import { emptyView, loadingView, olderView, stateStyles } from "./states.ts";
 import { GwPopover } from "@timmo001/groundwork-ui/gw-popover.ts";
 import { toast } from "@timmo001/groundwork-ui/gw-toast.ts";
 import { shareText } from "@timmo001/groundwork-pwa";
@@ -258,6 +258,7 @@ import {
   saidText,
   textPrint,
   textWithSkills,
+  type Page,
   type Transcript,
 } from "./transcript.ts";
 import {
@@ -289,6 +290,8 @@ interface View {
   readonly session: Session | undefined;
   readonly work: Work | undefined;
   readonly transcript: Transcript;
+  /** The rest of the newest page is still being read, so its place is held above. */
+  readonly filling: boolean;
   /** The session that took over from an ended one, when there is one. */
   readonly successor: Session | undefined;
   /** Every session of the same coordinator, by id, once read: the agents it started are found among them. */
@@ -370,7 +373,8 @@ type Item =
   | { readonly key: string; readonly message: TranscriptMessage }
   | TurnRow
   | { readonly key: string; readonly agents: ReadonlyArray<SessionId> }
-  | { readonly key: string; readonly pending: Entry };
+  | { readonly key: string; readonly pending: Entry }
+  | { readonly key: string; readonly filling: true };
 
 /** The groups of work in the rows' replies. */
 const groupsIn = (items: ReadonlyArray<Item>) =>
@@ -391,6 +395,7 @@ const none: View = {
   session: undefined,
   work: undefined,
   transcript: empty,
+  filling: false,
   successor: undefined,
   family: undefined,
   repos: new Map(),
@@ -399,6 +404,9 @@ const none: View = {
 const loading: View = { ...none, status: "loading" };
 
 const pageSize = 40;
+
+/** How many of a chat's newest messages are asked for first, and drawn before the rest of the page. */
+const firstSize = 15;
 
 /** Sessions kept in memory to switch back to. */
 const keptSessions = 8;
@@ -793,6 +801,7 @@ export class Chat extends LitElement {
         scope: unknown;
         own: unknown;
         agents: string;
+        filling: boolean;
       }
     | undefined;
   private pinned = true;
@@ -1550,6 +1559,7 @@ export class Chat extends LitElement {
       if (
         item === undefined ||
         "divider" in item ||
+        "filling" in item ||
         inView(row).bottom <= edge + 1
       )
         continue;
@@ -1607,7 +1617,9 @@ export class Chat extends LitElement {
     pinned: boolean,
     place: Place | undefined,
   ) {
-    if (view.status === "loading" || view.status === "none") return;
+    // One still being filled is read again from the start
+    if (view.status === "loading" || view.status === "none" || view.filling)
+      return;
 
     this.kept.delete(id);
     this.kept.set(id, {
@@ -1654,13 +1666,29 @@ export class Chat extends LitElement {
         readonly messages: ReadonlyArray<TranscriptMessage>;
         readonly next?: string | undefined;
       },
+      filling: boolean,
     ) =>
       this.revise(id, (view) => ({
         ...view,
         session,
+        filling,
         transcript: mergeLatest(view.transcript, page),
         status: session.state === "ended" ? "ended" : "live",
       }));
+
+    /** Whether the chat already shows this session's messages. */
+    const shown = () =>
+      this.following === id && this.view.transcript.messages.length > 0;
+
+    /** The rest of the first page is coming, so scrolling up doesn't ask for it too. */
+    const filling = () => {
+      if (this.following === id) this.loadingOlder = true;
+    };
+
+    const prepend = (page: Page | undefined) => {
+      if (this.following === id && this.view.filling)
+        this.prependOlder(id, page);
+    };
 
     /** The session's own work, read after its messages. */
     const worked = (work: Work | undefined) =>
@@ -1735,6 +1763,8 @@ export class Chat extends LitElement {
       const works = yield* WorkService.Service;
       const early: Array<TranscriptMessage> = [];
       let listed = false;
+      // A chat already on screen is read as far as before, so nothing leaves it
+      const held = shown();
 
       // The messages are asked for at the press, beside the session itself,
       // with the follow first so nothing lands between the two
@@ -1748,7 +1778,7 @@ export class Chat extends LitElement {
         );
 
       const newest = yield* sessions
-        .transcript({ session: id, limit: pageSize })
+        .transcript({ session: id, limit: held ? pageSize : firstSize })
         .pipe(Effect.forkScoped({ startImmediately: true }));
 
       const found = yield* Effect.result(sessions.get({ session: id }));
@@ -1803,7 +1833,12 @@ export class Chat extends LitElement {
         Effect.tapError(() => Effect.sync(() => unreachable(session))),
       );
 
-      loaded(session, page);
+      // Only the newest were asked for, so the rest of the page follows
+      const rest = held ? undefined : page.next;
+
+      if (rest !== undefined) filling();
+
+      loaded(session, page, rest !== undefined);
 
       for (const message of early) apply(message);
 
@@ -1812,6 +1847,25 @@ export class Chat extends LitElement {
 
       // Everything else is asked for once the messages are on screen
       yield* drawn;
+
+      const older =
+        rest === undefined
+          ? Effect.void
+          : sessions
+              .transcript({
+                session: id,
+                before: rest,
+                limit: pageSize - firstSize,
+              })
+              .pipe(
+                Effect.match({
+                  onFailure: () => undefined,
+                  onSuccess: (found) => found,
+                }),
+                Effect.tap((found) => Effect.sync(() => prepend(found))),
+                // A reconnect can stop this midway, which mustn't leave the place held
+                Effect.onInterrupt(() => Effect.sync(() => prepend(undefined))),
+              );
 
       // The open work's repositories, which an agent's card is badged by as the left column's row is
       yield* works.changes().pipe(
@@ -1856,7 +1910,7 @@ export class Chat extends LitElement {
         earlyKin.length = 0;
       });
 
-      yield* Effect.all([ownWork, openRepos, kindred], {
+      yield* Effect.all([older, ownWork, openRepos, kindred], {
         concurrency: "unbounded",
         discard: true,
       });
@@ -1900,43 +1954,7 @@ export class Chat extends LitElement {
           onFailure: () => undefined,
           onSuccess: (page) => page,
         }),
-        Effect.tap((page) =>
-          Effect.sync(() => {
-            if (this.following !== id) return;
-
-            this.loadingOlder = false;
-
-            if (page === undefined) return;
-
-            const reading = this.readingPlace();
-
-            this.revise(id, (current) => ({
-              ...current,
-              transcript: prependPage(current.transcript, page),
-            }));
-
-            if (reading === undefined) return;
-
-            const { last, place } = reading;
-
-            void this.updateComplete.then(() => {
-              const scroller = this.scroller.value;
-
-              if (this.following !== id || scroller === undefined) return;
-
-              const key = this.items[indexHolding(this.items, last)]?.key;
-
-              if (key === undefined || this.pinned) return;
-
-              this.hold = {
-                ...place,
-                key,
-                until: performance.now() + olderHoldFor,
-              };
-              this.holdPlace(scroller);
-            });
-          }),
-        ),
+        Effect.tap((page) => Effect.sync(() => this.prependOlder(id, page))),
         Effect.ensuring(
           Effect.sync(() => {
             if (this.following === id) this.loadingOlder = false;
@@ -1944,6 +1962,41 @@ export class Chat extends LitElement {
         ),
       ),
     );
+  }
+
+  /** Puts an older page, when one was read, in front of what's shown, keeping what's being read where it is. */
+  private prependOlder(id: SessionId, page: Page | undefined) {
+    if (this.following !== id) return;
+
+    this.loadingOlder = false;
+
+    const reading = this.readingPlace();
+
+    this.revise(id, (current) => ({
+      ...current,
+      filling: false,
+      transcript:
+        page === undefined
+          ? current.transcript
+          : prependPage(current.transcript, page),
+    }));
+
+    if (page === undefined || reading === undefined) return;
+
+    const { last, place } = reading;
+
+    void this.updateComplete.then(() => {
+      const scroller = this.scroller.value;
+
+      if (this.following !== id || scroller === undefined) return;
+
+      const key = this.items[indexHolding(this.items, last)]?.key;
+
+      if (key === undefined || this.pinned) return;
+
+      this.hold = { ...place, key, until: performance.now() + olderHoldFor };
+      this.holdPlace(scroller);
+    });
   }
 
   private setOutbox(entries: ReadonlyArray<Entry>) {
@@ -2630,7 +2683,7 @@ export class Chat extends LitElement {
 
     if (source !== undefined) this.catalogs.follow(source);
 
-    const { transcript, session, family } = this.view;
+    const { transcript, session, family, filling } = this.view;
 
     // The session before a launched waiting start is its empty placeholder, not one to go back to
     const replaces =
@@ -2689,7 +2742,8 @@ export class Chat extends LitElement {
       this.itemsOf.pending !== this.outbox ||
       this.itemsOf.scope !== scope ||
       this.itemsOf.own !== own ||
-      this.itemsOf.agents !== agents
+      this.itemsOf.agents !== agents ||
+      this.itemsOf.filling !== filling
     ) {
       this.itemsOf = {
         messages: transcript.messages,
@@ -2698,6 +2752,7 @@ export class Chat extends LitElement {
         scope,
         own,
         agents,
+        filling,
       };
 
       const { messages: shown, ahead } = this.asTyped(
@@ -2737,6 +2792,7 @@ export class Chat extends LitElement {
       let next = 0;
 
       const items: ReadonlyArray<Item> = [
+        ...(filling ? [{ key: "filling", filling: true as const }] : []),
         ...(replaces === undefined
           ? []
           : [{ key: "divider", divider: replaces }]),
@@ -3467,6 +3523,8 @@ export class Chat extends LitElement {
     if ("turn" in item) return this.turn(item, this.live(item.reply.key));
 
     if ("pending" in item) return this.pendingBubble(item.pending);
+
+    if ("filling" in item) return olderView();
 
     if ("agents" in item) return this.agentRow(item.key, item.agents);
     const selected = this.selectedConsumer.value;

@@ -25,8 +25,18 @@ export const stateStyles = css`
   .skeleton .you {
     align-self: flex-end;
     width: min(100%, 22rem);
+    height: 2.5rem;
   }
 `;
+
+/** What stands above a chat's newest messages while the older ones are read, shaped as messages are. */
+export const olderView = () =>
+  html`<div class="skeleton" aria-busy="true" data-filling>
+    <gw-skeleton class="you"></gw-skeleton>
+    <gw-skeleton-lines lines="3"></gw-skeleton-lines>
+    <gw-skeleton class="you"></gw-skeleton>
+    <gw-skeleton-lines lines="4"></gw-skeleton-lines>
+  </div>`;
 
 export const loadingView = (label: string) =>
   html`<div
