@@ -298,6 +298,8 @@ import {
   type WorkView,
 } from "./work.ts";
 import { Wholes } from "./whole.ts";
+import { keepChat, readChat } from "./device.ts";
+import { forgetChats } from "../shell/kept-chats.ts";
 import { toolOf, type Tool } from "./parts.ts";
 
 type Status = "none" | "loading" | "live" | "ended" | "missing" | "unreachable";
@@ -1360,9 +1362,15 @@ export class Chat extends LitElement {
     void this.nameAgents();
 
     const failed = (cause: Cause.Cause<unknown>) => {
-      this.connection = Option.isSome(unauthorized(cause))
-        ? "refused"
-        : "reconnecting";
+      const refused = Option.isSome(unauthorized(cause));
+
+      this.connection = refused ? "refused" : "reconnecting";
+
+      // A token the server no longer takes mustn't leave its chats behind
+      if (refused) {
+        this.kept.clear();
+        void forgetChats();
+      }
     };
 
     const known = (change: CoordinatorChange) => {
@@ -1448,9 +1456,14 @@ export class Chat extends LitElement {
     );
   };
 
-  /** The page is shown again: follow afresh from what's held, as what was followed may have died unnoticed. */
+  /**
+   * The page is shown again: follow afresh from what's held, as what was
+   * followed may have died unnoticed. Hidden, which a reload does too: keep
+   * what's on screen.
+   */
   private readonly returned = () => {
     if (document.visibilityState === "visible") this.restream();
+    else this.storeChat();
   };
 
   /** Shows the session the page now asks for, keeping where he was in the one it leaves. */
@@ -1460,6 +1473,8 @@ export class Chat extends LitElement {
     if (wanted === this.following && this.remote !== undefined) return;
 
     const remote = this.remote;
+
+    this.storeChat();
 
     if (this.following !== undefined)
       this.keep(
@@ -1700,6 +1715,22 @@ export class Chat extends LitElement {
     this.hold = undefined;
   };
 
+  /** Keeps the chat on screen on the device, so a reload starts with it. */
+  private storeChat() {
+    const { following: id, view, connection } = this;
+
+    if (
+      id === undefined ||
+      connection === "refused" ||
+      view.status === "loading" ||
+      view.status === "none" ||
+      view.filling
+    )
+      return;
+
+    void Effect.runFork(keepChat(id, view.transcript));
+  }
+
   private keep(
     id: SessionId,
     view: View,
@@ -1787,6 +1818,9 @@ export class Chat extends LitElement {
         transcript: fromPage(page),
       }));
 
+    const restored = (transcript: Transcript) =>
+      this.revise(id, (view) => ({ ...view, transcript }));
+
     const catching = (catchingUp: boolean) =>
       this.revise(id, (view) =>
         view.catchingUp === catchingUp ? view : { ...view, catchingUp },
@@ -1807,7 +1841,9 @@ export class Chat extends LitElement {
       this.revise(id, (view) => ({ ...view, work }));
 
     /** An unreachable one stays so: its messages weren't read, so it isn't empty. */
-    const changed = (session: Session) =>
+    const changed = (session: Session) => {
+      const before = this.following === id ? this.view.session?.state : "idle";
+
       this.revise(id, (view) => ({
         ...view,
         session,
@@ -1816,6 +1852,15 @@ export class Chat extends LitElement {
             ? "ended"
             : view.status,
       }));
+
+      // It has settled, so what's on screen is worth keeping
+      if (
+        before !== undefined &&
+        before !== session.state &&
+        (session.state === "idle" || session.state === "ended")
+      )
+        this.storeChat();
+    };
 
     const successor = (found: Session | undefined) =>
       this.revise(id, (view) => ({ ...view, successor: found }));
@@ -1863,6 +1908,14 @@ export class Chat extends LitElement {
     return Effect.gen(function* () {
       const sessions = yield* SessionsService.Service;
       const works = yield* WorkService.Service;
+
+      // One not on screen may be kept on the device, which reads in a moment
+      if (!shown()) {
+        const stored = yield* readChat(id);
+
+        if (stored !== undefined && !shown()) restored(stored);
+      }
+
       // A chat already on screen only needs what landed since
       const held = shown();
 
