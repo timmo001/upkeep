@@ -3270,7 +3270,7 @@ export const layerSql = Layer.effectContext(
       const why =
         row.until === null || row.until === waitingForRoom
           ? ""
-          : `, ${row.until.replace("Waiting: ", "while ")}`;
+          : `, ${row.until.replace("Waiting: ", "while ").replaceAll(" has ", " had ")}`;
 
       yield* note(
         `Started ${session.role} ${after.title} on ${successor.machine} (waited ${minutes < 1 ? "under a minute" : `${minutes} min`}${why})${skipped(profile, position)}`,

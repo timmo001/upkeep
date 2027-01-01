@@ -409,7 +409,7 @@ export const layerService = Layer.effect(
 
       yield* log.append({
         kind: "system",
-        text: `Placement of ${input.machine} changed: ${saved.lanes} lanes, ${saved.takesRuns ? "takes runs" : "no runs"}, ${saved.takesSessions ? "takes sessions" : "no sessions"}${saved.herdrHome ? ", Herdr home" : ""}${saved.agents === undefined ? "" : `, up to ${saved.agents} agents`}`,
+        text: `Placement of ${input.machine} changed: ${saved.lanes} lanes, ${saved.takesRuns ? "takes runs" : "no runs"}, ${saved.takesSessions ? "takes sessions" : "no sessions"}${saved.herdrHome ? ", Herdr home" : ""}${saved.agents === undefined ? "" : `, up to ${saved.agents} ${saved.agents === 1 ? "agent" : "agents"}`}`,
         notable: true,
         level: "info",
       });
