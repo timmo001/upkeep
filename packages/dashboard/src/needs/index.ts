@@ -61,6 +61,7 @@ import { followGithubLink } from "../shell/github-link.ts";
 import { isPlainClick } from "../shell/plain-click.ts";
 import { caughtUp, fetchCatchUp, fetchCommits } from "./client.ts";
 import { needsOf } from "./groups.ts";
+import { whileShown } from "./shown.ts";
 import {
   catchUpText,
   columnOf,
@@ -435,16 +436,17 @@ export class Needs extends Sheet {
     }
   }
 
-  /** The coordinator's queue line and its tiles, then each change to them. */
-  /** The queue for the one line, only while it shows. Every coordinator's is in it, so a switch keeps what was read. */
+  /** The queue for the one line, only while it and the tab show. Every coordinator's is in it, so a switch keeps what was read. */
   private watchQueue() {
     return Effect.gen({ self: this }, function* () {
       const work = yield* WorkService.Service;
       const queues = yield* QueueService;
 
-      yield* Stream.merge(
-        work.changes().pipe(Stream.debounce("500 millis")),
-        Stream.tick("10 seconds"),
+      yield* whileShown(
+        Stream.merge(
+          work.changes().pipe(Stream.debounce("500 millis")),
+          Stream.tick("10 seconds"),
+        ),
       ).pipe(
         Stream.runForEach(() =>
           this.renderRoot.querySelector("[data-work]")?.checkVisibility() ===
@@ -464,6 +466,7 @@ export class Needs extends Sheet {
     });
   }
 
+  /** The coordinator's queue line and its tiles, then each change to them. */
   private watch(coordinator: CoordinatorId) {
     return Effect.gen({ self: this }, function* () {
       const live = yield* Live.Service;
