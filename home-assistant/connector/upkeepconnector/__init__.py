@@ -15,7 +15,16 @@ from .exceptions import (
     UpkeepUnavailableError,
     UpkeepUnreachableError,
 )
-from .models import Coordinator, Health, Machine, Message, OpenItem, Paired, Status
+from .models import (
+    Coordinator,
+    Health,
+    Machine,
+    Message,
+    OpenItem,
+    Paired,
+    Project,
+    Status,
+)
 
 __all__ = [
     "SCOPE",
@@ -26,6 +35,7 @@ __all__ = [
     "Message",
     "OpenItem",
     "Paired",
+    "Project",
     "Status",
     "UpkeepAuthError",
     "UpkeepBadRequestError",

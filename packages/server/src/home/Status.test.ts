@@ -9,7 +9,7 @@ import { Coordinator } from "@upkeep/api/coordinators/Schema";
 import * as Held from "@upkeep/api/held/Service";
 import { Held as HeldItem } from "@upkeep/api/held/Schema";
 import * as Infra from "@upkeep/api/infra/Service";
-import { Backup } from "@upkeep/api/infra/Schema";
+import { Backup, type Marks } from "@upkeep/api/infra/Schema";
 import { LiveItem } from "@upkeep/api/live/Schema";
 import * as Live from "@upkeep/api/live/Service";
 import { Machine } from "@upkeep/api/machines/Schema";
@@ -18,6 +18,7 @@ import {
   AutomationId,
   CheckId,
   CoordinatorId,
+  HeldId,
   InboxThreadId,
   Instant,
   MachineId,
@@ -26,8 +27,18 @@ import {
   SessionId,
   WorkId,
 } from "@upkeep/api/ids";
-import { DateTime, Effect, Fiber, Layer, Ref, Schema, Stream } from "effect";
+import {
+  DateTime,
+  Effect,
+  Fiber,
+  Layer,
+  Ref,
+  Schema,
+  Stream,
+  Struct,
+} from "effect";
 import { TestClock } from "effect/testing";
+import { defaultSettings } from "../settings/Settings.ts";
 import { events, reader } from "./Status.ts";
 import { Waiting } from "@upkeep/api/inbox/Schema";
 import * as Inbox from "@upkeep/api/inbox/Service";
@@ -149,6 +160,7 @@ const backup = (id: string, made: string, integrity: "ok" | "failed") =>
 const services = (
   open: Ref.Ref<ReadonlyArray<typeof held>>,
   waiting: Waiting = Waiting.cases.Unknown.make({}),
+  marks: Marks = {},
 ) =>
   Layer.mergeAll(
     Layer.mock(Inbox.Service)({ waiting: () => Effect.succeed(waiting) }),
@@ -169,6 +181,7 @@ const services = (
         ]),
     }),
     Layer.mock(Infra.Service)({
+      settings: () => Effect.succeed(Struct.assign(defaultSettings, { marks })),
       backups: () =>
         Effect.succeed([
           backup("broken", later, "failed"),
@@ -187,6 +200,8 @@ test("the document counts what's working and carries nothing private", async () 
   );
 
   expect(JSON.stringify(document)).not.toContain("private");
+  // The shown decision's project is the one thing it names
+  expect(document.project).toEqual({ name: "repository" });
   expect(document.open).toEqual([
     {
       id: held.id,
@@ -215,6 +230,51 @@ test("the document counts what's working and carries nothing private", async () 
     { id: "general", name: "General", working: true, agents: 2 },
   ]);
   expect(document.backup).toBe(at);
+});
+
+test("the project is that of the decision Decisions shows first", async () => {
+  const about = (fields: Partial<typeof held>): typeof held =>
+    Object.assign({}, held, { urgent: false, about: {} }, fields);
+
+  const projects = await Effect.runPromise(
+    Effect.gen(function* () {
+      const open = yield* Ref.make<ReadonlyArray<typeof held>>([]);
+
+      const read = Effect.flatten(reader).pipe(
+        Effect.map((document) => document.project),
+        Effect.provide(
+          services(open, undefined, {
+            general: { colour: "teal" },
+            "acme/kettle": { colour: "slate" },
+          }),
+        ),
+      );
+
+      const none = yield* read;
+
+      // A permission is shown above an urgent decision, whatever their ages
+      yield* Ref.set(open, [
+        about({ urgent: true, about: { repo: RepoSlug.make("acme/anvil") } }),
+        about({
+          id: HeldId.make("held_2"),
+          kind: "permission",
+          about: { repo: RepoSlug.make("acme/kettle") },
+        }),
+      ]);
+
+      const permission = yield* read;
+
+      yield* Ref.set(open, [about({})]);
+
+      return [none, permission, yield* read];
+    }),
+  );
+
+  expect(projects).toEqual([
+    undefined,
+    { name: "kettle" },
+    { name: "General", colour: [0, 255, 190] },
+  ]);
 });
 
 test("the Inbox is a number, without what Decisions counts, and null when unknown", async () => {

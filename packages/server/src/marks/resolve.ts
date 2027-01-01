@@ -5,6 +5,7 @@
  */
 import { route } from "@upkeep/api/coordinators/route";
 import type { Coordinator } from "@upkeep/api/coordinators/Schema";
+import type { Held } from "@upkeep/api/held/Schema";
 import { RepoSlug } from "@upkeep/api/ids";
 import type { Marks, ProjectMark } from "@upkeep/api/infra/Schema";
 import {
@@ -68,6 +69,30 @@ export const namesake = (
     named.find((slug) => ownerOf(slug, coordinators) === coordinator.id) ??
     named[0]
   );
+};
+
+/** The project a held item is about: its repository, else its coordinator, by name, with its lamp colour when it has one. */
+export const projectOf = (
+  { coordinator, about }: Pick<Held, "coordinator" | "about">,
+  marks: Marks | undefined,
+  coordinators: ReadonlyArray<Coordinator>,
+) => {
+  const { repo } = about;
+
+  const colour =
+    repo === undefined
+      ? coordinatorColour(marks, coordinator)
+      : repositoryColour(marks, repo, coordinators);
+
+  const { lamp } = markColours[colour];
+
+  const name =
+    repo === undefined
+      ? (coordinators.find((each) => each.id === coordinator)?.name ??
+        coordinator)
+      : repoName(repo);
+
+  return lamp === null ? { name } : { name, colour: lamp };
 };
 
 export interface Catalogue {

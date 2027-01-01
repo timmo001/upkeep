@@ -230,11 +230,17 @@ token of the wrong kind gets 403 and an unknown one 401, with the reason under
 | ---------------- | ----------------------------------------------------------------------------------------------------------------- |
 | `version`        | The server's version                                                                                              |
 | `open`           | What waits on you: each item's `id`, `kind`, `urgent`, `coordinator` and `area`, never what it's about            |
+| `project`        | The [project](#project-marks) of the one in `open` that Decisions shows first; left out when none waits           |
 | `working`        | How many `agents` and `runs` are working                                                                          |
 | `machines`       | Each one's `id`, `name`, `version`, `os`, `arch`, `connected` and `working`. An absent one keeps its last details |
 | `coordinators`   | The active ones: `id`, `name`, `working` for its own session and `agents` for the others working under it         |
 | `backup`         | When the newest intact backup was made; left out if there's none                                                  |
 | `inboxQuestions` | How many wait in the Plannotator Inbox, leaving out what `open` holds, or `null` when that's unknown              |
+
+`project` has the `name` of the decision's repository, else of its coordinator,
+and `colour`, its lamp value as three numbers, left out when it has none. It's
+the one thing here that names your work. The integration gives both as the
+`project` and `colour` attributes of the sensor counting every decision waiting.
 
 `inboxQuestions` counts each open question, and one for a thread that waits for
 something else, such as a plan. Each worker's door reads its Inbox's list, linked

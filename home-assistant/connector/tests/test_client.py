@@ -9,6 +9,7 @@ from aiohttp.test_utils import TestClient
 import pytest
 
 from upkeepconnector import (
+    Project,
     UpkeepAuthError,
     UpkeepBadRequestError,
     UpkeepClient,
@@ -341,6 +342,25 @@ async def test_status(connect: Connect) -> None:
     assert status.machines[0].name == "m1"
     assert status.coordinators[0].agents == 2
     assert status.backup is not None
+    # A server that names no project is one from before it did
+    assert status.project is None
+
+
+@pytest.mark.parametrize(
+    ("sent", "colour"),
+    [
+        ({"name": "kettle", "colour": [0, 255, 190]}, (0, 255, 190)),
+        ({"name": "kettle"}, None),
+    ],
+)
+async def test_status_project(
+    connect: Connect, sent: dict[str, Any], colour: tuple[int, int, int] | None
+) -> None:
+    """The shown decision's project has a name, and a colour when it has one."""
+    client = await connect(
+        "GET", "/api/home/status", answers(200, STATUS | {"project": sent})
+    )
+    assert (await client.status()).project == Project(name="kettle", colour=colour)
 
 
 async def test_statuses(connect: Connect) -> None:

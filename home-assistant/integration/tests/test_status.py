@@ -284,6 +284,43 @@ async def test_inbox_unknown(hass: HomeAssistant, upkeep: FakeUpkeep) -> None:
     await settle(hass, upkeep, sensor, STATE_UNAVAILABLE)
 
 
+@pytest.mark.usefixtures("loaded")
+async def test_project(hass: HomeAssistant, upkeep: FakeUpkeep) -> None:
+    """The decisions count carries the project of the one shown first."""
+    sensor = "sensor.upkeep_decisions_waiting"
+
+    def told() -> dict[str, Any]:
+        state = hass.states.get(sensor)
+        assert state
+        return {
+            key: value
+            for key, value in state.attributes.items()
+            if key in ("project", "colour")
+        }
+
+    # An older server says nothing, and one works as before
+    assert value(hass, sensor) == "1"
+    assert told() == {}
+
+    for sent, expected in (
+        (
+            {"name": "kettle", "colour": [0, 255, 190]},
+            {"project": "kettle", "colour": (0, 255, 190)},
+        ),
+        # A project with no lamp colour
+        ({"name": "General"}, {"project": "General"}),
+    ):
+        upkeep.status["project"] = sent
+        upkeep.change()
+        await upkeep.until(lambda want=expected: told() == want)
+
+    upkeep.status["open"] = []
+    del upkeep.status["project"]
+    upkeep.change()
+    await settle(hass, upkeep, sensor, "0")
+    assert told() == {}
+
+
 async def test_update_by_hand(
     hass: HomeAssistant, upkeep: FakeUpkeep, loaded: MockConfigEntry
 ) -> None:

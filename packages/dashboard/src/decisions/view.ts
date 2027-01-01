@@ -5,7 +5,12 @@
  * server's own `HeldOrder`, so the list is in the same order wherever it was
  * built, and a change moves or removes one item without loading anything.
  */
-import { heldOrder } from "@upkeep/api/held/order";
+import {
+  type Category,
+  categoryOf,
+  categoryOrder,
+  heldOrder,
+} from "@upkeep/api/held/order";
 import {
   coveredByScript,
   isScriptStanding,
@@ -174,58 +179,27 @@ export const applyHeld = (
   return heldOrder([...list.filter((item) => item.id !== held.id), held]);
 };
 
-/** What the list is made of: the kinds he thinks in, not the server's. */
-export type Category =
-  | "permission"
-  | "failure"
-  | "skill"
-  | "review"
-  | "wiki"
-  | "asks"
-  | "session"
-  | "handover";
+export { type Category, categoryOf };
+
+const headings: Readonly<
+  Record<Category, { readonly heading: string; readonly short: string }>
+> = {
+  permission: { heading: "Permissions", short: "Permissions" },
+  failure: { heading: "Failures", short: "Failures" },
+  skill: { heading: "Skill changes", short: "Skills" },
+  review: { heading: "Reviews and decisions", short: "Reviews" },
+  wiki: { heading: "Wiki changes", short: "Wiki" },
+  asks: { heading: "GitHub asks you", short: "GitHub" },
+  session: { heading: "Sessions needing an owner", short: "Sessions" },
+  handover: { heading: "Handovers", short: "Handovers" },
+};
 
 /** The categories in the order the list groups them, with the heading of each group and its short name for the filter. */
 export const categories: ReadonlyArray<{
   readonly id: Category;
   readonly heading: string;
   readonly short: string;
-}> = [
-  { id: "permission", heading: "Permissions", short: "Permissions" },
-  { id: "failure", heading: "Failures", short: "Failures" },
-  { id: "skill", heading: "Skill changes", short: "Skills" },
-  { id: "review", heading: "Reviews and decisions", short: "Reviews" },
-  { id: "wiki", heading: "Wiki changes", short: "Wiki" },
-  { id: "asks", heading: "GitHub asks you", short: "GitHub" },
-  { id: "session", heading: "Sessions needing an owner", short: "Sessions" },
-  { id: "handover", heading: "Handovers", short: "Handovers" },
-];
-
-/** A skill change names its skill in `about.subject` (`skills:<name>`, from `skillsSubject`), or in the title the older steps gave it. */
-const isSkillChange = (item: Held) =>
-  isSkillsSubject(item.about.subject) || /^skill change/i.test(item.title);
-
-export const categoryOf = (item: Held): Exclude<Category, "handover"> => {
-  if (isSkillChange(item)) return "skill";
-
-  switch (item.kind) {
-    case "permission":
-      return "permission";
-    case "failure":
-      return "failure";
-    case "wiki-change":
-      return "wiki";
-    case "asks-you":
-      return "asks";
-    case "unowned-session":
-      return "session";
-    case "decision":
-    case "review":
-    case "output":
-    case "landing":
-      return "review";
-  }
-};
+}> = categoryOrder.map((id) => Object.assign({ id }, headings[id]));
 
 /** One thing in the list: an open held item, or a handover a coordinator hasn't read. */
 export type Entry = Data.TaggedEnum<{

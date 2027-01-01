@@ -2,10 +2,12 @@
  * The status document Home Assistant shows: what waits on the user, what's
  * working, the machines, the active coordinators and the last good backup.
  * Its token may not read the user's work, so an item carries no title,
- * summary, why, repository, work id or machine. What waits in the Inbox is a
- * number only.
+ * summary, why, repository, work id or machine. The one exception is the
+ * name and colour of the project whose decision is shown first. What waits in
+ * the Inbox is a number only.
  */
 import * as Coordinators from "@upkeep/api/coordinators/Service";
+import { firstShown } from "@upkeep/api/held/order";
 import * as Held from "@upkeep/api/held/Service";
 import { Waiting } from "@upkeep/api/inbox/Schema";
 import * as Inbox from "@upkeep/api/inbox/Service";
@@ -15,6 +17,7 @@ import * as Live from "@upkeep/api/live/Service";
 import * as Machines from "@upkeep/api/machines/Service";
 import { DateTime, Effect, Schedule, Stream } from "effect";
 import * as Guard from "../host/guard.ts";
+import { projectOf } from "../marks/resolve.ts";
 import { countWorking } from "../notifier/payload.ts";
 
 const working = (items: ReadonlyArray<LiveItem>) => {
@@ -45,6 +48,8 @@ export const reader = Effect.gen(function* () {
   return Effect.gen(function* () {
     const open = yield* held.list({ states: ["open"] });
     const items = yield* live.snapshot({});
+    const records = yield* coordinators.list();
+    const top = firstShown(open);
 
     // Newest first
     const backup = (yield* infra.backups()).find(
@@ -60,6 +65,9 @@ export const reader = Effect.gen(function* () {
         coordinator,
         area,
       })),
+      ...(top !== undefined && {
+        project: projectOf(top, (yield* infra.settings()).marks, records),
+      }),
       inboxQuestions: questions(yield* inbox.waiting()),
       working: working(items),
       machines: (yield* machines.list()).map((machine) => ({
@@ -71,7 +79,7 @@ export const reader = Effect.gen(function* () {
         connected: machine.connected,
         working: working(items.filter((item) => item.machine === machine.id)),
       })),
-      coordinators: (yield* coordinators.list())
+      coordinators: records
         .filter((coordinator) => coordinator.state === "active")
         .map(({ id, name, session }) => {
           const all = items.filter((item) => item.coordinator === id);

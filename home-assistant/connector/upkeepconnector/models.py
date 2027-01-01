@@ -141,6 +141,24 @@ class OpenItem:
 
 
 @dataclass(frozen=True, slots=True)
+class Project:
+    """The project of the decision Upkeep shows first."""
+
+    name: str
+    colour: tuple[int, int, int] | None
+    """Red, green and blue for a lamp, or None when it has no colour of its own."""
+
+    @classmethod
+    def from_dict(cls, data: Any) -> Self:
+        """Read it as Upkeep sends it."""
+        colour = data.get("colour")
+        if colour is None:
+            return cls(name=_text(data["name"]), colour=None)
+        red, green, blue = (int(each) for each in colour)
+        return cls(name=_text(data["name"]), colour=(red, green, blue))
+
+
+@dataclass(frozen=True, slots=True)
 class Machine:
     """A machine that runs work for Upkeep."""
 
@@ -214,6 +232,8 @@ class Status:
 
     None when Upkeep doesn't know, or is too old to say.
     """
+    project: Project | None
+    """None when nothing waits in `open`, or Upkeep is too old to say."""
 
     @classmethod
     def from_dict(cls, data: Any) -> Self:
@@ -233,5 +253,8 @@ class Status:
                 inbox_questions=None
                 if data.get("inboxQuestions") is None
                 else int(data["inboxQuestions"]),
+                project=Project.from_dict(data["project"])
+                if data.get("project")
+                else None,
             ),
         )

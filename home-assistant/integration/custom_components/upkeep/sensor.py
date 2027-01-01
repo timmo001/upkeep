@@ -1,9 +1,9 @@
 """Counts of what's waiting and what's running, and when the last backup was."""
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
-from typing import override
+from typing import Any, override
 
 from homeassistant.components.sensor import (
     SensorDeviceClass,
@@ -35,6 +35,7 @@ class UpkeepSensorDescription[T](SensorEntityDescription):
     """A sensor, and how to read it."""
 
     value: Callable[[T], int | datetime | None]
+    attributes: Callable[[T], dict[str, Any]] | None = None
 
 
 def _count[T](
@@ -55,8 +56,17 @@ def _in_area(area: str) -> Callable[[Status], int]:
     return lambda status: sum(each.area == area for each in status.open)
 
 
+def _project(status: Status) -> dict[str, Any]:
+    """Name the project of the decision shown first, and its lamp colour."""
+    if (project := status.project) is None:
+        return {}
+    if project.colour is None:
+        return {"project": project.name}
+    return {"project": project.name, "colour": project.colour}
+
+
 SERVER: tuple[UpkeepSensorDescription[Status], ...] = (
-    _count("decisions", lambda status: len(status.open)),
+    replace(_count("decisions", lambda status: len(status.open)), attributes=_project),
     _count("personal_decisions", _in_area("personal"), enabled=False),
     _count("work_decisions", _in_area("work"), enabled=False),
     _count("inbox_questions", lambda status: status.inbox_questions),
@@ -150,6 +160,16 @@ class UpkeepSensor[T](UpkeepEntity[T], SensorEntity):
         return super().available and (
             self.entity_description.state_class is None or self.native_value is not None
         )
+
+    @property
+    @override
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        """Return what the sensor says beside its count."""
+        describe = self.entity_description.attributes
+        subject = self.subject
+        if describe is None or subject is None:
+            return None
+        return describe(subject)
 
     @property
     @override
