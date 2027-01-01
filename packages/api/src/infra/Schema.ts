@@ -71,6 +71,7 @@ export const defaultLeftLimits: LeftLimits = {
   endedMinutes: 60,
   busyMinutes: 10,
   killSeconds: 60,
+  tellSeconds: 3600,
 };
 
 export const defaultLoadLimits: LoadLimits = {

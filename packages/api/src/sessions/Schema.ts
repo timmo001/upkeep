@@ -309,6 +309,8 @@ export const LeftLimits = Schema.Struct({
   busyMinutes: Schema.Finite,
   /** How long after SIGTERM before SIGKILL. */
   killSeconds: Schema.Finite,
+  /** The processor time after which a working agent is asked whether its command is still needed. Left out, an hour. */
+  tellSeconds: Schema.optionalKey(Schema.Finite),
 });
 
 export interface LeftLimits extends Schema.Schema.Type<typeof LeftLimits> {}
@@ -348,6 +350,17 @@ export const LeftOvers = Schema.Struct({
   /** The sessions the groups belong to, and those they're subagents of. */
   sessions: Schema.Array(SessionId),
   reports: Schema.Array(LeftReport),
+  /** Working agents' own commands that have used a lot of processor, each sent once. */
+  long: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        session: SessionId,
+        command: Schema.String,
+        /** Seconds of processor. */
+        processor: Schema.Finite,
+      }),
+    ),
+  ),
 });
 
 export interface LeftOvers extends Schema.Schema.Type<typeof LeftOvers> {}

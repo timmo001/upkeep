@@ -8,6 +8,7 @@ import { SessionId } from "@upkeep/api/ids";
 import {
   type LeftLimits,
   LeftOutcome,
+  type LeftOvers,
   LeftReport,
   type LeftRunning,
 } from "@upkeep/api/sessions/Schema";
@@ -476,6 +477,16 @@ const supervisesIn = (pids: ReadonlyArray<number>) =>
     return false;
   });
 
+/** Seconds of processor a group has used, its ended processes' too. */
+const processorOf = (group: Group) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const stat = yield* fs.readFileString(`${group.directory}/cpu.stat`);
+    const usage = /^usage_usec (\d+)/m.exec(stat)?.[1];
+
+    return usage === undefined ? undefined : Number(usage) / 1e6;
+  }).pipe(Effect.orElseSucceed(() => undefined));
+
 export const factsOf = (group: Group, output: string | undefined) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
@@ -490,7 +501,6 @@ export const factsOf = (group: Group, output: string | undefined) =>
         ? undefined
         : Number(text);
 
-    const usage = /^usage_usec (\d+)/m.exec((yield* value("cpu.stat")) ?? "");
     const frozen = (yield* value("cgroup.freeze"))?.trim();
 
     const holds = yield* held(group.pids, output).pipe(
@@ -503,7 +513,7 @@ export const factsOf = (group: Group, output: string | undefined) =>
     );
 
     return {
-      processor: usage === null ? undefined : Number(usage[1]) / 1e6,
+      processor: yield* processorOf(group),
       peak: number(yield* value("memory.peak")) ?? group.memory,
       frozen: frozen === undefined ? undefined : frozen === "1",
       weight: number(yield* value("cpu.weight")),
@@ -662,6 +672,8 @@ const Tracked = Schema.Struct({
   waits: Schema.optionalKey(Schema.Boolean),
   termedAt: Schema.optionalKey(Schema.Finite),
   peak: Schema.optionalKey(Schema.Finite),
+  /** Set once its working agent has been asked whether it's still needed. */
+  asked: Schema.optionalKey(Schema.Boolean),
   /** What's been reported of it, once each. */
   told: Schema.Array(LeftOutcome),
 });
@@ -863,6 +875,11 @@ export const look = (at: Slices) =>
     );
 
     const active = new Set(yield* oc.active());
+
+    const long: Array<
+      NonNullable<LeftOvers["long"]>[number] & { readonly unit: string }
+    > = [];
+
     const window = Math.max(limits.idleMinutes, limits.busyMinutes) * 60_000;
 
     // A browser left without a window and no known owner is only listed
@@ -949,6 +966,24 @@ export const look = (at: Slices) =>
         kept.lowered !== true &&
         kept.paused !== true
       ) {
+        const processor =
+          kept.asked === true || group.browser
+            ? undefined
+            : yield* processorOf(group);
+
+        if (
+          processor !== undefined &&
+          processor >= (limits.tellSeconds ?? 3600)
+        )
+          long.push({
+            unit,
+            session: decodeSession(
+              agents.has(kept.session) ? kept.session : kept.root,
+            ),
+            command: kept.command,
+            processor,
+          });
+
         tracked.set(unit, { ...kept, watchedAt: now, samples: [] });
         continue;
       }
@@ -1053,11 +1088,19 @@ export const look = (at: Slices) =>
 
     yield* save();
 
-    if (reports.length === 0) return;
+    if (reports.length === 0 && long.length === 0) return;
 
-    // Now rather than in a minute: a coordinator is asked by these
-    yield* sessions.leftOvers({ machine, sessions: [], reports });
+    // Now rather than in a minute: agents are asked by these
+    yield* sessions.leftOvers({ machine, sessions: [], reports, long });
     reports.length = 0;
+
+    // Only once they've been asked
+    for (const { unit } of long) {
+      const kept = tracked.get(unit);
+
+      if (kept !== undefined) tracked.set(unit, { ...kept, asked: true });
+    }
+
     yield* save();
   }).pipe(
     // Nothing stays paused with no word from the server

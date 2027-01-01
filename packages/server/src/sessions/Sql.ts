@@ -4559,6 +4559,20 @@ export const layerSql = Layer.effectContext(
           report,
         );
 
+      for (const each of input.long ?? []) {
+        const used =
+          each.processor >= 3600 && each.processor < 5400
+            ? "an hour"
+            : usedTime(each.processor);
+
+        // A working agent is only asked: its command is never slowed or stopped
+        yield* wake({
+          session: each.session,
+          reason: "check",
+          message: `Your command has used ${used} of processor: ${each.command}. Still needed?`,
+        }).pipe(logged("asking about a long command"));
+      }
+
       return {
         limits:
           (yield* infra.settings()).loadLimits?.leftRunning ??
