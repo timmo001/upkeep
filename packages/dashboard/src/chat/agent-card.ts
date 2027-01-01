@@ -121,6 +121,15 @@ export const cardList = (
     </div>
   </gw-context-menu>`;
 
+/** The place of agents' cards that aren't read yet: a card each, or one where many fold into one row. */
+export const waitingCards = (count: number) =>
+  html`<div class="agents" data-agents-waiting>
+    ${Array.from(
+      { length: count < foldFrom ? count : 1 },
+      () => html`<gw-card class="agent" level="3" loading lines="1"></gw-card>`,
+    )}
+  </div>`;
+
 /** The agents started in one place: their cards, or one folded row when there are many. */
 export const agentsRow = (
   key: string,

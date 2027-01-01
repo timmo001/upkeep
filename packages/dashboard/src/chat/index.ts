@@ -174,7 +174,12 @@ import {
 import type { About } from "./about.ts";
 import type { MoreSelected } from "./menu.ts";
 import type { ShareDialog } from "./share.ts";
-import { agentsRow, agentStyles, type AgentsView } from "./agent-card.ts";
+import {
+  agentsRow,
+  agentStyles,
+  waitingCards,
+  type AgentsView,
+} from "./agent-card.ts";
 import { AgentLine, lineStyles } from "./agent-line.ts";
 import { type Attached, sizeLabel } from "./attachments.ts";
 import { fileStrip, fileStripStyles, type StripFile } from "./file-strip.ts";
@@ -308,6 +313,30 @@ interface Kept {
 
 /** How long a row he's reading is held in place after the last time it had to be moved, while rows around it are measured. */
 const holdFor = 600;
+
+/** Completes once the page has drawn what was just set, or after a moment when it isn't drawing. */
+const drawn = Effect.callback<void>((resume) => {
+  let settle: number | undefined;
+
+  const done = () => {
+    stop();
+    resume(Effect.void);
+  };
+
+  const frame = window.requestAnimationFrame(() => {
+    settle = window.setTimeout(done);
+  });
+
+  const fallback = window.setTimeout(done, 100);
+
+  const stop = () => {
+    window.cancelAnimationFrame(frame);
+    window.clearTimeout(settle);
+    window.clearTimeout(fallback);
+  };
+
+  return Effect.sync(stop);
+});
 
 /** The rows drawn in the list, top to bottom. */
 const rowsOf = (scroller: HTMLElement) =>
@@ -1621,7 +1650,6 @@ export class Chat extends LitElement {
 
     const loaded = (
       session: Session,
-      work: Work | undefined,
       page: {
         readonly messages: ReadonlyArray<TranscriptMessage>;
         readonly next?: string | undefined;
@@ -1630,10 +1658,13 @@ export class Chat extends LitElement {
       this.revise(id, (view) => ({
         ...view,
         session,
-        work,
         transcript: mergeLatest(view.transcript, page),
         status: session.state === "ended" ? "ended" : "live",
       }));
+
+    /** The session's own work, read after its messages. */
+    const worked = (work: Work | undefined) =>
+      this.revise(id, (view) => ({ ...view, work }));
 
     /** An unreachable one stays so: its messages weren't read, so it isn't empty. */
     const changed = (session: Session) =>
@@ -1768,12 +1799,19 @@ export class Chat extends LitElement {
         Effect.forkScoped({ startImmediately: true }),
       );
 
-      const work =
-        session.owner.work === undefined
-          ? undefined
-          : Option.getOrUndefined(
-              yield* Effect.option(works.get({ work: session.owner.work })),
-            );
+      const page = yield* Fiber.join(newest).pipe(
+        Effect.tapError(() => Effect.sync(() => unreachable(session))),
+      );
+
+      loaded(session, page);
+
+      for (const message of early) apply(message);
+
+      listed = true;
+      early.length = 0;
+
+      // Everything else is asked for once the messages are on screen
+      yield* drawn;
 
       // The open work's repositories, which an agent's card is badged by as the left column's row is
       yield* works.changes().pipe(
@@ -1781,38 +1819,47 @@ export class Chat extends LitElement {
         Effect.forkScoped({ startImmediately: true }),
       );
 
-      listedWork(yield* works.list({ states: openWork }));
+      const ownWork =
+        session.owner.work === undefined
+          ? Effect.void
+          : Effect.option(works.get({ work: session.owner.work })).pipe(
+              Effect.tap((found) =>
+                Effect.sync(() => worked(Option.getOrUndefined(found))),
+              ),
+            );
 
-      const page = yield* Fiber.join(newest).pipe(
-        Effect.tapError(() => Effect.sync(() => unreachable(session))),
-      );
+      const openRepos = works
+        .list({ states: openWork })
+        .pipe(Effect.tap((items) => Effect.sync(() => listedWork(items))));
 
-      loaded(session, work, page);
-
-      for (const message of early) apply(message);
-
-      listed = true;
-      early.length = 0;
+      let next: Session | undefined;
 
       // The coordinator's sessions, which the agents this one started are among; what changed while they loaded goes over them
-      const all = yield* sessions.list({
-        coordinator: session.owner.coordinator,
+      const kindred = Effect.gen(function* () {
+        const all = yield* sessions.list({
+          coordinator: session.owner.coordinator,
+        });
+
+        family(all);
+
+        // What a waiting start became is asked for by its own id: it's under another coordinator when its own retired
+        next = (
+          waitingStart(id) ? yield* sessions.list({ replaces: id }) : all
+        ).find((each) => each.replaces === id);
+
+        // It may have launched before the changes were followed
+        if (waiting && next !== undefined) launched(next);
+
+        for (const each of earlyKin) kin(each);
+
+        kinListed = true;
+        earlyKin.length = 0;
       });
 
-      family(all);
-
-      // What a waiting start became is asked for by its own id: it's under another coordinator when its own retired
-      const next = (
-        waitingStart(id) ? yield* sessions.list({ replaces: id }) : all
-      ).find((each) => each.replaces === id);
-
-      // It may have launched before the changes were followed
-      if (waiting && next !== undefined) launched(next);
-
-      for (const each of earlyKin) kin(each);
-
-      kinListed = true;
-      earlyKin.length = 0;
+      yield* Effect.all([ownWork, openRepos, kindred], {
+        concurrency: "unbounded",
+        discard: true,
+      });
 
       if (following === undefined) {
         successor(next);
@@ -2634,7 +2681,7 @@ export class Chat extends LitElement {
         }
     }
 
-    const agents = `${transcript.older ?? ""}|${started.map((each) => `${each.id}@${each.at}`).join(",")}`;
+    const agents = `${transcript.older ?? ""}|${family === undefined}|${started.map((each) => `${each.id}@${each.at}`).join(",")}`;
 
     if (
       this.itemsOf?.messages !== transcript.messages ||
@@ -2665,13 +2712,23 @@ export class Chat extends LitElement {
       );
 
       // Each agent's card goes after the message that started it, or, for one
-      // no message names, after the last that had begun when it started
-      const placed = placeAgents(
-        messages.map((message) => DateTime.toEpochMillis(message.at)),
-        started,
-        transcript.older !== undefined,
-        startsOf(messages),
-      );
+      // no message names, after the last that had begun when it started. Until
+      // the sessions are listed, a message that started some keeps their place
+      const placed =
+        family === undefined
+          ? new Map(
+              messages.flatMap((message, index) =>
+                message.children === undefined
+                  ? []
+                  : [[index, message.children] as const],
+              ),
+            )
+          : placeAgents(
+              messages.map((message) => DateTime.toEpochMillis(message.at)),
+              started,
+              transcript.older !== undefined,
+              startsOf(messages),
+            );
 
       const agentsRow = (ids: ReadonlyArray<SessionId>): ReadonlyArray<Item> =>
         ids[0] === undefined ? [] : [{ key: `agents:${ids[0]}`, agents: ids }];
@@ -3279,6 +3336,8 @@ export class Chat extends LitElement {
 
   /** The agents the session started where one of them did: a card each, or a fold when there are many. */
   private agentRow(key: string, ids: ReadonlyArray<SessionId>) {
+    if (this.view.family === undefined) return waitingCards(ids.length);
+
     const cards = this.cardsOf(ids);
 
     return cards.length === 0
