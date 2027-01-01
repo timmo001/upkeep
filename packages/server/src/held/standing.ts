@@ -14,6 +14,7 @@ import {
   lastingKinds,
   mayLast,
   namedRepository,
+  whyNoLasting,
 } from "@upkeep/api/held/kinds";
 import { redactSecrets } from "@upkeep/api/held/redact";
 import type * as Log from "@upkeep/api/log/Service";
@@ -36,6 +37,9 @@ export interface Lasting {
   readonly action: string;
   /** The one its call names, else the session's. */
   readonly repository?: string | undefined;
+  readonly machine?: string | undefined;
+  /** Why there's no lasting answer, when there's none to offer. */
+  readonly why?: string | undefined;
   readonly workRepos: ReadonlyArray<string>;
   /** Every part as a kind, with `@` for a repository the call names. */
   readonly kinds?: ReadonlyArray<string> | undefined;
@@ -132,7 +136,13 @@ const exactOf = Effect.fnUntraced(function* (input: RecordedPermission) {
   )
     return undefined;
 
-  const here = relative(input.root?.replace(/(?<=.)\/+$/, ""));
+  // A checkout of no repository has nothing to compare by, so its full folder
+  const here = relative(
+    input.repository === undefined
+      ? undefined
+      : input.root?.replace(/(?<=.)\/+$/, ""),
+  );
+
   const session = directory.replace(/(?<=.)\/+$/, "");
 
   // Where it runs, in full: the same relative folder from two places isn't one
@@ -184,21 +194,32 @@ const exactOf = Effect.fnUntraced(function* (input: RecordedPermission) {
   };
 });
 
-/** Nothing when no lasting answer may be offered or matched for a request. */
+/**
+ * A request's lasting facts. One no lasting answer may be offered or matched
+ * for has only why.
+ */
 export const lastingOf = Effect.fnUntraced(function* (
   input: RecordedPermission,
 ) {
-  if (!mayLast(input)) return undefined;
-
   const named = namedRepository(input);
   const repository = named ?? input.repository;
-  const kinds = lastingKinds(input);
-  const exact = repository === undefined ? undefined : yield* exactOf(input);
 
-  return {
+  const facts = {
     action: redactSecrets(input.action),
     ...(repository !== undefined && { repository }),
+    machine: input.machine,
     workRepos: input.workRepos ?? [],
+  };
+
+  if (!mayLast(input))
+    return { ...facts, why: whyNoLasting(input) } satisfies Lasting;
+
+  const kinds = lastingKinds(input);
+  const exact = yield* exactOf(input);
+
+  return {
+    ...facts,
+    why: whyNoLasting(input),
     ...(kinds !== undefined &&
       kinds.length > 0 && {
         kinds: kinds.map((kind) =>
@@ -263,6 +284,13 @@ const detailOf = (match: string, action: string, also: string | undefined) => {
     : also;
 };
 
+/** An answer for one folder says which, as its label says only "this folder". */
+const folderDetail = (action: string, folder: string, machine: string) =>
+  `${(plain.get(action) ?? exactOnly).replace(
+    "the same folder",
+    () => `${code(folder)} on ${machine}`,
+  )}`;
+
 const workOf = ({ repository, workRepos }: Lasting) => {
   const work = unique(workRepos);
 
@@ -306,6 +334,21 @@ export const choicesFor = (lasting: Lasting | undefined) => {
       "allow-exact",
       `Always allow only ${code(shortened(exact.shown))} in ${repository}`,
       detailOf("exact", lasting.action, names?.also),
+    );
+
+  // With no repository, its folder is all there is to keep it to
+  if (
+    exact !== undefined &&
+    repository === undefined &&
+    lasting.machine !== undefined
+  )
+    offer(
+      before,
+      "allow-folder",
+      lasting.action === "external_directory"
+        ? `Always allow only reaching ${list(exact.resources.map(code))} from this folder`
+        : `Always allow only ${code(shortened(exact.shown))} in this folder`,
+      folderDetail(lasting.action, exact.folder, lasting.machine),
     );
 
   if (what === undefined) return { before, after };
@@ -354,13 +397,18 @@ interface Row {
   readonly held: string | null;
   readonly created_at: string;
   readonly used_at: string | null;
+  readonly machine: string | null;
 }
 
 const decode = Schema.decodeUnknownSync(StandingAnswer);
 
 const toStanding = (row: Row): StandingAnswer => {
   const kinds: ReadonlyArray<string> = JSON.parse(row.kinds);
-  const detail = detailOf(row.match, row.action, named(kinds).also);
+  const folder = row.reach === "folder";
+
+  const detail = folder
+    ? folderDetail(row.action, row.folder ?? "", row.machine ?? "")
+    : detailOf(row.match, row.action, named(kinds).also);
 
   return decode({
     id: row.id,
@@ -370,7 +418,9 @@ const toStanding = (row: Row): StandingAnswer => {
     ...(row.shown !== null && { shown: row.shown }),
     ...(row.resources !== null && { resources: JSON.parse(row.resources) }),
     ...(row.folder !== null && { folder: row.folder }),
-    reach: row.reach,
+    // A literal older dashboards don't know would lose them the whole list
+    reach: folder ? "repos" : row.reach,
+    ...(folder && { machine: row.machine }),
     ...(row.repos !== null && { repos: JSON.parse(row.repos) }),
     ...(row.owner !== null && { owner: row.owner }),
     label: row.label,
@@ -389,9 +439,14 @@ interface Saved {
   readonly answer: StandingAnswer;
 }
 
-/** Whether an answer is for the request's repository. */
-const reachesIt = (saved: Saved, repository: string | undefined) => {
-  const { reach, repos } = saved.answer;
+/** Whether an answer is for the request's repository, or for its folder's machine. */
+const reachesIt = (saved: Saved, lasting: Lasting) => {
+  const { reach, repos, machine } = saved.answer;
+  const { repository } = lasting;
+
+  // Its hash holds the folder, which another machine's can spell the same
+  if (machine !== undefined)
+    return repository === undefined && machine === lasting.machine;
 
   if (reach === "everywhere") return true;
 
@@ -404,7 +459,7 @@ const reachesIt = (saved: Saved, repository: string | undefined) => {
 
 /** Whether an answer in force lets a request through. */
 const covers = (saved: Saved, lasting: Lasting) => {
-  if (!reachesIt(saved, lasting.repository)) return false;
+  if (!reachesIt(saved, lasting)) return false;
 
   if (saved.answer.match === "exact") return saved.hash === lasting.exact?.hash;
 
@@ -479,24 +534,26 @@ export const make = (
     readonly held: string;
   }) {
     const { lasting, choice } = input;
-    const isExact = choice === "allow-exact";
+    const folder = choice === "allow-folder";
+    const isExact = folder || choice === "allow-exact";
     const id = yield* newId("standing");
     const at = DateTime.formatIso(yield* DateTime.now);
 
-    const repos =
-      choice === "allow-project" || isExact
+    const repos = folder
+      ? undefined
+      : choice === "allow-project" || isExact
         ? [lasting.repository]
         : choice === "allow-work"
           ? workOf(lasting)
           : undefined;
 
-    const reach = reaches.get(choice) ?? "repos";
+    const reach = folder ? "folder" : (reaches.get(choice) ?? "repos");
 
     const exact = isExact ? lasting.exact : undefined;
 
     yield* sql`INSERT INTO standing_answers (
       id, match, action, kinds, hash, shown, resources, folder, reach, repos,
-      owner, label, source, held, created_at
+      owner, label, source, held, created_at, machine
     ) VALUES (
       ${id}, ${isExact ? "exact" : "kind"}, ${lasting.action},
       ${JSON.stringify(isExact ? [] : (lasting.kinds ?? []))},
@@ -505,7 +562,8 @@ export const make = (
       ${exact?.folder ?? null}, ${reach},
       ${repos === undefined ? null : JSON.stringify(repos)},
       ${reach === "owner" ? (lasting.repository?.split("/").at(-2) ?? null) : null},
-      ${input.label}, ${input.from}, ${input.held}, ${at}
+      ${input.label}, ${input.from}, ${input.held}, ${at},
+      ${folder ? (lasting.machine ?? null) : null}
     )`.pipe(Effect.orDie);
 
     return id;

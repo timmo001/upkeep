@@ -465,21 +465,27 @@ what it covers before you give it:
   what gets written.
 - **Always allow only** this exact command or call in this repository, from the
   same folder of it: nothing longer and nothing different.
+- With no repository, such as in a scratch folder, **Always allow only** this
+  exact command or call in this folder, on that machine. The folder is named
+  under the label. A folder that's thrown away makes it worth little.
 - **Always allow** the kind in every repository of the work, when it spans more
   than one.
 - Below **Deny**, the kind in all of the owner's repositories, or everywhere.
+
+A card with no lasting answer to offer says why in one line.
 
 On the card, **Allow once** and **Deny** share one row right under the command,
 which stays at the foot while it would be out of view; the lasting answers
 follow, the two widest last. A row in **Decisions** and the menus keep them in
 **Always allow…**. A sign-in that isn't yours can't press a lasting answer, and
 the card says why. **Settings**, then **Saved answers**, lists what you've
-saved by what it covers (repositories, then an owner, then everywhere), with
+saved by what it covers (repositories, then an owner, then everywhere, and one
+folder's under that folder), with
 what each label leaves out, the whole command or call of an exact answer, when
 each was given and last used, and **Remove**.
 
-Upkeep keeps these answers itself and allows a covered request at once, on
-every machine, with no card. The permission log records each time one did. It
+Upkeep keeps these answers itself and allows a covered request at once, with no
+card, on every machine except where an answer is for one folder's. The permission log records each time one did. It
 never offers one for a request that's yours alone, one from a tool that says it
 always asks (`git.discard`, `git.push_with_lease`), one that would bring down Home
 Assistant, one reaching into a folder that holds sign-ins, a whole home folder,

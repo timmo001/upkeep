@@ -135,6 +135,7 @@ export const recordedLine = (answer: Answer | undefined) => {
  * and the answer keeps the one picked.
  */
 export const LastingChoice = Schema.Literals([
+  "allow-folder",
   "allow-project",
   "allow-exact",
   "allow-work",
@@ -164,9 +165,20 @@ export const isScriptStanding = (standing: string) =>
 /** What every surface says for a call a script's answer covered. */
 export const coveredByScript = "Covered by your answer for that script";
 
-/** What every lasting answer shares, for a card to say once. */
+/** What every answer for repositories shares, for a card to say once. */
 export const lastingScope =
   "A lasting answer covers every machine, until you remove it in Settings.";
+
+const everyMachine = new Set<string>([
+  "allow-project",
+  "allow-exact",
+  "allow-work",
+  "allow-owner",
+  "allow-everywhere",
+]);
+
+/** Whether a card's choice is one `lastingScope` speaks of. */
+export const coversEveryMachine = (choice: string) => everyMachine.has(choice);
 
 /** OpenCode's three replies to a permission. */
 export const PermissionReply = Schema.Literals(["once", "always", "reject"]);
@@ -712,7 +724,9 @@ export interface PullGathered extends Schema.Schema.Type<typeof PullGathered> {}
 /** Why a pull request can't be handed in as it is. */
 export class PullRefused extends Schema.TaggedError<PullRefused>()(
   "PullRefused",
-  { message: Schema.String },
+  {
+    message: Schema.String,
+  },
 ) {}
 
 /**
@@ -989,6 +1003,11 @@ export const PermissionContext = Schema.Struct({
    * on that card. The server sets it.
    */
   pull: Schema.optionalKey(Schema.Boolean),
+  /**
+   * The line a card with no lasting answer says why in, for a request that
+   * isn't the user's alone. The server sets it and drops any it's given.
+   */
+  noLasting: Schema.optionalKey(Schema.NonEmptyString),
   /** The GitHub repository of the session's folder, from its `origin`. */
   repository: Schema.optionalKey(RepoSlug),
 });
@@ -1163,6 +1182,12 @@ export const StandingAnswer = Schema.Struct({
   /** Where an `exact` answer's command runs, `.` for the checkout's folder. */
   folder: Schema.optionalKey(Schema.String),
   reach: Schema.Literals(["repos", "owner", "everywhere"]),
+  /**
+   * Set on an answer for one folder, which only that machine's requests from
+   * there get. Its `reach` is `repos` with none, as older dashboards know no
+   * other.
+   */
+  machine: Schema.optionalKey(MachineId),
   /** For `repos`. */
   repos: Schema.optionalKey(Schema.Array(RepoSlug)),
   /** For `owner`. */
@@ -1343,13 +1368,18 @@ export interface MarkSent extends Schema.Schema.Type<typeof MarkSent> {}
 
 export class HeldNotFound extends Schema.TaggedError<HeldNotFound>()(
   "HeldNotFound",
-  { held: HeldId },
+  {
+    held: HeldId,
+  },
 ) {}
 
 /** The first answer stands; a later one gets this, with the answer that stood. */
 export class AlreadyAnswered extends Schema.TaggedError<AlreadyAnswered>()(
   "AlreadyAnswered",
-  { held: HeldId, answer: Answer },
+  {
+    held: HeldId,
+    answer: Answer,
+  },
 ) {}
 
 /** An answer to an item that was superseded or withdrawn. */
@@ -1360,11 +1390,16 @@ export class HeldClosed extends Schema.TaggedError<HeldClosed>()("HeldClosed", {
 
 export class InvalidAnswer extends Schema.TaggedError<InvalidAnswer>()(
   "InvalidAnswer",
-  { held: HeldId, message: Schema.String },
+  {
+    held: HeldId,
+    message: Schema.String,
+  },
 ) {}
 
 /** The database refused a call. An error the caller gets, where a defect would drop its connection with every other call on it. */
 export class StoreFailed extends Schema.TaggedError<StoreFailed>()(
   "StoreFailed",
-  { message: Schema.String },
+  {
+    message: Schema.String,
+  },
 ) {}

@@ -1344,6 +1344,7 @@ export const permissionCard = (context: PermissionContext, card: Card) => {
     ...(context.truncated === undefined ? [] : [context.truncated, ""]),
     `Stopped: ${literal(context.sessionTitle)} is waiting on this permission`,
     ...(card.stakes === undefined ? [] : [`Stakes: ${card.stakes}`]),
+    ...(context.noLasting === undefined ? [] : ["", context.noLasting]),
     "",
     ...details,
     ...card.choices.map((choice) => `- [ ] ${choice}`),

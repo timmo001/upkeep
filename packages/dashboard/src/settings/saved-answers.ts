@@ -42,6 +42,9 @@ const names = new Intl.ListFormat("en-GB");
 
 /** What an answer is listed under: its repositories, its owner or everywhere. */
 const under = (answer: StandingAnswer) => {
+  if (answer.machine !== undefined)
+    return `In ${answer.folder} on ${answer.machine}`;
+
   if (answer.reach === "everywhere") return "Everywhere";
 
   return answer.reach === "owner"
@@ -183,11 +186,7 @@ export class SavedAnswers extends Sheet {
         }
         <p class="muted">
           Given ${when(answer.at)},
-          ${
-            answer.used === undefined
-              ? "not used yet"
-              : `last used ${when(answer.used)}`
-          }
+          ${answer.used === undefined ? "not used yet" : `last used ${when(answer.used)}`}
         </p>
         ${
           cut

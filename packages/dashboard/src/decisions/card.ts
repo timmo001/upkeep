@@ -34,6 +34,7 @@ import {
   type Held,
   type InboxPayload,
   lastingScope,
+  coversEveryMachine,
   scriptChoice,
   type PermissionScope,
   type TheirReason,
@@ -126,7 +127,10 @@ export const whoHasIt = (
   if (withCoordinator !== undefined) {
     const until = new Date(
       DateTime.toEpochMillis(withCoordinator.until),
-    ).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    ).toLocaleTimeString([], {
+      hour: "2-digit",
+      minute: "2-digit",
+    });
 
     return `${nameOf(withCoordinator.coordinator)} has this until ${until}. You can answer it now.`;
   }
@@ -657,17 +661,30 @@ export class HeldCard extends LitElement {
       </gw-row>
       ${listed ? nothing : warning}
       ${
+        item.permission?.noLasting === undefined
+          ? nothing
+          : html`<p class="scope" data-no-lasting>
+              ${item.permission.noLasting}
+            </p>`
+      }
+      ${
         widening || scripted
           ? html`<gw-row class="answers">
               ${scriptAnswer(item, host)}
               ${
                 widening
                   ? html`${lastingAnswers(item, host)}
-                      <p class="scope">
-                        ${before}<a href="/?sheet=settings&section=answers"
-                          >Settings</a
-                        >${after}
-                      </p>`
+                    ${
+                      item.choices.some((choice) =>
+                        coversEveryMachine(choice.id),
+                      )
+                        ? html`<p class="scope">
+                            ${before}<a href="/?sheet=settings&section=answers"
+                              >Settings</a
+                            >${after}
+                          </p>`
+                        : nothing
+                    }`
                   : nothing
               }
             </gw-row>`
@@ -916,11 +933,7 @@ export class HeldCard extends LitElement {
       const inReview = settleOf(item, recommended.id)?.kind === "review";
 
       return html`<div
-        class=${
-          reviewOf(item) === undefined
-            ? "recommended"
-            : "recommended reviewable"
-        }
+        class=${reviewOf(item) === undefined ? "recommended" : "recommended reviewable"}
         data-recommendation
       >
         <span class="which" data-recommended-label
@@ -987,9 +1000,7 @@ export class HeldCard extends LitElement {
       id === generalCoordinator ? "General" : this.name,
     );
 
-    return html`${
-      who === undefined ? nothing : html`<p class="who" data-who>${who}</p>`
-    }
+    return html`${who === undefined ? nothing : html`<p class="who" data-who>${who}</p>`}
     ${
       item.permission?.required === true
         ? html`<p class="who" data-listed>

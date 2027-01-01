@@ -2222,6 +2222,31 @@ export const mayLast = (request: KindRequest) => {
   return reloadLine(request) || !mayBringDown(request);
 };
 
+/**
+ * Why a request that isn't the user's alone has no lasting answer, as a card
+ * finishes "there's no …:".
+ */
+export const whyNoLasting = (request: KindRequest) => {
+  const { action } = request;
+
+  if (request.save?.length === 0) return "it's set to ask every time";
+
+  if (pushesElsewhere(request))
+    return "it might push somewhere other than this project";
+
+  if (action === "external_directory")
+    return mayLast(request)
+      ? "Upkeep can't tell exactly what's asked"
+      : "that folder holds sign-ins or too much of the machine";
+
+  if (!mayLast(request))
+    return "it isn't plain enough to be sure it's harmless to Home Assistant or your list";
+
+  return action === "edit" || action === "write" || action === "patch"
+    ? "a file's name doesn't say what gets written to it"
+    : "Upkeep can't tell exactly what's asked";
+};
+
 // Lasting answers
 
 /** The only redirects that write nothing and read nothing. */

@@ -90,4 +90,6 @@ export const columns: ReadonlyArray<Column> = [
   { table: "held", name: "with_coordinator", type: "TEXT" },
   { table: "held", name: "ask_user_at", type: "TEXT" },
   { table: "held", name: "passed_on", type: "TEXT" },
+  // The one machine an answer for a folder is for
+  { table: "standing_answers", name: "machine", type: "TEXT" },
 ];

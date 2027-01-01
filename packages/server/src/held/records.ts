@@ -60,6 +60,8 @@ const isLasting = Schema.is(
   Schema.Struct({
     action: Schema.String,
     repository: Schema.optional(Schema.String),
+    machine: Schema.optional(Schema.String),
+    why: Schema.optional(Schema.String),
     workRepos: Schema.Array(Schema.String),
     kinds: Schema.optional(Schema.Array(Schema.String)),
     exact: Schema.optional(
@@ -321,7 +323,10 @@ export const make = (sql: SqlClient.SqlClient) => {
       ) {
         yield* Effect.logError(
           "A permission record can't be read, so it's the user's alone",
-          { session: row.session, request: row.request },
+          {
+            session: row.session,
+            request: row.request,
+          },
         );
 
         yield* sql`UPDATE permission_records SET required = 1, lasting = NULL

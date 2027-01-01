@@ -60,6 +60,7 @@ const pickOf = (answer: Reaching) => answer.picked ?? answer.choice;
 const widths = [
   "allow-once",
   "allow-always",
+  "allow-folder",
   "allow-exact",
   "allow-project",
   "allow-work",

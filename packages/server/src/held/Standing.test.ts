@@ -378,7 +378,10 @@ test("limit 3: always is that kind in the project, only is the exact command, wi
   for (const extra of [{ permission }, {}]) {
     const once = await inbox(outside(), extra);
 
-    expect(once).toContain("- [ ] Allow once\n- [ ] Deny\n");
+    // A folder's answer is for one machine, so nothing says every machine
+    expect(once).toContain(
+      "- [ ] Allow once\n- [ ] Always allow only `make all` in this folder",
+    );
     expect(once).not.toContain("Stakes:");
   }
 });
@@ -1061,4 +1064,90 @@ test("no secret is written to the database or shown on a label", async () => {
   expect(result.again).toEqual([result.shelled?.id]);
   expect(result.rows).not.toContain(secret);
   expect(result.rows).not.toContain("hunter2");
+});
+
+/** An agent in a scratch folder, which no repository is known for. */
+const folder = "/tmp/opencode/music-four/bs";
+
+const piped =
+  "ffmpeg -hide_banner -i a.wav -af astats -f null - 2>&1 | grep -E 'RMS|Peak'";
+
+const scratch = (command: string, extra: Partial<Asked> = {}): Asked => ({
+  ...Struct.omit(shell(command), ["root", "repository", "pushRepository"]),
+  directory: folder,
+  workdir: folder,
+  workRepos: [app, lib],
+  ...extra,
+});
+
+/** What a worker sends to be drawn on the card. */
+const drawn = (asked: Asked): NonNullable<NewHeld["permission"]> => ({
+  id: asked.request,
+  sentence: "Do it",
+  tool: asked.action,
+  code: "",
+  language: "text",
+  sessionTitle: "Work",
+  machine: "desk",
+  action: asked.action,
+  resources: asked.resources,
+});
+
+test("with no repository, the exact command lasts for that folder on that machine and nothing else", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const { card } = yield* ask(scratch(piped));
+      const saved = yield* save(scratch(piped), "allow-folder");
+
+      return {
+        card,
+        saved,
+        covered: yield* covering([
+          scratch(piped),
+          scratch(piped, { machine: machine("laptop") }),
+          scratch(piped, { directory: `${folder}/x`, workdir: `${folder}/x` }),
+          scratch(`${piped} -c`),
+          shell(piped, { directory: folder, workdir: folder, root: folder }),
+        ]),
+      };
+    }),
+  );
+
+  const choice = result.card.choices.find((each) => each.id === "allow-folder");
+
+  expect(choice?.label).toStartWith("Always allow only `ffmpeg ");
+  expect(choice?.label).toEndWith("` in this folder");
+  expect(choice?.detail).toBe(
+    `Only these exact words, from \`${folder}\` on desk.`,
+  );
+  expect(result.saved.detail).toBe(choice?.detail);
+  expect(result.saved.machine).toBe(machine("desk"));
+  expect(result.saved.reach).toBe("repos");
+  expect(result.covered).toEqual([
+    result.saved.id,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+  ]);
+});
+
+test("a card with no lasting answer says why, and one with an answer doesn't", async () => {
+  const edit = scratch("", { action: "edit", resources: ["a.ts"] });
+  const none = Struct.omit(edit, ["command"]);
+
+  const result = await run(
+    Effect.gen(function* () {
+      const without = yield* ask(none, { permission: drawn(none) });
+      const asked = scratch(piped);
+      const offered = yield* ask(asked, { permission: drawn(asked) });
+
+      return { without: without.card, offered: offered.card };
+    }),
+  );
+
+  expect(result.without.permission?.noLasting).toBe(
+    `No "Always allow" or "Allow for" here: a file's name doesn't say what gets written to it.`,
+  );
+  expect(result.offered.permission?.noLasting).toBeUndefined();
 });

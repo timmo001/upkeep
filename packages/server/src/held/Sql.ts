@@ -29,6 +29,7 @@ import {
   type SettledPermission,
   type Recorder,
   isLasting,
+  coversEveryMachine,
   lastingScope,
   scriptChoice,
   type LastingChoice,
@@ -269,7 +270,7 @@ const inboxBody = (held: Held, reviewNotes?: string, heldBecause?: string) => {
   // The Inbox's form has no line under the choices, so it goes above them
   const stakes =
     held.kind === "permission" &&
-    held.choices.some((choice) => isLasting(choice.id))
+    held.choices.some((choice) => coversEveryMachine(choice.id))
       ? lastingScope
       : undefined;
 
@@ -540,11 +541,16 @@ export const layerSql = Layer.effectContext(
                   input.kind === "permission" && prompt !== undefined
                     ? encodeContext(
                         hideSecrets({
-                          ...Struct.omit(prompt, ["reason"]),
+                          ...Struct.omit(prompt, ["reason", "noLasting"]),
                           ...(!vouched && {
                             required: true,
                             ...(why !== undefined && { reason: why }),
                           }),
+                          ...(permission &&
+                            vouched &&
+                            before.length + after.length === 0 && {
+                              noLasting: `No "Always allow" or "Allow for" here: ${request?.lasting?.why ?? "Upkeep can't tell exactly what's asked"}.`,
+                            }),
                         }),
                       )
                     : undefined;
@@ -841,7 +847,9 @@ export const layerSql = Layer.effectContext(
           yield* note(
             held,
             `${held.title}: allowed by your lasting answer: ${found.label}`,
-            { notable: true },
+            {
+              notable: true,
+            },
           );
         }
       }),
