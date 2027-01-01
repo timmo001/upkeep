@@ -4,6 +4,7 @@
  * never covers the result.
  */
 import { expect, test } from "bun:test";
+import type { Schema } from "effect";
 import {
   countedKind,
   lastingKinds,
@@ -403,6 +404,32 @@ test("an entity's settings are one kind, whichever entity", () => {
   expect(countedKind(request)).toBe(
     "home-assistant.config__update_entity_settings",
   );
+});
+
+test("reloading one integration is one kind, whichever integration", () => {
+  for (const server of ["home-assistant", "homeassistant"]) {
+    const request = (input?: Record<string, Schema.Json>) => ({
+      action: `${server}_config__reload_config_entry`,
+      resources: ["*"],
+      input,
+    });
+
+    expect(lastingKinds(request({ entry_id: "hue:8K2M" }))).toEqual([
+      `${server}.config__reload_config_entry`,
+    ]);
+
+    for (const input of [
+      undefined,
+      {},
+      { entry_id: "" },
+      { entry_id: "all" },
+      { entry_id: ["hue:8K2M", "xbox:0d0d"] },
+      { entry_id: "hue:8K2M,xbox:0d0d" },
+      { entry_id: "hue:8K2M", entity_id: "light.porch" },
+      { entry_id: "hue:8K2M", area_id: "porch" },
+    ])
+      expect(lastingKinds(request(input))).toBeUndefined();
+  }
 });
 
 test("a folder is the one asked, unless it could hold sign-ins", () => {

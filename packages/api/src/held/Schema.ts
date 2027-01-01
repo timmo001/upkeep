@@ -884,11 +884,6 @@ export interface PermissionRefs extends Schema.Schema.Type<
   typeof PermissionRefs
 > {}
 
-/**
- * What a permission prompt asks, as facts from OpenCode and Upkeep, with
- * secrets already hidden. The worker reads what the prompt and its session
- * say; the server adds names and the piece of work.
- */
 /** Why a request is the user's alone: what its card says. */
 export const TheirReason = Schema.Literals([
   "listed",
@@ -902,6 +897,11 @@ export const TheirReason = Schema.Literals([
 
 export type TheirReason = typeof TheirReason.Type;
 
+/**
+ * What a permission prompt asks, as facts from OpenCode and Upkeep, with
+ * secrets already hidden. The worker reads what the prompt and its session
+ * say; the server adds names and the piece of work.
+ */
 export const PermissionContext = Schema.Struct({
   /** OpenCode's permission id, which ties the item to its prompt. Never shown. */
   id: Schema.NonEmptyString,

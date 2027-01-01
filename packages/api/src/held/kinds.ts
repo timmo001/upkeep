@@ -2824,8 +2824,15 @@ const lastingTools = new Map(
   }).map(([tool, keys]) => [tool, new Set(keys.split(" "))]),
 );
 
-/** MCP tools with a lasting kind: disabling or renaming an entity has none. */
+/**
+ * MCP tools with a lasting kind: disabling or renaming an entity has none. A
+ * reload is here for one entry alone, as `mayLast` turns the rest away.
+ */
 const lastingMcpTools = new Map([
+  ...["home-assistant", "homeassistant"].map(
+    (server) =>
+      [`${server}.config__reload_config_entry`, new Set(["entry_id"])] as const,
+  ),
   [
     "home-assistant.config__update_entity_settings",
     new Set(
