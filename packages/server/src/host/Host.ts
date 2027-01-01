@@ -24,6 +24,7 @@ import { RpcSerialization, RpcServer } from "effect/rpc";
 import * as BackupsHttp from "../backups/Http.ts";
 import * as HomeHttp from "../home/Http.ts";
 import * as ChannelHttp from "../machines/Http.ts";
+import * as MarksHttp from "../marks/Http.ts";
 import * as MovesHttp from "../moves/Http.ts";
 import * as PairingHttp from "../pairing/Http.ts";
 import * as PullRequestsHttp from "../pull-requests/Http.ts";
@@ -89,6 +90,7 @@ export const layer = HttpRouter.serve(
     PairingHttp.routes,
     BackupsHttp.route,
     RepositoriesHttp.route,
+    MarksHttp.routes,
     PullRequestsHttp.routes,
     SidebarHttp.routes,
     RequestsHttp.routes,

@@ -53,6 +53,9 @@ covered in [GitHub events](/events).
 | `POST /api/pairing/complete`         | Completes one, with no token, since the caller has none                                  |
 | `DELETE /api/tokens/self`            | Revokes the token it's called with, for a `home-assistant` or `light` token              |
 | `GET /api/backups/<id>`              | Downloads a backup, with a dashboard, CLI or worker token                                |
+| `GET /api/repositories`              | The repositories `dot` lists, with a dashboard, CLI or worker token                      |
+| `GET /api/marks`                     | Every [project's mark](#project-marks), with a dashboard, CLI or worker token            |
+| `GET /api/marks/icons?text=<text>`   | Up to 40 icons matching a name or alias, with a dashboard, CLI or worker token           |
 | `POST /api/requests`                 | Sends a Just ask message, with a light, `home-assistant`, dashboard or CLI token         |
 | `POST /api/requests/files`           | Takes a file as the body, `?name=`, with a light, dashboard, CLI or plugin token         |
 | `GET /api/requests/files/<id>`       | Sends a file back, to whoever may see it                                                 |
@@ -63,6 +66,40 @@ covered in [GitHub events](/events).
 | `GET /*`                             | The dashboard's files, else 404                                                          |
 
 Old dashboard paths are not redirected: the dashboard is [one page](/dashboard).
+
+### Project marks
+
+Each repository and coordinator has a mark, which `GET /api/marks` lists by its
+`owner/name` or coordinator id, for every followed repository, every one `dot`
+knows and every coordinator. A mark is the first of:
+
+1. A logo from the repository's checkout on the server's machine:
+   `docs/public/logo-light.svg` with `logo-dark.svg`, else
+   `docs/public/favicon.svg`, or the image `logo` names. A coordinator has the
+   logo of the repository with its own name.
+2. An icon from Material Design Icons:[^mdi] the one `icon` names, else, for a
+   repository only, one a word of its name is the name or alias of, the last
+   word first, that no other project has. A suggested icon is never saved.
+3. Neither, for two letters.
+
+Its colour is `magenta`, `sky`, `teal`, `blue`, `lime`, `yellow`, `violet` or
+`slate`, with a value for a light background, a dark one and a lamp. A
+repository has its coordinator's, by remit, unless it sets its own. With none
+set it's `slate`, which has no lamp value.
+
+The `marks` setting is keyed by repository or coordinator id, each with an
+optional `icon`, `colour` and `logo`, a path inside the checkout. A save that
+leaves `marks` out keeps it, and `null` clears it.
+
+A logo is sent as a `data:` address, so it has no address of its own. It must be
+inside the checkout after links are followed, be an SVG, PNG, WebP or ICO by
+extension and content, and at most 256 KB. Anything else is no logo, with one
+line in the server's log. The list has an `ETag`.
+
+[^mdi]:
+    [Material Design Icons](https://pictogrammers.com/library/mdi/) by
+    Pictogrammers and its contributors, from `@mdi/js` and `@mdi/svg`, under
+    the [Pictogrammers Free License](https://pictogrammers.com/docs/general/license/).
 
 ### Work time
 
@@ -509,6 +546,7 @@ They apply at once.
 | Answered by                | The coordinator that answers your messages on Just ask, light users and speakers. General when none is picked                                                                                    |
 | Your Home Assistant person | Optional. Says whether you're home when you write on Just ask                                                                                                                                    |
 | Speakers for replies       | The Home Assistant satellites a reply to a light user who is home is announced on, from 08:00 to 21:00. None                                                                                     |
+| Project marks              | The icon, colour and logo set for a repository or a coordinator, as `marks`. None. See [project marks](#project-marks)                                                                           |
 
 Nothing picks a model for another: each role's models come from the models
 setting, and a session starts on the first of its list. Settings also holds each

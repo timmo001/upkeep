@@ -17,6 +17,8 @@
   "dependencies": {
     "@effect/platform-bun": "4.2.3",
     "@effect/sql-sqlite-bun": "4.2.3",
+    "@mdi/js": "7.4.47",
+    "@mdi/svg": "7.4.47",
     "@plannotator/sem-jiff": "0.2.6",
     "@timmo001/effect-gh": "1.1.0",
     "@timmo001/effect-triage": "0.30.0",

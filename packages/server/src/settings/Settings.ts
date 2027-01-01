@@ -136,6 +136,7 @@ export const make = Effect.gen(function* () {
       coordinatorMachine = previous.coordinatorMachine ?? null,
       homeCoordinator = previous.homeCoordinator ?? null,
       loadLimits: saved = previous.loadLimits ?? null,
+      marks = previous.marks ?? null,
       ...rest
     } = input;
 
@@ -163,6 +164,7 @@ export const make = Effect.gen(function* () {
       ...(coordinatorMachine !== null && { coordinatorMachine }),
       ...(homeCoordinator !== null && { homeCoordinator }),
       ...(loadLimits !== null && { loadLimits }),
+      ...(marks !== null && { marks }),
     };
 
     yield* write("settings", Schema.encodeSync(settingsJson)(next));

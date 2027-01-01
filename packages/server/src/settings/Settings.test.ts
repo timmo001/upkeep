@@ -98,11 +98,16 @@ test("settings read back as set, and a change writes one notable system row nami
   ]);
 });
 
-test("a save that leaves out who answers, where coordinators run or the load limits keeps them, and null clears them", async () => {
+test("a save that leaves out who answers, where coordinators run, the load limits or the marks keeps them, and null clears them", async () => {
   const loadLimits = {
     full: { memory: 60, swap: 40 },
     stressed: { memory: 80, swap: 70 },
     loadMultiple: 2,
+  };
+
+  const marks = {
+    "acme/kettle": { icon: "kettle", colour: "teal" as const },
+    general: { logo: "art/mark.svg" },
   };
 
   const saved = await run(
@@ -115,6 +120,7 @@ test("a save that leaves out who answers, where coordinators run or the load lim
           homeCoordinator: CoordinatorId.make("upkeep"),
           coordinatorMachine: MachineId.make("desk"),
           loadLimits,
+          marks,
         }),
       );
 
@@ -126,6 +132,7 @@ test("a save that leaves out who answers, where coordinators run or the load lim
           homeCoordinator: null,
           coordinatorMachine: null,
           loadLimits: null,
+          marks: null,
         }),
       );
 
@@ -137,6 +144,7 @@ test("a save that leaves out who answers, where coordinators run or the load lim
     homeCoordinator: "upkeep",
     coordinatorMachine: "desk",
     loadLimits,
+    marks,
   });
   expect(saved.cleared).toEqual(saved.before);
 });

@@ -48,6 +48,7 @@ import * as InboxReports from "../inbox/reports.ts";
 import * as Live from "../live/Live.ts";
 import * as Log from "../log/Sql.ts";
 import * as Machines from "../machines/Sql.ts";
+import * as Marks from "../marks/Marks.ts";
 import * as Moves from "../moves/Sql.ts";
 import * as Packs from "../moves/Packs.ts";
 import * as Snapshots from "../moves/Snapshots.ts";
@@ -132,6 +133,7 @@ const services = Layer.mergeAll(
   Enrich.layer,
   Sidebar.layerSql,
   Requests.layerSql,
+  Marks.layer,
 ).pipe(Layer.provideMerge(base));
 
 export const layer = Rpc.handlers.pipe(Layer.provideMerge(services));

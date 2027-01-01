@@ -6,6 +6,7 @@
  */
 import { Effect, Schema, SchemaGetter, Struct } from "effect";
 import { CoordinatorId, Instant, MachineId, RepoSlug } from "../ids.ts";
+import { ColourName } from "../marks.ts";
 import { Profile, Role } from "../sessions/Schema.ts";
 
 /** The generation the rebuild's baseline writes. Legacy stores have none. */
@@ -75,6 +76,22 @@ export const resolveLoadLimits = (limits: LoadLimits = defaultLoadLimits) =>
     minFreeDiskGb: limits.minFreeDiskGb ?? defaultMinFreeDiskGb,
   });
 
+/** What's set for one project's mark; what's left out is found or falls back. */
+export const ProjectMark = Schema.Struct({
+  /** A Material Design Icons name. */
+  icon: Schema.optionalKey(Schema.NonEmptyString),
+  colour: Schema.optionalKey(ColourName),
+  /** An image in the repository's checkout, from its root. */
+  logo: Schema.optionalKey(Schema.NonEmptyString),
+});
+
+export interface ProjectMark extends Schema.Schema.Type<typeof ProjectMark> {}
+
+/** By repository slug or coordinator id. */
+export const Marks = Schema.Record(Schema.NonEmptyString, ProjectMark);
+
+export type Marks = typeof Marks.Type;
+
 /** Settings he can change. Every time and rule is a setting, never hard-coded. */
 export const Settings = Schema.Struct({
   decisionCheck: Schema.Struct({
@@ -103,6 +120,8 @@ export const Settings = Schema.Struct({
   loadLimits: Schema.optionalKey(LoadLimits),
   /** The Herdr connector's optional terminal opener. */
   terminalOpener: Schema.optionalKey(Schema.String),
+  /** What's set for projects' marks. */
+  marks: Schema.optionalKey(Marks),
   /** The Herdr workspace each coordinator's visible sessions open in. */
   herdrSpaces: Schema.Record(CoordinatorId, Schema.NonEmptyString),
   /** Coordinators whose fresh session is due after this many days. */
@@ -131,14 +150,15 @@ export interface Settings extends Schema.Schema.Type<typeof Settings> {}
 
 /**
  * What a save sends: the whole settings, except that `coordinatorMachine`,
- * `homeCoordinator` and `loadLimits` keep what's stored when left out, so a
- * client that doesn't know one can't clear it. `null` clears one.
+ * `homeCoordinator`, `loadLimits` and `marks` keep what's stored when left
+ * out, so a client that doesn't know one can't clear it. `null` clears one.
  */
 export const SettingsSave = Schema.Struct({
   ...Settings.fields,
   coordinatorMachine: Schema.optionalKey(Schema.NullOr(MachineId)),
   homeCoordinator: Schema.optionalKey(Schema.NullOr(CoordinatorId)),
   loadLimits: Schema.optionalKey(Schema.NullOr(LoadLimits)),
+  marks: Schema.optionalKey(Schema.NullOr(Marks)),
 });
 
 export interface SettingsSave extends Schema.Schema.Type<typeof SettingsSave> {}
