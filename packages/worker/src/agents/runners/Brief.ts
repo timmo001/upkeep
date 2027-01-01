@@ -55,16 +55,20 @@ const decodedSize = (base64: string) =>
 const withoutData = (value: Fields): Fields | undefined => {
   const { uri, data, ...rest } = value;
 
-  if (Predicate.isString(uri) && uri.startsWith("data:"))
+  const typed =
+    Predicate.isString(value["mime"]) || Predicate.isString(value["mediaType"]);
+
+  if (Predicate.isString(uri) && uri.startsWith("data:")) {
+    // Where the part names no type, only the address says what it is
+    const mime = typed ? undefined : /^data:([^;,]+)/.exec(uri)?.[1];
+
     return Object.assign(rest, {
+      ...(mime !== undefined && { mime }),
       size: decodedSize(uri.slice(uri.indexOf(",") + 1)),
     });
+  }
 
-  if (
-    Predicate.isString(data) &&
-    (Predicate.isString(value["mime"]) ||
-      Predicate.isString(value["mediaType"]))
-  )
+  if (Predicate.isString(data) && typed)
     return Object.assign(rest, {
       ...(uri !== undefined && { uri }),
       size: decodedSize(data),

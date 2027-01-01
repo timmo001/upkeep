@@ -486,6 +486,12 @@ test("brief cuts a long result, a long input and a picture's data, and leaving i
         mime: "image/png",
         uri: `data:image/png;base64,${picture}`,
       },
+      // Only its address says it's a picture
+      {
+        type: "file",
+        name: "bare.png",
+        uri: `data:image/png;base64,${picture}`,
+      },
     ],
   };
 
@@ -518,6 +524,7 @@ test("brief cuts a long result, a long input and a picture's data, and leaving i
         content: [
           { type: "text", text: ends, size },
           { type: "file", name: "shot.png", mime: "image/png", size: 360 },
+          { type: "file", name: "bare.png", mime: "image/png", size: 360 },
         ],
       },
     },
