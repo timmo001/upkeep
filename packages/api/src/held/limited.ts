@@ -535,7 +535,8 @@ const placed = words(
 
 /** These run what the hooks and settings of the folder they act in say. */
 const needsTrust = words(
-  "git.add git.switch git.stash_push git.stash_apply dot.git_commit",
+  "gh.pr_checkout git.add git.fetch git.switch git.worktree_add " +
+    "git.stash_push git.stash_apply dot.git_commit",
 );
 
 /** Input that has such a call overwrite, drop, rewrite or push. */

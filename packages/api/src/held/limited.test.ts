@@ -409,7 +409,10 @@ test("what runs a folder's hooks only in the agent's own or a tracked one", () =
   const stranger = { workdir: "/home/someone/files" };
 
   for (const action of [
+    "gh.write pr_checkout 5",
     "git.write add",
+    "git.write fetch",
+    "git.write worktree_add ../b",
     "git.write switch a",
     "git.write stash_push",
     "git.write stash_apply",
