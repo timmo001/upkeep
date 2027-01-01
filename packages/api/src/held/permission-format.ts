@@ -5,7 +5,7 @@
  * isn't in those is left out.
  */
 import { Option, Schema } from "effect";
-import { runsAnother } from "./kinds.ts";
+import { mcpScriptTool } from "./kinds.ts";
 import { codeSpans } from "./code-spans.ts";
 import { linked, remoteChat, threadLinks } from "./links.ts";
 import { redactSecrets } from "./redact.ts";
@@ -347,17 +347,13 @@ const shellAsked = (
   };
 };
 
-/** A script's calls that are still going. */
-const runningCalls = (part: Part) =>
-  Option.match(callsOf(part.state.metadata), {
+/** The running call an `execute` script is waiting on, only when one is plainly it. */
+const runningCall = (request: Prompt, part: Part) => {
+  const running = Option.match(callsOf(part.state.metadata), {
     onNone: () => [],
     onSome: (found) =>
       found.toolCalls.filter((call) => call.status === "running"),
   });
-
-/** The running call an `execute` script is waiting on, only when one is plainly it. */
-const runningCall = (request: Prompt, part: Part) => {
-  const running = runningCalls(part);
 
   if (running.length <= 1) return running[0];
 
@@ -565,36 +561,29 @@ const pullAsked = (call: PermissionCall): Found => {
 const cut = /\u2026 \[\d+ more chars\]"/;
 
 /**
- * What an MCP tool's request says it was given: that one call's input, whole,
- * where a script's record of its calls is capped and doesn't say which asked.
+ * The one call a request itself says it's for, with its whole input, as
+ * OpenCode sends for MCP tools. A script's record of its calls is written late,
+ * capped and doesn't say which asked, so it never stands in for this.
  */
-const sentInput = (request: Prompt, tool: string) =>
-  request.action === tool.replace(".", "_") &&
-  request.resources.length === 1 &&
-  request.resources[0] === "*"
-    ? request.metadata?.input
-    : undefined;
+const sentCall = (request: Prompt) => {
+  const tool = mcpScriptTool(request.action);
+  const input = request.metadata?.input;
 
-/** The call a script's request is from, with the best of its input. */
-const scriptCall = (request: Prompt, part: Part) => {
-  const named = runningCalls(part).find((call) =>
-    isNamed(request.action, call.tool),
-  );
-
-  const sent = named === undefined ? undefined : sentInput(request, named.tool);
-
-  return named === undefined || sent === undefined
-    ? runningCall(request, part)
-    : { ...named, input: sent };
+  return tool === undefined ||
+    input === undefined ||
+    request.resources.length !== 1 ||
+    request.resources[0] !== "*"
+    ? undefined
+    : { tool, input };
 };
 
-/** Whether a request came from a script of tool calls. */
-export const fromScript = (request: Prompt, messages: ReadonlyArray<Spoken>) =>
-  pendingPart(request, messages)?.name === "execute";
+/** The call a script's request is from: its own word first. */
+const scriptCall = (request: Prompt, part: Part) =>
+  sentCall(request) ?? runningCall(request, part);
 
 /**
  * What an answer for the rest of a script needs, only when the script is still
- * running, the call that asked is certain and all of its input was read.
+ * running and the request has all of its own input.
  */
 export const scriptedCall = (
   request: Prompt,
@@ -605,30 +594,11 @@ export const scriptedCall = (
   if (part?.name !== "execute" || part.state.status !== "running")
     return undefined;
 
-  const running = runningCalls(part);
+  const call = sentCall(request);
 
-  const named = running.filter((call) => isNamed(request.action, call.tool));
-  const [call] = named;
-
-  // `a.b_c` and `a_b.c` ask under one name
-  if (call === undefined || named.some((each) => each.tool !== call.tool))
-    return undefined;
-
-  const sent = sentInput(request, call.tool);
-
-  // A script's record doesn't say which call asked, so with two of a tool, or
-  // one that runs others, the input could be another's
-  if (
-    sent === undefined &&
-    (named.length > 1 || running.some((each) => runsAnother(each.tool)))
-  )
-    return undefined;
-
-  const input = sent ?? call.input;
-
-  return input === undefined || cut.test(JSON.stringify(input))
+  return call === undefined || cut.test(JSON.stringify(call.input))
     ? undefined
-    : { tool: call.tool, input };
+    : call;
 };
 
 /** What `calledWith` found. */

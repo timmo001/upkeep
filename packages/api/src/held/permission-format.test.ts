@@ -555,15 +555,10 @@ const running = (name: string, state: Record<string, Schema.Json>) => [
 test("what's sent for an answer for the rest of a script is certain, or nothing", () => {
   const request = {
     id: "per_1",
-    action: "gh.write pr_close 5",
-    resources: ["gh_pr_close 5"],
+    action: "home-assistant_zone__update_zone",
+    resources: ["*"],
+    metadata: { input: { zone_id: "shed" } },
     source: { id: "prt_1" },
-  };
-
-  const close = {
-    tool: "gh.pr_close",
-    status: "running",
-    input: { number: 5 },
   };
 
   const script = (
@@ -576,20 +571,59 @@ test("what's sent for an answer for the rest of a script is certain, or nothing"
       metadata: { toolCalls },
     });
 
-  expect(scriptedCall(request, script([close]))).toEqual({
-    tool: "gh.pr_close",
-    input: { number: 5 },
+  expect(scriptedCall(request, script([]))).toEqual({
+    tool: "home-assistant.zone__update_zone",
+    input: { zone_id: "shed" },
   });
 
+  expect([
+    // Over, and cut
+    scriptedCall(request, script([], "completed")),
+    scriptedCall(
+      { ...request, metadata: { input: "a\u2026 [3 more chars]" } },
+      script([]),
+    ),
+  ]).toEqual([undefined, undefined]);
+});
+
+test("a record of calls that lags behind never stands in for a request's own input", () => {
+  // The record still shows the call before the one that asks
+  const behind = (tool: string) =>
+    running("execute", {
+      status: "running",
+      input: { code: "" },
+      metadata: {
+        toolCalls: [{ tool, status: "running", input: { number: 1 } }],
+      },
+    });
+
+  const mcp = {
+    id: "per_2",
+    action: "home-assistant_zone__update_zone",
+    resources: ["*"],
+    metadata: { input: { number: 2 } },
+    source: { id: "prt_1" },
+  };
+
   expect(
-    [
-      // Over, one of two of a tool, beside one that runs others, and cut
-      script([close], "completed"),
-      script([close, close]),
-      script([close, { tool: "jobs.start", status: "running" }]),
-      script([{ ...close, input: { body: "a\u2026 [3 more chars]" } }]),
-    ].map((messages) => scriptedCall(request, messages)),
-  ).toEqual([undefined, undefined, undefined, undefined]);
+    scriptedCall(mcp, behind("home-assistant.zone__update_zone")),
+  ).toMatchObject({ input: { number: 2 } });
+
+  expect(
+    calledWith(mcp, behind("home-assistant.zone__create_zone"), "/work").input,
+  ).toEqual({ number: 2 });
+
+  expect(
+    scriptedCall(
+      {
+        id: "per_3",
+        action: "gh.write pr_close timmo001/app#2",
+        resources: ["gh_pr_close timmo001/app#2"],
+        source: { id: "prt_1" },
+      },
+      behind("gh.pr_close"),
+    ),
+  ).toBeUndefined();
 });
 
 test("what a lasting answer is named from is the asking call's own", () => {

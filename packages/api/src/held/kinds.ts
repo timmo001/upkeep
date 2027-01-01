@@ -47,14 +47,16 @@ export const isShell = (action: string) =>
   action === "shell" || action === "bash" || action === "shell.listed";
 
 /**
- * Code Mode's tools that run whatever they're given, a tool, a command line or
- * code, so "the same tool" would mean anything at all.
+ * Code Mode's tools that run whatever they're given, a tool, a command line,
+ * code, a request, keys, or what's written to be run later, so "the same tool"
+ * would mean anything at all.
  */
 const runsAnything =
-  /^(?:(?:aube|bun|mise|npm|pnpm|yarn)\.(?:run|exec)|jobs\.start|automation\.create|browse\.eval|system-bridge\.(?:run_command|hyprland_exec))$/;
+  /^(?:(?:aube|bun|mise|npm|pnpm|yarn)\.(?:run|exec)|bun\.test|mise\.trust|jobs\.start|automation\.(?:create|update)|browse\.(?:eval|webmcp)|gh\.(?:api|graphql|workflow_dispatch)|system-bridge\.(?:run_command|run_service_action|add_command|update_command|open|keyboard_text|keyboard_keypress|hyprland_(?:eval|exec|dispatch|dispatch_raw))|dot\.services_(?:act|start)|pitchfork\.(?:start|restart)|opencode\.session\.(?:create|prompt)|upkeep_(?:sessions_start|sessions_wake|runs_queue|automations_tryIt)|home-assistant\.(?:automation__(?:create|update)_automation|script__(?:create|update)_script|config__configure_flow)|spook\.spook__(?:fix_ghost|save_config|save_blueprint|create_helper|update_helper|add_resource|app_install|app_set_options|app_set_settings))$/;
 
-/** Whether a tool, as a script writes it, is one of them. */
-export const runsAnother = (tool: string) => runsAnything.test(tool);
+/** Code Mode's deletes and restores that can't be got back. */
+const cannotUndo =
+  /^(?:gh\.(?:repo|release)_delete|files\.delete|kestrel\.(?:backup_restore|config_copy)|triage\.delete_issue(?:_events)?|home-assistant\.(?:[a-z]+__delete_\w+|config__remove_entity|recorder__clear_statistics)|spook\.spook__(?:(?:delete|remove)_\w+|clear_statistics|mqtt_clear_retained|app_uninstall|take_control))$/;
 
 /**
  * Whether an answer for the rest of a script may cover a call of `tool`, from
@@ -65,7 +67,8 @@ export const coversScript = (
 ) =>
   !isShell(request.action) &&
   !isShell(request.tool) &&
-  !runsAnother(request.tool) &&
+  !runsAnything.test(request.tool) &&
+  !cannotUndo.test(request.tool) &&
   mayLast(request);
 
 /** A Code Mode request: its namespace, its tool and what the tool acts on. */
@@ -73,6 +76,13 @@ const toolAction = /^([a-z0-9-]+)\.(write|bot) ([a-z0-9_]+)(?: (.*))?$/s;
 
 /** An MCP tool: its server, then a name with `__` in it. */
 const mcpAction = /^([a-z0-9-]+)_([a-z0-9_]*?__[a-z0-9_]+)$/;
+
+/** The tool an MCP request is for, as a script writes it. */
+export const mcpScriptTool = (action: string) => {
+  const [, server, name] = mcpAction.exec(action) ?? [];
+
+  return server === undefined ? undefined : `${server}.${name}`;
+};
 
 const homePath = /^(?:\/home\/[^/]+|\/Users\/[^/]+|\/root)(?=\/|$)/;
 
