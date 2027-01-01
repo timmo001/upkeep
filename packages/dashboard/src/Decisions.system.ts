@@ -792,6 +792,15 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
 
       const detailHost = root?.querySelector("[data-detail] upkeep-held-card");
 
+      // Read at the first look after a jump, as a later step moves the focus on. The page's Back is beside the card, not on it
+      if (pending?.kind === "jump" && pending.onCard === undefined) {
+        pending.onCard =
+          sheet?.hasAttribute("data-narrow") === true
+            ? detailHost != null && root?.activeElement === detailHost
+            : null;
+        document.body.dataset["pending"] = JSON.stringify(pending);
+      }
+
       const detail = (() => {
         const host = detailHost;
         const card = host?.shadowRoot;
@@ -1418,19 +1427,12 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
               ?.getAttribute("data-held") ?? null;
 
           const shown = root?.querySelector(`li[data-held="${held}"]`) != null;
-          const narrow = open?.hasAttribute("data-narrow") === true;
-          const onCard = () => root?.activeElement?.closest("[data-detail]");
-
-          // The page takes the focus once it has slid in and the sheet has opened
-          for (let wait = 0; narrow && wait < 20 && onCard() == null; wait++)
-            await new Promise((done) => setTimeout(done, 50));
 
           document.body.dataset["pending"] = JSON.stringify({
             kind: "jump",
             id: held,
             picked,
             shown,
-            onCard: narrow ? onCard() != null : null,
           });
         }, action.held);
       case "split":
