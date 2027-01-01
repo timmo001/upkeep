@@ -59,6 +59,7 @@ const Content = Schema.Array(
     text: Schema.optionalKey(Schema.String),
     uri: Schema.optionalKey(Schema.String),
     name: Schema.optionalKey(Schema.String),
+    size: Schema.optionalKey(Schema.Number),
   }),
 );
 
@@ -139,6 +140,8 @@ export interface Tool {
   readonly meta: Meta;
   readonly output: Output;
   readonly error: string | undefined;
+  /** Part of what it was given or gave back was left out, to be read when it's opened. */
+  readonly cut: boolean;
 }
 
 /** A message OpenCode put into the session itself, such as rules it loaded or a background result. */
@@ -469,6 +472,32 @@ const outputOf = (content: Value): Output => {
   return { text, images };
 };
 
+/** Whether a result came with something left out: each says the `size` of the whole. */
+const leftOut = (content: Value) =>
+  Option.getOrElse(decodeContent(content), () => []).some(
+    (part) => part.size !== undefined,
+  );
+
+const encoder = new TextEncoder();
+
+/**
+ * Whether a value holds a text that `brief` cut to its ends, which nothing
+ * else says: about 1 KB of each, with an ellipsis line between.
+ */
+const looksCut = (value: Value): boolean => {
+  if (Predicate.isString(value)) {
+    if (value.length > 2060 || !value.includes("\n…\n")) return false;
+
+    const bytes = encoder.encode(value).length;
+
+    return bytes >= 2040 && bytes <= 2060;
+  }
+
+  return Predicate.isObject(value) || Array.isArray(value)
+    ? Object.values(value).some(looksCut)
+    : false;
+};
+
 const errorOf = (error: Value) =>
   Option.match(decodeFailure(error), {
     onNone: () => undefined,
@@ -516,6 +545,10 @@ export const toolOf = (part: Json): Option.Option<Tool> =>
       meta,
       output: outputOf(decoded.state.content),
       error: errorOf(decoded.state.error),
+      cut:
+        leftOut(decoded.state.content) ||
+        looksCut(decoded.state.input) ||
+        looksCut(decoded.state.metadata),
     };
   });
 
@@ -734,5 +767,5 @@ export const editedBy = (work: Work): ReadonlyArray<string> => {
 /** Whether a row has anything to open to. */
 export const hasDetail = (work: Work) =>
   work.kind === "tool"
-    ? sectionsOf(work).length > 0 || work.output.images.length > 0
+    ? sectionsOf(work).length > 0 || work.output.images.length > 0 || work.cut
     : work.text.trim() !== "";

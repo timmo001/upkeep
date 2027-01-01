@@ -42,6 +42,7 @@ const tool = (key: string, output: string): Work => ({
   meta: {},
   output: { text: output, images: [] },
   error: undefined,
+  cut: false,
 });
 
 const itemsGen = gen.array(
@@ -68,6 +69,7 @@ const view = (
   open: (key, fallback) => chosen.get(key) ?? fallback,
   toggled: () => undefined,
   openPicture: () => undefined,
+  whole: (tool) => ({ tool }),
 });
 
 propTest(

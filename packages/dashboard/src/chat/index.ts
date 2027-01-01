@@ -208,7 +208,14 @@ import { type Display, readDisplay, watchDisplay } from "./display.ts";
 import { readStreaming, watchStreaming } from "./streaming.ts";
 import { stateWords } from "./lane.ts";
 import { renderMarkdown } from "./markdown.ts";
-import { filesOf, imagesOf, indexOf, sourceOf, withLinks } from "./images.ts";
+import {
+  filesOf,
+  imagesOf,
+  indexOf,
+  leftOutOf,
+  sourceOf,
+  withLinks,
+} from "./images.ts";
 import type { GwImageViewer } from "@timmo001/groundwork-ui/gw-image-viewer.ts";
 import {
   foldToggled,
@@ -279,8 +286,11 @@ import {
   sendingRow,
   sentRow,
   workStyles,
+  type Opened,
   type WorkView,
 } from "./work.ts";
+import { Wholes } from "./whole.ts";
+import { toolOf, type Tool } from "./parts.ts";
 
 type Status = "none" | "loading" | "live" | "ended" | "missing" | "unreachable";
 
@@ -834,6 +844,7 @@ export class Chat extends LitElement {
   /** What was typed for each message this page's commands made. */
   private readonly typed = new Map<string, TypedCommand>();
   private readonly pictures = new StoredPictures(() => this.requestUpdate());
+  private readonly wholes = new Wholes(() => this.requestUpdate());
   /** The listed files that couldn't be fetched when asked for. */
   private readonly unfetched = new Set<string>();
   /** The files the server kept for the replies drawn, by id. */
@@ -1458,6 +1469,7 @@ export class Chat extends LitElement {
     this.following = wanted;
     this.loadingOlder = false;
     this.knownAgents = undefined;
+    this.wholes.clear();
     this.freshAgents.clear();
     this.runningLine.reset();
 
@@ -1818,7 +1830,11 @@ export class Chat extends LitElement {
       // The messages are asked for at the press, beside the session itself,
       // with the follow first so nothing lands between the two
       const followed = yield* sessions
-        .follow({ session: id, ...(readStreaming() && { live: true }) })
+        .follow({
+          session: id,
+          brief: true,
+          ...(readStreaming() && { live: true }),
+        })
         .pipe(
           Stream.runForEach((message) =>
             Effect.sync(() => (listed ? apply(message) : early.push(message))),
@@ -1827,7 +1843,11 @@ export class Chat extends LitElement {
         );
 
       const newest = yield* sessions
-        .transcript({ session: id, limit: held ? pageSize : firstSize })
+        .transcript({
+          session: id,
+          limit: held ? pageSize : firstSize,
+          brief: true,
+        })
         .pipe(Effect.forkScoped({ startImmediately: true }));
 
       const found = yield* Effect.result(sessions.get({ session: id }));
@@ -1905,6 +1925,7 @@ export class Chat extends LitElement {
                 session: id,
                 before: rest,
                 limit: pageSize - firstSize,
+                brief: true,
               })
               .pipe(
                 Effect.match({
@@ -2000,6 +2021,7 @@ export class Chat extends LitElement {
           session: id,
           before: older,
           limit: pageSize,
+          brief: true,
         });
       }).pipe(
         Effect.match({
@@ -3033,7 +3055,10 @@ export class Chat extends LitElement {
     const next: Rendered = {
       print,
       html: renderMarkdown(
-        withLinks(saidText(message), imagesOf(message)),
+        withLinks(saidText(message), [
+          ...imagesOf(message),
+          ...leftOutOf(message),
+        ]),
         message.media,
       ),
       renders: (known?.renders ?? 0) + 1,
@@ -3164,7 +3189,32 @@ export class Chat extends LitElement {
     const open = this.openConsumer.value;
     const long = isLong(saidText(message));
     const folded = long && !this.unfolded.has(message.id);
-    const images = imagesOf(message);
+
+    // A held picture left out is read once its message is drawn
+    const left = leftOutOf(message);
+
+    const read =
+      left.length === 0
+        ? undefined
+        : this.readWhole(
+            message.id,
+            `${message.id}#pictures`,
+            JSON.stringify(left),
+          );
+
+    const whole = left.length === 0 ? message : read?.message;
+    const images = whole === undefined ? [] : imagesOf(whole);
+
+    const coming =
+      whole === undefined
+        ? left.map((image, index) => ({
+            name: image.name,
+            picture: "",
+            image: index,
+            ...(read?.failed !== undefined && { size: read.failed }),
+          }))
+        : [];
+
     const files = filesOf(message);
     const videos = files.filter((file) => videoTypes.has(file.mime));
     const skills = message.skills ?? [];
@@ -3201,11 +3251,13 @@ export class Chat extends LitElement {
         }
         ${
           images.length === 0 &&
+          coming.length === 0 &&
           files.length === videos.length &&
           skills.length === 0
             ? nothing
             : this.strip(
                 [
+                  ...coming,
                   ...images.map((image, index) => ({
                     name: image.name,
                     picture: sourceOf(image),
@@ -3365,6 +3417,48 @@ export class Chat extends LitElement {
       open: (key, fallback) => this.toggled.get(key) ?? fallback,
       toggled: (key, open, fallback) => this.remember(key, open, fallback),
       openPicture: this.showPictures,
+      whole: (tool) => this.wholeTool(tool),
+    };
+  }
+
+  /** What has been read whole for `key`, from the message `message` that was cut. */
+  private readWhole(message: string, key: string, sign: string) {
+    const { remote, following: session } = this;
+
+    return remote === undefined || session === undefined
+      ? undefined
+      : this.wholes.read({ remote, session, message, key, sign });
+  }
+
+  /** A cut call as it reads whole, read from the message that holds it. */
+  private wholeTool(tool: Tool): Opened {
+    const call = (message: TranscriptMessage | undefined) =>
+      Array.isArray(message?.parts)
+        ? message.parts.find(
+            (part) => Predicate.isObject(part) && part["id"] === tool.key,
+          )
+        : undefined;
+
+    const holder = this.view.transcript.messages.find(
+      (message) => call(message) !== undefined,
+    );
+
+    if (holder === undefined) return { tool };
+
+    const read = this.readWhole(
+      holder.id,
+      tool.key,
+      JSON.stringify(call(holder)),
+    );
+
+    if (read?.failed !== undefined)
+      return { failed: read.failed, retry: () => this.wholes.retry(tool.key) };
+
+    const found = call(read?.message);
+
+    return {
+      tool:
+        found === undefined ? undefined : Option.getOrUndefined(toolOf(found)),
     };
   }
 

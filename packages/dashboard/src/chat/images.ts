@@ -36,6 +36,27 @@ export const imagesOf = (
       )
     : [];
 
+/** A picture `brief` left the data out of, with the size of the whole in its place. */
+const LeftImage = Schema.Struct({
+  type: ImagePart.fields.type,
+  mime: ImagePart.fields.mime,
+  name: ImagePart.fields.name,
+  mention: ImagePart.fields.mention,
+  size: Schema.Finite,
+});
+
+const decodeLeft = Schema.decodeUnknownOption(LeftImage);
+
+/** The pictures a message carries without their data, in order. */
+export const leftOutOf = (message: TranscriptMessage) =>
+  Array.isArray(message.parts)
+    ? message.parts.flatMap((part) =>
+        Option.toArray(decodeLeft(part)).filter((image) =>
+          rasterOrVector.test(image.mime),
+        ),
+      )
+    : [];
+
 export const sourceOf = (image: ImagePart) =>
   `data:${image.mime};base64,${image.data}`;
 
@@ -52,7 +73,7 @@ export const indexOf = (href: string) => {
 /** A message's text with each `[Image N]` that stands for an image made a link to it. */
 export const withLinks = (
   text: string,
-  images: ReadonlyArray<ImagePart>,
+  images: ReadonlyArray<Pick<ImagePart, "mention">>,
 ): string =>
   images
     .flatMap((image, index) =>

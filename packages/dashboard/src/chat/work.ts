@@ -8,8 +8,10 @@
  * shut; what's in them draws the first time they open, and what's open
  * is kept by the chat, so a row that scrolls away and back is as he left it.
  */
+import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-chip.ts";
 import "@timmo001/groundwork-ui/define/gw-expansion.ts";
+import "@timmo001/groundwork-ui/define/gw-skeleton.ts";
 import "@timmo001/groundwork-ui/define/gw-spinner.ts";
 import { GwExpansion } from "@timmo001/groundwork-ui/gw-expansion.ts";
 import { Match } from "effect";
@@ -60,6 +62,15 @@ export interface WorkView {
   readonly toggled: (key: string, open: boolean, fallback: boolean) => void;
   /** Opens one of the pictures shown together at its full size, to step through them. */
   readonly openPicture: (pictures: ReadonlyArray<Shown>, at: number) => void;
+  /** A call whose result was cut, as it reads whole: asked for the first time it's drawn open. */
+  readonly whole: (tool: Tool) => Opened;
+}
+
+/** A cut call once it's read, or why it couldn't be. Neither while it's on its way. */
+export interface Opened {
+  readonly tool?: Tool | undefined;
+  readonly failed?: string | undefined;
+  readonly retry?: () => void;
 }
 
 /**
@@ -196,13 +207,34 @@ const shots = (images: Tool["output"]["images"], view: WorkView) => {
   );
 };
 
+/** One call's values and pictures, or what stands there while a cut one is read. */
+const toolBody = (tool: Tool, view: WorkView) => {
+  const opened = tool.cut ? view.whole(tool) : { tool };
+
+  if (opened.tool !== undefined)
+    return [
+      sectionsOf(opened.tool).map(sectionBlock),
+      shots(opened.tool.output.images, view),
+    ];
+
+  return opened.failed === undefined
+    ? html`<div aria-busy="true" data-reading>
+        <gw-skeleton-lines lines="3"></gw-skeleton-lines>
+      </div>`
+    : html`<p class="unread" role="status" data-unread>
+        ${opened.failed}
+        <gw-button
+          size="small"
+          appearance="outlined"
+          variant="neutral"
+          @click=${opened.retry}
+          >Try again</gw-button
+        >
+      </p>`;
+};
+
 const toolDetail = (tool: Tool, view: WorkView) => (target: HTMLElement) =>
-  render(
-    html`<div class="sections">
-      ${sectionsOf(tool).map(sectionBlock)} ${shots(tool.output.images, view)}
-    </div>`,
-    target,
-  );
+  render(html`<div class="sections">${toolBody(tool, view)}</div>`, target);
 
 const toolMeta = (tool: Tool, view: WorkView, slotted: boolean) => {
   const running =
@@ -683,6 +715,15 @@ export const workStyles = css`
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .unread {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--gw-space-2, 0.5rem);
+    margin: 0;
+    color: var(--gw-color-text-secondary, GrayText);
   }
 
   .sections {
