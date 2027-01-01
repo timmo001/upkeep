@@ -17,7 +17,7 @@
   },
   "dependencies": {
     "@effect/platform-bun": "4.2.3",
-    "@timmo001/effect-gh": "1.0.2",
+    "@timmo001/effect-gh": "1.1.0",
     "@upkeep/api": "workspace:*",
     "@upkeep/migrate": "workspace:*",
     "@upkeep/server": "workspace:*",
