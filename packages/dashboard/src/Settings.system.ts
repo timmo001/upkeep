@@ -498,13 +498,14 @@ type DriveAct =
     }
   | { readonly kind: "back" }
   | { readonly kind: "escape" }
+  | { readonly kind: "escapeOutside" }
   | { readonly kind: "history" }
   | {
       readonly kind: "arrow";
       readonly key: "ArrowDown" | "ArrowUp" | "Home" | "End";
     }
   | { readonly kind: "answer"; readonly yes: boolean }
-  | { readonly kind: "closeSheet" }
+  | { readonly kind: "closeSheet"; readonly by: "escape" | "close" }
   | { readonly kind: "coordinator"; readonly id: string };
 
 const arrowKeys: ReadonlyArray<Extract<DriveAct, { kind: "arrow" }>["key"]> = [
@@ -534,6 +535,7 @@ const navigate = (action: {
   readonly query?: string;
   readonly key?: string;
   readonly yes?: boolean;
+  readonly by?: string;
   readonly coordinator?: string;
 }) => {
   const sheet = () => {
@@ -703,6 +705,7 @@ const navigate = (action: {
 
       return;
 
+    case "prepareEscape":
     case "prepareClose": {
       let active = document.activeElement;
 
@@ -712,7 +715,24 @@ const navigate = (action: {
       if (active instanceof HTMLElement) active.blur();
 
       cancel();
+
+      if (action.kind === "prepareEscape") {
+        const shown = data("section");
+
+        expecting(unsaved().includes(shown) ? `ask:${shown}` : "list");
+
+        return;
+      }
+
       expecting(unsaved().length > 0 ? "ask-close" : "closed");
+
+      if (action.by === "close") {
+        const button = sheet()
+          ?.closest("gw-sheet")
+          ?.shadowRoot?.querySelector('[part~="close"]');
+
+        if (button instanceof HTMLElement) button.click();
+      }
 
       return;
     }
@@ -829,12 +849,19 @@ const navigation = (
     add({ kind: "escape" });
   }
 
-  if (view.pushed && view.page === "detail") add({ kind: "history" });
+  if (view.pushed && view.page === "detail") {
+    add({ kind: "history" });
+    add({ kind: "escapeOutside" });
+  }
 
   if (view.page !== "detail")
     for (const key of arrowKeys) add({ kind: "arrow", key });
 
-  add({ kind: "closeSheet" });
+  // Escape leaves a section's own page before it closes the sheet
+  add({
+    kind: "closeSheet",
+    by: view.page === "detail" ? "close" : "escape",
+  });
 
   return out;
 };
@@ -1746,10 +1773,18 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
       case "arrow":
         return nav("arrow", { key: action.key });
 
-      case "closeSheet":
-        await nav("prepareClose");
+      // A real key with the focus outside the sheet, which reaches it as the browser's close request
+      case "escapeOutside":
+        await nav("prepareEscape");
 
         return page.keyboard.press("Escape");
+
+      case "closeSheet":
+        await nav("prepareClose", { by: action.by });
+
+        return action.by === "escape"
+          ? page.keyboard.press("Escape")
+          : undefined;
     }
   },
   choices: (w, _snap, view) => {
@@ -1908,6 +1943,11 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
 
     if (view.expect === "closed")
       expect(view.present, "a-clean-sheet-closes").toEqual(false);
+
+    if (view.expect === "list")
+      expect(view.present, "going-back-to-the-list-keeps-the-sheet").toEqual(
+        true,
+      );
 
     // Saved answers by repository, then everywhere, and a removed one is gone
     if (view.answers !== null) {
