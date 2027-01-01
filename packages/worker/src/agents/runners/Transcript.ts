@@ -33,7 +33,6 @@ import {
   Equal,
   Option,
   Predicate,
-  Ref,
   Schedule,
   Schema,
   Stream,
@@ -430,9 +429,29 @@ interface Follower {
   mark: string | undefined;
   /** What was last sent under each id that may still change. */
   readonly sent: Map<string, TranscriptMessage>;
-  /** The messages sent finished, which no rewrite follows. */
+  /**
+   * The newest replies sent finished, which no rewrite follows: kept past the
+   * mark, as text events can still be on their way.
+   */
   readonly settled: Set<string>;
+  /** The notices last seen waiting. */
+  noticed: ReadonlySet<string>;
+  /** Replies being put together from their text events, until each is finished. */
+  assembly: Delta.Assembly;
+  readonly born: Map<string, DateTime.DateTime>;
+  /** Replies joined midway, still to be read. */
+  readonly joined: Set<string>;
 }
+
+/** How many finished replies are remembered: far more than land while one's events wait. */
+const settledKept = 32;
+
+/** Lets go of what was put together for a reply, now it's finished. */
+const over = (follower: Follower, id: string) => {
+  follower.assembly = Delta.forget(follower.assembly, id);
+  follower.born.delete(id);
+  follower.joined.delete(id);
+};
 
 /** The message to send the follower, unless it already has it as it is. */
 const send = (
@@ -454,15 +473,28 @@ const send = (
 
   follower.sent.set(next.id, next);
 
+  // Only a reply is ever rewritten
+  if (next.role !== "assistant") return [next];
+
   if (next.unfinished === true) follower.settled.delete(next.id);
-  else follower.settled.add(next.id);
+  else {
+    follower.settled.add(next.id);
+    over(follower, next.id);
+
+    for (const oldest of follower.settled) {
+      if (follower.settled.size <= settledKept) break;
+
+      follower.settled.delete(oldest);
+    }
+  }
 
   return [next];
 };
 
 /**
  * What a look owes the follower, oldest first: each message that differs from
- * what it was last sent. The mark moves up over the finished ones.
+ * what it was last sent. The mark moves up over the finished ones, and what
+ * was kept for them, and for notices gone from the inbox, is let go.
  */
 const owed = (
   follower: Follower,
@@ -482,8 +514,18 @@ const owed = (
     if (passing) {
       follower.mark = message.id;
       follower.sent.delete(message.id);
+      over(follower, message.id);
     }
   }
+
+  const waiting = new Set<string>(notices.map((notice) => notice.id));
+  const landed = new Set(fresh.map(({ message }) => message.id));
+
+  // One that became a message is kept until the mark passes it
+  for (const id of follower.noticed)
+    if (!waiting.has(id) && !landed.has(id)) follower.sent.delete(id);
+
+  follower.noticed = waiting;
 
   return [...out, ...notices.flatMap((notice) => send(follower, notice))];
 };
@@ -578,10 +620,8 @@ const writing = (
   follower: Follower,
 ): Stream.Stream<TranscriptMessage, SessionError> =>
   Stream.unwrap(
-    Effect.gen(function* () {
-      const assembly = yield* Ref.make<Delta.Assembly>(Delta.empty);
-      const born = new Map<string, DateTime.DateTime>();
-      const joined = new Set<string>();
+    Effect.sync(() => {
+      const { born, joined } = follower;
 
       const readWhole = (id: string) =>
         oc.message(session, id).pipe(
@@ -597,20 +637,21 @@ const writing = (
           Effect.gen(function* () {
             const now = yield* DateTime.now;
             const touched = new Set<string>();
-            let state = yield* Ref.get(assembly);
 
+            // The look lets go of a finished reply between any two of these
+            // reads, so the assembly is taken from the follower each time
             for (const event of batch) {
               // A stream opened again may have lost words
               if (event.type === "connected") {
-                state = Delta.lapse(state);
+                follower.assembly = Delta.lapse(follower.assembly);
 
-                for (const id of state.keys()) joined.add(id);
+                for (const id of follower.assembly.keys()) joined.add(id);
               }
 
-              const next = Delta.apply(state, event);
+              const next = Delta.apply(follower.assembly, event);
               const id = next.message ?? next.missed;
 
-              state = next.state;
+              follower.assembly = next.state;
 
               if (id === undefined) continue;
 
@@ -623,7 +664,8 @@ const writing = (
 
             const open = [...touched].filter((id) => !follower.settled.has(id));
 
-            for (const id of open) if (!Delta.whole(state, id)) joined.add(id);
+            for (const id of open)
+              if (!Delta.whole(follower.assembly, id)) joined.add(id);
 
             const read = new Map<string, Option.Option<TranscriptMessage>>();
 
@@ -632,11 +674,15 @@ const writing = (
 
               const message = yield* readWhole(id);
 
-              if (Option.isSome(message)) {
-                state = Delta.seed(state, id, textsOf(message.value));
+              if (Option.isSome(message) && !follower.settled.has(id)) {
+                follower.assembly = Delta.seed(
+                  follower.assembly,
+                  id,
+                  textsOf(message.value),
+                );
 
                 // Read once: from here the deltas carry it
-                if (Delta.whole(state, id)) joined.delete(id);
+                if (Delta.whole(follower.assembly, id)) joined.delete(id);
               }
 
               read.set(
@@ -645,19 +691,14 @@ const writing = (
               );
             }
 
-            // A look may have sent one finished while it was being read
+            // Events can arrive after the look has sent their reply finished
             for (const id of touched)
-              if (follower.settled.has(id)) {
-                state = Delta.forget(state, id);
-                born.delete(id);
-                joined.delete(id);
-              }
-
-            yield* Ref.set(assembly, state);
+              if (follower.settled.has(id)) over(follower, id);
 
             return open.flatMap((id) => {
               if (follower.settled.has(id)) return [];
 
+              const state = follower.assembly;
               const fromRead = read.get(id);
 
               if (fromRead !== undefined)
@@ -734,6 +775,10 @@ export const follow = (
         mark: after ?? (yield* lastFinished(oc, session)),
         sent: new Map(),
         settled: new Set(),
+        noticed: new Set(),
+        assembly: Delta.empty,
+        born: new Map(),
+        joined: new Set(),
       };
 
       const complete = landed(oc, session, follower, after);
