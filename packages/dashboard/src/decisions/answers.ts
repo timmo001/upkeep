@@ -175,7 +175,7 @@ export class HeldAnswers {
             said(
               isLasting(given.choice) && label !== undefined
                 ? `Saved: ${plainLabel(label)}. ${item.title}`
-                : `${label ?? given.text ?? "Answered"}: ${item.title}`,
+                : `${plainLabel(label ?? given.text ?? "Answered")}: ${item.title}`,
               "success",
             );
 

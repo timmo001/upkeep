@@ -8,7 +8,12 @@
 import type { MenuItem } from "@timmo001/groundwork-ui/gw-menu-button.ts";
 import type { Choice, Held } from "@upkeep/api/held/Schema";
 import type { Whoami } from "@upkeep/api/infra/Schema";
-import { barredFrom, lastingGroups, lastingItems } from "./actions.ts";
+import {
+  barredFrom,
+  lastingGroups,
+  lastingItems,
+  withoutScript,
+} from "./actions.ts";
 import type { CardAnswer } from "./card.ts";
 import {
   asksQuestion,
@@ -59,8 +64,11 @@ const answersOf = (
 
   const { near, wide } = lastingGroups(item);
 
-  // The server's order, with a line before Deny
-  return item.choices.flatMap((choice, index): ReadonlyArray<HeldAction> => {
+  const offered = withoutScript(item).choices;
+
+  // The server's order, with a line before Deny. A menu opens with no script
+  // in sight, so the script's answer is left to its card
+  return offered.flatMap((choice, index): ReadonlyArray<HeldAction> => {
     if (choice.id === "allow-for")
       return scopes.map((scope) => ({
         value: `allow-for:${scope.id}`,
@@ -91,7 +99,7 @@ const answersOf = (
             ...action,
             ...barred,
             // A group ends with a line of its own, so Deny right after one asks for none
-            separator: item.choices[index - 1]?.id !== "allow-for",
+            separator: offered[index - 1]?.id !== "allow-for",
             danger: true,
           },
         ]

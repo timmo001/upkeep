@@ -11,9 +11,11 @@ import {
   type Choice,
   type Held,
   isLasting,
+  scriptChoice,
   replyFor,
 } from "@upkeep/api/held/Schema";
 import type { Whoami } from "@upkeep/api/infra/Schema";
+import { Struct } from "effect";
 import { html, nothing, type TemplateResult } from "lit";
 import { spans } from "../permission/details.ts";
 import type { CardAnswer } from "./card.ts";
@@ -45,6 +47,7 @@ export const barredFrom = (
   me.approves !== true &&
   (item.permission?.required === true ||
     isLasting(choice?.id) ||
+    choice?.id === scriptChoice ||
     replyFor(choice?.id) === "always");
 
 const loading = (choice: Choice, host: PermissionHost) =>
@@ -170,15 +173,23 @@ export const permissionAnswers = (
       if (choice.id === "deny")
         return html`${before} ${deny(item, choice, host)}`;
 
+      if (choice.id === scriptChoice) return lasting(item, choice, host);
+
       return choice.id === "allow-for"
         ? scoped(item, choice, host)
         : button(item, choice, host);
     });
 
+/** Where the script can't be read first, its answer isn't offered. */
+export const withoutScript = (item: Held): Held =>
+  Struct.assign(item, {
+    choices: item.choices.filter((choice) => choice.id !== scriptChoice),
+  });
+
 /** A row has no room for the lasting answers' words, so one menu holds them. */
 export const rowAnswers = (item: Held, host: PermissionHost) =>
   permissionAnswers(
-    item,
+    withoutScript(item),
     host,
     hasLasting(item)
       ? html`<gw-menu-button

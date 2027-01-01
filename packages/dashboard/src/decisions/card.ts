@@ -34,6 +34,7 @@ import {
   type Held,
   type InboxPayload,
   lastingScope,
+  scriptChoice,
   type PermissionScope,
   type TheirReason,
 } from "@upkeep/api/held/Schema";
@@ -1040,6 +1041,10 @@ export class HeldCard extends LitElement {
             ? html`<upkeep-permission-details
                 .context=${context}
                 .work=${item?.about.work}
+                ?script-open=${
+                  item?.state === "open" &&
+                  item.choices.some((choice) => choice.id === scriptChoice)
+                }
                 >${
                   item === undefined ? nothing : this.permissionAnswering(item)
                 }</upkeep-permission-details

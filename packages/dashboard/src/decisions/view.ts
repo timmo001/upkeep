@@ -6,7 +6,13 @@
  * built, and a change moves or removes one item without loading anything.
  */
 import { heldOrder } from "@upkeep/api/held/order";
-import { pulledBackLine, recordedLine } from "@upkeep/api/held/Schema";
+import {
+  coveredByScript,
+  isScriptStanding,
+  pulledBackLine,
+  recordedLine,
+  scriptChoice,
+} from "@upkeep/api/held/Schema";
 import { isSkillsSubject } from "@upkeep/api/runs/heal";
 import type { Held, HeldKind, PermissionScope } from "@upkeep/api/held/Schema";
 import type { Message } from "@upkeep/api/coordinators/Schema";
@@ -80,13 +86,21 @@ export const closedLine = (item: Held) => {
 
       // `picked` is what was pressed, where `choice` is what OpenCode was told
       const pick = item.answer?.picked;
+      const standing = item.answer?.standing;
 
-      if (pick === undefined && item.answer?.standing !== undefined)
-        return "Allowed by your lasting answer";
+      if (pick === undefined && standing !== undefined)
+        return isScriptStanding(standing)
+          ? coveredByScript
+          : "Allowed by your lasting answer";
 
       const choice = item.choices.find(
         (each) => each.id === (pick ?? item.answer?.choice),
       );
+
+      if (pick === scriptChoice && choice !== undefined)
+        return plainLabel(choice.label)
+          .replace(/^Allow /, "You allowed ")
+          .replace(/this script ends$/, "the script ended");
 
       const said =
         choice === undefined

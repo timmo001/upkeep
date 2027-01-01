@@ -72,12 +72,15 @@ interface Block {
   readonly limit: keyof typeof limits;
   /** The line above the block while it's open. */
   readonly above?: string | undefined;
+  /** Shown whole however long it is. */
+  readonly open?: boolean;
 }
 
 export class PermissionDetails extends LitElement {
   static override readonly properties = {
     context: { attribute: false },
     work: { attribute: false },
+    scriptOpen: { type: Boolean, attribute: "script-open" },
   };
 
   static override readonly styles = css`
@@ -169,6 +172,9 @@ export class PermissionDetails extends LitElement {
   /** The piece of work to open, when the server named one. */
   declare work: WorkId | undefined;
 
+  /** The script is read before an answer for the rest of it, so it isn't folded. */
+  declare scriptOpen: boolean | undefined;
+
   override willUpdate() {
     if (this.context !== undefined)
       void import("@timmo001/groundwork-ui/define/gw-code.ts");
@@ -186,8 +192,9 @@ export class PermissionDetails extends LitElement {
 
   private code(block: Block) {
     const lines = block.code.replace(/\n$/, "").split("\n").length;
-    const [most, long] = limits[block.limit];
-    const folded = lines > most || block.code.length > long;
+    const [most, longest] = limits[block.limit];
+    const long = lines > most || block.code.length > longest;
+    const folded = long && block.open !== true;
     const diff = block.language === "diff";
 
     const view = html`<gw-code
@@ -196,7 +203,7 @@ export class PermissionDetails extends LitElement {
       ?line-numbers=${!diff && lines > 1}
       label=${block.label}
       toolbar-label=${block.label}
-      tools=${folded ? "wrap find copy" : "wrap copy"}
+      tools=${long ? "wrap find copy" : "wrap copy"}
       size="xs"
       data-code=${block.language}
       .content=${block.code.replace(/\n$/, "")}
@@ -218,12 +225,11 @@ export class PermissionDetails extends LitElement {
   }
 
   private blocks(context: PermissionContext) {
-    const scripts = context.scripts ?? [];
     const lines = context.code.replace(/\n$/, "").split("\n").length;
 
     const whole = labels.get(context.language) ?? "All of it";
 
-    return html`${scripts.map((script) =>
+    const scripts = (context.scripts ?? []).map((script) =>
       this.code({
         above: script.label,
         label: script.label,
@@ -232,9 +238,12 @@ export class PermissionDetails extends LitElement {
         code: script.code,
         language: script.language,
         limit: "script",
+        // A tool call's script is read before it's answered for
+        open: this.scriptOpen === true,
       }),
-    )}
-    ${this.code({
+    );
+
+    const own = this.code({
       above: scripts.length === 0 ? undefined : whole,
       label: whole,
       folded: wholeNames.get(context.language) ?? "All of it",
@@ -242,7 +251,12 @@ export class PermissionDetails extends LitElement {
       code: context.code,
       language: context.language,
       limit: context.language === "diff" ? "diff" : "command",
-    })}`;
+    });
+
+    // A command's scripts are read before it; a script's call is what's asking
+    return context.language === "bash"
+      ? html`${scripts}${own}`
+      : html`${own}${scripts}`;
   }
 
   private readonly follow = (event: MouseEvent) => {
