@@ -356,7 +356,7 @@ export const settingsOf = (
   ),
   entry(
     "opencode-answer",
-    "Busy above OpenCode answer time (seconds)",
+    "Busy above OpenCode answer (s)",
     "Busy once OpenCode has taken this long to answer for 30 seconds.",
     "machines",
   ),
@@ -368,7 +368,7 @@ export const settingsOf = (
   ),
   entry(
     "in-use-processor-waiting",
-    "In use: busy above processor waiting %",
+    "In use: busy above waiting %",
     "Lower waiting limit while you're actively using a desktop or laptop.",
     "machines",
   ),
