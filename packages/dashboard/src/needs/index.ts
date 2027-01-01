@@ -283,6 +283,7 @@ export class Needs extends Sheet {
   /** The coordinator the column is following, and what follows it. */
   private followed: CoordinatorId | undefined;
   private following: Following | undefined;
+  private queued: Following | undefined;
   private reading: AbortController | undefined;
   private timer: ReturnType<typeof setInterval> | undefined;
 
@@ -319,12 +320,18 @@ export class Needs extends Sheet {
     stop(this.following);
     this.following = undefined;
     this.followed = undefined;
+    stop(this.queued);
+    this.queued = undefined;
   }
 
   protected override opened(remote: Remote) {
     stop(this.following);
     this.following = undefined;
     this.followed = undefined;
+
+    stop(this.queued);
+    this.queue = undefined;
+    this.queued = follow(remote, this.watchQueue(), () => undefined);
 
     this.roster.start(remote);
     this.follow(remote);
@@ -359,7 +366,6 @@ export class Needs extends Sheet {
     this.commitsError = undefined;
     this.catchUp = undefined;
     this.tiles = [];
-    this.queue = undefined;
 
     this.following = follow(remote, this.watch(coordinator), () => undefined);
     this.read();
@@ -430,11 +436,37 @@ export class Needs extends Sheet {
   }
 
   /** The coordinator's queue line and its tiles, then each change to them. */
+  /** The queue for the one line, only while it shows. Every coordinator's is in it, so a switch keeps what was read. */
+  private watchQueue() {
+    return Effect.gen({ self: this }, function* () {
+      const work = yield* WorkService.Service;
+      const queues = yield* QueueService;
+
+      yield* Stream.merge(
+        work.changes().pipe(Stream.debounce("500 millis")),
+        Stream.tick("10 seconds"),
+      ).pipe(
+        Stream.runForEach(() =>
+          this.renderRoot.querySelector("[data-work]")?.checkVisibility() ===
+          false
+            ? Effect.void
+            : queues.queue().pipe(
+                Effect.tap((found) =>
+                  Effect.sync(() => {
+                    this.queue = found.rows;
+                  }),
+                ),
+                // An older server has no queue: the button still opens the sheet
+                Effect.ignoreCause,
+              ),
+        ),
+      );
+    });
+  }
+
   private watch(coordinator: CoordinatorId) {
     return Effect.gen({ self: this }, function* () {
       const live = yield* Live.Service;
-      const work = yield* WorkService.Service;
-      const queues = yield* QueueService;
       const coordinators = yield* Coordinators.Service;
 
       const pokes = yield* Queue.sliding<void>(1);
@@ -457,30 +489,6 @@ export class Needs extends Sheet {
         { startImmediately: true },
       );
 
-      // The queue for the one line, only while it shows
-      const queued = yield* Effect.forkScoped(
-        Stream.merge(
-          work.changes().pipe(Stream.debounce("500 millis")),
-          Stream.tick("10 seconds"),
-        ).pipe(
-          Stream.runForEach(() =>
-            this.renderRoot.querySelector("[data-work]")?.checkVisibility() ===
-            false
-              ? Effect.void
-              : queues.queue().pipe(
-                  Effect.tap((found) =>
-                    Effect.sync(() => {
-                      this.queue = found.rows;
-                    }),
-                  ),
-                  // An older server has no queue: the button still opens the sheet
-                  Effect.ignoreCause,
-                ),
-          ),
-        ),
-        { startImmediately: true },
-      );
-
       const tiles = Stream.merge(
         Stream.tick("1 minute"),
         Stream.fromQueue(pokes),
@@ -496,7 +504,7 @@ export class Needs extends Sheet {
         ),
       );
 
-      yield* Effect.all([Fiber.join(liveFollow), Fiber.join(queued), tiles], {
+      yield* Effect.all([Fiber.join(liveFollow), tiles], {
         concurrency: "unbounded",
         discard: true,
       });

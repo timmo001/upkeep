@@ -296,8 +296,6 @@ interface View {
   readonly successor: Session | undefined;
   /** Every session of the same coordinator, by id, once read: the agents it started are found among them. */
   readonly family: ReadonlyMap<SessionId, Session> | undefined;
-  /** The repositories each piece of open work touches, as the left column reads them for an agent's name. */
-  readonly repos: ReadonlyMap<WorkId, ReadonlyArray<string>>;
 }
 
 /** The row he was reading, and how far below the top of the list the row's top sat, so it can be put back where it was. */
@@ -398,7 +396,6 @@ const none: View = {
   filling: false,
   successor: undefined,
   family: undefined,
-  repos: new Map(),
 };
 
 const loading: View = { ...none, status: "loading" };
@@ -554,6 +551,7 @@ export class Chat extends LitElement {
   static override readonly properties = {
     coordinators: { state: true },
     view: { state: true },
+    repos: { state: true },
     outbox: { state: true },
     announce: { state: true },
     connection: { state: true },
@@ -786,6 +784,9 @@ export class Chat extends LitElement {
   private remote: Remote | undefined;
   private coordinatorFiber: Fiber.Fiber<void> | undefined;
   private sessionFiber: Fiber.Fiber<void> | undefined;
+  private reposFiber: Fiber.Fiber<void> | undefined;
+  /** The repositories of each open piece of work, which badge its agents' cards. */
+  declare private repos: ReadonlyMap<WorkId, ReadonlyArray<string>>;
   /** The session being followed: the selected worker, or the coordinator's own. */
   private following: SessionId | undefined;
   /** The session asked for, as the chat left behind knew it, to name it while it loads. */
@@ -1070,6 +1071,7 @@ export class Chat extends LitElement {
 
   constructor() {
     super();
+    this.repos = new Map();
     this.coordinators = new Map();
     this.view = none;
     this.outbox = this.unsent.entries;
@@ -1224,11 +1226,64 @@ export class Chat extends LitElement {
   }
 
   private stop() {
-    for (const fiber of [this.coordinatorFiber, this.sessionFiber])
+    for (const fiber of [
+      this.coordinatorFiber,
+      this.sessionFiber,
+      this.reposFiber,
+    ])
       if (fiber !== undefined) void Effect.runFork(Fiber.interrupt(fiber));
 
     this.coordinatorFiber = undefined;
     this.sessionFiber = undefined;
+    this.reposFiber = undefined;
+    this.repos = new Map();
+  }
+
+  /**
+   * Follows the open work's repositories, which an agent's card is badged by
+   * as the left column's row is. Once for the connection, since switching
+   * chats changes nothing in it.
+   */
+  private followRepos() {
+    const { remote } = this;
+
+    if (remote === undefined || this.reposFiber !== undefined) return;
+
+    /** A change to a piece of work: its repositories while it's open, nothing once it isn't. */
+    const changed = (item: Work) => {
+      const repos = new Map(this.repos);
+
+      if (openWork.includes(item.state)) repos.set(item.id, item.repos);
+      else repos.delete(item.id);
+
+      this.repos = repos;
+    };
+
+    const follow = Effect.gen({ self: this }, function* () {
+      const works = yield* WorkService.Service;
+      const early: Array<Work> = [];
+      let listed = false;
+
+      const following = yield* works.changes().pipe(
+        Stream.runForEach((item) =>
+          Effect.sync(() => (listed ? changed(item) : early.push(item))),
+        ),
+        Effect.forkScoped({ startImmediately: true }),
+      );
+
+      const open = yield* works.list({ states: openWork });
+
+      this.repos = new Map(open.map((item) => [item.id, item.repos] as const));
+
+      for (const item of early) changed(item);
+
+      listed = true;
+      early.length = 0;
+
+      yield* Fiber.join(following);
+    }).pipe(Effect.scoped);
+
+    this.reposFiber = remote.runFork(reconnecting(follow, () => undefined));
   }
 
   private get coordinator(): Coordinator | undefined {
@@ -1737,26 +1792,7 @@ export class Chat extends LitElement {
         family: new Map(all.map((each) => [each.id, each])),
       }));
 
-    /** A change to a piece of work: its repositories while it's open, nothing once it isn't. */
-    const workChanged = (item: Work) =>
-      this.revise(id, (view) => {
-        const repos = new Map(view.repos);
-
-        if (openWork.includes(item.state)) repos.set(item.id, item.repos);
-        else repos.delete(item.id);
-
-        return { ...view, repos };
-      });
-
-    /** The open work listed, except what a change has already said. */
-    const listedWork = (items: ReadonlyArray<Work>) =>
-      this.revise(id, (view) => ({
-        ...view,
-        repos: new Map([
-          ...items.map((item) => [item.id, item.repos] as const),
-          ...view.repos,
-        ]),
-      }));
+    const badges = () => this.followRepos();
 
     return Effect.gen(function* () {
       const sessions = yield* SessionsService.Service;
@@ -1867,12 +1903,6 @@ export class Chat extends LitElement {
                 Effect.onInterrupt(() => Effect.sync(() => prepend(undefined))),
               );
 
-      // The open work's repositories, which an agent's card is badged by as the left column's row is
-      yield* works.changes().pipe(
-        Stream.runForEach((item) => Effect.sync(() => workChanged(item))),
-        Effect.forkScoped({ startImmediately: true }),
-      );
-
       const ownWork =
         session.owner.work === undefined
           ? Effect.void
@@ -1882,9 +1912,7 @@ export class Chat extends LitElement {
               ),
             );
 
-      const openRepos = works
-        .list({ states: openWork })
-        .pipe(Effect.tap((items) => Effect.sync(() => listedWork(items))));
+      yield* Effect.sync(badges);
 
       let next: Session | undefined;
 
@@ -1910,7 +1938,7 @@ export class Chat extends LitElement {
         earlyKin.length = 0;
       });
 
-      yield* Effect.all([older, ownWork, openRepos, kindred], {
+      yield* Effect.all([older, ownWork, kindred], {
         concurrency: "unbounded",
         discard: true,
       });
@@ -3355,7 +3383,8 @@ export class Chat extends LitElement {
 
   /** The cards of these agents, for where one of them started in the transcript and for the running line. */
   private cardsOf(ids: ReadonlyArray<SessionId>) {
-    const { family, session, repos } = this.view;
+    const { family, session } = this.view;
+    const { repos } = this;
 
     const owner = session?.owner.coordinator;
 
