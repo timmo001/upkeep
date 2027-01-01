@@ -125,7 +125,7 @@ for (const takesRuns of [true, false])
         own: "on alpha",
         another: bySessions,
         waiting: bySessions,
-        ordinary: takesSessions ? "on alpha" : "NoRunner",
+        ordinary: takesSessions ? "on alpha" : "on beta",
       });
     });
 
@@ -133,6 +133,16 @@ test("a run's own agent isn't held by a machine's limit on agents", async () => 
   const result = await run(
     Effect.gen(function* () {
       const { fixture, own } = yield* placedWith({});
+
+      // Nowhere else for an ordinary start to go
+      yield* fixture.report("beta", {
+        placement: {
+          lanes: 2,
+          takesRuns: true,
+          takesSessions: false,
+          herdrHome: false,
+        },
+      });
 
       yield* fixture.report("alpha", {
         placement: {

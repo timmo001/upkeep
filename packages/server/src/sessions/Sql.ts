@@ -2643,10 +2643,10 @@ export const layerSql = Layer.effectContext(
       );
 
     /**
-     * What a start that names a machine means by it. A coordinator's and a
-     * run's agent mean that machine. A need takes it alone, waiting for room
-     * until `needsWaitFor` after it was asked. Anything else is a wish: that
-     * machine while it has room, else one of its coordinator's.
+     * What a start that names a machine means by it. A coordinator's agent,
+     * and one for a run, mean that machine. A need takes it alone, waiting for
+     * room until `needsWaitFor` after it was asked. Anything else is a wish:
+     * that machine while it has room, else one of its coordinator's.
      */
     const aimFor = Effect.fnUntraced(function* (
       spec: StartSpec,
@@ -2658,10 +2658,12 @@ export const layerSql = Layer.effectContext(
       const named = spec.machine;
       const exact: Aim = { spec, prefer, held };
 
+      // A run's is never moved: a worker that has lost its run would start a
+      // second agent beside the one where the run went
       if (
         named === undefined ||
         spec.role === "coordinator" ||
-        (yield* kindOf(spec)) === "run"
+        spec.run !== undefined
       )
         return exact;
 
