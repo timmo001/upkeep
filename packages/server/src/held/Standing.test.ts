@@ -746,10 +746,26 @@ test("a folder no kind may cover gets no lasting answer at all, and any other sa
   );
   expect(ids(result.other.card)).toContain("allow-project");
   expect(ids(result.other.card)).not.toContain("allow-exact");
-  expect(
-    result.other.card.choices.find((each) => each.id === "allow-project")
-      ?.detail,
-  ).toBe("Access to that folder and all in it, whatever is run there.");
+});
+
+test("Settings says what a saved answer covers in the card's own words", async () => {
+  const listed = await run(
+    Effect.gen(function* () {
+      return [
+        yield* save(reach("/srv/data/*"), "allow-project"),
+        yield* save(on("read", `${project}/.env`), "allow-exact"),
+        yield* save(on("webfetch", "https://example.com/a"), "allow-exact"),
+        yield* save(shell("git status --short"), "allow-exact"),
+      ];
+    }),
+  );
+
+  expect(listed.map((each) => each?.detail)).toEqual([
+    "Access to that folder and all in it, whatever is run there.",
+    "Reading that path and no other, from the same folder.",
+    "Fetching that address and no other, from the same folder.",
+    "Only these exact words, from the same folder.",
+  ]);
 });
 
 test("writing or moving a note has no kind, as its path can be any repository's notes: only that exact call lasts", async () => {
