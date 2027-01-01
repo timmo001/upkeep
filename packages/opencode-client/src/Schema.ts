@@ -106,6 +106,8 @@ export const MessageInfo = Schema.Struct({
   model: Schema.optionalKey(
     Schema.Struct({ id: Schema.String, providerID: Schema.String }),
   ),
+  /** What an assistant message's step counted; read by whoever needs it, so an odd one fails nothing. */
+  tokens: Schema.optionalKey(Schema.Json),
   /** What an assistant message's turn failed with; `aborted` for one someone stopped. */
   error: Schema.optionalKey(
     Schema.Struct({ type: Schema.String, message: Schema.String }),
@@ -195,21 +197,12 @@ export interface FormInfo extends Schema.Schema.Type<typeof FormInfo> {}
 
 export const Forms = Schema.Struct({ data: Schema.Array(FormInfo) });
 
-/** How much of the model's context window a session has used: `limit` is 0 while the service doesn't know it. */
-export const Usage = Schema.Struct({
-  data: Schema.Struct({
-    window: Schema.optionalKey(
-      Schema.NullOr(
-        Schema.Struct({ measured: Schema.Finite, limit: Schema.Finite }),
-      ),
-    ),
-  }),
-});
-
 /** One model the service serves, with what a picker shows of it. */
 export const ModelEntry = Schema.Struct({
   providerID: Schema.String,
   modelID: Schema.String,
+  /** What a session and its messages name it by, which can differ from `modelID`. */
+  id: Schema.optionalKey(Schema.String),
   name: Schema.optionalKey(Schema.String),
   enabled: Schema.optionalKey(Schema.Boolean),
   status: Schema.optionalKey(Schema.String),

@@ -92,13 +92,18 @@ import {
   activityOf,
   decide,
   empty,
+  measuredStep,
   type Memory,
   type Pending,
   type Seen,
+  shareOf,
   turnOver,
 } from "./watch.ts";
 
 export const every = Duration.seconds(15);
+
+/** How often the models are read again for one the list doesn't hold. */
+export const modelsAgain = Duration.minutes(10);
 
 /** How long after the first event of a burst the pass it asks for waits, so the rest of the burst shares it. */
 export const gather = Duration.millis(250);
@@ -182,7 +187,7 @@ export const make = Effect.gen(function* () {
   const unknown = new Map<string, { stamp: number; next: number }>();
   // What each session's last context read was made at: its newest finished
   // step while it works, else its time, so it's read again only once that moves
-  const contextAt = new Map<string, number | string>();
+  const contextAt = new Map<string, number>();
   const holds = new Map<HeldId, Hold>();
   const git = yield* Git.make;
   const github = yield* Effect.serviceOption(GitHubAccess);
@@ -340,6 +345,9 @@ export const make = Effect.gen(function* () {
   const nudged = new Set<string>();
   // What each session's running scripts were last seen doing
   const scripts = new Map<string, Scripts>();
+  // The models OpenCode serves, for their windows, and when they were read
+  let served: ReadonlyArray<Wire.ModelEntry> | undefined;
+  let servedAt = 0;
   let rebuilt = false;
 
   const serviceNow = Registration.read.pipe(
@@ -372,6 +380,31 @@ export const make = Effect.gen(function* () {
     );
 
     return messages;
+  });
+
+  /** A model's token limits: the list is read once, and again only for a model it doesn't hold. */
+  const limitOf = Effect.fnUntraced(function* (model: {
+    readonly providerID: string;
+    readonly id: string;
+  }) {
+    const find = () =>
+      served?.find(
+        (entry) =>
+          entry.providerID === model.providerID &&
+          (entry.id ?? entry.modelID) === model.id,
+      );
+
+    const now = yield* Clock.currentTimeMillis;
+
+    if (
+      find() === undefined &&
+      (served === undefined || now - servedAt >= Duration.toMillis(modelsAgain))
+    ) {
+      served = yield* oc.catalog();
+      servedAt = now;
+    }
+
+    return find()?.limit;
   });
 
   /** Reports a script that's stuck, after a second look: it may have ended, or be asking now. */
@@ -572,13 +605,16 @@ export const make = Effect.gen(function* () {
       permissionsPending.length === 0 &&
       forms.length === 0;
 
-    // The tool it's in, read only while it's running one, and the share of
-    // its window used: read as each step finishes, when first seen, once when a
-    // turn has ended, and again whenever OpenCode's updated time has moved since
-    // the last read, so an idle session costs no call between turns
+    // The newest messages hold the tool it's in and the share of its window
+    // used: read while it works, when first seen, once when a turn has ended,
+    // and again whenever OpenCode's updated time has moved since the last read,
+    // so an idle session costs no call between turns
     const stamp = found.time.updated ?? found.time.created;
 
-    const messages = working ? ((yield* quiet(recent(session))) ?? []) : [];
+    const reading =
+      !archived && (working || readContext || contextAt.get(session) !== stamp);
+
+    const messages = reading ? ((yield* quiet(recent(session))) ?? []) : [];
 
     const activity = working ? activityOf(messages) : undefined;
 
@@ -589,28 +625,16 @@ export const make = Effect.gen(function* () {
       );
     else scripts.delete(session);
 
-    // OpenCode works the share out from the last finished step, so while it
-    // works there's nothing new to read until another one finishes. A
-    // compaction since then empties the window, so that step no longer counts
-    const last = messages.find(
-      (message) =>
-        message.type === "compaction" ||
-        (message.type === "assistant" && message.time.completed !== undefined),
-    );
+    // Worked out here: asking OpenCode for it rebuilds the session's whole
+    // context, which holds up everything else it serves
+    const step = measuredStep(messages);
 
-    const step = last?.type === "assistant" ? last.id : undefined;
+    const contextPct =
+      step === undefined
+        ? undefined
+        : shareOf(step.prompt, yield* quiet(limitOf(step.model)));
 
-    const reading =
-      !archived &&
-      (step === undefined
-        ? active || readContext || contextAt.get(session) !== stamp
-        : contextAt.get(session) !== step);
-
-    const contextPct = reading
-      ? yield* quiet(oc.contextPct(session))
-      : undefined;
-
-    if (reading) contextAt.set(session, step ?? stamp);
+    if (reading) contextAt.set(session, stamp);
 
     return {
       title: found.title ?? "",

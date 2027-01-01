@@ -79,6 +79,63 @@ export const activityOf = (
     )?.name;
 };
 
+const isTokens = Schema.is(
+  Schema.Struct({
+    input: Schema.Finite,
+    cache: Schema.Struct({ read: Schema.Finite, write: Schema.Finite }),
+  }),
+);
+
+/**
+ * What the last finished step sent its model, newest message first: none
+ * before one has finished, or while a compaction since has emptied the window.
+ */
+export const measuredStep = (
+  messages: ReadonlyArray<{
+    readonly type: string;
+    readonly time: { readonly completed?: number | undefined };
+    readonly model?:
+      { readonly providerID: string; readonly id: string } | undefined;
+    readonly tokens?: Schema.Json | undefined;
+  }>,
+) => {
+  const last = messages.find(
+    (message) =>
+      message.type === "compaction" ||
+      (message.type === "assistant" && message.time.completed !== undefined),
+  );
+
+  if (
+    last?.type !== "assistant" ||
+    last.model === undefined ||
+    !isTokens(last.tokens)
+  )
+    return undefined;
+
+  const { input, cache } = last.tokens;
+  const prompt = input + cache.read + cache.write;
+
+  return prompt > 0 ? { model: last.model, prompt } : undefined;
+};
+
+/** The share of the model's window a prompt takes, 0 to 100, or none while the window isn't known. */
+export const shareOf = (
+  prompt: number,
+  limit:
+    | { readonly context: number; readonly input?: number | undefined }
+    | undefined,
+): number | undefined => {
+  // As OpenCode's `inputWindow`: the input cap where there is one, never over the context window
+  const window =
+    limit?.input && limit.context
+      ? Math.min(limit.input, limit.context)
+      : limit?.input || limit?.context;
+
+  if (window === undefined || window <= 0) return undefined;
+
+  return Math.min(100, Math.max(0, Math.round((prompt / window) * 100)));
+};
+
 /**
  * Whether the transcript shows the turn of an inactive session is over, newest
  * message first. OpenCode marks the end of a turn with an `idle` message. With

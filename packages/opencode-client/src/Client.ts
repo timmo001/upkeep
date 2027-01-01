@@ -226,10 +226,6 @@ export class OpenCode extends Context.Service<
       /** What the agent is told with a rejection. */
       message?: string,
     ) => Effect.Effect<void, SessionError>;
-    /** The share of its context window the session has used, 0 to 100, or none while the service doesn't know the window. */
-    readonly contextPct: (
-      session: string,
-    ) => Effect.Effect<number | undefined, SessionError>;
     readonly interrupt: (session: string) => Effect.Effect<void, SessionError>;
     readonly update: (
       session: string,
@@ -745,25 +741,6 @@ export class OpenCode extends Context.Service<
               },
             ),
           ),
-        contextPct: (session) =>
-          decoded(
-            Wire.Usage,
-            "GET",
-            `/api/experimental/session/${encodeURIComponent(session)}/context/usage`,
-            { session },
-          ).pipe(
-            Effect.map(({ data: { window } }) =>
-              window === undefined || window === null || window.limit <= 0
-                ? undefined
-                : Math.min(
-                    100,
-                    Math.max(
-                      0,
-                      Math.round((window.measured / window.limit) * 100),
-                    ),
-                  ),
-            ),
-          ),
         interrupt: (session) =>
           done(send("POST", sessionPath(session, "interrupt"), { session })),
         update: (session, input) =>
@@ -904,7 +881,6 @@ export class OpenCode extends Context.Service<
       permissions: () => none,
       forms: () => none,
       replyPermission: () => none,
-      contextPct: () => none,
       interrupt: () => none,
       update: () => none,
       compact: () => none,

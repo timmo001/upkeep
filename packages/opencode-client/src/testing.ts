@@ -66,13 +66,16 @@ export interface FakePermission {
 
 export interface FakeMessage {
   readonly id: string;
-  readonly type: "user" | "assistant" | "system" | "synthetic";
+  readonly type: "user" | "assistant" | "system" | "synthetic" | "compaction";
   readonly created: number;
   completed: number | undefined;
   readonly text?: string;
   readonly content?: ReadonlyArray<Schema.Json>;
   /** A user message's files, as the service returns them: inline ones carry their bytes as `data`. */
   readonly files?: ReadonlyArray<Schema.Json>;
+  /** The model that wrote an assistant message, and what its step counted. */
+  model?: { readonly providerID: string; readonly id: string };
+  tokens?: Schema.Json;
 }
 
 export interface FakeSession {
@@ -90,8 +93,6 @@ export interface FakeSession {
   /** The permission rules it was made with. */
   rules: ReadonlyArray<typeof Rule.Type>;
   forms: Array<{ readonly id: string; readonly title: string }>;
-  /** What the usage read says of the context window; a limit of 0 is one the service doesn't know. */
-  context: { measured: number; limit: number };
   /** What was admitted while the service was holding. */
   inbox: Array<{
     readonly id: string;
@@ -289,6 +290,7 @@ export class FakeOpenCode {
     readonly enabled?: boolean;
     readonly status?: string;
     readonly variants?: ReadonlyArray<string>;
+    readonly limit?: { readonly context: number; readonly input?: number };
   }> = [
     { providerID: "p", modelID: "m", name: "Model M", enabled: true },
     { providerID: "p", modelID: "off", enabled: false },
@@ -453,7 +455,6 @@ export class FakeOpenCode {
       permissions: [],
       rules: [],
       forms: [],
-      context: { measured: 0, limit: 0 },
       inbox: [],
     };
 
@@ -636,6 +637,8 @@ export class FakeOpenCode {
       ...(message.text !== undefined && { text: message.text }),
       ...(message.content !== undefined && { content: message.content }),
       ...(message.files !== undefined && { files: message.files }),
+      ...(message.model !== undefined && { model: message.model }),
+      ...(message.tokens !== undefined && { tokens: message.tokens }),
     };
   }
 
@@ -684,7 +687,6 @@ export class FakeOpenCode {
       permissions: [],
       rules: [],
       forms: [],
-      context: { measured: 0, limit: 0 },
       inbox: [],
     };
 
@@ -778,6 +780,7 @@ export class FakeOpenCode {
           ...(model.enabled !== undefined && { enabled: model.enabled }),
           ...(model.status !== undefined && { status: model.status }),
           variants: (model.variants ?? []).map((variant) => ({ id: variant })),
+          ...(model.limit !== undefined && { limit: model.limit }),
         })),
       });
 
@@ -847,23 +850,6 @@ export class FakeOpenCode {
           ),
         ),
       );
-    }
-
-    if (root === "experimental" && id === "session" && fourth === "usage") {
-      const found = this.sessions.get(sub ?? "");
-
-      if (found === undefined)
-        return this.json(request, 404, { message: `No session ${sub}` });
-
-      return this.json(request, 200, {
-        data: {
-          sessionID: found.id,
-          window: {
-            measured: found.context.measured,
-            limit: found.context.limit,
-          },
-        },
-      });
     }
 
     if (root === "experimental" && id === "session" && third === "wait")

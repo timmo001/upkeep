@@ -96,6 +96,30 @@ afterEach(() => {
   rmSync(root, { recursive: true, force: true });
 });
 
+/** Says what the newest finished step sent its model. */
+const measured = (session: FakeSession, prompt: number, model = "m") => {
+  const step = session.messages.findLast(
+    (message) =>
+      message.type === "assistant" && message.completed !== undefined,
+  );
+
+  if (step === undefined) return;
+
+  step.model = { providerID: "p", id: model };
+  step.tokens = { input: 0, cache: { read: prompt, write: 0 } };
+};
+
+/** The one model `p/m`, with an input cap under its context window. */
+const windowed = () => {
+  fake.models = [
+    {
+      providerID: "p",
+      modelID: "m",
+      limit: { context: 200_000, input: 100_000 },
+    },
+  ];
+};
+
 /** The relay over a Held that can't be told of the first `endingFailures` endings. */
 const open = (endingFailures: number) => {
   const recording = newRecording();
@@ -1220,19 +1244,23 @@ test("the tool it's running and the share of its window used reach the server on
   });
 
   recording.known.add(session.id);
+  windowed();
+  answered(session);
+  measured(session, 40_000);
   session.busy = true;
-  session.context = { measured: 40_000, limit: 100_000 };
 
   fake.tool(session.id, "shell", "running");
 
   await base.runPromise(pass);
 
   // A move under a step tells the server nothing; a tool change does
-  session.context = { measured: 42_000, limit: 100_000 };
+  measured(session, 42_000);
   await base.runPromise(pass);
 
-  session.context = { measured: 50_000, limit: 100_000 };
   session.messages.pop();
+  answered(session);
+  measured(session, 50_000);
+  session.busy = true;
   fake.tool(session.id, "edit", "running");
   await base.runPromise(pass);
 
@@ -1268,52 +1296,54 @@ test("a turn that ends between passes leaves the real share of the window, and a
     metadata: { upkeep: { key: "k", title: "t" } },
   });
 
-  const usageReads = () =>
+  const messageReads = () =>
     [...fake.calls].reduce(
-      (sum, [route, n]) => (route.endsWith("/usage") ? sum + n : sum),
+      (sum, [route, n]) => (route.endsWith("/message") ? sum + n : sum),
       0,
     );
 
   recording.known.add(session.id);
+  windowed();
   session.busy = true;
-  session.context = { measured: 0, limit: 100_000 };
 
   await base.runPromise(pass);
 
   // The turn measured its tokens and ended before the next pass
-  session.context = { measured: 52_000, limit: 100_000 };
-  session.busy = false;
+  answered(session);
+  measured(session, 52_000);
 
   await base.runPromise(pass);
 
   expect(
     recording.observed.map((each) => [each.state, each.contextPct]),
   ).toEqual([
-    ["running", 0],
+    ["running", undefined],
     ["idle", 52],
   ]);
 
   // Idle and untouched: no more reads
-  const reads = usageReads();
+  const reads = messageReads();
 
   for (let n = 0; n < 3; n++) await base.runPromise(pass);
 
-  expect(usageReads()).toBe(reads);
+  expect(messageReads()).toBe(reads);
 
   // Its time moves (a turn that ran and ended between two passes): read once
-  session.context = { measured: 70_000, limit: 100_000 };
-  fake.write(session.id, "assistant", "done");
+  answered(session);
+  measured(session, 70_000);
 
   await base.runPromise(pass);
   await base.runPromise(pass);
 
-  expect(usageReads()).toBe(reads + 1);
+  expect(messageReads()).toBe(reads + 1);
   expect(recording.observed.at(-1)?.contextPct).toBe(70);
+  // Asking OpenCode for the share holds up everything else it serves
+  expect([...fake.calls.keys()].join()).not.toContain("usage");
 
   await base.dispose();
 });
 
-test("a window the service doesn't know is left out, and a service without the usage read costs nothing", async () => {
+test("a share that isn't known is left out: no window for the model, or a compaction since the last step", async () => {
   const recording = newRecording();
   const base = ManagedRuntime.make(layer(fake, root, recording));
   const { pass } = await base.runPromise(make);
@@ -1325,6 +1355,9 @@ test("a window the service doesn't know is left out, and a service without the u
   });
 
   recording.known.add(session.id);
+  windowed();
+  answered(session);
+  measured(session, 40_000, "unknown");
   session.busy = true;
 
   await base.runPromise(pass);
@@ -1332,6 +1365,27 @@ test("a window the service doesn't know is left out, and a service without the u
   expect(recording.observed).toHaveLength(1);
   expect(recording.observed[0]?.contextPct).toBeUndefined();
   expect(recording.observed[0]?.activity).toBeUndefined();
+
+  const compacted = fake.seed({
+    title: "t",
+    directory: "/d",
+    metadata: { upkeep: { key: "c", title: "t" } },
+  });
+
+  recording.known.add(compacted.id);
+  answered(compacted);
+  measured(compacted, 70_000);
+  fake.write(compacted.id, "compaction", "What it was doing.");
+  compacted.busy = true;
+
+  await base.runPromise(pass);
+
+  expect(
+    recording.observed.map((each) => [each.state, each.contextPct]),
+  ).toEqual([
+    ["running", undefined],
+    ["running", undefined],
+  ]);
 
   await base.dispose();
 });
