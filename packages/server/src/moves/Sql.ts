@@ -52,7 +52,7 @@ import {
   moveEnded,
 } from "@upkeep/api/moves/Schema";
 import { Service } from "@upkeep/api/moves/Service";
-import type { Session } from "@upkeep/api/sessions/Schema";
+import { waitsForRoom, type Session } from "@upkeep/api/sessions/Schema";
 import * as Sessions from "@upkeep/api/sessions/Service";
 import {
   Clock,
@@ -887,7 +887,7 @@ export const layerSql = Layer.effect(
 
       if (row?.queued === true)
         return yield* refused(
-          `${row.title} hasn't started yet, it's waiting for a machine, so there's nothing to move`,
+          `${row.title} hasn't started yet, it's ${waitsForRoom(row) ? "waiting for a machine" : "still starting"}, so there's nothing to move`,
         );
 
       const from = yield* whereIs(input.session, input.from ?? row?.machine);

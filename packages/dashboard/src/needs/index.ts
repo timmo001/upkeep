@@ -39,6 +39,7 @@ import * as Coordinators from "@upkeep/api/coordinators/Service";
 import { CoordinatorId, type RepoSlug } from "@upkeep/api/ids";
 import { LiveChange, LiveItem } from "@upkeep/api/live/Schema";
 import * as Live from "@upkeep/api/live/Service";
+import { waitsForRoom } from "@upkeep/api/sessions/Schema";
 import type { CatchUp, Commit, CommitList } from "@upkeep/api/sidebar";
 import { isQuiet } from "@upkeep/api/sidebar";
 import { type Counts, Service as QueueService } from "@upkeep/api/work/Queue";
@@ -896,7 +897,7 @@ const moved = (states: Map<string, string>, change: LiveChange) =>
 
       const state = LiveItem.match(item, {
         // A start waiting for a machine reads as `waiting` too, and is counted apart
-        Session: (found) => (found.queued === true ? "queued" : found.state),
+        Session: (found) => (waitsForRoom(found) ? "queued" : found.state),
         Run: (found) => found.until ?? "",
         Check: () => "",
       });

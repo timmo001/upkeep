@@ -7023,6 +7023,9 @@ test("a worker past a machine's limit on agents waits, and a wish takes the firs
 
       // Those already waiting go first, so the wish takes beta's place
       const unnamed = yield* begin({ title: "Unnamed" });
+
+      yield* settle;
+
       const before = yield* sessions.list({});
 
       yield* sessions.observe({ session: first.id, state: "idle" });
@@ -7252,6 +7255,88 @@ test("a start with every machine busy waits, counted on none of them, and launch
   expect(became(second.id)?.id).toStartWith("ses_w2_");
   expect(all.find((each) => each.id === first.id)?.state).toBe("ended");
   expect(all.filter((each) => each.queued === true)).toEqual([]);
+});
+
+test("a start its machine is slow to make holds up none behind it, counts there meanwhile, and is made only once", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const sessions = yield* Service;
+      const hang = yield* Ref.make(true);
+      const answer = yield* Deferred.make<void>();
+
+      yield* fixture.busy("alpha", true);
+
+      const slow = yield* begin({ title: "Slow" });
+
+      yield* TestClock.adjust("1 second");
+
+      const second = yield* begin({ title: "Second" });
+
+      yield* TestClock.adjust("1 second");
+
+      const third = yield* begin({ title: "Third" });
+
+      yield* TestClock.adjust("1 second");
+
+      const fourth = yield* begin({ title: "Fourth" });
+
+      // The first start alpha is asked for gets no answer
+      yield* Ref.set(
+        fixture.startGate,
+        Ref.getAndSet(hang, false).pipe(
+          Effect.flatMap((first) =>
+            first ? Deferred.await(answer) : Effect.void,
+          ),
+        ),
+      );
+      yield* limitAgents(fixture, "alpha", 3);
+      yield* fixture.busy("alpha", false);
+      yield* drained;
+
+      const during = yield* sessions.list({});
+
+      // The pass that tries waiting starts again comes round meanwhile
+      yield* TestClock.adjust("30 seconds");
+      yield* drained;
+
+      const asked = (yield* fixture.startAttempts).length;
+
+      yield* Deferred.succeed(answer, undefined);
+      yield* drained;
+
+      return {
+        slow,
+        second,
+        third,
+        fourth,
+        during,
+        asked,
+        after: yield* sessions.list({}),
+      };
+    }),
+  );
+
+  const { slow, second, third, fourth, during, after } = result;
+  const one = (id: SessionId) => during.find((each) => each.id === id);
+
+  const became = (id: SessionId) =>
+    after.filter((each) => each.replaces === id).map((each) => each.id);
+
+  expect(one(slow.id)).toMatchObject({ state: "starting", queued: true });
+  expect(one(slow.id)?.until).toStartWith("Starting on ");
+  expect(one(second.id)?.state).toBe("ended");
+  expect(one(third.id)?.state).toBe("ended");
+  // The slow one still counts on alpha, so there's no room for the fourth
+  expect(one(fourth.id)).toMatchObject({
+    state: "waiting",
+    queued: true,
+    until: "Waiting: alpha has 3 agents at work, its limit",
+  });
+  expect(result.asked).toBe(3);
+  expect(became(slow.id)).toEqual([SessionId.make("ses_w1_alpha")]);
+  expect(became(second.id)).toEqual([SessionId.make("ses_w2_alpha")]);
+  expect(became(third.id)).toEqual([SessionId.make("ses_w3_alpha")]);
 });
 
 test("a wake sent to a waiting start reaches what it becomes, and so does reading its transcript", async () => {

@@ -22,7 +22,11 @@ import * as Machines from "@upkeep/api/machines/Service";
 import type { PullRequestItem, Section } from "@upkeep/api/pull-requests";
 import { Fired, type Run } from "@upkeep/api/runs/Schema";
 import * as Runs from "@upkeep/api/runs/Service";
-import type { Session, SessionState } from "@upkeep/api/sessions/Schema";
+import {
+  waitsForRoom,
+  type Session,
+  type SessionState,
+} from "@upkeep/api/sessions/Schema";
 import * as Sessions from "@upkeep/api/sessions/Service";
 import {
   type Agent,
@@ -294,7 +298,7 @@ const rowOf = (
 
   const working = [
     ...sessions
-      .filter((each) => busy.has(each.state) && each.queued !== true)
+      .filter((each) => busy.has(each.state) && !waitsForRoom(each))
       .map((each) =>
         Reason.cases.Worker.make({
           group: "working",
@@ -311,8 +315,10 @@ const rowOf = (
     ...sessions
       .filter(
         (each) =>
-          each.queued === true ||
-          (away.has(each.machine) && each.state !== "idle"),
+          waitsForRoom(each) ||
+          (each.queued !== true &&
+            away.has(each.machine) &&
+            each.state !== "idle"),
       )
       .map((each) =>
         Reason.cases.Machine.make({

@@ -882,8 +882,10 @@ export const layerSql = Layer.effectContext(
       { readonly lock: Semaphore.Semaphore; users: number }
     >();
 
-    /** One pass over the waiting starts at a time, so none is launched twice. */
+    /** One pass over the waiting starts at a time, so each is placed before the next. */
     const draining = yield* Semaphore.make(1);
+    /** Waiting starts still being made, which a later pass leaves alone. */
+    const launching = new Set<string>();
     const nudge = yield* Queue.sliding<void>(1);
     const drainSoon = Queue.offer(nudge, undefined).pipe(Effect.asVoid);
     /** Waiting starts already warned that no model can take them. */
@@ -3273,8 +3275,32 @@ export const layerSql = Layer.effectContext(
       return after;
     });
 
-    /** Launches one waiting start if a machine has room for it now; otherwise leaves it waiting. */
-    const startQueued = Effect.fnUntraced(function* (waiting: QueuedRow) {
+    /** Says on a waiting start whether it's being made on the machine it was given, or still waits. */
+    const showQueued = Effect.fnUntraced(function* (
+      id: string,
+      shown: "starting" | "waiting",
+      until: string,
+      machine?: MachineId,
+    ) {
+      const at = yield* nowIso;
+
+      yield* state.withPermits(1)(
+        sql`UPDATE sessions SET state = ${shown}, state_at = ${at}, until = ${until}, machine = COALESCE(${machine ?? null}, machine) WHERE id = ${id} AND queued = 1`.pipe(
+          Effect.orDie,
+        ),
+      );
+      yield* publish(id);
+    });
+
+    /**
+     * Launches one waiting start if a machine has room for it now; otherwise
+     * leaves it waiting. `given` runs once it has a machine, which then takes
+     * as long as it takes.
+     */
+    const startQueued = Effect.fnUntraced(function* (
+      waiting: QueuedRow,
+      given: Effect.Effect<void>,
+    ) {
       const found = yield* rowOf(waiting.session);
 
       if (found === undefined || found.queued !== 1) {
@@ -3371,19 +3397,19 @@ export const layerSql = Layer.effectContext(
       if (Result.isFailure(placement)) {
         const until = yield* waitingOn(target, spec, session.startedAt);
 
-        if (until !== row.until) {
-          yield* state.withPermits(1)(
-            sql`UPDATE sessions SET until = ${until} WHERE id = ${row.id} AND queued = 1`.pipe(
-              Effect.orDie,
-            ),
-          );
-          yield* publish(row.id);
-        }
+        // One a restart cut short may still say it's starting
+        if (until !== row.until || row.state !== "waiting")
+          yield* showQueued(row.id, "waiting", until);
 
         return;
       }
 
       const { machine: placed, arrived } = placement.success;
+      const name = (yield* machineNames)(placed);
+
+      yield* showQueued(row.id, "starting", `Starting on ${name}.`, placed);
+      yield* given;
+
       let saved = waiting.attempt_key;
 
       // Saved before the machine is asked, so a restart asks with the same one
@@ -3424,6 +3450,14 @@ export const layerSql = Layer.effectContext(
             yield* warn(noModel(row.title), coordinator);
           }
         }
+
+        yield* showQueued(
+          row.id,
+          "waiting",
+          row.state === "waiting" && row.until !== null
+            ? row.until
+            : waitingForRoom,
+        );
 
         return;
       }
@@ -3516,7 +3550,11 @@ export const layerSql = Layer.effectContext(
       if (successor.owner.flagged !== undefined) yield* holdUnowned(successor);
     }, Effect.scoped);
 
-    /** Launches every waiting start a machine has room for, oldest first; one that must wait doesn't hold up those behind it. */
+    /**
+     * Gives every waiting start a machine has room for its place, oldest first;
+     * neither one that must wait nor one its machine is slow to make holds up
+     * those behind it.
+     */
     const drainQueued: Effect.Effect<void> = draining.withPermits(1)(
       Effect.gen(function* () {
         const waiting =
@@ -3524,8 +3562,26 @@ export const layerSql = Layer.effectContext(
             Effect.orDie,
           );
 
-        for (const each of waiting)
-          yield* startQueued(each).pipe(logged(`starting ${each.session}`));
+        for (const each of waiting) {
+          if (launching.has(each.session)) continue;
+
+          const placed = yield* Deferred.make<void>();
+          const given = Effect.asVoid(Deferred.succeed(placed, undefined));
+
+          launching.add(each.session);
+          yield* startQueued(each, given).pipe(
+            logged(`starting ${each.session}`),
+            Effect.ensuring(
+              Effect.suspend(() => {
+                launching.delete(each.session);
+
+                return given;
+              }),
+            ),
+            Effect.forkIn(scope),
+          );
+          yield* Deferred.await(placed);
+        }
       }),
     );
 
@@ -5539,7 +5595,7 @@ export const layerSql = Layer.effectContext(
 
       if (row.queued === 1)
         return yield* new FocusFailed({
-          message: `${row.title} is waiting for a machine with room, so there's nothing to open yet.`,
+          message: `${row.title} is ${row.state === "starting" ? "still starting" : "waiting for a machine with room"}, so there's nothing to open yet.`,
         });
 
       const all = yield* machines.list();
@@ -7759,7 +7815,7 @@ export const layerSql = Layer.effectContext(
       const now = DateTime.toEpochMillis(yield* DateTime.now);
 
       const rows =
-        yield* sql<Row>`SELECT * FROM sessions WHERE state IN ('starting', 'running', 'waiting')`.pipe(
+        yield* sql<Row>`SELECT * FROM sessions WHERE state IN ('starting', 'running', 'waiting') AND queued IS NULL`.pipe(
           Effect.orDie,
         );
 

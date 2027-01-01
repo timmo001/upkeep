@@ -177,7 +177,11 @@ export const Session = Schema.Struct({
   kept: Schema.optionalKey(Schema.Boolean),
   /** Set while a move has it leaving `machine` for this one, so `machine` mustn't carry it on. */
   movingTo: Schema.optionalKey(MachineId),
-  /** A start waiting for a machine with room: nothing runs yet, `machine` is only where it's likely to go, and the session it becomes `replaces` it. */
+  /**
+   * A start with no session yet: the one it becomes `replaces` it. While it
+   * waits for a machine with room, `machine` is only where it's likely to go;
+   * once given one it's `starting` there.
+   */
   queued: Schema.optionalKey(Schema.Boolean),
   /** Set when it named one machine and started on another. */
   wished: Schema.optionalKey(
@@ -190,6 +194,12 @@ export const Session = Schema.Struct({
 });
 
 export interface Session extends Schema.Schema.Type<typeof Session> {}
+
+/** A start no machine has been given yet. */
+export const waitsForRoom = (session: {
+  readonly queued?: boolean | undefined;
+  readonly state: string;
+}) => session.queued === true && session.state !== "starting";
 
 export type Wished = NonNullable<Session["wished"]>;
 

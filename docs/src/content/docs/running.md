@@ -391,8 +391,10 @@ stopping. Without systemd it runs in the worker's own group.
 
 A new worker's session that names no machine, with none able to take it, waits
 rather than fails: `sessions start` returns it at once as `waiting` with
-`queued`, and its `wait_` id. Waiting starts launch oldest first as machines
-have room, each as a new session that `replaces` the waiting one. Wakes and
+`queued`, and its `wait_` id. Waiting starts are given machines oldest first as
+there's room, and each is then `starting` there until it becomes a new session
+that `replaces` the waiting one. A machine that's slow to make one holds up no
+other start. Wakes and
 `sessions end` on the `wait_` id follow through to it, and so does reading its
 transcript. It can't be moved until it has started. They survive a server
 restart, and are cancelled when their work is done. One limited to its

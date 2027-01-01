@@ -7,7 +7,7 @@
 import { expect, test } from "bun:test";
 import type { Tile } from "@upkeep/api/coordinators/Schema";
 import { Profile } from "@upkeep/api/sessions/Schema";
-import { DateTime } from "effect";
+import { DateTime, Match } from "effect";
 import {
   buildRow,
   ciRow,
@@ -187,14 +187,25 @@ test("the running row counts workers at work and runs, adds what's marked runnin
   };
 
   const row = (
-    states: ReadonlyArray<"running" | "waiting" | "idle" | "queued">,
+    states: ReadonlyArray<"running" | "waiting" | "idle" | "queued" | "given">,
     runs = 0,
     marked: ReadonlyArray<Tile> = [],
   ) =>
     said(
       runningRow({
         workers: states.map((state) =>
-          state === "queued" ? { state: "waiting", queued: true } : { state },
+          Match.value(state).pipe(
+            Match.when("queued", () => ({
+              state: "waiting" as const,
+              queued: true,
+            })),
+            // Given a machine, which is making it
+            Match.when("given", () => ({
+              state: "starting" as const,
+              queued: true,
+            })),
+            Match.orElse((state) => ({ state })),
+          ),
         ),
         runs,
         marked,
@@ -211,6 +222,8 @@ test("the running row counts workers at work and runs, adds what's marked runnin
   expect(row([], 0, [sweep])).toEqual(["Sweep: pushes held", "warn"]);
   // A waiting start is on no machine yet, so it isn't a worker at work
   expect(row(["queued"])).toEqual(["nothing, 1 waiting for a machine", "off"]);
+  // One that has been given its machine is
+  expect(row(["given"])).toEqual(["1 worker", "ok"]);
   expect(row(["running", "waiting", "idle", "queued"])).toEqual([
     "2 workers, 1 idle worker, 1 waiting for a machine",
     "ok",

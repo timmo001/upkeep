@@ -17,7 +17,7 @@ import { GwPopover } from "@timmo001/groundwork-ui/gw-popover.ts";
 import type { Coordinator, Message } from "@upkeep/api/coordinators/Schema";
 import * as Coordinators from "@upkeep/api/coordinators/Service";
 import type { CoordinatorId } from "@upkeep/api/ids";
-import type { Session } from "@upkeep/api/sessions/Schema";
+import { waitsForRoom, type Session } from "@upkeep/api/sessions/Schema";
 import { movedText } from "@upkeep/api/sessions/moved";
 import { wishedText } from "@upkeep/api/sessions/placed";
 import type { Work } from "@upkeep/api/work/Schema";
@@ -33,7 +33,7 @@ import { Sheet } from "../search/sheet.ts";
 import { heldContext } from "../shell/held.ts";
 import { movingContext } from "../shell/moves.ts";
 import { namesOf, savedFacts } from "../sessions/moves.ts";
-import { answeringBy, waitingFor } from "../sessions/nav.ts";
+import { answeringBy, stateWords, waitingFor } from "../sessions/nav.ts";
 import { capitalised } from "../sessions/title.ts";
 
 /** The remit's non-empty parts, as facts. */
@@ -217,9 +217,11 @@ export class About extends Sheet {
               )
             : session.state === "idle" && session.stopped !== undefined
               ? `stopped with an error: ${session.stopped.message}`
-              : session.until === undefined
-                ? session.state
-                : `${session.state}: ${session.until}`,
+              : session.queued === true && !waitsForRoom(session)
+                ? stateWords(session)
+                : session.until === undefined
+                  ? session.state
+                  : `${session.state}: ${session.until}`,
       },
       { label: "Doing", value: session.why },
       { label: "Role", value: session.role },

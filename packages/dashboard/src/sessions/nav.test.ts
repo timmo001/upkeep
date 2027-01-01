@@ -5,12 +5,12 @@
  * the first letter is capitalised either way, and a label is never empty.
  * `capitalised` changes nothing but that letter.
  */
-import { expect } from "bun:test";
+import { expect, test } from "bun:test";
 import { gen, property } from "@anomaly/tear/pbt";
 import { propTest } from "@anomaly/tear/pbt/bun";
 import { Coordinator } from "@upkeep/api/coordinators/Schema";
 import { Schema } from "effect";
-import { shown } from "./nav.ts";
+import { shown, stateWords } from "./nav.ts";
 import { capitalised } from "./title.ts";
 
 const coordinator = (id: string, name: string) =>
@@ -31,6 +31,22 @@ const rest = gen.constantFrom(
 );
 
 const capital = (text: string) => capitalised(text);
+
+test("a start given a machine says it's starting there, not that it waits for one", () => {
+  const until = "Starting on Station.";
+
+  expect(stateWords({ state: "starting", queued: true, until })).toBe(
+    "starting on Station",
+  );
+  expect(
+    stateWords({
+      state: "waiting",
+      queued: true,
+      until: "Waiting for a machine with room",
+    }),
+  ).toBe("waiting for a machine");
+  expect(stateWords({ state: "starting" })).toBe("starting");
+});
 
 propTest(
   "the coordinator's own name or id is dropped from the front of a title, and the rest starts with a capital",

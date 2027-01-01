@@ -10,7 +10,11 @@ import { ageOf } from "@upkeep/api/coordinators/brief";
 import type { Tile } from "@upkeep/api/coordinators/Schema";
 import type { Event } from "@upkeep/api/github/Schema";
 import { movedReason, reasonText } from "@upkeep/api/sessions/moved";
-import type { Profile, Session } from "@upkeep/api/sessions/Schema";
+import {
+  waitsForRoom,
+  type Profile,
+  type Session,
+} from "@upkeep/api/sessions/Schema";
 import { revisionOf } from "@upkeep/api/swap";
 import { DateTime } from "effect";
 import { modelOf, unknownProfile } from "../sessions/failover.ts";
@@ -303,7 +307,7 @@ export const runningRow = ({
   readonly now: DateTime.Utc;
 }): Tile => {
   const idle = workers.filter((worker) => worker.state === "idle").length;
-  const queued = workers.filter((worker) => worker.queued === true).length;
+  const queued = workers.filter(waitsForRoom).length;
   const working = workers.length - idle - queued;
 
   const active = [

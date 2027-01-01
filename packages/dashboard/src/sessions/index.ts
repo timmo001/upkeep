@@ -59,7 +59,11 @@ import type { Machine } from "@upkeep/api/machines/Schema";
 import type { Move } from "@upkeep/api/moves/Schema";
 import { unauthorized } from "@upkeep/api/remote";
 import type { Repository } from "@upkeep/api/repositories";
-import type { Session, SessionState } from "@upkeep/api/sessions/Schema";
+import {
+  waitsForRoom,
+  type Session,
+  type SessionState,
+} from "@upkeep/api/sessions/Schema";
 import * as SessionsService from "@upkeep/api/sessions/Service";
 import type { Work } from "@upkeep/api/work/Schema";
 import * as WorkService from "@upkeep/api/work/Service";
@@ -1863,7 +1867,7 @@ export class Sessions extends LitElement {
     for (const row of this.tree.rows.values()) {
       if (row.state === "running" || row.state === "starting") running += 1;
 
-      if (row.queued === true) waiting += 1;
+      if (waitsForRoom(row)) waiting += 1;
     }
 
     if (running !== this.told) {

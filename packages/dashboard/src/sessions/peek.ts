@@ -9,12 +9,12 @@
  */
 import type { Fact } from "@timmo001/groundwork-ui/gw-facts.ts";
 import type { Repository } from "@upkeep/api/repositories";
-import type { Session } from "@upkeep/api/sessions/Schema";
+import { waitsForRoom, type Session } from "@upkeep/api/sessions/Schema";
 import { movedText } from "@upkeep/api/sessions/moved";
 import { modelOf } from "../models/picked.ts";
 import { since } from "../live/support.ts";
 import { type Names, savedFacts } from "./moves.ts";
-import { waitingFor } from "./nav.ts";
+import { stateWords, waitingFor } from "./nav.ts";
 import type { Row } from "./tree.ts";
 
 const pending = "…";
@@ -31,18 +31,22 @@ export const peekFacts = (
   answerer?: string,
 ): ReadonlyArray<Fact> => {
   const elapsed = since(row.stateSince, now);
+  // Its words say where it's starting, so the reason isn't said again
+  const starting = row.queued === true && !waitsForRoom(row);
 
   const named =
     answerer !== undefined
       ? waitingFor(answerer)
       : row.stopped === true
         ? "stopped with an error"
-        : row.state;
+        : starting
+          ? stateWords(row)
+          : row.state;
 
   const state = elapsed === "now" ? named : `${named} for ${elapsed}`;
 
   const until =
-    row.state === "ended" || answerer !== undefined
+    row.state === "ended" || answerer !== undefined || starting
       ? undefined
       : (session?.until ?? row.until);
 

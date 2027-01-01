@@ -313,7 +313,9 @@ and its System Bridge; a calm machine someone is at is marked **In use**, as
 its limits are lower.
 
 A waiting agent shows in the left column as **waiting for a machine**. It isn't
-counted as a worker, and names no machine until it starts. Its menu has
+counted as a worker, and names no machine until one is given to it. Then it
+shows as **starting on** that machine while the machine makes it, and counts as
+a worker. Its menu has
 **Cancel start**, and so does its chat, which moves to the agent by itself once
 it starts, under the coordinator that took it over when its own has retired.
 

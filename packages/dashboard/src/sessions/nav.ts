@@ -25,6 +25,7 @@ import type { Work } from "@upkeep/api/work/Schema";
 import { answering } from "@upkeep/api/held/order";
 import type { Held } from "@upkeep/api/held/Schema";
 import type { Move } from "@upkeep/api/moves/Schema";
+import { waitsForRoom } from "@upkeep/api/sessions/Schema";
 import { since } from "../live/support.ts";
 import { phCheckCircle, phCircle } from "../icons.ts";
 import { needsChip, sheetIconOf } from "../search/options.ts";
@@ -68,11 +69,22 @@ const toneOf = (state: string): Tone => {
   return "neutral";
 };
 
-/** A session's state in words; a waiting start has no machine yet, and says so. */
+/**
+ * A session's state in words. A waiting start has no machine yet, and says so;
+ * one that has been given one says it's starting there.
+ */
 export const stateWords = (session: {
   readonly state: string;
   readonly queued?: boolean | undefined;
-}) => (session.queued === true ? "waiting for a machine" : session.state);
+  readonly until?: string | undefined;
+}) => {
+  if (session.queued !== true) return session.state;
+
+  if (waitsForRoom(session)) return "waiting for a machine";
+
+  // `Starting on Station.`, as the server says it
+  return session.until?.replace(/^S/, "s").replace(/\.$/, "") ?? session.state;
+};
 
 /** How long a row has been in its state, whatever it is: a row that is idle or waiting shows it too. A session in a move that's going on says where it's moving to, under a permission it asks. */
 export const chipOf = (

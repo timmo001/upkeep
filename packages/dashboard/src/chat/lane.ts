@@ -15,10 +15,20 @@ const words: Record<SessionState, string> = {
 };
 
 /** A session's state in words, with why when it's still under way and says. */
-export const stateWords = (state: SessionState, until: string | undefined) =>
-  until === undefined || until === "" || state === "idle" || state === "ended"
-    ? words[state]
+export const stateWords = (state: SessionState, until: string | undefined) => {
+  if (
+    until === undefined ||
+    until === "" ||
+    state === "idle" ||
+    state === "ended"
+  )
+    return words[state];
+
+  // `Starting on Station.` says the state itself
+  return until.startsWith(`${words[state]} on `)
+    ? until
     : `${words[state]}, ${until}`;
+};
 
 /** Elapsed time as `45s`, `3m 05s`, `1h 02m`. */
 export const clock = (ms: number) => {
