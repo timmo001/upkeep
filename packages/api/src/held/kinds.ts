@@ -774,13 +774,161 @@ const plainlyHarmless = ({ action, input }: KindRequest) => {
   );
 };
 
+/** GitHub's tools whose whole job is a comment, a reply or a review. */
+const ghPosts =
+  /^(?:issue_comment|pr_comment|discussion_comment|comment_edit|pr_review|review_thread_reply)$/;
+
+/** Those that post a comment only when they're given one. */
+const ghCloses = /^(?:issue|pr)_(?:close|reopen)$/;
+
+/** A REST path that takes a comment, a reply or a review. */
+const postingEndpoint =
+  /(?:^|\/)(?:comments|replies|reviews|dismissals)(?:\/|\?|$)/;
+
+/** A GraphQL mutation that posts or changes one. */
+const postingMutation = /comment|review|reply|thread/i;
+
+const quietMutation =
+  /^(?:requestReviews(?:ByLogin)?|(?:un)?resolveReviewThread)$/;
+
+const posting = (fields: ReadonlyArray<string>) =>
+  fields.some(
+    (field) => postingMutation.test(field) && !quietMutation.test(field),
+  );
+
+/** Whether `gh api` with these words writes a comment, a reply or a review. */
+const apiPosts = (args: ReadonlyArray<string>) => {
+  const method = args.flatMap((word, at) => {
+    const [, joined] = /^(?:-X|--method)(?:=?([A-Za-z]+))?$/.exec(word) ?? [];
+
+    if (joined !== undefined) return joined;
+
+    return word === "-X" || word === "--method" ? (args[at + 1] ?? "") : [];
+  })[0];
+
+  const sends = args.some((word) =>
+    /^(?:-f|-F|--field|--raw-field|--input)/.test(word),
+  );
+
+  if (method === undefined ? !sends : /^(?:GET|HEAD|DELETE)$/i.test(method))
+    return false;
+
+  if (args.includes("graphql")) {
+    const text = args.join(" ");
+
+    // A document read from elsewhere can't be told
+    if (/query=[@$]|(?<![\w-])--input/.test(text)) return true;
+
+    return (
+      /\bmutation\b/.test(text) &&
+      posting(
+        [...text.matchAll(/([A-Za-z]+)\s*\(/g)].map(([, name = ""]) => name),
+      )
+    );
+  }
+
+  return args.some(
+    (word) =>
+      word.startsWith("$") ||
+      (/^\/?(?:repos|gists|orgs|teams)\//.test(word) &&
+        (postingEndpoint.test(word) || /\$[^/]*$/.test(word))),
+  );
+};
+
+/** Whether `gh` with these words posts a comment, a reply or a review. */
+const ghWordsPost = (args: ReadonlyArray<string>) => {
+  const [group = "", verb = ""] = args.filter(
+    (word, at) =>
+      !word.startsWith("-") &&
+      !/^(?:-R|--repo|--hostname)$/.test(args[at - 1] ?? ""),
+  );
+
+  if (group === "api") return apiPosts(args);
+
+  if (!/^(?:pr|issue|discussion)$/.test(group)) return false;
+
+  if (verb === "comment" || (group === "pr" && verb === "review")) return true;
+
+  return (
+    /^(?:close|reopen)$/.test(verb) &&
+    args.some((word) => /^(?:-c|--comment)/.test(word))
+  );
+};
+
+/** Whether a command line posts one, here or handed on to another shell. */
+const shellPosts = (text: string, depth = 0): boolean =>
+  depth < 4 &&
+  commandsOf(text).some(({ words, heredocs }) => {
+    const [first = "", ...args] = unwrap(words);
+    const program = programOf(first) ?? "";
+
+    if (program === "gh") return ghWordsPost(args);
+
+    if (program === "curl" || program === "wget")
+      return (
+        args.some(
+          (word) =>
+            word.includes("api.github.com/") && postingEndpoint.test(word),
+        ) &&
+        args.some((word) =>
+          /^(?:-d|--data|--json|--form|-F|-X ?P|--post|--request|-XP)/.test(
+            word,
+          ),
+        )
+      );
+
+    if (!/^(?:sh|bash|zsh|dash|ssh|eval|xargs)$/.test(program)) return false;
+
+    const at = args.findIndex((word) => word === "gh");
+
+    return (
+      (at >= 0 && ghWordsPost(args.slice(at + 1))) ||
+      args.some((word) => /\s/.test(word) && shellPosts(word, depth + 1)) ||
+      heredocs.some((script) => shellPosts(script, depth + 1))
+    );
+  });
+
+/**
+ * Whether a request posts or changes a comment, a reply or a review, which
+ * only the user says in their name or the bot's. Replies to bots can't be told
+ * apart, so they count.
+ */
+const postsComment = (request: KindRequest) => {
+  const { action, resources, command, input } = request;
+
+  if (isShell(action))
+    return [command ?? "", ...resources].some((text) => shellPosts(text));
+
+  const [, namespace, , tool = "", rest = ""] = toolAction.exec(action) ?? [];
+
+  if (namespace !== "gh") return false;
+
+  if (ghPosts.test(tool)) return true;
+
+  if (ghCloses.test(tool))
+    return (
+      rest.startsWith("comment ") || fieldsOf(input)?.["comment"] !== undefined
+    );
+
+  const [first = "", second = ""] = rest.split(" ");
+
+  if (tool === "api")
+    return (
+      !/^(?:GET|HEAD|DELETE)?$/.test(first) && postingEndpoint.test(second)
+    );
+
+  return (
+    tool === "graphql" && first === "mutation" && posting(second.split(","))
+  );
+};
+
 /**
  * Whether a request is the user's alone, however it's asked: no coordinator is
  * asked, no agent answers it and no answer to it lasts. The server says so from
  * the whole request as it arrives: when it can't tell, it says yes.
  */
 export const alwaysTheirs = (request: KindRequest) =>
-  mayBringDown(request) && !plainlyHarmless(request);
+  (mayBringDown(request) && !plainlyHarmless(request)) || postsComment(request);
 
 /**
  * Whether any lasting answer may be offered or matched for a request, the exact

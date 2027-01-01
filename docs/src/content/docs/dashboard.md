@@ -422,8 +422,10 @@ nothing notifies you. After 5 minutes, or at once when no coordinator can be
 woken, it comes to you, saying why. General's own requests come straight to you.
 
 Some requests are yours alone, however they're asked: one on your always-ask
-list (one OpenCode marks as required), and anything that could bring down Home
-Assistant, whether by a command, a tool or an MCP server. The server decides
+list (one OpenCode marks as required), anything that could bring down Home
+Assistant, whether by a command, a tool or an MCP server, and a comment, reply
+or review posted as you or the bot, a close with a comment included. Opening
+and editing pull requests and issues aren't comments. The server decides
 from the whole request, and when it can't tell, it's yours. A call that plainly
 names something harmless, such as `light.turn_on`, still goes to a coordinator.
 

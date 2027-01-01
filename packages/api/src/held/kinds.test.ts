@@ -916,6 +916,57 @@ test("what could bring Home Assistant down is the user's alone, however it's ask
   expect(harmless.filter(alwaysTheirs)).toEqual([]);
 });
 
+test("a comment, reply or review is the user's alone, through any tool", () => {
+  const gh = (action: string, input?: KindRequest["input"]): KindRequest => ({
+    ...origin,
+    action,
+    resources: [action],
+    input,
+  });
+
+  const theirs = [
+    gh("gh.write issue_comment timmo001/app"),
+    gh("gh.write pr_comment timmo001/app"),
+    gh("gh.bot pr_comment timmo001/app"),
+    gh("gh.write discussion_comment timmo001/app"),
+    gh("gh.write comment_edit timmo001/app"),
+    gh("gh.write pr_review timmo001/app"),
+    gh("gh.write review_thread_reply timmo001/app"),
+    gh("gh.write pr_close comment timmo001/app"),
+    gh("gh.write issue_reopen comment timmo001/app"),
+    gh("gh.write api POST repos/*/*/issues/*/comments"),
+    gh("gh.write api PATCH repos/*/*/issues/comments/*"),
+    gh("gh.write api PUT repos/*/*/pulls/*/reviews/*/dismissals"),
+    gh("gh.write graphql mutation addPullRequestReviewThreadReply"),
+    shell('gh pr comment 1 -b "Done"'),
+    shell("gh issue close 1 --comment Done"),
+    shell("gh -R timmo001/app pr review 1 --approve"),
+    shell("gh api repos/timmo001/app/issues/1/comments -f body=Done"),
+    shell("bash -c 'gh issue comment 1 -b Done'"),
+    shell("ssh box gh pr comment 1 -b Done"),
+  ];
+
+  expect(theirs.filter((each) => !alwaysTheirs(each))).toEqual([]);
+  expect(theirs.filter(mayLast)).toEqual([]);
+
+  const others = [
+    tool("gh.pr_create", "timmo001/app"),
+    tool("gh.pr_edit", "timmo001/app"),
+    tool("gh.pr_close", "timmo001/app"),
+    tool("gh.pr_merge", "timmo001/app"),
+    tool("gh.label_create", "timmo001/app"),
+    gh("gh.write api DELETE repos/*/*/issues/comments/*"),
+    gh("gh.write graphql mutation resolveReviewThread,addLabelsToLabelable"),
+    shell("gh pr create --fill"),
+    shell("gh pr merge 1 --squash"),
+    shell("gh issue close 1"),
+    shell("gh api repos/timmo001/app/issues/1/comments"),
+    shell('git commit -m "Explain gh pr comment"'),
+  ];
+
+  expect(others.filter(alwaysTheirs)).toEqual([]);
+});
+
 test("what's on the user's list never lasts", () => {
   const listed = { ...shell("git status"), action: "shell.listed" };
   const required = { ...tool("gh.pr_create"), required: true };
