@@ -33,6 +33,7 @@ import {
   CoordinatorId,
   type HeldId,
   MachineId,
+  RepoSlug,
   RunId,
 } from "@upkeep/api/ids";
 import type { IssuedToken } from "@upkeep/api/infra/Schema";
@@ -1573,4 +1574,71 @@ test("a device that never showed the Live Update isn't sent a close when it chan
     ["shown", expect.arrayContaining(["ongoing"])],
     ["shown", ["close"]],
   ]);
+});
+
+test("a pull request's permission pushes a link to its card, with no buttons", async () => {
+  const sent: Array<Sent> = [];
+
+  await run(
+    sent,
+    Effect.gen(function* () {
+      const notifier = yield* Notifier;
+      const asking = yield* Asking;
+      const repo = RepoSlug.make("o/r");
+
+      yield* notifier.subscribe(phone("https://push.example/mine"));
+      yield* asking.hold(
+        {
+          kind: "permission",
+          coordinator: CoordinatorId.make("general"),
+          title: "Open a pull request",
+          summary: "It asks to open one",
+          choices: [],
+          about: {},
+          urgent: true,
+          permission: {
+            id: "per_1",
+            sentence: "Open a pull request on `o/r`",
+            tool: "gh.pr_create",
+            code: "await tools.gh.pr_create({});",
+            language: "js",
+            sessionTitle: "Build",
+            machine: "Station",
+          },
+          detail: {
+            repo,
+            branch: "change",
+            base: "main",
+            commits: [],
+            patch: "",
+            pull: {
+              repo,
+              headRepo: repo,
+              branch: "change",
+              base: "main",
+              title: "Add a change",
+              body: "Why",
+              draft: false,
+              boxes: [],
+              shepherd: false,
+              hidden: {
+                comments: [],
+                template: false,
+                invisible: [],
+                mentions: [],
+              },
+              call: {},
+            },
+          },
+        },
+        undefined,
+      );
+      yield* ticks;
+    }),
+  );
+
+  const [payload] = sent.map((each) => JSON.parse(each.payload));
+
+  expect(payload.link).toContain("?sheet=review&held=");
+  expect(payload.actions ?? []).toEqual([]);
 });

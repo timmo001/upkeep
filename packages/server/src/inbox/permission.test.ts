@@ -4,14 +4,20 @@
  */
 import { expect, test } from "bun:test";
 import * as Coordinators from "@upkeep/api/coordinators/Service";
-import type { NewHeld, PermissionContext } from "@upkeep/api/held/Schema";
+import type {
+  NewHeld,
+  PermissionContext,
+  PullCard,
+} from "@upkeep/api/held/Schema";
 import * as Held from "@upkeep/api/held/Service";
+import { seenOf } from "@upkeep/api/held/pull";
 import type { IncomingReply } from "@upkeep/api/inbox/Schema";
 import { Service as Inbox } from "@upkeep/api/inbox/Service";
 import {
   CoordinatorId,
   InboxMessageId,
   MachineId,
+  RepoSlug,
   SessionId,
 } from "@upkeep/api/ids";
 import * as Work from "@upkeep/api/work/Service";
@@ -602,4 +608,100 @@ test("an answer to a coordinator's question, or words under another message, lea
   );
 
   expect(result).toEqual({ item: "open", sends: 2 });
+});
+
+test("a permission carrying a pull request is answered only on its card: no coordinator, lasting answer or Inbox card, and nothing else answers it", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const door = yield* attachDoor(machineId("a"));
+      const asking = yield* Asking;
+      const held = yield* Held.Service;
+      const inbox = yield* Inbox;
+      const key = yield* onRecord("ses_build", "per_pr");
+      const repo = RepoSlug.make("o/r");
+
+      const card: PullCard = {
+        repo,
+        headRepo: repo,
+        branch: "change",
+        base: "main",
+        title: "Add a change",
+        body: "Why",
+        draft: false,
+        boxes: [],
+        shepherd: false,
+        hidden: {
+          comments: [],
+          template: false,
+          invisible: [],
+          mentions: [],
+        },
+        call: {},
+      };
+
+      const item = yield* asking.hold(
+        Struct.assign(permission("pr"), {
+          key,
+          detail: {
+            repo,
+            branch: "change",
+            base: "main",
+            commits: [],
+            patch: "",
+            pull: card,
+          },
+        }),
+        home,
+      );
+
+      yield* settle;
+
+      const by = { session: SessionId.make("ses_other"), name: "Other" };
+
+      const refused = yield* Effect.forEach(
+        [
+          { from: "inbox" },
+          { from: "cli" },
+          { from: "session", recordedBy: by },
+          { from: "session", decidedBy: by },
+          { from: "dashboard" },
+        ] as const,
+        (as) =>
+          held
+            .answer({ held: item.id, choice: "allow-once", ...as })
+            .pipe(Effect.flip),
+      );
+
+      const pushed = yield* inbox.sendHeld({ held: item.id }).pipe(Effect.flip);
+
+      const allowed = yield* held.answer({
+        held: item.id,
+        choice: "allow-once",
+        from: "dashboard",
+        seen: seenOf(card),
+      });
+
+      return {
+        item,
+        refused,
+        pushed,
+        allowed,
+        sends: door.state.sends.length,
+        kept: yield* held.detail({ held: item.id }),
+      };
+    }),
+  );
+
+  expect(result.item).toMatchObject({
+    permission: { required: true, pull: true },
+    choices: [{ id: "allow-once" }, { id: "deny" }],
+  });
+  expect(result.item.withCoordinator).toBeUndefined();
+  expect(result.refused.map((error) => error._tag)).toEqual(
+    result.refused.map(() => "InvalidAnswer"),
+  );
+  expect(result.pushed._tag).toBe("InboxUnreachable");
+  expect(result.sends).toBe(0);
+  expect(result.allowed.state).toBe("answered");
+  expect(result.kept?.pull?.body).toBe("Why");
 });

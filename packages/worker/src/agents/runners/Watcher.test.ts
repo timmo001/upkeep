@@ -28,7 +28,9 @@ import {
 import { tmpdir } from "node:os";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { Service as HeldService } from "@upkeep/api/held/Service";
-import { CoordinatorId, SessionId } from "@upkeep/api/ids";
+import { maxPatchBytes } from "@upkeep/api/held/Schema";
+import { approveLine } from "@upkeep/api/held/pull";
+import { CoordinatorId, type HeldId, SessionId } from "@upkeep/api/ids";
 import { Session } from "@upkeep/api/sessions/Schema";
 import { Service as SessionsService } from "@upkeep/api/sessions/Service";
 import { OpenCode } from "@upkeep/opencode-client/Client";
@@ -36,8 +38,20 @@ import {
   FakeOpenCode,
   type FakeSession,
 } from "@upkeep/opencode-client/testing";
-import { Duration, Effect, ManagedRuntime, Schema } from "effect";
+import {
+  Duration,
+  Effect,
+  Layer,
+  ManagedRuntime,
+  Option,
+  Redacted,
+  Schema,
+} from "effect";
+import { HttpClient, HttpClientResponse } from "effect/http";
 import { TestClock } from "effect/testing";
+import { BunServices } from "@effect/platform-bun";
+import { GitHub, layerHttpClient } from "@timmo001/effect-gh";
+import { GitHubAccess } from "../../runtime/GitHub.ts";
 import { endingWait } from "./Permissions.ts";
 import {
   layer,
@@ -1447,6 +1461,310 @@ test("a pass still observes a session OpenCode lists when sessions.list fails", 
   expect(recording.observed.map((each) => `${each.session}`)).toEqual([
     session.id,
   ]);
+
+  await base.dispose();
+});
+
+const sha = "a".repeat(40);
+const patch = "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n";
+
+const opening = {
+  v: 1,
+  tool: "pr_create",
+  repo: "o/r",
+  headRepo: "o/r",
+  branch: "change",
+  headSha: sha,
+  base: "main",
+  title: "Add a change",
+  body: `![shot](./shot.png)\n${"long ".repeat(1000)}secret-end`,
+  draft: true,
+  labels: ["bug", "docs"],
+  assignees: [],
+  attachments: [{ path: "./shot.png", alt: "shot", sha256: "f", size: 3 }],
+  uploadRepository: "o/uploads",
+};
+
+/** GitHub's API as a card for an agent's own call reads it. */
+const github = (
+  answer: (path: string, accept: string) => Response | undefined,
+) =>
+  Layer.effect(
+    GitHubAccess,
+    Effect.map(GitHub, (client) =>
+      GitHubAccess.of({
+        client: () => Effect.succeed(client),
+        asUser: () => Effect.succeed(client),
+        token: () => Effect.succeed(Option.none()),
+      }),
+    ),
+  ).pipe(
+    Layer.provide(
+      layerHttpClient({ token: Redacted.make("token") }).pipe(
+        Layer.provide(
+          Layer.succeed(
+            HttpClient.HttpClient,
+            HttpClient.make((request, url) => {
+              const response = answer(
+                url.pathname,
+                request.headers.accept ?? "",
+              );
+
+              // No answer at all: a GitHub that hangs
+              return response === undefined
+                ? Effect.never
+                : Effect.succeed(HttpClientResponse.fromWeb(request, response));
+            }),
+          ),
+        ),
+        Layer.provide(BunServices.layer),
+      ),
+    ),
+  );
+
+const compared = (diff: Response) => (path: string, accept: string) => {
+  if (path === "/repos/o/r/pulls/7")
+    return Response.json({
+      number: 7,
+      html_url: "https://github.com/o/r/pull/7",
+      state: "open",
+      title: "Old",
+      body: "",
+      created_at: "2026-01-01T00:00:00Z",
+      head: { ref: "topic", sha, repo: { full_name: "me/r" } },
+      base: { ref: "main" },
+    });
+
+  if (path !== `/repos/o/r/compare/main...${sha}`)
+    return new Response("{}", { status: 404 });
+
+  return accept.includes("diff")
+    ? diff.clone()
+    : Response.json({
+        merge_base_commit: { sha: "b".repeat(40) },
+        commits: [{ sha, commit: { message: "Add a change\n\nWhy" } }],
+        files: [{ filename: "x", additions: 1, deletions: 1, patch: "@@" }],
+      });
+};
+
+/** A relay that reads the given GitHub, with a way to run it until so many cards are held. */
+const reading = (answer: Parameters<typeof github>[0]) => {
+  const { base, session, recording } = hearing();
+
+  const relay = base.runPromise(make.pipe(Effect.provide(github(answer))));
+
+  const raise = (call: Schema.Json, tool = "pr_create") =>
+    fake.raise(session.id, {
+      action: `gh.write ${tool} o/r`,
+      resources: [`gh_${tool} o/r`],
+      metadata: { command: "the short preview", call },
+    });
+
+  const carded = async (count: number) => {
+    const { cards } = await relay;
+
+    return base.runPromise(
+      Effect.raceFirst(
+        cards.pipe(Effect.andThen(Effect.never)),
+        Effect.gen(function* () {
+          for (;;) {
+            const items = yield* held;
+
+            if (items.length >= count) return items;
+
+            yield* Effect.promise(() => Bun.sleep(5));
+          }
+        }),
+      ),
+    );
+  };
+
+  const detail = (id: HeldId) =>
+    base.runPromise(
+      Effect.flatMap(HeldService, (service) => service.detail({ held: id })),
+    );
+
+  return { base, relay, session, recording, raise, carded, detail };
+};
+
+test("a direct pr_create is held with the whole pull request and GitHub's diff, none of its text in the prompt's words, and a card sent back gives the agent the user's words", async () => {
+  const { base, relay, raise, carded, detail } = reading(
+    compared(new Response(patch)),
+  );
+  const { pass } = await relay;
+
+  raise(opening);
+  await base.runPromise(pass);
+
+  const [item] = await carded(1);
+
+  if (item === undefined) throw new Error("The permission wasn't held");
+
+  expect(item.permission).toMatchObject({ pull: true, required: true });
+  expect(item.choices.map((choice) => choice.id)).toEqual([
+    "allow-once",
+    "deny",
+  ]);
+  expect(JSON.stringify(item)).not.toContain("secret-end");
+
+  const kept = await detail(item.id);
+
+  expect(kept).toMatchObject({
+    patch,
+    commits: [{ sha, subject: "Add a change" }],
+    pull: {
+      body: opening.body,
+      commit: sha,
+      mergeBase: "b".repeat(40),
+      files: [{ path: "x", added: 1, removed: 1 }],
+      call: { labels: ["bug", "docs"], uploadRepository: "o/uploads" },
+    },
+  });
+  expect(kept?.pull?.call?.assignees).toBeUndefined();
+  expect(kept?.pull && approveLine(kept.pull)).toBe(
+    "Opens a pull request on o/r from change at aaaaaaaa, as a draft, with 2 labels and 1 attachment",
+  );
+
+  await base.runPromise(
+    Effect.flatMap(HeldService, (service) =>
+      service.answer({
+        held: item.id,
+        choice: "deny",
+        from: "dashboard",
+        text: "Say why",
+        notes: [{ line: 2, text: "Too long" }],
+      }),
+    ),
+  );
+  await base.runPromise(pass);
+
+  expect(fake.replies).toMatchObject([
+    { decision: "reject", message: "Say why\n\n- The text, line 2: Too long" },
+  ]);
+
+  await base.dispose();
+});
+
+test("a direct pr_edit is held with before and after, claiming only what changes", async () => {
+  const { base, relay, raise, carded, detail } = reading(
+    compared(new Response(patch)),
+  );
+  const { pass } = await relay;
+
+  raise(
+    {
+      v: 1,
+      tool: "pr_edit",
+      repo: "o/r",
+      number: 7,
+      before: { title: "Old", body: "", base: "main" },
+      title: "New",
+      base: "main",
+      addLabels: [],
+      removeReviewers: ["someone"],
+    },
+    "pr_edit",
+  );
+  await base.runPromise(pass);
+
+  const [item] = await carded(1);
+
+  if (item === undefined) throw new Error("The permission wasn't held");
+
+  const kept = await detail(item.id);
+
+  expect(kept?.pull).toMatchObject({
+    number: 7,
+    headRepo: "me/r",
+    branch: "topic",
+    title: "New",
+    body: "",
+    base: "main",
+    before: { title: "Old", body: "", base: "main" },
+  });
+  expect(kept?.pull && approveLine(kept.pull)).toBe(
+    "Edits o/r#7: changes the title and removes 1 reviewer",
+  );
+
+  await base.dispose();
+});
+
+for (const [name, diff, why] of [
+  ["is over 2 MiB", new Response("x".repeat(maxPatchBytes + 1)), "over 2 MiB"],
+  [
+    "GitHub refuses",
+    Response.json({ message: "too large" }, { status: 406 }),
+    "too large",
+  ],
+] as const)
+  test(`a diff that ${name} leaves the card held with the whole text and says why`, async () => {
+    const { base, relay, raise, carded, detail } = reading(compared(diff));
+    const { pass } = await relay;
+
+    raise(opening);
+    await base.runPromise(pass);
+
+    const [item] = await carded(1);
+
+    if (item === undefined) throw new Error("The permission wasn't held");
+
+    const kept = await detail(item.id);
+
+    expect(kept?.patch).toBe("");
+    expect(kept?.commits).toHaveLength(1);
+    expect(kept?.pull?.body).toBe(opening.body);
+    expect(kept?.pull?.noDiff).toContain(why);
+
+    await base.dispose();
+  });
+
+test("a GitHub that hangs holds up no other permission, and its card is held after 20 seconds without a diff", async () => {
+  const { base, relay, session, raise, carded, detail } = reading(
+    () => undefined,
+  );
+  const { pass, cards } = await relay;
+
+  await base.runPromise(Effect.forkDetach(cards));
+  raise(opening);
+  await base.runPromise(pass);
+  fake.ask(session.id, "Run ls");
+  await base.runPromise(pass);
+
+  expect(
+    (await base.runPromise(held)).map((item) => item.permission?.pull),
+  ).toEqual([undefined]);
+
+  // The card's own timeout is set once its request is on the way
+  await base.runPromise(
+    Effect.andThen(
+      Effect.promise(() => Bun.sleep(20)),
+      TestClock.adjust("20 seconds"),
+    ),
+  );
+
+  const items = await carded(2);
+  const pull = items.find((item) => item.permission?.pull === true);
+
+  if (pull === undefined) throw new Error("The pull request wasn't held");
+
+  expect((await detail(pull.id))?.pull?.noDiff).toContain(
+    "GitHub took longer than 20 seconds",
+  );
+
+  await base.dispose();
+});
+
+test("a call that doesn't decode gets the plain permission card", async () => {
+  const { base, relay, raise } = reading(compared(new Response(patch)));
+  const { pass } = await relay;
+
+  raise({ ...opening, v: 2 });
+  await base.runPromise(pass);
+
+  const [item] = await base.runPromise(held);
+
+  expect(item?.permission?.pull).toBeUndefined();
+  expect(item?.permission?.code).toBe("the short preview");
 
   await base.dispose();
 });
