@@ -35,6 +35,7 @@ import {
   type InboxPayload,
   lastingScope,
   type PermissionScope,
+  type TheirReason,
 } from "@upkeep/api/held/Schema";
 import { css, html, LitElement, nothing } from "lit";
 import { ContextConsumer } from "@lit/context";
@@ -952,7 +953,22 @@ export class HeldCard extends LitElement {
       </gw-row>`;
   }
 
-  /** Who has a permission, and why one is the user's alone, before they press. */
+  /** Why a permission is the user's alone, as its card finishes the sentence. */
+  reasons: Record<TheirReason, string> = {
+    listed: "it's on your list",
+    "home-assistant": "it could bring down Home Assistant",
+    machine: "it could turn a machine off",
+    stops: "it could stop something that's running",
+    comment: "it posts a comment, reply or review",
+    "pull-request": "it opens or edits a pull request",
+    unrecorded: "it isn't on record",
+  };
+
+  onlyYou = (reason: TheirReason | undefined) =>
+    reason === undefined
+      ? `Only you can answer this, so there's no "Always allow".`
+      : `Only you can answer this, with no "Always allow": ${reasons[reason]}.`;
+
   private asked(item: Held) {
     // It's the item's own coordinator, or General
     const who = whoHasIt(item, (id) =>
@@ -968,7 +984,7 @@ export class HeldCard extends LitElement {
             ${
               isPullCall(item)
                 ? "Only you can answer this, on its full card."
-                : "Only you can answer this: it's on your list, could bring down Home Assistant, posts a comment or isn't on record."
+                : onlyYou(item.permission.reason)
             }
           </p>`
         : nothing

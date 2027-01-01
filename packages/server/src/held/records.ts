@@ -16,7 +16,7 @@ import {
   replyFor,
   type SettledPermission,
 } from "@upkeep/api/held/Schema";
-import { alwaysTheirs, countedKind } from "@upkeep/api/held/kinds";
+import { alwaysTheirs, countedKind, whyTheirs } from "@upkeep/api/held/kinds";
 import { redactSecrets } from "@upkeep/api/held/redact";
 import { DateTime, Effect, Option, Schema, Struct } from "effect";
 import type { SqlClient } from "effect/sql";
@@ -241,16 +241,18 @@ export const make = (sql: SqlClient.SqlClient) => {
       "root",
       "workRepos",
       "pushRepository",
+      "reason",
     ]);
 
     // Judged from the whole request, before anything of it is hidden or cut
-    const theirs = input.required === true || alwaysTheirs(input);
+    const reason = whyTheirs(input);
+    const theirs = reason !== undefined;
 
     const facts = Struct.assign(request, {
       action: masked(input.action),
       resources: input.resources.map(masked),
       ...(input.save !== undefined && { save: input.save.map(masked) }),
-      ...(theirs && { required: true }),
+      ...(theirs && { required: true, reason }),
       judged: true,
     });
 

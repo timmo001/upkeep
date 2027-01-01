@@ -7,6 +7,7 @@ import {
   type NewHeld,
   InvalidAnswer,
   lastingScope,
+  type TheirReason,
 } from "@upkeep/api/held/Schema";
 import { calledWith } from "@upkeep/api/held/permission-format";
 import { Service } from "@upkeep/api/held/Service";
@@ -159,6 +160,127 @@ test("limit 1: what's on the list, and what brings Home Assistant down, never ge
     expect(each.standing).toBeUndefined();
     expect(ids(each.card)).toEqual(["allow-once", "deny"]);
   }
+});
+
+test("a card says why it's the user's alone, whatever the worker says", async () => {
+  /** What a worker sends, with a reason it has no business giving. */
+  const prompt = (asked: Asked): NewHeld["permission"] => ({
+    id: asked.request,
+    sentence: "Do it",
+    tool: "shell",
+    code: "",
+    language: "text",
+    sessionTitle: "Work",
+    machine: "desk",
+    action: asked.action,
+    resources: asked.resources,
+    ...(asked.required === true && { required: true }),
+    reason: "listed",
+  });
+
+  const ways: ReadonlyArray<readonly [TheirReason | undefined, Asked]> = [
+    [undefined, shell("ha-bridge automation reload")],
+    ["listed", shell("mise run check", { required: true })],
+    [
+      "pull-request",
+      tool("gh.pr_create", "timmo001/app", {}, { required: true }),
+    ],
+    ["pull-request", tool("gh.pr_edit", "timmo001/app", {})],
+    ["comment", tool("gh.issue_comment", "timmo001/app", { body: "Hi" })],
+    ["comment", shell("gh pr comment 1 --body hi")],
+    ["home-assistant", shell("ha-bridge homeassistant restart")],
+    [
+      "home-assistant",
+      tool("ha-bridge.call_action", "homeassistant.restart", {
+        action: "homeassistant.restart",
+      }),
+    ],
+    [
+      "home-assistant",
+      {
+        ...tool("home-assistant.restart", "", {}),
+        action: "home-assistant_homeassistant__restart",
+        resources: ["*"],
+      },
+    ],
+    [
+      "home-assistant",
+      shell("curl -X POST http://ha:8123/api/services/homeassistant/restart"),
+    ],
+    ["machine", shell("sudo reboot")],
+    ["stops", shell("mise run stop")],
+    // Marked by OpenCode's side: its list, unless it's Home Assistant's too
+    [
+      "listed",
+      {
+        ...tool("home-assistant.diagnostics", "", {}, { required: true }),
+        action: "home-assistant_diagnostics__get_diagnostics",
+        resources: ["*"],
+      },
+    ],
+    [
+      "listed",
+      {
+        ...tool("home-assistant.reload", "", {}, { required: true }),
+        action: "home-assistant_config__reload_config_entry",
+        resources: ["*"],
+        input: { entry_id: "hue:8K2M" },
+      },
+    ],
+    [
+      "home-assistant",
+      {
+        ...tool("home-assistant.delete", "", {}, { required: true }),
+        action: "home-assistant_config__delete_config_entry",
+        resources: ["*"],
+        input: { entry_id: "hue:8K2M" },
+      },
+    ],
+    [
+      "home-assistant",
+      shell("ha-bridge homeassistant restart", { required: true }),
+    ],
+  ];
+
+  const reasons = await run(
+    Effect.gen(function* () {
+      const held = yield* Service;
+
+      const told = yield* Effect.forEach(ways, ([, asked]) =>
+        ask(asked, { permission: prompt(asked) }),
+      );
+
+      // One never told of, and one whose card asks something else
+      const unseen = shell("git status");
+      const other = shell("git status");
+      yield* held.asked(other);
+
+      const unrecorded = yield* Effect.forEach(
+        [unseen, { ...other, resources: ["git log"] }],
+        (asked) =>
+          held.hold({
+            key: `permission:${asked.session}:${asked.request}`,
+            kind: "permission",
+            coordinator,
+            title: "Allow it",
+            summary: "",
+            choices: [],
+            about: { session: asked.session },
+            permission: prompt(asked),
+          }),
+      );
+
+      return [...told.map((each) => each.card), ...unrecorded].map(
+        (card) => card.permission?.reason,
+      );
+    }),
+  );
+
+  expect(reasons).toEqual([
+    ...ways.map(([reason]) => reason),
+    "unrecorded",
+    "unrecorded",
+  ]);
 });
 
 test("limit 2: only the user's own answer is saved", async () => {

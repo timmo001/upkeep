@@ -434,7 +434,8 @@ Supervisor, and reloading by area, floor or label stay yours, as does a line tha
 reloads and does one of those.
 
 A request that's yours alone comes
-straight to you, offers only **Allow once** and **Deny**, and no agent can
+straight to you and its card says why. It offers only **Allow once** and
+**Deny**, and no agent can
 answer it. From the dashboard it takes a sign-in you've said is yours, as
 approving a pull request does. In the Inbox you answer it as usual. A push for
 it has those two buttons only on a device whose sign-in can answer it; on any

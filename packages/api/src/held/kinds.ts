@@ -6,6 +6,7 @@
  */
 import { Option, Predicate, Schema } from "effect";
 
+import type { TheirReason } from "./Schema.ts";
 import {
   commandsOf,
   onlySets,
@@ -2123,11 +2124,48 @@ const spared = (text: string) => {
   return readWhole(text) === undefined ? text : text.replace(saidHeredoc, said);
 };
 
+/** Which of the things that might bring something down it is. */
+const downReason = ({
+  action,
+  command,
+  resources,
+  input,
+  directory,
+  workdir,
+  repository,
+}: KindRequest): TheirReason => {
+  const said = unquoted(
+    [
+      action,
+      withoutSayings(command ?? "", directory ?? ""),
+      ...resources.map((each) => withoutSayings(each, directory ?? "")),
+      spoken(input ?? ""),
+    ].join("\n"),
+  );
+
+  if (
+    namesHomeAssistant(said) ||
+    restApi.test(said) ||
+    runsOnHomeAssistant.test(said) ||
+    [directory, workdir].some(
+      (folder) => folder !== undefined && isHomeAssistantFolder(folder),
+    ) ||
+    (repository !== undefined && isHomeAssistantRepository(repository))
+  )
+    return "home-assistant";
+
+  return hasPowerWord(wordsIn(said)) ? "machine" : "stops";
+};
+
 /**
- * Whether a request is the user's alone, reading all of it. `excused` leaves out
- * what only reads or can't be Home Assistant, which mustn't widen what lasts.
+ * Why a request is the user's alone, reading all of it; nothing when it isn't.
+ * `excused` leaves out what only reads or can't be Home Assistant, which mustn't
+ * widen what lasts.
  */
-const readTheirs = (asked: KindRequest, excused: boolean) => {
+const readTheirs = (
+  asked: KindRequest,
+  excused: boolean,
+): TheirReason | undefined => {
   const read = reloadsAside(asked);
 
   const request =
@@ -2149,24 +2187,50 @@ const readTheirs = (asked: KindRequest, excused: boolean) => {
     ? harmlessConfig(request) && !stopsHomeAssistant.test(spoken(input ?? ""))
     : plainlyHarmless(request) || organises(request);
 
-  if (!harmless && (saves || mayBringDown(request, excused))) return true;
+  if (!harmless && (saves || mayBringDown(request, excused)))
+    return saves ? "home-assistant" : downReason(request);
 
-  return (
-    (isShell(action) &&
-      [command ?? "", ...resources].some(
-        (text) => asksHomeAssistant(text) || commandAsks(text, excused),
-      )) ||
-    postsComment(request) ||
-    [action, ...resources].some((each) => writesPull.test(each))
-  );
+  if (isShell(action)) {
+    const lines = [command ?? "", ...resources];
+
+    if (lines.some(asksHomeAssistant)) return "home-assistant";
+
+    const asking = lines.find((text) => commandAsks(text, excused));
+
+    if (asking !== undefined)
+      return /github\.com|(?<![\w./-])gh(?![\w-])/.test(flattened(asking))
+        ? "comment"
+        : "home-assistant";
+  }
+
+  if (postsComment(request)) return "comment";
+
+  return opensPull(request) ? "pull-request" : undefined;
 };
+
+const opensPull = ({ action, resources }: KindRequest) =>
+  [action, ...resources].some((each) => writesPull.test(each));
 
 /**
  * Whether a request is the user's alone, however it's asked: no coordinator is
  * asked, no agent answers it and no answer to it lasts. The server says so from
  * the whole request as it arrives: when it can't tell, it says yes.
  */
-export const alwaysTheirs = (request: KindRequest) => readTheirs(request, true);
+export const alwaysTheirs = (request: KindRequest) =>
+  readTheirs(request, true) !== undefined;
+
+/** Why it's the user's alone, for the card to say; nothing when it isn't. */
+export const whyTheirs = (request: KindRequest): TheirReason | undefined => {
+  const read = readTheirs(request, true);
+
+  if (request.required !== true) return read;
+
+  // A worker marks a pull request call as it does the user's list
+  if (opensPull(request)) return "pull-request";
+
+  // Of the two, that it could bring Home Assistant down tells them more
+  return read === "home-assistant" ? read : "listed";
+};
 
 /**
  * Whether any lasting answer may be offered or matched for a request, the exact
@@ -2182,7 +2246,8 @@ export const mayLast = (request: KindRequest) => {
   // It says it always asks, so no answer to it may last
   if (request.save?.length === 0) return false;
 
-  if (readTheirs(request, false) || pushesElsewhere(request)) return false;
+  if (readTheirs(request, false) !== undefined || pushesElsewhere(request))
+    return false;
 
   // A folder's answer is for whatever reaches into it, so no kind, no answer
   if (action === "external_directory")

@@ -497,14 +497,27 @@ export const layerSql = Layer.effectContext(
                 const stored = (text: string) =>
                   input.kind === "permission" ? redactSecrets(text) : text;
 
-                // The user's alone, so the card says so and every surface bars
-                // it before a press
+                // The user's alone, so the card says so and why, and every
+                // surface bars it before a press. Only the server says why
+                const why =
+                  request?.record === undefined
+                    ? "unrecorded"
+                    : request.record.required === true
+                      ? request.record.reason
+                      : prompt?.required === true
+                        ? "listed"
+                        : "unrecorded";
+
                 const context =
                   input.kind === "permission" && prompt !== undefined
                     ? encodeContext(
-                        hideSecrets(
-                          vouched ? prompt : { ...prompt, required: true },
-                        ),
+                        hideSecrets({
+                          ...Struct.omit(prompt, ["reason"]),
+                          ...(!vouched && {
+                            required: true,
+                            ...(why !== undefined && { reason: why }),
+                          }),
+                        }),
                       )
                     : undefined;
 

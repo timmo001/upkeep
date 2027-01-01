@@ -889,6 +889,19 @@ export interface PermissionRefs extends Schema.Schema.Type<
  * secrets already hidden. The worker reads what the prompt and its session
  * say; the server adds names and the piece of work.
  */
+/** Why a request is the user's alone: what its card says. */
+export const TheirReason = Schema.Literals([
+  "listed",
+  "home-assistant",
+  "machine",
+  "stops",
+  "comment",
+  "pull-request",
+  "unrecorded",
+]);
+
+export type TheirReason = typeof TheirReason.Type;
+
 export const PermissionContext = Schema.Struct({
   /** OpenCode's permission id, which ties the item to its prompt. Never shown. */
   id: Schema.NonEmptyString,
@@ -948,6 +961,11 @@ export const PermissionContext = Schema.Struct({
    * or no record bears the card out.
    */
   required: Schema.optionalKey(Schema.Boolean),
+  /**
+   * Why it's the user's alone. The server sets it and drops any it's given; one
+   * written before it has none.
+   */
+  reason: Schema.optionalKey(TheirReason),
   /**
    * Its detail carries the pull request the call sends, so it's answered only
    * on that card. The server sets it.
@@ -1022,6 +1040,8 @@ export const RecordedPermission = Schema.Struct({
   run: Schema.optionalKey(RunId),
   /** The repositories of the session's work. */
   workRepos: Schema.optionalKey(Schema.Array(RepoSlug)),
+  /** Why it was judged the user's alone, which only the server writes. */
+  reason: Schema.optionalKey(TheirReason),
 });
 
 export interface RecordedPermission extends Schema.Schema.Type<
