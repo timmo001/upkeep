@@ -5,9 +5,10 @@
 import { Effect, Layer, Schema } from "effect";
 import { Rpc, RpcClient, RpcGroup } from "effect/rpc";
 import { Authenticated } from "../auth.ts";
+import { CoordinatorId } from "../ids.ts";
 import { call, stream } from "../remote.ts";
 import { SearchQuery } from "../search.ts";
-import { Queue, Service as QueueService } from "./Queue.ts";
+import { Counts, Queue, Service as QueueService } from "./Queue.ts";
 import {
   Advance,
   BranchClaim,
@@ -112,6 +113,11 @@ export class Rpcs extends RpcGroup.make(
   }),
   Rpc.make("work.changes", { success: Work, stream: true }),
   Rpc.make("work.queue", { success: Queue }),
+  Rpc.make("work.counts", {
+    payload: { coordinator: CoordinatorId },
+    success: Counts,
+    stream: true,
+  }),
 ) {}
 
 const workRemote = Layer.effect(
@@ -148,7 +154,10 @@ const queueRemote = Layer.effect(
   Effect.gen(function* () {
     const client = yield* RpcClient.make(Rpcs.middleware(Authenticated));
 
-    return QueueService.of({ queue: () => call(client["work.queue"]()) });
+    return QueueService.of({
+      queue: () => call(client["work.queue"]()),
+      counts: (coordinator) => stream(client["work.counts"]({ coordinator })),
+    });
   }),
 );
 

@@ -11,7 +11,7 @@
  * unless closed; the commits, folded, each naming its repository when the
  * coordinator has more than one, with how many aren't live yet and an All
  * commits button that opens the Commits sheet for the coordinator; and one
- * line of its work, "2 waiting, 5 working, 19 queued" from `work.queue`, which
+ * line of its work, "2 waiting, 5 working, 19 queued" from `work.counts`, which
  * opens the Work sheet on the coordinator. A panel that is cut short (the
  * Needs-you card with more than its first line) ends in a Show all button,
  * which opens its sheet filtered to the coordinator; a panel that shows
@@ -19,8 +19,8 @@
  *
  * The held items come from the page's one feed (`heldContext`); the
  * handovers, the names and the coordinator's workers are followed one
- * row at a time on the page's runtime, the queue is read again after work
- * changes and on a timer while its line shows, the status each minute
+ * row at a time on the page's runtime, the work line's numbers are sent by the
+ * server while the tab shows, the status each minute
  * and when a session or run changes state, and the commits and the catch-up
  * are plain HTTP (`client.ts`), read again every minute (the server keeps the
  * commits until a push webhook lands, so a read costs GitHub nothing).
@@ -41,8 +41,7 @@ import { LiveChange, LiveItem } from "@upkeep/api/live/Schema";
 import * as Live from "@upkeep/api/live/Service";
 import type { CatchUp, Commit, CommitList } from "@upkeep/api/sidebar";
 import { isQuiet } from "@upkeep/api/sidebar";
-import { type Row, Service as QueueService } from "@upkeep/api/work/Queue";
-import * as WorkService from "@upkeep/api/work/Service";
+import { type Counts, Service as QueueService } from "@upkeep/api/work/Queue";
 import { summaryOf } from "../work/queue.ts";
 import { DateTime, Effect, Fiber, Queue, Stream } from "effect";
 import { css, html, nothing } from "lit";
@@ -96,7 +95,7 @@ export class Needs extends Sheet {
     commitsError: { state: true },
     catchUp: { state: true },
     tiles: { state: true },
-    queue: { state: true },
+    counts: { state: true },
   };
 
   static override readonly styles = css`
@@ -272,7 +271,7 @@ export class Needs extends Sheet {
   declare private commitsError: string | undefined;
   declare private catchUp: CatchUp | undefined;
   declare private tiles: ReadonlyArray<Tile>;
-  declare private queue: ReadonlyArray<Row> | undefined;
+  declare private counts: Counts | undefined;
 
   private readonly roster = new Roster(this);
 
@@ -304,7 +303,7 @@ export class Needs extends Sheet {
     this.commitsError = undefined;
     this.catchUp = undefined;
     this.tiles = [];
-    this.queue = undefined;
+    this.counts = undefined;
   }
 
   override connectedCallback() {
@@ -331,8 +330,8 @@ export class Needs extends Sheet {
     this.followed = undefined;
 
     stop(this.queued);
-    this.queue = undefined;
-    this.queued = follow(remote, this.watchQueue(), () => undefined);
+    this.queued = undefined;
+    this.counts = undefined;
 
     this.roster.start(remote);
     this.follow(remote);
@@ -369,6 +368,14 @@ export class Needs extends Sheet {
     this.tiles = [];
 
     this.following = follow(remote, this.watch(coordinator), () => undefined);
+
+    stop(this.queued);
+    this.counts = undefined;
+    this.queued = follow(
+      remote,
+      this.watchCounts(coordinator),
+      () => undefined,
+    );
     this.read();
   }
 
@@ -436,31 +443,19 @@ export class Needs extends Sheet {
     }
   }
 
-  /** The queue for the one line, only while it and the tab show. Every coordinator's is in it, so a switch keeps what was read. */
-  private watchQueue() {
+  /** The followed coordinator's numbers for the one line, listened for only while the tab shows. */
+  private watchCounts(coordinator: CoordinatorId) {
     return Effect.gen({ self: this }, function* () {
-      const work = yield* WorkService.Service;
       const queues = yield* QueueService;
 
+      // An older server has no numbers to send: the button still opens the sheet
       yield* whileShown(
-        Stream.merge(
-          work.changes().pipe(Stream.debounce("500 millis")),
-          Stream.tick("10 seconds"),
-        ),
-      ).pipe(
-        Stream.runForEach(() =>
-          this.renderRoot.querySelector("[data-work]")?.checkVisibility() ===
-          false
-            ? Effect.void
-            : queues.queue().pipe(
-                Effect.tap((found) =>
-                  Effect.sync(() => {
-                    this.queue = found.rows;
-                  }),
-                ),
-                // An older server has no queue: the button still opens the sheet
-                Effect.ignoreCause,
-              ),
+        queues.counts(coordinator).pipe(
+          Stream.runForEach((found) =>
+            Effect.sync(() => {
+              if (this.followed === coordinator) this.counts = found;
+            }),
+          ),
         ),
       );
     });
@@ -841,9 +836,10 @@ export class Needs extends Sheet {
 
   private workSection() {
     const found =
-      this.queue === undefined || this.followed === undefined
+      this.counts === undefined ||
+      this.followed !== this.selected.value?.coordinator
         ? undefined
-        : summaryOf(this.queue, this.followed);
+        : summaryOf(this.counts);
 
     return html`<gw-button
       size="small"

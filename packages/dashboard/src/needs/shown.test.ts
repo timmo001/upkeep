@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from "bun:test";
-import { Effect, Fiber, Stream } from "effect";
+import { Effect, Fiber } from "effect";
 import { TestClock } from "effect/testing";
 import { whileShown } from "./shown.ts";
 
@@ -16,40 +16,47 @@ afterAll(() => {
   else Object.defineProperty(globalThis, "document", before);
 });
 
-const turn = (state: "visible" | "hidden") => {
-  page.visibilityState = state;
-  page.dispatchEvent(new Event("visibilitychange"));
-};
+const turn = (state: "visible" | "hidden") =>
+  Effect.gen(function* () {
+    page.visibilityState = state;
+    page.dispatchEvent(new Event("visibilitychange"));
+    yield* TestClock.adjust("0 millis");
+  });
 
 test("a hidden page reads nothing, and reads once as soon as it's shown", async () => {
-  const counts = await Effect.runPromise(
+  const seen = await Effect.runPromise(
     Effect.gen(function* () {
-      let reads = 0;
-      const counts: Array<number> = [];
-      const note = Effect.sync(() => counts.push(reads));
+      const seen: Array<string> = [];
 
-      const reading = yield* Effect.forkChild(
-        whileShown(Stream.tick("10 seconds")).pipe(
-          Stream.runForEach(() => Effect.sync(() => reads++)),
-        ),
+      const reading = Effect.sync(() => seen.push("read")).pipe(
+        Effect.andThen(Effect.never),
+        Effect.ensuring(Effect.sync(() => seen.push("dropped"))),
       );
 
+      const watching = yield* Effect.forkChild(whileShown(reading));
+
       yield* TestClock.adjust("60 seconds");
-      yield* note;
-
-      turn("visible");
-      yield* TestClock.adjust("0 millis");
-      yield* note;
-
-      turn("hidden");
+      seen.push("shown");
+      yield* turn("visible");
+      seen.push("hidden");
+      yield* turn("hidden");
       yield* TestClock.adjust("60 seconds");
-      yield* note;
+      seen.push("shown");
+      yield* turn("visible");
 
-      yield* Fiber.interrupt(reading);
+      yield* Fiber.interrupt(watching);
 
-      return counts;
+      return seen;
     }).pipe(Effect.provide(TestClock.layer())),
   );
 
-  expect(counts).toEqual([0, 1, 1]);
+  expect(seen).toEqual([
+    "shown",
+    "read",
+    "hidden",
+    "dropped",
+    "shown",
+    "read",
+    "dropped",
+  ]);
 });

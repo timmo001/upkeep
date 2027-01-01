@@ -4,7 +4,7 @@
  * first group that fits wins, in `Group`'s order, and nothing an agent writes
  * moves a row past a fact. The server implements it in `server/src/work/`.
  */
-import { Context, type Effect, Schema } from "effect";
+import { Context, type Effect, Schema, type Stream } from "effect";
 import {
   CoordinatorId,
   HeldId,
@@ -151,7 +151,40 @@ export const Queue = Schema.Struct({
 
 export interface Queue extends Schema.Schema.Type<typeof Queue> {}
 
+/** The numbers of the queue's one line. */
+export const Counts = Schema.Struct({
+  waiting: Schema.Int,
+  working: Schema.Int,
+  queued: Schema.Int,
+});
+
+export interface Counts extends Schema.Schema.Type<typeof Counts> {}
+
+/** One coordinator's numbers: its rows waiting on the user, being worked on and queued. */
+export const countsOf = (
+  rows: ReadonlyArray<{
+    readonly group: Group;
+    readonly work: Pick<Work, "coordinator">;
+  }>,
+  coordinator: CoordinatorId,
+): Counts => {
+  const count = (group: Group) =>
+    rows.filter(
+      (row) => row.work.coordinator === coordinator && row.group === group,
+    ).length;
+
+  return {
+    waiting: count("waiting-on-you"),
+    working: count("working"),
+    queued: count("queued"),
+  };
+};
+
 export class Service extends Context.Service<
   Service,
-  { readonly queue: () => Effect.Effect<Queue> }
+  {
+    readonly queue: () => Effect.Effect<Queue>;
+    /** One coordinator's numbers now, then each time one differs. */
+    readonly counts: (coordinator: CoordinatorId) => Stream.Stream<Counts>;
+  }
 >()("@upkeep/api/work/Queue") {}

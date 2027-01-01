@@ -7,7 +7,7 @@ import {
   SessionId,
   WorkId,
 } from "@upkeep/api/ids";
-import { type Group, Reason, type Row } from "@upkeep/api/work/Queue";
+import { countsOf, type Group, Reason, type Row } from "@upkeep/api/work/Queue";
 import { Speaker, type Work } from "@upkeep/api/work/Schema";
 import { DateTime } from "effect";
 import {
@@ -236,9 +236,13 @@ describe("words", () => {
   });
 
   test("the right column's line counts one coordinator", () => {
-    expect(summaryOf(rows, own)).toBe("1 waiting, 0 working, 2 queued");
-    expect(summaryOf(rows, CoordinatorId.make("other"))).toBe(
-      "0 waiting, 0 working, 0 queued",
+    const elsewhere = {
+      group: "queued",
+      work: { coordinator: CoordinatorId.make("other") },
+    } as const;
+
+    expect(summaryOf(countsOf([...rows, elsewhere], own))).toBe(
+      "1 waiting, 0 working, 2 queued",
     );
   });
 });

@@ -5,7 +5,13 @@
  */
 import { remoteThread } from "@upkeep/api/held/links";
 import type { CoordinatorId, WorkId } from "@upkeep/api/ids";
-import { type Group, groups, Reason, type Row } from "@upkeep/api/work/Queue";
+import {
+  type Counts,
+  type Group,
+  groups,
+  Reason,
+  type Row,
+} from "@upkeep/api/work/Queue";
 import { type Move, Speaker } from "@upkeep/api/work/Schema";
 import { DateTime, Match, Struct } from "effect";
 import { since } from "../live/support.ts";
@@ -317,20 +323,9 @@ export const applyChange = (
   return rest.toSpliced(firstOf(group), 0, Struct.assign(row, placed));
 };
 
-/** `2 waiting, 5 working, 19 queued` for one coordinator, or for all of them. */
-export const summaryOf = (
-  rows: ReadonlyArray<Row>,
-  coordinator: CoordinatorId | undefined,
-) => {
-  const own = rows.filter(
-    (row) => coordinator === undefined || row.work.coordinator === coordinator,
-  );
-
-  const count = (group: Group) =>
-    own.filter((row) => row.group === group).length;
-
-  return `${count("waiting-on-you")} waiting, ${count("working")} working, ${count("queued")} queued`;
-};
+/** `2 waiting, 5 working, 19 queued`, the right column's line. */
+export const summaryOf = ({ waiting, working, queued }: Counts) =>
+  `${waiting} waiting, ${working} working, ${queued} queued`;
 
 /** How long the oldest row of a group has had nobody on it. */
 export const oldest = (rows: ReadonlyArray<Row>, now: number) =>

@@ -2,7 +2,7 @@
  * The Work service's RPC handlers, one per `work.*` tag, built from
  * `ServerRpcs`. Each refuses a scope that may not call it; the reads and
  * `changes` are open to any authenticated caller, bar `queue`, which names
- * Inbox threads and what Decisions holds.
+ * Inbox threads and what Decisions holds, and `counts`, which is taken from it.
  */
 import { CurrentCaller } from "@upkeep/api/auth";
 import { Unauthorized } from "@upkeep/api/infra/Schema";
@@ -10,8 +10,9 @@ import { ServerRpcs } from "@upkeep/api/server";
 import * as Sessions from "@upkeep/api/sessions/Service";
 import type { UpdateWork } from "@upkeep/api/work/Schema";
 import { type Editor, Service } from "@upkeep/api/work/Service";
-import { Effect, Layer, Option } from "effect";
+import { Effect, Layer, Option, Stream } from "effect";
 import { requireMachine, requireScope } from "../tokens/scope.ts";
+import * as Counts from "./Counts.ts";
 import * as Queue from "./Queue.ts";
 
 const editors = ["dashboard", "cli", "plugin", "worker"] as const;
@@ -21,6 +22,7 @@ export const layer = Layer.unwrap(
     const work = yield* Service;
     const sessions = yield* Sessions.Service;
     const queue = yield* Queue.reader;
+    const counts = yield* Counts.counter(queue, work.changes());
 
     /**
      * The user, or else the agent with the coordinator whose session it is.
@@ -62,6 +64,13 @@ export const layer = Layer.unwrap(
     return Layer.mergeAll(
       ServerRpcs.toLayerHandler("work.queue", () =>
         requireScope("dashboard", "cli", "plugin").pipe(Effect.andThen(queue)),
+      ),
+      ServerRpcs.toLayerHandler("work.counts", ({ coordinator }) =>
+        Stream.unwrap(
+          requireScope("dashboard", "cli", "plugin").pipe(
+            Effect.as(counts(coordinator)),
+          ),
+        ),
       ),
       ServerRpcs.toLayerHandler("work.projects", () => work.projects()),
       ServerRpcs.toLayerHandler("work.goals", (input) => work.goals(input)),
