@@ -697,7 +697,9 @@ const bringsDown = (request: KindRequest, excused: boolean) => {
       const stops =
         hasStopWord(words) ||
         (excused && raw !== undefined
-          ? unsaidByName.test(said) || hides(raw)
+          ? unsaidByName.test(said) ||
+            hides(raw) ||
+            (unexcused(raw) && unsaid(said))
           : unsaid(said));
 
       return (
@@ -1251,11 +1253,6 @@ const onlyReads = (
   const fuller = excused && program === "curl";
   const { alone, valued } = readOptions[fuller ? "fuller" : program];
 
-  // With `-G` what's given as data goes in the address
-  const getting =
-    fuller &&
-    args.some((word) => alone.test(word) && /^--get$|^-[^-]*G/.test(word));
-
   for (let at = 0; at < args.length; at++) {
     const word = args[at] ?? "";
 
@@ -1278,12 +1275,9 @@ const onlyReads = (
 
     const fits = /^(?:X|request|method)$/.test(name)
       ? (calls ? /^(?:GET|HEAD|POST)$/i : /^(?:GET|HEAD)$/i).test(value)
-      : getting && /^(?:d|data|data-urlencode)$/.test(name)
-        ? // Each reads a file when told to with `@`
-          !(name === "data-urlencode" ? /^[^=]*@/ : /^@/).test(value)
-        : dataOption.test(name)
-          ? calls
-          : name !== "data-urlencode" && (calls || !value.startsWith("@"));
+      : dataOption.test(name)
+        ? calls
+        : name !== "data-urlencode" && (calls || !value.startsWith("@"));
 
     if (!fits) return false;
   }
@@ -1586,10 +1580,23 @@ const onlySaid = (words: ReadonlyArray<string>) => {
     !words.some(
       (word) =>
         runningOption.test(word) ||
-        (program === "git" && /^-[a-zA-Z]*O/.test(word)),
+        (program === "git" && /^-[a-zA-Z]*O/.test(word)) ||
+        (program === "sort" && /^-[a-zA-Z]*o/.test(word)),
     )
   );
 };
+
+/** A redirect to another stream, to nowhere or to a plain scratch path, which it gives. */
+const scratchRedirect =
+  />(?:&\d+|[>|&]?[ \t]*(?:\/dev\/null|(\/tmp\/opencode\/(?![^ \t\n;&|<>()]*\.\.)[\w./@%+=:,-]+)))(?=[ \t\n;&|<>()]|$)/g;
+
+/** Whether nothing on a line is excused: it has a backtick, or writes with `>`, `--output` or `sort -o`. */
+const unexcused = (text: string) =>
+  text.includes("`") ||
+  text.replace(scratchRedirect, "").includes(">") ||
+  /(?<![^\s'"])--output(?![\w-])|(?<![\w-])sort(?![\w-])(?:'[^']*'|"[^"]*"|\\[\s\S]|[^\n;&|'"\\])*?[ \t]["']?(?:-[a-zA-Z]*o|--o)/.test(
+    text,
+  );
 
 /** Whether a path's own name, its last part, is hidden: a folder's `$` isn't. */
 const nameHidden = (word: string) =>
@@ -1603,7 +1610,11 @@ const scriptAt = (program: string, args: ReadonlyArray<string>) => {
 
   const at = args.findIndex((word) => !word.startsWith("-"));
 
-  return args.slice(0, at).some((word) => /^-[a-z]*[cem]$|^--eval/.test(word))
+  // `node` and `deno` evaluate, so a `$` counts in their script's name too
+  return args
+    .slice(0, at)
+    .some((word) => /^-[a-z]*[cem]$|^--eval/.test(word)) ||
+    (/^(?:node|deno)$/.test(program) && args[at]?.includes("$"))
     ? -1
     : at;
 };
@@ -1676,7 +1687,7 @@ const hides = (text: string, depth = 0): boolean => {
       const script = scriptAt(program, args);
 
       return (
-        nameHidden(first) ||
+        /[$`]/.test(first) ||
         args.some((word, at) =>
           at === script ? nameHidden(word) : word.includes("$"),
         ) ||
@@ -1825,7 +1836,11 @@ const commandReads = (
   if (program === "sort")
     return !args.some((word) => /^-[a-zA-Z]*o/.test(word));
 
-  return /^(?:rg|grep|head|tail|wc|jq|cut|tr|uniq|cat|ls|cd|pwd|test|\[|true|false|sleep|for|done|fi)$/.test(
+  // A second name is where `uniq` writes
+  if (program === "uniq")
+    return args.filter((word) => !word.startsWith("-")).length < 2;
+
+  return /^(?:rg|grep|head|tail|wc|jq|cut|tr|cat|ls|cd|pwd|test|\[|true|false|sleep|for|done|fi)$/.test(
     program,
   );
 };
@@ -1836,12 +1851,13 @@ const readingPrefix =
 
 /** Whether every command on a line only reads, whatever it looks for. */
 const readsOnly = (text: string, depth = 0): boolean => {
-  if (depth > 3 || /[<>]\(/.test(text) || tangled.test(text)) return false;
+  if (depth > 3 || /[<>]\(/.test(text) || tangled.test(text) || unexcused(text))
+    return false;
 
   const commands = commandsOf(text);
 
-  const targets = [...text.matchAll(/>>?[ \t]*([^\s;&|<>()]+)/g)].flatMap(
-    ([, target = ""]) => (target === "/dev/null" ? [] : [target]),
+  const targets = [...text.matchAll(scratchRedirect)].flatMap(
+    ([, path]) => path ?? [],
   );
 
   // Tests run the project's files, so beside them only a log is written
@@ -1851,10 +1867,7 @@ const readsOnly = (text: string, depth = 0): boolean => {
     return runsChosenTests(programOf(first) ?? "", args);
   });
 
-  if (
-    tested &&
-    targets.some((target) => !/\.(?:log|txt|out)["']?$/.test(target))
-  )
+  if (tested && targets.some((target) => !/\.(?:log|txt|out)$/.test(target)))
     return false;
 
   return (
@@ -1870,8 +1883,8 @@ const readsOnly = (text: string, depth = 0): boolean => {
         (run.length === 0 || commandReads(run, expanded, targets.length > 0))
       );
     }) &&
-    [...text.matchAll(substituted)].every(([, inner, ticked]) =>
-      readsOnly(inner ?? ticked ?? "", depth + 1),
+    [...text.matchAll(substituted)].every(([, inner = ""]) =>
+      readsOnly(inner, depth + 1),
     )
   );
 };
@@ -1881,38 +1894,23 @@ const onlyBridge = (text: string) => {
   const commands = plainCommands(text)?.map(unwrap) ?? [];
 
   return (
+    !unexcused(text) &&
     commands.length > 0 &&
     commands.every(
       ([first = "", ...args]) =>
         programOf(first) === "ha-bridge" &&
+        !/(?<![\w-])(?:-h|--help)(?![\w-])/.test(args.join(" ")) &&
         bridgeHarmless(args.join(" "), text),
     )
   );
 };
-
-/** An address on this machine with a port that isn't Home Assistant's. */
-const localElsewhere =
-  /(?<=^|[\s'"=])(?:https?:\/\/)?(?:localhost|127\.0\.0\.1):(?!8123(?!\d))[1-9]\d{0,4}(?:[/?#][^\s'"`$;&|<>()\\{}]*)?(?=[\s'";&|<>()]|$)/g;
-
-/** What sends an address somewhere else, or runs the line on another machine. */
-const sendsElsewhere =
-  /(?<![\w-])(?:ssh|mosh|docker|podman|socat)(?![\w-])|(?<!\S)(?:--(?:connect-to|resolve|unix-socket|abstract-unix-socket|proxy|preproxy|socks\w*|config)|-[a-zA-Z]*[xK])|_(?:proxy|PROXY)=/;
 
 /** A line without what `alwaysTheirs` excuses. */
 const spared = (text: string) => {
   if (readsOnly(text) || onlyBridge(text)) return "";
 
   // A body given by a quoted heredoc is only said, like one in quotes
-  const line =
-    readWhole(text) === undefined ? text : text.replace(saidHeredoc, said);
-
-  return sendsElsewhere.test(line)
-    ? line
-    : line.replace(localElsewhere, (address) =>
-        /github|homeassistant|hassio/i.test(address)
-          ? address
-          : "http://localhost/",
-      );
+  return readWhole(text) === undefined ? text : text.replace(saidHeredoc, said);
 };
 
 /**

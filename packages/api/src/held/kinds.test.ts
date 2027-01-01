@@ -1263,14 +1263,13 @@ test("what only reads, and a $ that hides nothing, aren't yours", () => {
     'PYTHONPATH=$PWD python -m script.translations develop && bash "$G/coretests.sh" patched',
     'UPKEEP_TOKEN="$(cat /var/tmp/token)" bun run packages/cli/src/index.ts github shepherd-add',
     // What only reads, whatever it looks for
-    'rg -n "homeassistant\\.restart$" src | head > "$OUT"',
-    "pytest -q tests/test_core.py -k restart > run.log",
+    'rg -n "homeassistant\\.restart$" src | head > /tmp/opencode/found',
+    "pytest -q tests/test_core.py -k restart > /tmp/opencode/run.log 2>&1",
     "for n in 41 42; do gh api repos/o/r/issues/$n/comments --jq length; done",
     // The bridge's harmless calls, whatever their words
     "ha-bridge label delete restart",
-    // A plain GET, and a local address that isn't Home Assistant's
-    "curl -sG -d q=a%20b https://api.github.com/search/issues",
-    "curl -X POST http://localhost:3000/api/events -d x",
+    // A plain GET
+    "curl -s 'https://api.github.com/search/issues?q=a%20b'",
     // A body given by a quoted heredoc is only said
     "gh pr create --body \"$(cat <<'E'\nFixes ha-bridge restart\nE\n)\"",
   ];
@@ -1290,6 +1289,13 @@ test("what only reads, and a $ that hides nothing, aren't yours", () => {
     "ha-bridge label delete x; systemctl --user stop home-assistant",
     "curl -X POST http://localhost:8123/api/services/homeassistant/restart",
     'gh api graphql -f query="query { $OP }" | jq .',
+    // Data is data, and an address on this machine is any other
+    "curl -sG -d q=a%20b https://api.github.com/search/issues",
+    "curl -X POST http://localhost:3000/api/events -d x",
+    "ha-bridge homeassistant stop -- -h",
+    'node -p "$JS/1"',
+    "$DIR/x",
+    "rg x `echo \\`ha core stop\\` true`",
   ];
 
   expect(theirs.filter((each) => !alwaysTheirs(here(each)))).toEqual([]);
@@ -1300,6 +1306,33 @@ test("what only reads, and a $ that hides nothing, aren't yours", () => {
       .filter((each) => each.startsWith("curl") || each.startsWith("for"))
       .filter((each) => mayLast(here(each))),
   ).toEqual([]);
+});
+
+test("a line that writes a file is excused nothing", () => {
+  const here = (command: string) =>
+    shell(command, "/home/a/repos/home-assistant/core");
+
+  const theirs = [
+    'cat "$NEW" > configuration.yaml',
+    'echo "$PAYLOAD" >| automations.yaml',
+    'echo "ha core stop" >& stop.sh',
+    "cat restart.py &> conftest.py",
+    "cat restart.py >> /tmp/opencode/../conftest.py",
+    'python3 gen.py > "$OUT"',
+    'sort -o scripts.yaml "$SRC"',
+    'git diff --output="$F"',
+    "uniq restart.yaml automations.yaml",
+    "cat restart.py > /tmp/opencode/conftest.py; pytest tests -k x",
+  ];
+
+  const others = [
+    'rg "restart$" src 2>/dev/null >&2',
+    'echo "$X" 2>&1',
+    'grep "stop$" x | sort | grep -o y',
+  ];
+
+  expect(theirs.filter((each) => !alwaysTheirs(here(each)))).toEqual([]);
+  expect(others.filter((each) => alwaysTheirs(here(each)))).toEqual([]);
 });
 
 test("curl and wget to GitHub or Home Assistant are the user's unless they plainly read", () => {
