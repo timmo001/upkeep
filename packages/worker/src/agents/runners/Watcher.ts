@@ -31,16 +31,25 @@
  * replies `once`, allow always and allow for reply `always` (the coordinator
  * makes the scope's change when Sessions wakes it), deny replies `reject`;
  * a reply to a prompt that's gone is ignored, and one that couldn't reach
- * OpenCode is tried again on the next pass.
+ * OpenCode is tried again on the next pass. The card of an agent's own
+ * `gh.pr_create` or `gh.pr_edit` is held apart from the pass, once GitHub has
+ * been read for it, and a rejection of one carries the user's words.
  */
 import type { HeldId } from "@upkeep/api/ids";
 import { SessionId } from "@upkeep/api/ids";
-import { type Held, replyFor } from "@upkeep/api/held/Schema";
+import {
+  type Held,
+  type PermissionCall,
+  replyFor,
+  type ReviewDetail,
+} from "@upkeep/api/held/Schema";
 import {
   permissionContext,
   permissionSummary,
   permissionTitle,
+  pullCallOf,
 } from "@upkeep/api/held/permission-format";
+import { callCard, sentBack } from "@upkeep/api/held/pull";
 import { redactSecrets } from "@upkeep/api/held/redact";
 import { Service as HeldService } from "@upkeep/api/held/Service";
 import { Service as SessionsService } from "@upkeep/api/sessions/Service";
@@ -56,6 +65,7 @@ import {
   Layer,
   Option,
   Path,
+  Queue,
   Schedule,
   Schema,
   Semaphore,
@@ -66,7 +76,13 @@ import { Unauthorized } from "@upkeep/api/infra/Schema";
 import { Guard } from "../../cutoff/Guard.ts";
 import { archiveHere, whoseOf } from "../../cutoff/whose.ts";
 import * as Git from "../../checkouts/Git.ts";
+import { gatherCall } from "../../checkouts/pull.ts";
 import { repoOfRemote } from "../../moves/remote.ts";
+import {
+  GitHubAccess,
+  layer as layerAccess,
+  layerGh,
+} from "../../runtime/GitHub.ts";
 import { Identity } from "../../runtime/Hello.ts";
 import { make as makePermissions, spokenFor } from "./Permissions.ts";
 import { markingOfSession } from "./meta.ts";
@@ -169,6 +185,73 @@ export const make = Effect.gen(function* () {
   const contextAt = new Map<string, number | string>();
   const holds = new Map<HeldId, Hold>();
   const git = yield* Git.make;
+  const github = yield* Effect.serviceOption(GitHubAccess);
+  // Cards still waiting on GitHub, held by `cards`
+  const pulls = yield* Queue.unbounded<Effect.Effect<void>>();
+
+  const gathered = (call: PermissionCall) =>
+    Option.match(github, {
+      onNone: () =>
+        Effect.succeed({
+          card: Struct.assign(callCard(call), {
+            noDiff: "There's no diff to show: this worker can't read GitHub",
+          }),
+          commits: [],
+          diff: "",
+        }),
+      onSome: (access) =>
+        gatherCall(call).pipe(Effect.provideService(GitHubAccess, access)),
+    });
+
+  /** Reads the pull request's change, then holds its card while its prompt still waits. */
+  const holdPull = (
+    session: string,
+    permission: string,
+    call: PermissionCall,
+    hold: (detail: ReviewDetail) => Effect.Effect<boolean, unknown>,
+  ) =>
+    Effect.gen(function* () {
+      const { card, commits, diff } = yield* gathered(call);
+
+      yield* Effect.gen(function* () {
+        const waiting = yield* oc
+          .permissions(session)
+          .pipe(Effect.catchTag("SessionGone", () => Effect.succeed([])));
+
+        if (!waiting.some((each) => each.id === permission)) return true;
+
+        return yield* hold({
+          repo: card.repo,
+          branch: card.branch || card.base,
+          base: card.mergeBase ?? card.base,
+          commits,
+          patch: diff,
+          ...(diff !== "" && { diff }),
+          pull: card,
+          machine: identity.machine,
+        });
+      }).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning(
+            `Couldn't hold ${session}'s pull request`,
+            cause,
+          ).pipe(Effect.as(false)),
+        ),
+        Effect.repeat({
+          schedule: Schedule.spaced(every),
+          until: (done) => done,
+        }),
+      );
+    });
+
+  /** Holds each waiting card side by side. */
+  const cards = Stream.fromQueue(pulls).pipe(
+    Stream.mapEffect((card) => card, {
+      concurrency: "unbounded",
+      unordered: true,
+    }),
+    Stream.runDrain,
+  );
 
   // What Git says of a folder; nothing when it isn't one, or there's no Git
   const ask = (directory: string, args: ReadonlyArray<string>) =>
@@ -778,32 +861,46 @@ export const make = Effect.gen(function* () {
           ? asked
           : Struct.assign(asked, { repository });
 
-      const made = Option.isNone(owner)
-        ? Option.none<Held>()
-        : yield* held
-            .hold({
-              key: keyOf(session, permission.id),
-              kind: "permission",
-              coordinator: owner.value.coordinator,
-              ...(context === undefined
-                ? {
-                    title: `${title} asks: ${permission.title}`,
-                    summary: `${permission.title}\nPermission ${permission.id}`,
-                  }
-                : {
-                    title: permissionTitle(context),
-                    summary: permissionSummary(context),
-                    permission: context,
-                  }),
-              choices: [],
-              about: { session: decodeSession(session) },
-              urgent: true,
-            })
-            .pipe(Effect.map(Option.some));
+      const card = (detail?: ReviewDetail) =>
+        Option.isNone(owner)
+          ? Effect.succeed(false)
+          : held
+              .hold({
+                key: keyOf(session, permission.id),
+                kind: "permission",
+                coordinator: owner.value.coordinator,
+                ...(context === undefined
+                  ? {
+                      title: `${title} asks: ${permission.title}`,
+                      summary: `${permission.title}\nPermission ${permission.id}`,
+                    }
+                  : {
+                      title: permissionTitle(context),
+                      summary: permissionSummary(context),
+                      permission: context,
+                    }),
+                ...(detail !== undefined && { detail }),
+                choices: [],
+                about: { session: decodeSession(session) },
+                urgent: true,
+              })
+              .pipe(
+                Effect.map((made) => {
+                  holds.set(made.id, { session, permission: permission.id });
 
-      if (Option.isSome(made))
-        holds.set(made.value.id, { session, permission: permission.id });
-      else {
+                  return true;
+                }),
+              );
+
+      const call =
+        permission.request === undefined
+          ? undefined
+          : pullCallOf(permission.request);
+
+      // Its card waits on GitHub, which nothing else waits for
+      if (call !== undefined && Option.isSome(owner))
+        yield* Queue.offer(pulls, holdPull(session, permission.id, call, card));
+      else if (!(yield* card())) {
         const withheld = new Set(next.held);
 
         withheld.delete(permission.id);
@@ -839,17 +936,27 @@ export const make = Effect.gen(function* () {
 
     if (decision === undefined) return;
 
-    yield* oc.replyPermission(hold.session, hold.permission, decision).pipe(
-      Effect.tap(() =>
-        Effect.sync(() => permissions.sent(hold.permission, decision)),
-      ),
-      Effect.catchTags({
-        SessionGone: () => Effect.void,
-        OpenCodeRejected: () => Effect.void,
-      }),
-      Effect.tap(() => Effect.sync(() => holds.delete(item.id))),
-      Effect.catchTag("OpenCodeUnavailable", () => Effect.void),
-    );
+    yield* oc
+      .replyPermission(
+        hold.session,
+        hold.permission,
+        decision,
+        // A pull request sent back takes the user's words to the agent
+        decision === "reject" && item.permission?.pull === true
+          ? sentBack(item.answer)
+          : undefined,
+      )
+      .pipe(
+        Effect.tap(() =>
+          Effect.sync(() => permissions.sent(hold.permission, decision)),
+        ),
+        Effect.catchTags({
+          SessionGone: () => Effect.void,
+          OpenCodeRejected: () => Effect.void,
+        }),
+        Effect.tap(() => Effect.sync(() => holds.delete(item.id))),
+        Effect.catchTag("OpenCodeUnavailable", () => Effect.void),
+      );
   });
 
   /** One answer at a time: `listen` and a pass can see the same one. */
@@ -1047,13 +1154,15 @@ export const make = Effect.gen(function* () {
     Effect.catchCause(() => Effect.void),
   );
 
-  return { pass, listen, watch, note: permissions.note };
+  return { pass, listen, watch, cards, note: permissions.note };
 });
 
 /** The relay running for as long as the layer lives. */
 export const layer = Layer.effectDiscard(
   Effect.gen(function* () {
     const relay = yield* make;
+
+    yield* Effect.forkScoped(relay.cards);
 
     yield* Effect.forkScoped(
       Effect.forever(
@@ -1068,4 +1177,4 @@ export const layer = Layer.effectDiscard(
 
     yield* Effect.forkScoped(relay.listen);
   }),
-);
+).pipe(Layer.provide(layerAccess.pipe(Layer.provide(layerGh))));

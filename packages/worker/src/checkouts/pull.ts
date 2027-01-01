@@ -5,18 +5,37 @@
  * in the folder. Nothing here writes to either.
  */
 import {
+  type PermissionCall,
   type PullAsk,
   type PullCard,
   type PullGathered,
   PullRefused,
 } from "@upkeep/api/held/Schema";
 import { maxPatchBytes } from "@upkeep/api/held/Schema";
-import { boxesOf, changed, hiddenIn, localFiles } from "@upkeep/api/held/pull";
+import {
+  boxesOf,
+  callCard,
+  changed,
+  hiddenIn,
+  localFiles,
+} from "@upkeep/api/held/pull";
 import { RepoSlug } from "@upkeep/api/ids";
 import { Api, GitHub } from "@timmo001/effect-gh";
-import { Effect, FileSystem, Option, Path, Result, Schema } from "effect";
+import {
+  Cause,
+  Effect,
+  FileSystem,
+  Option,
+  Path,
+  Predicate,
+  Result,
+  Schema,
+  Struct,
+} from "effect";
 import { GitHubAccess } from "../runtime/GitHub.ts";
 import * as Git from "./Git.ts";
+
+const decodeSlug = Schema.decodeUnknownOption(RepoSlug);
 
 const Ref = Schema.Struct({ object: Schema.Struct({ sha: Schema.String }) });
 
@@ -461,6 +480,142 @@ const edit = Effect.fnUntraced(function* (ask: PullAsk, number: number) {
 });
 
 /** Reads a hand-in, or says in words why it can't be taken. */
+const Compared = Schema.Struct({
+  merge_base_commit: Schema.Struct({ sha: Schema.String }),
+  commits: Schema.Array(
+    Schema.Struct({
+      sha: Schema.String,
+      commit: Schema.Struct({ message: Schema.String }),
+    }),
+  ),
+  files: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        filename: Schema.String,
+        additions: Schema.Int,
+        deletions: Schema.Int,
+        patch: Schema.optionalKey(Schema.String),
+      }),
+    ),
+  ),
+});
+
+/** How long a card for an agent's own call waits on GitHub. */
+const callBudget = "20 seconds";
+
+/**
+ * What a `gh.pr_create` will show: its commit against the base, both as GitHub
+ * has them, so nothing of the agent's folder is read.
+ */
+const opened = Effect.fnUntraced(function* (
+  call: PermissionCall & { readonly tool: "pr_create" },
+  card: PullCard,
+) {
+  const github = yield* asUser;
+  const owner =
+    call.headRepo === call.repo ? "" : `${call.headRepo.split("/")[0]}:`;
+
+  const request = {
+    endpoint: `repos/${call.repo}/compare/${call.base.split("/").map(encodeURIComponent).join("/")}...${owner}${call.headSha}`,
+    method: "GET" as const,
+  };
+
+  const [compared, diff] = yield* Effect.all(
+    [
+      Api.json(request, Compared),
+      // GitHub refuses the diff of a big change, and its commits still show
+      Effect.result(
+        Api.text({
+          ...request,
+          headers: { accept: "application/vnd.github.diff" },
+        }),
+      ),
+    ],
+    { concurrency: 2 },
+  ).pipe(Effect.provideService(GitHub, github.client));
+
+  const shown =
+    Result.isSuccess(diff) &&
+    new TextEncoder().encode(diff.success).length <= maxPatchBytes;
+
+  return {
+    card: Struct.assign(card, {
+      mergeBase: compared.merge_base_commit.sha,
+      files: (compared.files ?? []).map((file) => ({
+        path: file.filename,
+        ...((file.patch !== undefined ||
+          file.additions + file.deletions > 0) && {
+          added: file.additions,
+          removed: file.deletions,
+        }),
+      })),
+      ...(!shown && {
+        noDiff: Result.isFailure(diff)
+          ? noDiff(diff.failure.message)
+          : noDiff("it's over 2 MiB"),
+      }),
+    }),
+    commits: compared.commits.map((each) => ({
+      sha: each.sha,
+      subject: each.commit.message.split("\n", 1)[0] ?? "",
+    })),
+    diff: shown ? diff.success : "",
+  } satisfies PullGathered;
+});
+
+const noDiff = (why: string) => `There's no diff to show: ${why}`;
+
+/** The head an edited pull request comes from, which the call doesn't say. */
+const edited = Effect.fnUntraced(function* (number: number, card: PullCard) {
+  const github = yield* asUser;
+  const { head } = yield* github.pull(card.repo, number);
+
+  return {
+    card: Struct.assign(card, {
+      headRepo: Option.getOrElse(
+        decodeSlug(head.repo?.full_name),
+        () => card.headRepo,
+      ),
+      branch: head.ref,
+    }),
+    commits: [],
+    diff: "",
+  } satisfies PullGathered;
+});
+
+/**
+ * The card of an agent's own call. It never fails: when GitHub can't be read
+ * in time, the card holds the whole text and says why there's no diff.
+ */
+export const gatherCall = (call: PermissionCall) => {
+  const card = callCard(call);
+
+  return Effect.gen(function* () {
+    return call.tool === "pr_create"
+      ? yield* opened(call, card)
+      : yield* edited(call.number, card);
+  }).pipe(
+    Effect.timeout(callBudget),
+    Effect.catchCause((cause) =>
+      Effect.succeed({
+        card:
+          call.tool === "pr_create"
+            ? Struct.assign(card, { noDiff: noDiff(why(Cause.squash(cause))) })
+            : card,
+        commits: [],
+        diff: "",
+      } satisfies PullGathered),
+    ),
+  );
+};
+
+const why = (error: unknown) =>
+  Cause.isTimeoutError(error)
+    ? `GitHub took longer than ${callBudget}`
+    : Predicate.isError(error)
+      ? error.message
+      : String(error);
+
 export const gather = (ask: PullAsk) =>
   Effect.gen(function* () {
     if ((ask.attachments?.length ?? 0) > 0)

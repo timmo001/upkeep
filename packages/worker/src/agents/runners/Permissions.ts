@@ -14,7 +14,7 @@ import type {
   PermissionRecord,
   PermissionReply,
 } from "@upkeep/api/held/Schema";
-import { calledWith } from "@upkeep/api/held/permission-format";
+import { calledWith, pullCallOf } from "@upkeep/api/held/permission-format";
 import type * as Held from "@upkeep/api/held/Service";
 import { type MachineId, RepoSlug, SessionId } from "@upkeep/api/ids";
 import { Clock, Duration, Effect, Option, Schema, Struct } from "effect";
@@ -155,7 +155,8 @@ export const make = (options: {
       action: request.action,
       resources: request.resources,
       ...(request.save != null && { save: request.save }),
-      ...(request.metadata?.required === true && { required: true }),
+      ...((request.metadata?.required === true ||
+        pullCallOf(request) !== undefined) && { required: true }),
     } satisfies AskedPermission;
   });
 
