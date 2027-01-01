@@ -269,6 +269,7 @@ export const tagsToDate = (
 
       return version !== undefined &&
         version.suffix === now.suffix &&
+        version.dated === now.dated &&
         version.parts.length === now.parts.length &&
         (version.prerelease === undefined || now.prerelease !== undefined) &&
         compareVersions(version, now) > 0
@@ -392,7 +393,10 @@ const olderThan = (name: string, floor: string | undefined) => {
 /** The tags newer than this many get their commit dates read. */
 const datedTags = 10;
 
-/** A release named for its day, such as `20261230.1`. */
+/**
+ * A release named for its day, such as `20261230.1`: the one format read, for
+ * renovate-config's `home-assistant/frontend` submodule rule.
+ */
 const datedRelease = /^(?<day>\d{8})\.\d+$/;
 
 /** The lookup for a submodule that follows its repository's release tags. */
@@ -1186,9 +1190,7 @@ export class Datasources extends Context.Service<
               // An untagged commit can only move to a release of a later day,
               // never back to one cut before it
               releases: named
-                .filter(
-                  (release) => current !== undefined || release.day > day,
-                )
+                .filter((release) => current !== undefined || release.day > day)
                 .map(({ tag, day: tagged }): Release => ({
                   version: tag.name,
                   digest: tag.commit.sha,

@@ -265,6 +265,8 @@ test("a dated image tag only moves to a newer date under the same prefix", () =>
     "base-20261227.0.654923",
     "base-devel-20261231.0.654999",
     "20261231.0.654999",
+    "base-20269999.0.1",
+    "0.20261231.0.999999-base-",
   ].map((version) => ({ version }));
 
   expect(planned(updatesFor(policy, arch, { releases }, 0))).toEqual([

@@ -27,7 +27,18 @@ export interface Version {
 /** A Docker tag as a version, with the suffix after its first `-`. */
 export interface DockerVersion extends Version {
   readonly suffix: string;
+  /** The prefix before a dated snapshot's date, such as `base`. */
+  readonly dated?: string | undefined;
 }
+
+/** Whether `YYYYMMDD` is a day there was, so a typo isn't the newest. */
+const calendarDay = (day: string) => {
+  const iso = `${day.slice(0, 4)}-${day.slice(4, 6)}-${day.slice(6)}`;
+  const date = new Date(`${iso}T00:00:00Z`);
+
+  // A day past the month's end rolls over into the next
+  return !Number.isNaN(date.getTime()) && date.toISOString().startsWith(iso);
+};
 
 /** A version short of its patch, such as `v7` or `7.1`: how a floating tag is named. */
 const partialVersion = /^v?\d+(?:\.\d+)?$/;
@@ -42,18 +53,22 @@ export const dockerVersion = (tag: string): DockerVersion | undefined => {
   if (/^[a-f\d]{7,40}$/.test(tag) && !/^\d+$/.test(tag)) return undefined;
 
   // A dated snapshot, such as `base-20260419.0.517065`: the leading 0 keeps a
-  // newer date from reading as a major update, and the prefix's trailing `-`
-  // keeps it apart from every ordinary suffix
+  // newer date from reading as a major update
   const dated =
-    /^(?<prefix>[a-z]+(?:-[a-z]+)*)-(?<version>\d{8}(?:\.\d+)+)$/.exec(
+    /^(?<prefix>[a-z]+(?:-[a-z]+)*)-(?<version>(?<day>\d{8})(?:\.\d+)+)$/.exec(
       tag,
     )?.groups;
 
-  if (dated?.version !== undefined)
+  if (
+    dated?.version !== undefined &&
+    dated.day !== undefined &&
+    calendarDay(dated.day)
+  )
     return {
       parts: [0, ...dated.version.split(".").map(Number)],
       prerelease: undefined,
-      suffix: `${dated.prefix}-`,
+      suffix: "",
+      dated: dated.prefix,
     };
 
   const [prefix = "", ...suffix] = tag.replace(/^v/, "").split("-");
@@ -84,6 +99,7 @@ export const dockerCompatible = (tag: string, current: string) => {
     a !== undefined &&
     b !== undefined &&
     a.suffix === b.suffix &&
+    a.dated === b.dated &&
     a.parts.length === b.parts.length
   );
 };
