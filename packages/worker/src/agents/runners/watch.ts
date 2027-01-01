@@ -86,6 +86,12 @@ const isTokens = Schema.is(
   }),
 );
 
+/** What a step sent its model, or 0 for one that stopped before it counted any. */
+const promptOf = (tokens: Schema.Json | undefined) =>
+  isTokens(tokens)
+    ? tokens.input + tokens.cache.read + tokens.cache.write
+    : 0;
+
 /**
  * What the last finished step sent its model, newest message first, or
  * `compacted` once a compaction since has emptied the window. One still running,
@@ -104,22 +110,16 @@ export const measuredStep = (
   const last = messages.find(
     (message) =>
       (message.type === "compaction" && message.status === "completed") ||
-      (message.type === "assistant" && message.time.completed !== undefined),
+      (message.type === "assistant" &&
+        message.time.completed !== undefined &&
+        promptOf(message.tokens) > 0),
   );
 
   if (last?.type === "compaction") return "compacted";
 
-  if (
-    last?.type !== "assistant" ||
-    last.model === undefined ||
-    !isTokens(last.tokens)
-  )
-    return undefined;
-
-  const { input, cache } = last.tokens;
-  const prompt = input + cache.read + cache.write;
-
-  return prompt > 0 ? { model: last.model, prompt } : undefined;
+  return last?.model === undefined
+    ? undefined
+    : { model: last.model, prompt: promptOf(last.tokens) };
 };
 
 /** The share of the model's window a prompt takes, 0 to 100, or none while the window isn't known. */

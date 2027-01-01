@@ -97,7 +97,7 @@ afterEach(() => {
 });
 
 /** Says what the newest finished step sent its model. */
-const measured = (session: FakeSession, prompt: number, model = "m") => {
+const measured = (session: FakeSession, prompt: number) => {
   const step = session.messages.findLast(
     (message) =>
       message.type === "assistant" && message.completed !== undefined,
@@ -105,7 +105,7 @@ const measured = (session: FakeSession, prompt: number, model = "m") => {
 
   if (step === undefined) return;
 
-  step.model = { providerID: "p", id: model };
+  step.model = { providerID: "p", id: "m" };
   step.tokens = { input: 0, cache: { read: prompt, write: 0 } };
 };
 
@@ -1357,7 +1357,9 @@ test("no window for the model leaves the share out, and only a completed compact
   recording.known.add(session.id);
   windowed();
   answered(session);
-  measured(session, 40_000, "unknown");
+  measured(session, 40_000);
+  // Switched since that step: the share is of the model it's on now
+  session.model = { providerID: "p", id: "unknown" };
   session.busy = true;
 
   await base.runPromise(pass);
@@ -1376,6 +1378,8 @@ test("no window for the model leaves the share out, and only a completed compact
   answered(compacted);
   // Under `contextStep` from 0, so the emptied window has to get past it
   measured(compacted, 4_000);
+  // Stopped before it counted any tokens, so the step before it stands
+  answered(compacted);
 
   const compaction = (status: "running" | "failed") => {
     fake.write(compacted.id, "compaction", "What it was doing.");
@@ -1405,6 +1409,33 @@ test("no window for the model leaves the share out, and only a completed compact
     ["running", 4],
     ["running", 0],
   ]);
+
+  await base.dispose();
+});
+
+test("a list of models that can't be read is asked for once, not by every session on every pass", async () => {
+  const recording = newRecording();
+  const base = ManagedRuntime.make(layer(fake, root, recording));
+  const { pass } = await base.runPromise(make);
+
+  for (const key of ["a", "b"]) {
+    const session = fake.seed({
+      title: "t",
+      directory: "/d",
+      metadata: { upkeep: { key, title: "t" } },
+    });
+
+    recording.known.add(session.id);
+    answered(session);
+    measured(session, 40_000);
+    session.busy = true;
+  }
+
+  fake.failNext("GET api/model", 10);
+
+  for (let n = 0; n < 3; n++) await base.runPromise(pass);
+
+  expect(fake.calls.get("GET api/model")).toBe(1);
 
   await base.dispose();
 });

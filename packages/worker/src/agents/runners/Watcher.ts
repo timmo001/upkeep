@@ -345,9 +345,9 @@ export const make = Effect.gen(function* () {
   const nudged = new Set<string>();
   // What each session's running scripts were last seen doing
   const scripts = new Map<string, Scripts>();
-  // The models OpenCode serves, for their windows, and when they were read
+  // The models OpenCode serves, for their windows, and when they were last asked for
   let served: ReadonlyArray<Wire.ModelEntry> | undefined;
-  let servedAt = 0;
+  let servedAt = Number.NEGATIVE_INFINITY;
   let rebuilt = false;
 
   const serviceNow = Registration.read.pipe(
@@ -359,7 +359,8 @@ export const make = Effect.gen(function* () {
 
   /**
    * The newest messages, back to the reply being written: any number can wait
-   * behind it while its script runs.
+   * behind it while its script runs. Four reach past a reply just begun, its
+   * prompt and the last turn's end to the step before them.
    */
   const recent = Effect.fnUntraced(function* (session: string) {
     const messages: Array<Wire.MessageInfo> = [];
@@ -368,7 +369,7 @@ export const make = Effect.gen(function* () {
     do {
       const page = yield* oc.messages(session, {
         order: "desc",
-        limit: 3,
+        limit: 4,
         cursor,
       });
 
@@ -382,7 +383,7 @@ export const make = Effect.gen(function* () {
     return messages;
   });
 
-  /** A model's token limits: the list is read once, and again only for a model it doesn't hold. */
+  /** A model's token limits: the list is read once, and again only for a model it doesn't hold, or from a new service. A read that fails waits as long as one that didn't. */
   const limitOf = Effect.fnUntraced(function* (model: {
     readonly providerID: string;
     readonly id: string;
@@ -398,10 +399,10 @@ export const make = Effect.gen(function* () {
 
     if (
       find() === undefined &&
-      (served === undefined || now - servedAt >= Duration.toMillis(modelsAgain))
+      now - servedAt >= Duration.toMillis(modelsAgain)
     ) {
-      served = yield* oc.catalog();
       servedAt = now;
+      served = yield* oc.catalog();
     }
 
     return find()?.limit;
@@ -626,13 +627,18 @@ export const make = Effect.gen(function* () {
     else scripts.delete(session);
 
     // Worked out here: asking OpenCode for it rebuilds the session's whole
-    // context, which holds up everything else it serves
+    // context, which holds up everything else it serves. It's the share of the
+    // model the session is on now, which a switch moves before its next step
     const step = measuredStep(messages);
 
     const contextPct =
       step === "compacted"
         ? 0
-        : step && shareOf(step.prompt, yield* quiet(limitOf(step.model)));
+        : step &&
+          shareOf(
+            step.prompt,
+            yield* quiet(limitOf(found.model ?? step.model)),
+          );
 
     if (reading) contextAt.set(session, stamp);
 
@@ -1101,6 +1107,11 @@ export const make = Effect.gen(function* () {
 
       lost = false;
       service = current ?? service;
+
+      if (restarted) {
+        served = undefined;
+        servedAt = Number.NEGATIVE_INFINITY;
+      }
 
       // Every session OpenCode has here, not only the ones Upkeep marked: a
       // session linked from the plugin, or a subagent, has none
