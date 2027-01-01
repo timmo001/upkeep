@@ -49,6 +49,7 @@ const kept = (reason: string): Applied => ({ kind: "Kept", reason });
 export const tagLinks = (update: Planner.Update) => {
   const source = update.dependency.sourceUrl ?? "";
   const { datasource, manager, currentDigest } = update.dependency;
+
   // A submodule's `from` can be its commit's day, which no tag is named
   const from =
     manager === "git-submodules" ? (currentDigest ?? update.from) : update.from;

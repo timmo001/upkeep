@@ -158,7 +158,12 @@ test("an image moves its tag and digest, and leaves longer names alone", () => {
     dockerfile.replace("node:22-alpine AS", "node:22-alpine@sha256:abc AS"),
   );
 
-  const pinned = { ...node, currentDigest: "sha256:abc" };
+  const pinned = {
+    ...node,
+    manager: "docker-compose",
+    file: "compose.yaml",
+    currentDigest: "sha256:abc",
+  };
 
   expect(
     text(
