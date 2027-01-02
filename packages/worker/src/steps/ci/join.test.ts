@@ -18,6 +18,7 @@ import {
 } from "@upkeep/api/ids";
 import { Service as Held } from "@upkeep/api/held/Service";
 import { Service as Log } from "@upkeep/api/log/Service";
+import { Service as Machines } from "@upkeep/api/machines/Service";
 import { Service as Runs } from "@upkeep/api/runs/Service";
 import { SessionEnded, type Role } from "@upkeep/api/sessions/Schema";
 import { Service as Sessions } from "@upkeep/api/sessions/Service";
@@ -666,7 +667,44 @@ test.each([
   },
 );
 
-test("a run started again halfway through a wake sends no second one", async () => {
+test("a machine that can't be asked about counts as switched off", async () => {
+  const fake = firstFailed();
+  const away = MachineId.make("desktop");
+
+  const result = await scenario(
+    fake,
+    Effect.gen(function* () {
+      const fixture = yield* SessionsFixture;
+      const machines = yield* Machines;
+
+      yield* fixture.connect(away);
+
+      const coordinator = yield* claimRepo();
+
+      yield* checked("Widgets", "builder", away);
+
+      yield* ci(yield* claimed((yield* fire(workflow)).run)).pipe(
+        Effect.provideService(
+          Machines,
+          Object.assign({}, machines, {
+            get: (input: Parameters<typeof machines.get>[0]) =>
+              input.machine === away
+                ? Effect.die("no answer")
+                : machines.get(input),
+          }),
+        ),
+      );
+
+      return { coordinator, wakes: yield* wakes };
+    }),
+  );
+
+  expect(result.wakes.map((each) => each.session)).toEqual([
+    result.coordinator,
+  ]);
+});
+
+test("a run started again halfway through a wake sends it again unless the server had answered", async () => {
   const fake = firstFailed();
 
   const result = await scenario(
@@ -694,11 +732,54 @@ test("a run started again halfway through a wake sends no second one", async () 
       yield* Deferred.await(sent);
       yield* Fiber.interrupt(halted);
 
-      return { again: yield* ci(first), wakes: yield* wakes };
+      const again = yield* ci(first);
+      const resent = (yield* wakes).length;
+
+      // Answered this time, so another start sends nothing
+      yield* ci(first);
+
+      return { again, resent, wakes: yield* wakes };
     }),
   );
 
   expect(result.again.findings).toEqual([]);
-  expect(result.wakes).toHaveLength(1);
+  expect(result.resent).toBe(2);
+  expect(result.wakes).toHaveLength(2);
   expect(fake.counters.localRuns).toBe(0);
+});
+
+test("a commit that fails again after going green wakes someone again, and not while another workflow of it still fails", async () => {
+  const fake = firstFailed();
+  const passed: FakeRun = { ...failure, conclusion: "success" };
+
+  otherFailed(fake);
+
+  const result = await scenario(
+    fake,
+    Effect.gen(function* () {
+      yield* checked("Widgets", "builder");
+
+      const first = yield* claimed((yield* fire(workflow)).run);
+
+      const rerun = (outcome: FakeRun) =>
+        Effect.sync(() => fake.runs.set(sha, { ...outcome })).pipe(
+          Effect.andThen(ci(first)),
+        );
+
+      yield* ci(first);
+      yield* rerun(passed);
+      yield* rerun(failure);
+
+      const whileRed = (yield* wakes).length;
+
+      fake.others.set(sha, new Map([[other, { ...passed }]]));
+      yield* rerun(passed);
+      yield* rerun(failure);
+
+      return { whileRed, wakes: yield* wakes };
+    }),
+  );
+
+  expect(result.whileRed).toBe(1);
+  expect(result.wakes).toHaveLength(2);
 });

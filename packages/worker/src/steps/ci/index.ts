@@ -51,7 +51,7 @@ import {
   redOrLimited,
   type RunInfo,
 } from "./red.ts";
-import { automated, Commit, ForWake, wake } from "./wake.ts";
+import { automated, Commit, ForWake, forget, wake } from "./wake.ts";
 
 const failure = (error: GitHubError) => githubFailure("ci", error);
 
@@ -441,6 +441,15 @@ export const act = Effect.fn("ci.act")(function* (
 
     for (const each of green)
       yield* state.remove(`${failurePrefix(repo)}${each.workflow}`);
+
+    const open = yield* state.list(failurePrefix(repo), OpenFailure);
+
+    // A red found alongside isn't recorded as open yet
+    if (
+      reds(findings).length === 0 &&
+      !open.some((each) => each.value.sha === sha)
+    )
+      yield* forget(repo, sha);
 
     const routed = yield* coordinators.route({ repo });
 

@@ -2,8 +2,9 @@
  * Who hears that a commit failed: the agent that recorded a check on it, else
  * the repository's coordinator. A commit by a run or a bot goes to neither,
  * and neither does one an investigator already has. One wake per commit: it's
- * written down before it's sent, so a run started again halfway sends no
- * second one, and it's taken back when it can't be delivered.
+ * written down as not sent, then as sent once the server answers, so a run
+ * started again before that answer sends it again. It's taken back when it
+ * can't be delivered, and once nothing on the commit is failing any more.
  */
 import { Service as Checks } from "@upkeep/api/checks/Service";
 import { Service as Coordinators } from "@upkeep/api/coordinators/Service";
@@ -95,6 +96,8 @@ const Woken = Schema.Struct({
   sha: Schema.String,
   run: RunId,
   who: Schema.String,
+  /** Whether the server answered the wake. Entries without it were sent. */
+  sent: Schema.optionalKey(Schema.Boolean),
 });
 
 const keyOf = (repo: RepoSlug) => `woken/${repo}`;
@@ -111,8 +114,8 @@ interface Target {
 
 /**
  * Whether the machine is connected. A wake for one that's off only waits on the
- * server, which answers as if it had gone. A question that fails counts as yes,
- * so a hiccup doesn't skip someone who can be reached.
+ * server, which answers as if it had gone. A question that fails counts as no,
+ * so the next in line is tried rather than trusting a wake nobody may get.
  */
 const connected = Effect.fnUntraced(function* (machine: MachineId) {
   const machines = yield* Machines;
@@ -120,7 +123,7 @@ const connected = Effect.fnUntraced(function* (machine: MachineId) {
   return yield* machines.get({ machine }).pipe(
     Effect.map((found) => found.connected),
     Effect.catchCause((cause) =>
-      Cause.hasInterrupts(cause) ? Effect.interrupt : Effect.succeed(true),
+      Cause.hasInterrupts(cause) ? Effect.interrupt : Effect.succeed(false),
     ),
   );
 });
@@ -254,6 +257,24 @@ const send = Effect.fnUntraced(function* (session: SessionId, text: string) {
   );
 });
 
+/** Takes back the commit's wake, so its next failure wakes someone again. */
+export const forget = Effect.fn("ci.forgetWake")(function* (
+  repo: RepoSlug,
+  sha: Sha,
+) {
+  const state = yield* StepState;
+  const key = keyOf(repo);
+
+  yield* lock.withPermit(
+    Effect.gen(function* () {
+      const found = yield* state.get(key, Woken);
+
+      if (Option.isSome(found) && found.value.sha === sha)
+        yield* state.remove(key);
+    }),
+  );
+});
+
 /** Wakes whoever made the commit; none when it's an investigator's to look into. */
 export const wake = Effect.fn("ci.wake")(function* (
   repo: RepoSlug,
@@ -268,7 +289,11 @@ export const wake = Effect.fn("ci.wake")(function* (
     Effect.gen(function* () {
       const found = yield* state.get(key, Woken);
 
-      if (Option.isSome(found) && found.value.sha === sha)
+      if (
+        Option.isSome(found) &&
+        found.value.sha === sha &&
+        found.value.sent !== false
+      )
         return Option.some<Woke>({
           who: found.value.who,
           later: found.value.run !== context.run,
@@ -281,16 +306,17 @@ export const wake = Effect.fn("ci.wake")(function* (
         return Option.none<Woke>();
 
       for (const target of yield* inLine(repo, sha)) {
-        yield* state.set(key, Woken, {
-          sha,
-          run: context.run,
-          who: target.who,
-        });
+        const entry = { sha, run: context.run, who: target.who };
+
+        yield* state.set(key, Woken, { ...entry, sent: false });
 
         if (
           yield* send(target.session, message(repo, sha, failures, target.why))
-        )
+        ) {
+          yield* state.set(key, Woken, { ...entry, sent: true });
+
           return Option.some<Woke>({ who: target.who, later: false });
+        }
 
         yield* state.remove(key);
       }
