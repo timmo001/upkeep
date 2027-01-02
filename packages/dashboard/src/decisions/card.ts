@@ -45,6 +45,8 @@ import { generalCoordinator } from "@upkeep/api/coordinators/Schema";
 import type { CoordinatorId } from "@upkeep/api/ids";
 import { DateTime } from "effect";
 import { heldContext } from "../shell/held.ts";
+import { named, namedStyles } from "../shell/mark-element.ts";
+import { markFor, marksContext } from "../shell/marks.ts";
 import { askerOf } from "../needs/groups.ts";
 import { phDotsThreeVertical } from "../icons.ts";
 import {
@@ -66,6 +68,7 @@ import {
   type Link,
   linksOf,
   coordinatorHas,
+  coordinatorOf,
   marksUrgent,
   reviewOf,
   settleOf,
@@ -139,6 +142,10 @@ export const whoHasIt = (
 };
 
 export class HeldCard extends LitElement {
+  private readonly marks = new ContextConsumer(this, {
+    context: marksContext,
+    subscribe: true,
+  });
   private readonly held = new ContextConsumer(this, {
     context: heldContext,
     subscribe: true,
@@ -149,6 +156,7 @@ export class HeldCard extends LitElement {
     age: {},
     expanded: { type: Boolean, reflect: true },
     detail: { type: Boolean, reflect: true },
+    marked: { type: Boolean },
     busy: { type: Boolean },
     failed: { attribute: false },
     draft: {},
@@ -157,318 +165,321 @@ export class HeldCard extends LitElement {
     picked: { state: true },
   };
 
-  static override readonly styles = css`
-    :host {
-      position: relative;
-      display: block;
-      box-sizing: border-box;
-      padding: var(--gw-space-3, 0.75rem);
-      color: var(--gw-color-text-primary);
-      font-size: var(--gw-font-size-s, 0.875rem);
-    }
+  static override readonly styles = [
+    namedStyles,
+    css`
+      :host {
+        position: relative;
+        display: block;
+        box-sizing: border-box;
+        padding: var(--gw-space-3, 0.75rem);
+        color: var(--gw-color-text-primary);
+        font-size: var(--gw-font-size-s, 0.875rem);
+      }
 
-    :host(:focus-visible) {
-      outline: var(--gw-focus-width) solid var(--gw-color-focus);
-      outline-offset: calc(-1 * var(--gw-focus-width));
-    }
+      :host(:focus-visible) {
+        outline: var(--gw-focus-width) solid var(--gw-color-focus);
+        outline-offset: calc(-1 * var(--gw-focus-width));
+      }
 
-    .meta {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: var(--gw-space-1, 0.25rem) var(--gw-space-2, 0.5rem);
-      color: var(--gw-color-text-secondary);
-      font-size: var(--gw-font-size-xs, 0.75rem);
-    }
+      .meta {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--gw-space-1, 0.25rem) var(--gw-space-2, 0.5rem);
+        color: var(--gw-color-text-secondary);
+        font-size: var(--gw-font-size-xs, 0.75rem);
+      }
 
-    h4 {
-      margin: var(--gw-space-1, 0.25rem) 0 0;
-      color: var(--gw-color-text-strong);
-      font-size: var(--gw-font-size-s, 0.875rem);
-      font-weight: var(--gw-font-weight-strong, 600);
-      line-height: 1.35;
-      overflow-wrap: anywhere;
-    }
+      h4 {
+        margin: var(--gw-space-1, 0.25rem) 0 0;
+        color: var(--gw-color-text-strong);
+        font-size: var(--gw-font-size-s, 0.875rem);
+        font-weight: var(--gw-font-weight-strong, 600);
+        line-height: 1.35;
+        overflow-wrap: anywhere;
+      }
 
-    p {
-      margin: 0;
-    }
+      p {
+        margin: 0;
+      }
 
-    .text {
-      margin-block-start: var(--gw-space-1, 0.25rem);
-      color: var(--gw-color-text-secondary);
-      white-space: pre-line;
-      overflow-wrap: anywhere;
-    }
+      .text {
+        margin-block-start: var(--gw-space-1, 0.25rem);
+        color: var(--gw-color-text-secondary);
+        white-space: pre-line;
+        overflow-wrap: anywhere;
+      }
 
-    :host([expanded]) .text,
-    :host([data-permission]) .text {
-      color: var(--gw-color-text-primary);
-    }
+      :host([expanded]) .text,
+      :host([data-permission]) .text {
+        color: var(--gw-color-text-primary);
+      }
 
-    .clamp {
-      display: -webkit-box;
-      overflow: hidden;
-      -webkit-box-orient: vertical;
-      -webkit-line-clamp: 2;
-    }
+      .clamp {
+        display: -webkit-box;
+        overflow: hidden;
+        -webkit-box-orient: vertical;
+        -webkit-line-clamp: 2;
+      }
 
-    .clamp.one {
-      -webkit-line-clamp: 1;
-      white-space: normal;
-    }
+      .clamp.one {
+        -webkit-line-clamp: 1;
+        white-space: normal;
+      }
 
-    /* A card that can be opened says so under the pointer */
-    :host(:not([expanded]):not([data-permission]):not([detail])),
-    :host([expanded]:not([data-permission]):not([detail])) .head {
-      cursor: pointer;
-    }
+      /* A card that can be opened says so under the pointer */
+      :host(:not([expanded]):not([data-permission]):not([detail])),
+      :host([expanded]:not([data-permission]):not([detail])) .head {
+        cursor: pointer;
+      }
 
-    .recommended {
-      display: flex;
-      align-items: center;
-      gap: var(--gw-space-2, 0.5rem);
-      margin-block-start: var(--gw-space-2, 0.5rem);
-      color: var(--gw-color-text-secondary);
-    }
+      .recommended {
+        display: flex;
+        align-items: center;
+        gap: var(--gw-space-2, 0.5rem);
+        margin-block-start: var(--gw-space-2, 0.5rem);
+        color: var(--gw-color-text-secondary);
+      }
 
-    .recommended .which {
-      flex: 1 1 auto;
-      min-width: 0;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
+      .recommended .which {
+        flex: 1 1 auto;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
 
-    .recommended .which b {
-      color: var(--gw-color-text-strong);
-      font-weight: var(--gw-font-weight-strong, 600);
-    }
+      .recommended .which b {
+        color: var(--gw-color-text-strong);
+        font-weight: var(--gw-font-weight-strong, 600);
+      }
 
-    /* With Review beside Do it the line wouldn't have room to say what is recommended, so the buttons take the row under it, and what is recommended reads in full */
-    .recommended.reviewable {
-      flex-wrap: wrap;
-    }
+      /* With Review beside Do it the line wouldn't have room to say what is recommended, so the buttons take the row under it, and what is recommended reads in full */
+      .recommended.reviewable {
+        flex-wrap: wrap;
+      }
 
-    .recommended.reviewable .which {
-      flex-basis: 100%;
-      overflow: visible;
-      text-overflow: clip;
-      white-space: normal;
-    }
+      .recommended.reviewable .which {
+        flex-basis: 100%;
+        overflow: visible;
+        text-overflow: clip;
+        white-space: normal;
+      }
 
-    .recommended.reviewable .review-first {
-      margin-inline-start: auto;
-    }
+      .recommended.reviewable .review-first {
+        margin-inline-start: auto;
+      }
 
-    .recommended gw-button {
-      flex: none;
-    }
+      .recommended gw-button {
+        flex: none;
+      }
 
-    h4 code {
-      font-family: var(--gw-font-mono, monospace);
-      font-weight: inherit;
-    }
+      h4 code {
+        font-family: var(--gw-font-mono, monospace);
+        font-weight: inherit;
+      }
 
-    code[data-command] {
-      display: block;
-      max-height: 8rem;
-      overflow: auto;
-      margin-block-start: var(--gw-space-1, 0.25rem);
-      padding: var(--gw-space-2, 0.5rem);
-      border-radius: var(--gw-radius-control, 0.375rem);
-      background: var(
-        --gw-color-surface-lower,
-        var(--gw-color-surface-default)
-      );
-      font-family: var(--gw-font-mono, monospace);
-      font-size: var(--gw-font-size-s, 0.875rem);
-      white-space: pre-wrap;
-      overflow-wrap: anywhere;
-    }
+      code[data-command] {
+        display: block;
+        max-height: 8rem;
+        overflow: auto;
+        margin-block-start: var(--gw-space-1, 0.25rem);
+        padding: var(--gw-space-2, 0.5rem);
+        border-radius: var(--gw-radius-control, 0.375rem);
+        background: var(
+          --gw-color-surface-lower,
+          var(--gw-color-surface-default)
+        );
+        font-family: var(--gw-font-mono, monospace);
+        font-size: var(--gw-font-size-s, 0.875rem);
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+      }
 
-    .choices {
-      display: flex;
-      flex-direction: column;
-      gap: var(--gw-space-1, 0.25rem);
-      margin-block-start: var(--gw-space-3, 0.75rem);
-    }
+      .choices {
+        display: flex;
+        flex-direction: column;
+        gap: var(--gw-space-1, 0.25rem);
+        margin-block-start: var(--gw-space-3, 0.75rem);
+      }
 
-    .choice {
-      display: flex;
-      align-items: flex-start;
-      gap: var(--gw-space-2, 0.5rem);
-      box-sizing: border-box;
-      min-block-size: var(--gw-target-min, 2.5rem);
-      padding: var(--gw-space-2, 0.5rem) var(--gw-space-3, 0.75rem);
-      border: 1px solid var(--gw-color-border-quiet);
-      border-radius: var(--gw-radius-control, 0.375rem);
-      color: var(--gw-color-text-primary);
-      line-height: 1.35;
-      cursor: pointer;
-    }
+      .choice {
+        display: flex;
+        align-items: flex-start;
+        gap: var(--gw-space-2, 0.5rem);
+        box-sizing: border-box;
+        min-block-size: var(--gw-target-min, 2.5rem);
+        padding: var(--gw-space-2, 0.5rem) var(--gw-space-3, 0.75rem);
+        border: 1px solid var(--gw-color-border-quiet);
+        border-radius: var(--gw-radius-control, 0.375rem);
+        color: var(--gw-color-text-primary);
+        line-height: 1.35;
+        cursor: pointer;
+      }
 
-    .choice:hover {
-      background: var(--gw-color-fill-neutral-hovered);
-    }
+      .choice:hover {
+        background: var(--gw-color-fill-neutral-hovered);
+      }
 
-    .choice[data-selected] {
-      border-color: var(--gw-color-border-accent);
-      background: var(--gw-color-fill-accent-quiet);
-    }
+      .choice[data-selected] {
+        border-color: var(--gw-color-border-accent);
+        background: var(--gw-color-fill-accent-quiet);
+      }
 
-    .choice:has(input:focus-visible) {
-      outline: var(--gw-focus-width, 2px) solid var(--gw-color-focus);
-      outline-offset: 1px;
-    }
+      .choice:has(input:focus-visible) {
+        outline: var(--gw-focus-width, 2px) solid var(--gw-color-focus);
+        outline-offset: 1px;
+      }
 
-    .choice input {
-      flex: none;
-      inline-size: 1rem;
-      block-size: 1rem;
-      margin: 0.125rem 0 0;
-      accent-color: var(--gw-color-accent);
-    }
+      .choice input {
+        flex: none;
+        inline-size: 1rem;
+        block-size: 1rem;
+        margin: 0.125rem 0 0;
+        accent-color: var(--gw-color-accent);
+      }
 
-    .choice .words {
-      display: flex;
-      flex: 1 1 auto;
-      flex-direction: column;
-      min-width: 0;
-      overflow-wrap: anywhere;
-    }
+      .choice .words {
+        display: flex;
+        flex: 1 1 auto;
+        flex-direction: column;
+        min-width: 0;
+        overflow-wrap: anywhere;
+      }
 
-    .choice .detail {
-      color: var(--gw-color-text-secondary);
-      font-size: var(--gw-font-size-xs, 0.75rem);
-    }
+      .choice .detail {
+        color: var(--gw-color-text-secondary);
+        font-size: var(--gw-font-size-xs, 0.75rem);
+      }
 
-    .choice gw-chip {
-      flex: none;
-    }
+      .choice gw-chip {
+        flex: none;
+      }
 
-    .answers {
-      margin-block-start: var(--gw-space-3, 0.75rem);
-    }
+      .answers {
+        margin-block-start: var(--gw-space-3, 0.75rem);
+      }
 
-    .answers .apart {
-      margin-inline-start: auto;
-    }
+      .answers .apart {
+        margin-inline-start: auto;
+      }
 
-    .answers .apart ~ .apart {
-      margin-inline-start: 0;
-    }
+      .answers .apart ~ .apart {
+        margin-inline-start: 0;
+      }
 
-    .answering {
-      display: contents;
-    }
+      .answering {
+        display: contents;
+      }
 
-    .answers {
-      -webkit-user-select: none;
-      user-select: none;
-      -webkit-touch-callout: none;
-    }
-
-    /* Allow once and Deny stay in reach when their row would be out of view.
-       Only they: the script's answer and the lasting ones scroll with the card. */
-    :host([data-permission]) .answers.foot {
-      position: sticky;
-      inset-block-end: var(--upkeep-held-sticky-end, 0px);
-      z-index: 1;
-      margin-block-start: var(--gw-space-1, 0.25rem);
-      margin-inline: calc(-1 * var(--gw-space-3, 0.75rem));
-      padding: var(--gw-space-2, 0.5rem) var(--gw-space-3, 0.75rem);
-      background: var(--gw-color-surface-raised);
-    }
-
-    /* A long choice wraps inside the card, never past its edge */
-    .answers gw-button {
-      min-width: 0;
-      max-width: 100%;
-    }
-
-    .answers gw-divider,
-    .answers .scope {
-      flex-basis: 100%;
-    }
-
-    /* gw-button gives the theme's monospace to code put straight inside it, not
-       to code within a description's markup */
-    .answers [slot="description"] code {
-      font-family: var(--gw-font-mono, monospace);
-    }
-
-    .scope {
-      color: var(--gw-color-text-secondary);
-      font-size: var(--gw-font-size-xs, 0.75rem);
-      font-weight: var(--gw-font-weight-normal, 400);
-    }
-
-    .scope a {
-      color: var(--gw-color-link);
-      padding-block: var(--gw-space-1, 0.25rem);
-    }
-
-    .ask {
-      flex: 1 1 12rem;
-      min-width: 0;
-    }
-
-    .preview {
-      display: grid;
-      gap: var(--gw-space-2, 0.5rem);
-      margin-block-start: var(--gw-space-2, 0.5rem);
-      padding: var(--gw-space-3, 0.75rem);
-      border-radius: var(--gw-radius-control, 0.375rem);
-      background: var(--gw-color-surface-low);
-    }
-
-    .preview pre {
-      max-height: 14rem;
-      margin: 0;
-      overflow: auto;
-      font-family: var(--gw-font-mono, monospace);
-      font-size: var(--gw-font-size-xs, 0.75rem);
-      white-space: pre-wrap;
-      overflow-wrap: anywhere;
-    }
-
-    .preview .answers {
-      margin-block-start: 0;
-    }
-
-    .failed {
-      margin-block-start: var(--gw-space-2, 0.5rem);
-      color: var(--gw-color-text-strong);
-    }
-
-    .who {
-      margin: var(--gw-space-1, 0.25rem) 0 0;
-      color: var(--gw-color-text-secondary);
-      font-size: var(--gw-font-size-xs, 0.75rem);
-    }
-
-    .refused {
-      margin: var(--gw-space-1, 0.25rem) 0 0;
-      font-size: var(--gw-font-size-s);
-      color: var(--gw-color-danger);
-      overflow-wrap: anywhere;
-    }
-
-    /* The menu's region keeps its text selectable by touch, all but what it's held on */
-    gw-context-menu > :not(.answers) {
-      user-select: text;
-      -webkit-user-select: text;
-      -webkit-touch-callout: default;
-    }
-
-    @media (any-pointer: coarse) {
-      .head {
+      .answers {
+        -webkit-user-select: none;
         user-select: none;
         -webkit-touch-callout: none;
       }
-    }
-  `;
+
+      /* Allow once and Deny stay in reach when their row would be out of view.
+       Only they: the script's answer and the lasting ones scroll with the card. */
+      :host([data-permission]) .answers.foot {
+        position: sticky;
+        inset-block-end: var(--upkeep-held-sticky-end, 0px);
+        z-index: 1;
+        margin-block-start: var(--gw-space-1, 0.25rem);
+        margin-inline: calc(-1 * var(--gw-space-3, 0.75rem));
+        padding: var(--gw-space-2, 0.5rem) var(--gw-space-3, 0.75rem);
+        background: var(--gw-color-surface-raised);
+      }
+
+      /* A long choice wraps inside the card, never past its edge */
+      .answers gw-button {
+        min-width: 0;
+        max-width: 100%;
+      }
+
+      .answers gw-divider,
+      .answers .scope {
+        flex-basis: 100%;
+      }
+
+      /* gw-button gives the theme's monospace to code put straight inside it, not
+       to code within a description's markup */
+      .answers [slot="description"] code {
+        font-family: var(--gw-font-mono, monospace);
+      }
+
+      .scope {
+        color: var(--gw-color-text-secondary);
+        font-size: var(--gw-font-size-xs, 0.75rem);
+        font-weight: var(--gw-font-weight-normal, 400);
+      }
+
+      .scope a {
+        color: var(--gw-color-link);
+        padding-block: var(--gw-space-1, 0.25rem);
+      }
+
+      .ask {
+        flex: 1 1 12rem;
+        min-width: 0;
+      }
+
+      .preview {
+        display: grid;
+        gap: var(--gw-space-2, 0.5rem);
+        margin-block-start: var(--gw-space-2, 0.5rem);
+        padding: var(--gw-space-3, 0.75rem);
+        border-radius: var(--gw-radius-control, 0.375rem);
+        background: var(--gw-color-surface-low);
+      }
+
+      .preview pre {
+        max-height: 14rem;
+        margin: 0;
+        overflow: auto;
+        font-family: var(--gw-font-mono, monospace);
+        font-size: var(--gw-font-size-xs, 0.75rem);
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+      }
+
+      .preview .answers {
+        margin-block-start: 0;
+      }
+
+      .failed {
+        margin-block-start: var(--gw-space-2, 0.5rem);
+        color: var(--gw-color-text-strong);
+      }
+
+      .who {
+        margin: var(--gw-space-1, 0.25rem) 0 0;
+        color: var(--gw-color-text-secondary);
+        font-size: var(--gw-font-size-xs, 0.75rem);
+      }
+
+      .refused {
+        margin: var(--gw-space-1, 0.25rem) 0 0;
+        font-size: var(--gw-font-size-s);
+        color: var(--gw-color-danger);
+        overflow-wrap: anywhere;
+      }
+
+      /* The menu's region keeps its text selectable by touch, all but what it's held on */
+      gw-context-menu > :not(.answers) {
+        user-select: text;
+        -webkit-user-select: text;
+        -webkit-touch-callout: default;
+      }
+
+      @media (any-pointer: coarse) {
+        .head {
+          user-select: none;
+          -webkit-touch-callout: none;
+        }
+      }
+    `,
+  ];
 
   declare entry: Entry | undefined;
   /** Who it is for, as the page names them. */
@@ -479,6 +490,8 @@ export class HeldCard extends LitElement {
   declare expanded: boolean;
   /** Drawn as the page of the item picked in the Decisions sheet: always open, with nothing to fold. */
   declare detail: boolean;
+  /** Its coordinator has its mark, where the cards are of several. */
+  declare marked: boolean;
   declare busy: boolean;
   /** Why the last answer didn't go, while the card stays. */
   declare failed: string | undefined;
@@ -498,6 +511,7 @@ export class HeldCard extends LitElement {
     this.age = "";
     this.expanded = false;
     this.detail = false;
+    this.marked = false;
     this.busy = false;
     this.draft = "";
     this.addEventListener("click", this.onPress);
@@ -1036,7 +1050,20 @@ export class HeldCard extends LitElement {
         <div class="head" data-head>
           <div class="meta" data-meta>
             <gw-chip class="kind" size="xs">${chipOf(entry)}</gw-chip>
-            <span>${this.name}</span>
+            <span
+              >${
+                this.marked
+                  ? named(
+                      markFor(
+                        this.marks.value,
+                        coordinatorOf(entry),
+                        this.name,
+                      ),
+                      this.name,
+                    )
+                  : this.name
+              }</span
+            >
             <span>${this.age}</span>
             ${
               item !== undefined && marksUrgent(item)

@@ -79,6 +79,8 @@ import { followLink } from "./links.ts";
 import { Roster } from "./roster.ts";
 import { placeOf } from "../shell/order.ts";
 import { homeContext } from "../shell/home.ts";
+import { named, namedStyles } from "../shell/mark-element.ts";
+import { markFor, marksContext } from "../shell/marks.ts";
 import {
   ageText,
   categories,
@@ -137,6 +139,7 @@ export class Decisions extends Sheet implements AnswerHost {
 
   static override readonly styles = [
     sheetStyles,
+    namedStyles,
     css`
       :host {
         display: flex;
@@ -479,6 +482,10 @@ export class Decisions extends Sheet implements AnswerHost {
     { readonly id: string; readonly item: Held | undefined } | undefined;
 
   private readonly roster = new Roster(this);
+  private readonly marks = new ContextConsumer(this, {
+    context: marksContext,
+    subscribe: true,
+  });
   private readonly homeCoordinator = new ContextConsumer(this, {
     context: homeContext,
     subscribe: true,
@@ -898,7 +905,12 @@ export class Decisions extends Sheet implements AnswerHost {
     >
       <div class="meta">
         <gw-chip size="xs">${chipOf(entry)}</gw-chip>
-        <span>${name}</span>
+        <span
+          >${named(
+            markFor(this.marks.value, coordinatorOf(entry), name),
+            name,
+          )}</span
+        >
         <span>${ageText(now, createdOf(entry))}</span>
         ${
           item !== undefined && marksUrgent(item)
@@ -1074,6 +1086,7 @@ export class Decisions extends Sheet implements AnswerHost {
     return keyed(
       entry.id,
       html`<upkeep-held-card
+        marked
         detail
         expanded
         data-held=${entry.id}
@@ -1144,7 +1157,16 @@ export class Decisions extends Sheet implements AnswerHost {
       <div class="closed-meta">
         <gw-chip size="small">${kindLabel[item.kind]}</gw-chip>
         <gw-chip size="small" tone="neutral">Closed</gw-chip>
-        <span>${this.roster.nameOf(item.coordinator)}</span>
+        <span
+          >${named(
+            markFor(
+              this.marks.value,
+              item.coordinator,
+              this.roster.nameOf(item.coordinator),
+            ),
+            this.roster.nameOf(item.coordinator),
+          )}</span
+        >
       </div>
       <h3>
         ${

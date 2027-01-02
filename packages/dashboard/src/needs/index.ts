@@ -224,6 +224,10 @@ export class Needs extends Sheet {
       overflow-wrap: anywhere;
     }
 
+    .under gw-mark {
+      vertical-align: middle;
+    }
+
     /* The whole owner/name, for a screen reader in place of the short one */
     .spoken {
       position: absolute;
@@ -768,7 +772,9 @@ export class Needs extends Sheet {
           repo === undefined
             ? nothing
             : html`<span class="behind under" data-repo=${commit.repo}
-                ><span aria-hidden="true">${repo}</span
+                >${markElement(markFor(this.marks.value, commit.repo, repo), {
+                  size: "small",
+                })} <span aria-hidden="true">${repo}</span
                 ><span class="spoken">${commit.repo}</span
                 >${behind === undefined ? nothing : ` · ${behind}`}</span
               >`
@@ -868,6 +874,7 @@ export class Needs extends Sheet {
         permissions.length === 0
           ? nothing
           : html`<upkeep-permissions
+              marked
               .names=${this.roster.names}
             ></upkeep-permissions>`
       }

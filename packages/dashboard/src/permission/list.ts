@@ -44,6 +44,7 @@ export class Permissions extends Sheet implements AnswerHost {
     within: { attribute: false },
     everywhere: { type: Boolean },
     names: { attribute: false },
+    marked: { type: Boolean },
     needing: { state: true },
     peeked: { state: true },
   };
@@ -143,6 +144,8 @@ export class Permissions extends Sheet implements AnswerHost {
   declare everywhere: boolean;
   /** The coordinators' names, from whoever draws the list: it follows no feed of its own. */
   declare names: ReadonlyMap<CoordinatorId, string>;
+  /** Each card's coordinator has its mark: not in a coordinator's own chat. */
+  declare marked: boolean;
   declare private needing: OpenHeld;
   /** The prompts a coordinator is answering whose cards were asked for from their line. */
   declare private peeked: ReadonlySet<HeldId>;
@@ -162,6 +165,7 @@ export class Permissions extends Sheet implements AnswerHost {
     this.within = undefined;
     this.everywhere = false;
     this.names = new Map();
+    this.marked = false;
     this.needing = { items: [], connection: "unpaired" };
     this.peeked = new Set();
 
@@ -302,6 +306,7 @@ export class Permissions extends Sheet implements AnswerHost {
             >
               <upkeep-held-card
                 .entry=${entry}
+                ?marked=${this.marked}
                 .name=${this.names.get(item.coordinator) ?? item.coordinator}
                 .age=${ageText(now, DateTime.toEpochMillis(item.createdAt))}
                 .expanded=${true}
