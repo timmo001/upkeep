@@ -27,6 +27,7 @@ import type { Policy } from "./engine/Policy.ts";
 import { settingsFor } from "./engine/Rules.ts";
 import { Host } from "./Host.ts";
 import * as Lock from "./lock.ts";
+import { ruledOut } from "./peers.ts";
 import { maintenanceSubject, describe } from "./plan.ts";
 import * as Regression from "./regression.ts";
 import {
@@ -472,14 +473,26 @@ export const applyGroup = Effect.fnUntraced(function* (input: {
     );
 
   const body = Effect.gen(function* () {
+    const ruled = yield* ruledOut(path, group.updates);
+
+    for (const { update, by, range } of ruled)
+      yield* host.log.warn(
+        `${repo}: renovate/${group.branch} leaves out ${update.dependency.depName} ${update.to}: ${by} asks for ${update.dependency.depName} ${range}`,
+      );
+
+    const out = new Set(ruled.map(({ update }) => update));
+    const updates = group.updates.filter((update) => !out.has(update));
+
+    if (updates.length === 0) return { kind: "Unchanged" } satisfies Applied;
+
     // A submodule moves to a commit; nothing in `.gitmodules` changes
     const moves = new Map<string, string>();
 
-    const direct = group.updates.filter(
+    const direct = updates.filter(
       (update) => update.dependency.manager !== "git-submodules",
     );
 
-    for (const update of group.updates) {
+    for (const update of updates) {
       if (update.dependency.manager !== "git-submodules") continue;
 
       if (update.digest === undefined)
@@ -545,9 +558,7 @@ export const applyGroup = Effect.fnUntraced(function* (input: {
 
     const moving: Planner.Group = {
       ...group,
-      updates: group.updates.filter(
-        (update) => !held.has(update.dependency.file),
-      ),
+      updates: updates.filter((update) => !held.has(update.dependency.file)),
     };
 
     // Read before the edits, so what's held is as the branch declares it
