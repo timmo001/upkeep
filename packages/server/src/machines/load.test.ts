@@ -273,6 +273,28 @@ test("a machine is full once programs have waited for the processor for 30 secon
   ).toEqual(["full", "processor"]);
 });
 
+test("waiting for the processor counts only while at least half of it is used", () => {
+  const capped = (processor: number) =>
+    Object.assign({}, pressed(88, undefined, true), { processor });
+
+  expect(every15(...Array(3).fill(capped(13))).at(-1)).toEqual([
+    "calm",
+    undefined,
+  ]);
+
+  expect(every15(...Array(3).fill(capped(50))).at(-1)).toEqual([
+    "full",
+    "processor",
+  ]);
+
+  // One that was full clears after 60 seconds, however much still waits
+  expect(
+    every15(...Array(3).fill(capped(90)), ...Array(5).fill(capped(20))).map(
+      ([state]) => state,
+    ),
+  ).toEqual(["calm", "calm", ...Array(5).fill("full"), "calm"]);
+});
+
 test("a machine is full once OpenCode has taken a second to answer for 30 seconds", () => {
   expect(every15(pressed(0, 1400), pressed(0, 1000), pressed(0, 1400))).toEqual(
     [

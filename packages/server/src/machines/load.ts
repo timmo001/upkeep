@@ -1,7 +1,8 @@
 /**
  * Pure: what a machine's readings say about it. `full` as soon as memory or
- * swap passes its limit, or once something has waited for the processor, or
- * OpenCode has been slow to answer, past its limit for 30 seconds; `stressed`
+ * swap passes its limit, or once something has waited for a processor that's
+ * at least half used, or OpenCode has been slow to answer, past its limit for
+ * 30 seconds; `stressed`
  * once memory has been short for 60 seconds, which a busy processor alone
  * never is. A machine stays stressed until no stressed limit has been met for
  * 60 seconds, and full until it has been well under for 60 seconds. While
@@ -54,8 +55,24 @@ export const silentAfter = 35_000;
 const loadMultiple = 1.5;
 const inUseLoadMultiple = 0.8;
 
+// With less of the processor used than this, in percent, waiting says nothing
+// about the machine
+const halfUsed = 50;
+
 const percent = ({ used, total }: Usage) =>
   total === 0 ? 0 : (used * 100) / total;
+
+/**
+ * How much of the time something waits for the processor. None while most of it
+ * is idle: a cap on what agents may use keeps their commands waiting however
+ * much is free.
+ */
+const waitingIn = ({ processor, processorWaiting }: MachineLoad) =>
+  processorWaiting !== undefined &&
+  processor !== undefined &&
+  processor < halfUsed
+    ? 0
+    : processorWaiting;
 
 /** Past these, one of memory or swap is nearly full and enough on its own. */
 const alone = ({ stressed }: LoadLimits) => ({
@@ -129,10 +146,12 @@ const keptBy = (
 
   if (percent(reading.swap) >= limits.swap - 10) return "swap";
 
+  const waits = waitingIn(reading);
+
   if (
-    reading.processorWaiting === undefined
+    waits === undefined
       ? reading.loadAverage >= (limits.loadMultiple - 0.4) * reading.threads
-      : reading.processorWaiting >= limits.processorWaiting / 2
+      : waits >= limits.processorWaiting / 2
   )
     return "processor";
 
@@ -148,15 +167,16 @@ const keptBy = (
 /** How far under full a reading is, in points: more is more room for work. */
 export const headroom = (reading: MachineLoad, limits: LoadLimits) => {
   const full = fullLimits(reading, limits);
+  const waits = waitingIn(reading);
 
   return (
     full.memory -
     percent(reading.memory) +
     0.5 * (full.swap - percent(reading.swap)) +
-    (reading.processorWaiting === undefined
+    (waits === undefined
       ? 20 *
         (full.loadMultiple - reading.loadAverage / Math.max(1, reading.threads))
-      : full.processorWaiting - reading.processorWaiting)
+      : full.processorWaiting - waits)
   );
 };
 
@@ -215,9 +235,8 @@ export const judge = (
   const stressed = stressedBy(reading, limits);
   const busy = fullLimits(reading, limits);
 
-  const waiting =
-    reading.processorWaiting !== undefined &&
-    reading.processorWaiting >= busy.processorWaiting;
+  const waits = waitingIn(reading);
+  const waiting = waits !== undefined && waits >= busy.processorWaiting;
 
   const slow =
     reading.opencodeAnswerMs !== undefined &&
