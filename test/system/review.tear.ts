@@ -33,8 +33,9 @@
  * - `changed`: the builder's session goes on in that worktree after he looked,
  *   so Approve lands nothing, and the review is held again saying the change
  *   moved, with the commits it has now.
- * - `rebase`: a kept worktree whose change `git am` refuses (a hook says no)
- *   lands anyway by rebasing its commits over a main that has moved.
+ * - `rebase`: a kept worktree whose change `git am` refuses (the repository
+ *   refuses a trailing space) lands anyway by rebasing its commits over a main
+ *   that has moved.
  * - `forcePush`: Approve on a rebased branch (its worktree's tip doesn't hold
  *   the commit the change was made on) applies nothing and pushes the
  *   worktree's tip as it is over the branch with a lease on the tip the
@@ -214,7 +215,7 @@ type Reply =
       readonly op: "rebase";
       readonly result: string | undefined;
       readonly landed: Landed;
-      readonly refused: string;
+      readonly refused: boolean;
       readonly builderTrailers: string;
       readonly kept: boolean;
     }
@@ -352,6 +353,41 @@ const git = async (cwd: string, args: ReadonlyArray<string>) => {
     throw new Error(`git ${args.join(" ")} exited ${code}: ${err}`);
 
   return out.trim();
+};
+
+/** An event of git's `trace2` log, with what tells a refused `git am`. */
+const decodeTraced = Schema.decodeUnknownSync(
+  Schema.fromJsonString(
+    Schema.Struct({
+      event: Schema.String,
+      sid: Schema.String,
+      argv: Schema.optionalKey(Schema.Array(Schema.String)),
+      code: Schema.optionalKey(Schema.Number),
+    }),
+  ),
+);
+
+/** Where the workers' git traces itself to. */
+const traceOf = (app: App) => `${app.folder}/git-trace`;
+
+/** Whether the workers' git ran a `git am --3way` that failed, in `trace`. */
+const amRefused = (trace: string) => {
+  const events = trace
+    .split("\n")
+    .filter((line) => line !== "")
+    .map((line) => decodeTraced(line));
+
+  const applies = new Set(
+    events
+      .filter(
+        (each) => each.argv?.includes("am") && each.argv.includes("--3way"),
+      )
+      .map((each) => each.sid),
+  );
+
+  return events.some(
+    (each) => each.event === "exit" && each.code !== 0 && applies.has(each.sid),
+  );
 };
 
 const writeBytes = (path: string, bytes: Uint8Array) =>
@@ -620,23 +656,13 @@ const open = async (ctx: { readonly seed: bigint }): Promise<Suite> => {
         "\temail = worker@example.com",
         "[commit]",
         "\tgpgsign = false",
-        "[core]",
-        `\thooksPath = ${app.folder}/hooks`,
+        // What `rebase` reads to see `git am` refuse
+        "[trace2]",
+        `\teventTarget = ${traceOf(app)}`,
         "",
       ].join("\n"),
     );
   }
-
-  // `rebase` makes `git am` refuse by creating the marker; nothing else defines a hook
-  await write(
-    `${app.folder}/hooks/pre-applypatch`,
-    `#!/bin/sh\nif [ -e ${app.folder}/refuse-am ]; then echo x >> ${app.folder}/refused-am; exit 1; fi\nexit 0\n`,
-  );
-  await io(
-    Effect.flatMap(FileSystem.FileSystem, (fs) =>
-      fs.chmod(`${app.folder}/hooks/pre-applypatch`, 0o755),
-    ),
-  );
 
   await git(app.folder, ["init", "--quiet", `${app.folder}/work`]);
 
@@ -908,14 +934,16 @@ const rebase = async (app: Suite): Promise<Reply> => {
   const repo = "acme/rebase";
   const { origin, tree } = await loggedBuilder(app, repo);
 
+  // The repository refuses a patch adding a trailing space, so `git am` refuses the change; rebasing its commits applies no patch
+  await git(tree.path, ["config", "apply.whitespace", "error"]);
+  await write(`${tree.path}/src/note.txt`, "text \n");
+  await git(tree.path, ["commit", "--quiet", "--all", "--amend", "--no-edit"]);
+
   const item = await hold(
     app,
     repo,
     await keptDetail(repo, tree, { validateCmd: "true" }),
   );
-
-  // A hook makes `git am` refuse the change, as its failing for any other reason would; rebasing the commits doesn't run it
-  await write(`${app.folder}/refuse-am`, "");
 
   // Someone else lands on main first
   const other = `${app.folder}/work/other-rebase`;
@@ -928,19 +956,14 @@ const rebase = async (app: Suite): Promise<Reply> => {
 
   app.expectedMoves.add(repo);
 
-  const ended = await settled(app, item, "approve").finally(() =>
-    io(
-      Effect.flatMap(FileSystem.FileSystem, (fs) =>
-        fs.remove(`${app.folder}/refuse-am`, { force: true }),
-      ),
-    ),
-  );
+  const traced = (await read(traceOf(app)).catch(() => "")).length;
+  const ended = await settled(app, item, "approve");
 
   return {
     op: "rebase",
     result: ended?.result,
     landed: await landedOn(app, repo),
-    refused: await read(`${app.folder}/refused-am`).catch(() => ""),
+    refused: amRefused((await read(traceOf(app))).slice(traced)),
     builderTrailers: await git(origin, [
       "log",
       "--grep=run_builder",
@@ -1781,7 +1804,7 @@ const judge = (reply: Reply) => {
         "Start",
       ]);
       assert(
-        reply.refused !== "",
+        reply.refused,
         "rebase-is-the-fallback",
         "git am was never refused, so the commits weren't rebased",
       );
