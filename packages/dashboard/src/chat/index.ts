@@ -177,9 +177,7 @@ import {
   phArrowSquareOut,
   phArrowsInLineVertical,
   phArrowsOutLineVertical,
-  phCaretDown,
   phCaretLeft,
-  phCaretUp,
   phInfo,
   phLink,
   phPuzzlePiece,
@@ -473,13 +471,6 @@ const bottomGap = 48;
 /** The window's width, in rem, from which the chat's controls in the header show as buttons; below it About, Start fresh and Compact are items in its menu, so the header stays one row. */
 const buttonsFromRem = 56;
 
-/** A message longer than this folds to a few lines, with Show more. */
-const longChars = 1800;
-const longLines = 28;
-
-const isLong = (text: string) =>
-  text.length > longChars || text.split("\n").length > longLines;
-
 const time = new Intl.DateTimeFormat(undefined, {
   hour: "2-digit",
   minute: "2-digit",
@@ -742,16 +733,6 @@ export class Chat extends LitElement {
         position: relative;
       }
 
-      .said[data-clamped] .body {
-        max-height: 18rem;
-        overflow: hidden;
-        mask-image: linear-gradient(black 70%, transparent);
-      }
-
-      .said gw-button.more {
-        margin-block-start: var(--gw-space-1, 0.25rem);
-      }
-
       ${fileStripStyles}
 
       /* Code here is flat and as tall as it is long */
@@ -831,8 +812,6 @@ export class Chat extends LitElement {
   /** Expand all or Collapse all, pressed for one session: it stands over the setting until the session is left or the setting changes. */
   declare private folding:
     { readonly session: SessionId; readonly open: boolean } | undefined;
-  /** The long messages he has opened in full. */
-  private readonly unfolded = new Set<string>();
   private readonly copies = new Copies(
     this,
     { copy: "Copy message", copied: "Copied" },
@@ -3498,13 +3477,11 @@ export class Chat extends LitElement {
     });
   }
 
-  /** What was said in one message: its Markdown, folded when it's long, and a link to Decisions when it asked him something. */
+  /** What was said in one message: its Markdown in full, and a link to Decisions when it asked him something. */
   private said(message: TranscriptMessage) {
     const { html: body, renders } = this.markup(message);
     const held = askedHeld(message.parts);
     const open = this.openConsumer.value;
-    const long = isLong(saidText(message));
-    const folded = long && !this.unfolded.has(message.id);
 
     // A held picture left out is read once its message is drawn
     const left = leftOutOf(message);
@@ -3535,11 +3512,7 @@ export class Chat extends LitElement {
     const videos = files.filter((file) => videoTypes.has(file.mime));
     const skills = message.skills ?? [];
 
-    return html`<div
-        class="said"
-        data-said=${message.id}
-        ?data-clamped=${folded}
-      >
+    return html`<div class="said" data-said=${message.id}>
         ${
           saidText(message) === "" && skills.length > 0
             ? nothing
@@ -3586,25 +3559,6 @@ export class Chat extends LitElement {
                 "Attached",
                 skills,
               )
-        }
-        ${
-          long
-            ? html`<gw-button
-                class="more"
-                size="small"
-                appearance="outlined"
-                variant="neutral"
-                icon=${folded ? phCaretDown : phCaretUp}
-                data-more
-                @click=${() => {
-                  if (folded) this.unfolded.add(message.id);
-                  else this.unfolded.delete(message.id);
-
-                  this.requestUpdate();
-                }}
-                >${folded ? "Show more" : "Show less"}</gw-button
-              >`
-            : nothing
         }
         ${
           message.command === undefined
