@@ -48,6 +48,7 @@ import { decisionWords } from "../automations/trial.ts";
 import type { Remote } from "../shell/remote.ts";
 import { inOrder, type Home } from "../shell/order.ts";
 import { homeContext } from "../shell/home.ts";
+import { marksContext } from "../shell/marks.ts";
 import { memoised } from "../live/support.ts";
 import { ContextConsumer } from "@lit/context";
 import { isSheet, launchers, sheet as sheetOf } from "../shell/registry.ts";
@@ -144,6 +145,10 @@ export class SearchMenu extends Sheet {
   private logging: Fiber.Fiber<unknown> | undefined;
   private watching: MutationObserver | undefined;
 
+  private readonly marks = new ContextConsumer(this, {
+    context: marksContext,
+    subscribe: true,
+  });
   private readonly homeCoordinator = new ContextConsumer(this, {
     context: homeContext,
     subscribe: true,
@@ -558,6 +563,7 @@ export class SearchMenu extends Sheet {
       data.here.sheet,
       data.here.coordinator,
       this.link,
+      data.marks,
     ];
 
     if (
@@ -584,6 +590,7 @@ export class SearchMenu extends Sheet {
       here: { sheet: open?.sheet, coordinator: selected },
       needs: this.held,
       ...this.loaded,
+      marks: this.marks.value,
       sessions: this.agents(this.loaded.sessions, this.ended),
       coordinators: this.ordered(
         this.loaded.coordinators,

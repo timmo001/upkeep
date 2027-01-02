@@ -39,6 +39,7 @@ import { sheetName } from "@upkeep/api/pull-requests";
 import { marksUrgent } from "../decisions/view.ts";
 import { keyOf, shortRef } from "../commits/view.ts";
 import { githubTargetOf, repoLinkOf } from "../shell/github-link.ts";
+import { type Marks, markFor } from "../shell/marks.ts";
 
 /** The kinds of thing it finds, each a group, in the order they show. */
 type Kind =
@@ -203,6 +204,8 @@ export interface SearchData {
     readonly id: string;
     readonly title: string;
   }>;
+  /** Each coordinator's mark, beside its name; letters for one with none yet. */
+  readonly marks?: Marks | undefined;
   /** The sheet open, or the coordinator selected, to rank first. */
   readonly here: {
     readonly sheet?: string | undefined;
@@ -336,6 +339,9 @@ export const searchOptions = (data: SearchData): ReadonlyArray<OptionItem> => {
 
   const nameOf = (id: string) => names.get(id) ?? id;
 
+  // Where a row names a coordinator, its mark stands in for the kind's icon
+  const markOf = (id: string) => markFor(data.marks, id, nameOf(id));
+
   const entries = [
     ...data.sheets.map((sheet) =>
       optionOf(
@@ -390,6 +396,7 @@ export const searchOptions = (data: SearchData): ReadonlyArray<OptionItem> => {
         {
           label: found.name,
           icon: phChatCircle,
+          mark: markOf(found.id),
           description: found.description,
           keywords: [found.id, "coordinator, chat", ...found.remit.repos],
         },
@@ -406,6 +413,7 @@ export const searchOptions = (data: SearchData): ReadonlyArray<OptionItem> => {
         {
           label: capitalised(session.title),
           icon: phRobot,
+          mark: markOf(session.owner.coordinator),
           description: `${session.role} · ${nameOf(session.owner.coordinator)}`,
           chip: session.state,
           chipTone: sessionTone.get(session.state) ?? "neutral",
@@ -429,6 +437,7 @@ export const searchOptions = (data: SearchData): ReadonlyArray<OptionItem> => {
           {
             label: item.title,
             icon: phTray,
+            mark: markOf(item.coordinator),
             description: `${item.kind} · ${nameOf(item.coordinator)}`,
             ...(marksUrgent(item) && {
               chip: "urgent",
@@ -696,6 +705,7 @@ export const linkOptions = (
           {
             label: `Chat with ${found.name}`,
             icon: phUser,
+            mark: markFor(data.marks, found.id, found.name),
             description: "Its remit holds this repository",
           },
         ),
