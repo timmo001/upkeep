@@ -24,6 +24,7 @@ import {
   Random,
 } from "effect";
 import { Digest } from "effect/crypto";
+import { withFault } from "../../checkouts/faults.ts";
 import * as Git from "../../checkouts/Git.ts";
 import { RunLog } from "../../runtime/RunLog.ts";
 import { CurrentRun } from "../../runtime/Steps.ts";
@@ -186,10 +187,14 @@ export const layer = Layer.effect(
           },
         })
         .pipe(
-          Effect.map((each) => ({
-            passed: each.exitCode === 0,
-            summary: lastLines(`${each.stdout}\n${each.stderr}`),
-          })),
+          Effect.map((each) => {
+            const output = `${each.stdout}\n${each.stderr}`;
+
+            return {
+              passed: each.exitCode === 0,
+              summary: withFault(output, lastLines(output)),
+            };
+          }),
           Effect.catchTag("GitFailed", (error) =>
             Effect.succeed({ passed: false, summary: error.message }),
           ),

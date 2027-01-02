@@ -113,6 +113,12 @@ const decodeFailed = Schema.decodeUnknownOption(FailedRun);
 const cleanMillis = (cleanAt: DateTime.Utc | undefined) =>
   cleanAt === undefined ? undefined : DateTime.toEpochMillis(cleanAt);
 
+/** The repositories a sweep's summary says it failed for, as `Couldn't update a/b, c/d: …`. */
+const namedIn = (summary: string) =>
+  /Couldn't [^:]*?((?:[\w.-]+\/[\w.-]+, )*[\w.-]+\/[\w.-]+):/
+    .exec(summary)?.[1]
+    ?.split(", ") ?? [];
+
 const where = (repo: string | undefined) =>
   repo === undefined ? "" : ` on ${repo}`;
 
@@ -326,6 +332,8 @@ export const act = Effect.fn("heal.act")(function* (
 
     const repo = finding.repo;
     const what = `${failed.title}${where(repo)}`;
+    // A run over many repositories isn't bound to one, but says which failed
+    const named = namedIn(failed.summary).join(" and ");
 
     const note = (text: string, notable: boolean) =>
       log.append({
@@ -589,7 +597,7 @@ export const act = Effect.fn("heal.act")(function* (
     } else if (plan === "in-hand") {
       const said = `${what} failed again with ${cause}, and ${
         heldNoRepo
-          ? "it was held for you with no repository to fix it in"
+          ? `it was held for you with ${named === "" ? "no repository" : "no one repository"} to fix it in`
           : "an investigator already has it"
       }`;
 
@@ -608,11 +616,14 @@ export const act = Effect.fn("heal.act")(function* (
       // An investigator's change needs a checkout, and it's told to change
       // nothing without a repository, so the failure is held as it is
       if (repo === undefined) {
-        const title = `${failed.title} failed, with no repository to fix it in`;
+        const title =
+          named === ""
+            ? `${failed.title} failed, with no repository to fix it in`
+            : `${failed.title} failed for ${named}`;
 
         const summary = [
           `${failed.title} failed: ${failed.summary}`,
-          `It has no repository, so an investigator has nothing to change. The run is ${failed.run}; its log says more.`,
+          `${named === "" ? "It has no repository" : `It's about ${named}, but the run isn't bound to one repository`}, so an investigator has nothing to change. The run is ${failed.run}; its log says more.`,
         ].join("\n\n");
 
         const item = yield* held.hold({

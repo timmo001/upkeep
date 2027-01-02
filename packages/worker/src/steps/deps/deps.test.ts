@@ -526,6 +526,34 @@ const openWithSubmodule = (value: string, answered?: string) => {
   };
 };
 
+test("a check the machine failed is tried again at the end of the run, and its update pushed", async () => {
+  const world = openWorld();
+  const marker = `${world.root}/failed-once`;
+
+  try {
+    world.registry.get("alpha")?.push("1.1.0");
+    world.recording.settings.deps = {
+      checks: {
+        [repo]: [
+          `[ -f ${marker} ] || { : > ${marker}; echo 'mise ERROR Failed to install npm:tool@1.0.0: no' >&2; exit 1; }`,
+        ],
+      },
+    };
+
+    const found = await world.run(step.check(input(), context(false)), false);
+
+    const outcome = await world.run(
+      step.act(found, input(), context(false)),
+      false,
+    );
+
+    expect(outcome.findings).toEqual([]);
+    expect(messagesOn(world.root, repo, "main")[0]).toContain("Update alpha");
+  } finally {
+    await world.close();
+  }
+}, 60_000);
+
 test("a submodule update that passes is pushed as a pointer change", async () => {
   const world = openWithSubmodule("new\n");
 

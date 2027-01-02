@@ -30,6 +30,7 @@ import type { ChildProcessSpawner } from "effect/process";
 import type { CheckRunner } from "../../agents/run/Checks.ts";
 import { Checkouts } from "../../checkouts/Checkouts.ts";
 import type { CurrentRun } from "../../runtime/Steps.ts";
+import { onMachine } from "../../checkouts/faults.ts";
 import { holdUnchecked, land, noCheck } from "../deps/apply.ts";
 import { Host } from "../deps/Host.ts";
 import * as Lock from "../deps/lock.ts";
@@ -40,12 +41,14 @@ import {
   git,
   headOf,
   holdPush,
+  listedTools,
   pushingOnce,
+  refusedOnce,
   readRepository,
   resetTo,
   sameRepo,
   stepFailed,
-  sweep,
+  sweepAgain,
   unparked,
   withReason,
   type Failed,
@@ -464,6 +467,8 @@ const bumpOne = Effect.fnUntraced(function* (
   input: StepInput<"bump">,
   notes: Effect.Effect<string | undefined>,
   context: StepContext,
+  /** Filled with the tools the repository's own config lists. */
+  tools: Array<string>,
 ) {
   const host = yield* Host;
   const checkouts = yield* Checkouts;
@@ -481,6 +486,7 @@ const bumpOne = Effect.fnUntraced(function* (
       });
 
       const { path } = worktree;
+      tools.push(...(yield* listedTools(path)));
       const mark = yield* headOf(path);
       const manifests: Array<string> = [];
       const moved: Array<Moved> = [];
@@ -593,12 +599,14 @@ const bumpOne = Effect.fnUntraced(function* (
 
       if (prepared.kind !== "Ready") return prepared;
 
-      const result = yield* checkouts.push(worktree, {
-        whose: Whose.Automatic({ since: [worktree.base] }),
-        branch: worktree.branch ?? "main",
-        run: context.run,
-        hold: context.hold,
-      });
+      const result = yield* refusedOnce(
+        checkouts.push(worktree, {
+          whose: Whose.Automatic({ since: [worktree.base] }),
+          branch: worktree.branch ?? "main",
+          run: context.run,
+          hold: context.hold,
+        }),
+      );
 
       if (Predicate.isTagged(result, "WouldPush")) {
         const held = yield* holdPush({
@@ -639,10 +647,32 @@ export const act = Effect.fn("bump.act")(function* (
     finding.repo === undefined ? [] : [{ repo: finding.repo, finding }],
   );
 
-  const { done, failed } = yield* sweep(id, consumers, 4, ({ repo, finding }) =>
-    bumpOne(repo, edit, input, notes, context).pipe(
-      Effect.map((landed) => ({ finding, landed })),
-    ),
+  const tools = new Map<RepoSlug, Array<string>>();
+
+  const machine = (repo: RepoSlug, text: string) =>
+    onMachine(text, tools.get(repo) ?? []);
+
+  const { done, failed } = yield* sweepAgain(
+    id,
+    consumers,
+    4,
+    ({ repo, finding }) => {
+      const listed: Array<string> = [];
+
+      tools.set(repo, listed);
+
+      return bumpOne(repo, edit, input, notes, context, listed).pipe(
+        Effect.map((landed) => ({ finding, landed })),
+      );
+    },
+    {
+      lost: (target, { landed }) =>
+        landed.kind === "Kept" && machine(target.repo, landed.reason)
+          ? target
+          : undefined,
+      failed: ({ repo }, message) => machine(repo, message),
+      merge: (_, second) => second,
+    },
   );
 
   const unchecked = done.flatMap(({ finding, landed }) =>

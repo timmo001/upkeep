@@ -36,6 +36,7 @@ import {
   maintainLockfiles,
   noCheck,
 } from "./apply.ts";
+import { onMachine } from "../../checkouts/faults.ts";
 import { DepsConfig, sectionKey } from "./config.ts";
 import { Datasources } from "./engine/Datasources.ts";
 import { Updaters } from "./engine/Updaters.ts";
@@ -51,9 +52,12 @@ import {
 } from "./plan.ts";
 import {
   holdPush,
+  listedTools,
   objectOf,
   pushingOnce,
+  refusedOnce,
   sweep,
+  sweepAgain,
   targets,
   withReason,
   type Failed,
@@ -212,6 +216,8 @@ const applyIn = Effect.fnUntraced(function* (
   repo: RepoSlug,
   findings: ReadonlyArray<Finding>,
   context: StepContext,
+  /** Filled with the tools the repository's own config lists. */
+  tools: Array<string>,
 ) {
   const host = yield* Host;
   const checkouts = yield* Checkouts;
@@ -226,6 +232,8 @@ const applyIn = Effect.fnUntraced(function* (
         run: context.run,
         outside: "a nightly update",
       });
+
+      tools.push(...(yield* listedTools(worktree.path)));
 
       const plan = yield* planned(repo, worktree);
 
@@ -295,12 +303,14 @@ const applyIn = Effect.fnUntraced(function* (
 
       if (committed === 0) return { kept, unchecked };
 
-      const result = yield* checkouts.push(worktree, {
-        whose: Whose.Automatic({ since: [worktree.base] }),
-        branch: worktree.branch ?? "main",
-        run: context.run,
-        hold: context.hold,
-      });
+      const result = yield* refusedOnce(
+        checkouts.push(worktree, {
+          whose: Whose.Automatic({ since: [worktree.base] }),
+          branch: worktree.branch ?? "main",
+          run: context.run,
+          hold: context.hold,
+        }),
+      );
 
       return { kept, unchecked, result };
     }),
@@ -453,10 +463,57 @@ export const act = Effect.fn("deps.act")(function* (
     byRepo.set(finding.repo, [...(byRepo.get(finding.repo) ?? []), finding]);
   }
 
-  const repos = [...byRepo.keys()].toSorted().map((repo) => ({ repo }));
+  const repos = [...byRepo.keys()]
+    .toSorted()
+    .map((repo) => ({ repo, wanted: byRepo.get(repo) ?? [] }));
 
-  const { done, failed } = yield* sweep(id, repos, 1, ({ repo }) =>
-    applyIn(repo, byRepo.get(repo) ?? [], context),
+  const tools = new Map<RepoSlug, Array<string>>();
+
+  const machine = (repo: RepoSlug, text: string) =>
+    onMachine(text, tools.get(repo) ?? []);
+
+  const { done, failed } = yield* sweepAgain(
+    id,
+    repos,
+    1,
+    ({ repo, wanted }) => {
+      const listed: Array<string> = [];
+
+      tools.set(repo, listed);
+
+      return applyIn(repo, wanted, context, listed).pipe(
+        Effect.map((result): Result => result),
+      );
+    },
+    {
+      lost: ({ repo, wanted }, first) => {
+        const lost = new Set(
+          first.kept
+            .filter((finding) => machine(repo, finding.summary))
+            .map((finding) => finding.key),
+        );
+
+        return lost.size === 0
+          ? undefined
+          : { repo, wanted: wanted.filter((each) => lost.has(each.key)) };
+      },
+      failed: ({ repo }, message) => machine(repo, message),
+      merge: (first, second, { wanted }) => {
+        const retried = new Set(wanted.map((finding) => finding.key));
+
+        return {
+          repo: second.repo,
+          outputs: [...first.outputs, ...second.outputs],
+          pushed: first.pushed || second.pushed,
+          held: first.held || second.held,
+          kept: [
+            ...first.kept.filter((finding) => !retried.has(finding.key)),
+            ...second.kept,
+          ],
+          unchecked: first.unchecked || second.unchecked,
+        };
+      },
+    },
   );
 
   return summarise(done, failed, findings);

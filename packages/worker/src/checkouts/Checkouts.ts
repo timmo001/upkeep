@@ -39,6 +39,7 @@ import * as Git from "./Git.ts";
 import * as Block from "./block.ts";
 import { ownFiles } from "./ownFiles.ts";
 import * as Paths from "./paths.ts";
+import { withFault } from "./faults.ts";
 import * as Porcelain from "./porcelain.ts";
 import * as Rewrite from "./rewrite.ts";
 import * as Sweeping from "./sweep.ts";
@@ -919,7 +920,10 @@ export const make = (config: CheckoutsConfig) =>
           return yield* new InstallFailed({
             repo: target.repo,
             command: label,
-            message: (out.stderr.trim() || out.stdout.trim()).slice(-1000),
+            message: withFault(
+              `${out.stdout}\n${out.stderr}`,
+              (out.stderr.trim() || out.stdout.trim()).slice(-1000),
+            ),
           });
       });
 

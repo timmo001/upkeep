@@ -5,6 +5,8 @@
  * `reasonOf` reads that text too. Lines it doesn't know are ignored.
  */
 
+import { withFault } from "./faults.ts";
+
 /** Why a push didn't land, as the step needs to tell them apart. */
 export type Reason = "moved" | "protected" | "denied" | "other";
 
@@ -66,7 +68,7 @@ export const failureOf = (refs: ReadonlyArray<RefResult>, text: string) => {
     if (!each.ok && each.reason !== "atomic")
       return { reason: each.reason, message: each.message };
 
-  const message = text.trim().slice(-500);
+  const message = withFault(text, text.trim().slice(-500));
   const reason = reasonOf(text);
 
   return { reason: reason === "atomic" ? "other" : reason, message } as const;

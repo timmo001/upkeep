@@ -26,6 +26,7 @@ import {
   Option,
   Path,
   Predicate,
+  Result,
   Schema,
 } from "effect";
 import { CheckRunner, lastLines } from "../../agents/run/Checks.ts";
@@ -36,6 +37,7 @@ import {
   type Worktree,
   type WouldPush,
 } from "../../checkouts/Checkouts.ts";
+import { faultLine, withFault } from "../../checkouts/faults.ts";
 import * as Git from "../../checkouts/Git.ts";
 import type { RepoSettings } from "./config.ts";
 import { DepsError } from "./engine/Policy.ts";
@@ -293,11 +295,143 @@ export const pushingOnce = <A, E, R>(
     ),
   );
 
+/**
+ * Tries a refused push once more before its commits are dropped, as a push
+ * hook can fail for a moment. A moved branch is `pushingOnce`'s.
+ */
+export const refusedOnce = <A, E, R>(push: Effect.Effect<A, E, R>) =>
+  push.pipe(
+    Effect.retry({
+      times: 1,
+      while: (error) =>
+        error instanceof PushRejected && error.reason !== "moved",
+    }),
+  );
+
+/** The tools a worktree's own config lists. */
+export const listedTools = Effect.fnUntraced(function* (path: string) {
+  const fs = yield* FileSystem.FileSystem;
+
+  const read = (name: string) =>
+    fs.readFileString(`${path}/${name}`).pipe(Effect.orElseSucceed(() => ""));
+
+  const listed = (yield* read(".tool-versions"))
+    .split("\n")
+    .flatMap((line) => line.match(/^\s*([^\s#]+)/)?.[1] ?? []);
+
+  for (const name of ["mise.toml", ".mise.toml"]) {
+    const text = yield* read(name);
+
+    const parsed = yield* Effect.try(() => Bun.TOML.parse(text)).pipe(
+      Effect.map(decodeTools),
+      Effect.orElseSucceed(() => Option.none()),
+    );
+
+    if (Option.isSome(parsed))
+      listed.push(...Object.keys(parsed.value.tools ?? {}));
+  }
+
+  return listed;
+});
+
+/**
+ * `sweep`, then once more, at its end, for each repository a fault on the
+ * machine stopped. Nothing in the second pass fails the step, which would lose
+ * what the first did.
+ */
+export const sweepAgain = <
+  T extends { readonly repo: RepoSlug },
+  A,
+  E extends Error,
+  R,
+>(
+  step: string,
+  items: ReadonlyArray<T>,
+  concurrency: number,
+  body: (target: T) => Effect.Effect<A, E, R>,
+  fault: {
+    /** What of a finished repository to try again, when the machine lost any. */
+    readonly lost: (target: T, first: A) => T | undefined;
+    /** Whether a repository that failed altogether did so on the machine. */
+    readonly failed: (target: T, message: string) => boolean;
+    /** What both attempts came to, where the first finished. */
+    readonly merge: (first: A, second: A, again: T) => A;
+  },
+) =>
+  Effect.gen(function* () {
+    const host = yield* Host;
+
+    const swept = yield* sweep(step, items, concurrency, (target) =>
+      body(target).pipe(
+        Effect.map((value) => ({ repo: target.repo, target, value })),
+      ),
+    );
+
+    const done = new Map(swept.done.map((each) => [each.repo, each.value]));
+    const failed = new Map(swept.failed.map((each) => [each.repo, each.error]));
+
+    const stopped = [
+      ...swept.done.flatMap(({ target, value }) => {
+        const rest = fault.lost(target, value);
+
+        return rest === undefined
+          ? []
+          : [{ target: rest, first: Option.some(value) }];
+      }),
+      ...items.flatMap((target) => {
+        const error = failed.get(target.repo);
+
+        return error !== undefined && fault.failed(target, error.message)
+          ? [{ target, first: Option.none<A>() }]
+          : [];
+      }),
+    ];
+
+    for (const { target, first } of stopped) {
+      yield* host.log.info(
+        `${target.repo}: trying again, as a fault on the machine stopped it`,
+      );
+
+      const second = yield* body(target).pipe(
+        Effect.mapError(failureOf(step, target.repo)),
+        Effect.result,
+      );
+
+      if (Result.isSuccess(second)) {
+        failed.delete(target.repo);
+        done.set(
+          target.repo,
+          Option.match(first, {
+            onNone: () => second.success,
+            onSome: (value) => fault.merge(value, second.success, target),
+          }),
+        );
+
+        continue;
+      }
+
+      yield* host.log.error(second.failure.message);
+
+      if (Option.isNone(first)) failed.set(target.repo, second.failure);
+    }
+
+    return {
+      done: [...done.values()],
+      failed: [...failed].map(([repo, error]): Failed => ({ repo, error })),
+    };
+  });
+
 const Tasks = Schema.Struct({
   tasks: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
 });
 
 const decodeTasks = Schema.decodeUnknownOption(Tasks);
+
+const decodeTools = Schema.decodeUnknownOption(
+  Schema.Struct({
+    tools: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
+  }),
+);
 
 /** The tasks a worktree's `mise.toml` defines, and those that are files under `mise-tasks/`. */
 export const miseTasks = Effect.fnUntraced(function* (path: string) {
@@ -403,7 +537,10 @@ export const run = Effect.fnUntraced(function* (
   return yield* new Git.GitFailed({
     command: [command, ...args].join(" "),
     exitCode: out.exitCode,
-    message: (out.stderr.trim() || out.stdout.trim()).slice(-1000),
+    message: withFault(
+      `${out.stdout}\n${out.stderr}`,
+      (out.stderr.trim() || out.stdout.trim()).slice(-1000),
+    ),
   });
 });
 
@@ -501,7 +638,7 @@ export const runChecks = Effect.fnUntraced(function* (
       return {
         passed: false,
         command,
-        why: lastLine(result.summary),
+        why: faultLine(result.summary) ?? lastLine(result.summary),
       } satisfies Checked;
   }
 
