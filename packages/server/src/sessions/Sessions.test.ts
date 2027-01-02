@@ -4071,6 +4071,7 @@ test("a checkpoint asked for between a fresh start and its attach isn't passed o
       yield* settle;
 
       const early = yield* asked;
+
       const held = yield* Held.Service.use((held) =>
         held.list({ kinds: ["failure"], states: ["open"] }),
       );
