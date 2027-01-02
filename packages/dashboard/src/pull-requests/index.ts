@@ -3079,7 +3079,12 @@ export class UpkeepPullRequests extends LitElement {
       </h2>
       <div class="facts">
         ${shown.state === undefined ? nothing : html`<span data-state>${shown.state}</span>`}
-        <span title=${shown.repo}>${shown.repo}</span>
+        <span title=${shown.repo}
+          >${withMark(
+            markFor(this.marks.value, shown.repo, shown.repo),
+            shown.repo,
+          )}</span
+        >
         ${
           shown.author === null
             ? nothing
@@ -3895,7 +3900,11 @@ export class UpkeepPullRequests extends LitElement {
             ${this.linkIcon(link)}
             <div>
               <div class="link-ref">
-                ${linkWords(item)} ${link.repo}#${link.number}
+                ${linkWords(item)}
+                ${withMark(
+                  markFor(this.marks.value, link.repo, link.repo),
+                  `${link.repo}#${link.number}`,
+                )}
               </div>
               <div>${itemLink(link.url, link.title, this.followItem)}</div>
             </div>
