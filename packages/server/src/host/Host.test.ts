@@ -425,6 +425,17 @@ const link = Effect.flatMap(SessionsService, (sessions) =>
   }),
 );
 
+const linkBuilder = Effect.flatMap(SessionsService, (sessions) =>
+  sessions.link({
+    session: linked,
+    coordinator: CoordinatorId.make("general"),
+    role: "builder",
+    machine: MachineId.make("other"),
+    runner: "headless",
+    directory: "/work",
+  }),
+);
+
 const observe = Effect.flatMap(SessionsService, (sessions) =>
   sessions.observe({ session: linked, state: "idle" }),
 );
@@ -4328,7 +4339,7 @@ test("each service's handlers refuse the scopes that may not call them", async (
           scoped.worker,
         ),
         sessionsLinkAsWorker: yield* pastScope(link, scoped.worker),
-        sessionsLink: yield* outcome(link, scoped.plugin),
+        sessionsLink: yield* outcome(linkBuilder, scoped.plugin),
         sessionsList: yield* outcome(
           Effect.flatMap(SessionsService, (sessions) => sessions.list({})),
           scoped.worker,
