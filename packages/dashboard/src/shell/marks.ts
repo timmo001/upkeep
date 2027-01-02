@@ -1,13 +1,16 @@
 /**
  * Each repository's and coordinator's mark, read once for the whole page from
  * `marksPath` and shared as `marksContext`. Read again when the settings that
- * make the marks change, when a coordinator does, and now and then for a logo
- * added to a checkout. What was last read is kept in the browser, so the next
- * visit draws its marks at once.
+ * make the marks change, when a coordinator's name, state or remit does, and
+ * now and then for a logo added to a checkout. What was last read is kept in
+ * the browser, so the next visit draws its marks at once.
  */
 import { createContext } from "@lit/context";
 import type { MarkData } from "@timmo001/groundwork-ui/mark.ts";
-import { CoordinatorChange } from "@upkeep/api/coordinators/Schema";
+import {
+  type Coordinator,
+  CoordinatorChange,
+} from "@upkeep/api/coordinators/Schema";
 import * as Coordinators from "@upkeep/api/coordinators/Service";
 import * as Infra from "@upkeep/api/infra/Service";
 import { Mark, marksPath } from "@upkeep/api/marks";
@@ -91,6 +94,25 @@ const fetchMarks = (server: Server) =>
 /** Reads the marks now and after each change that moves one, keeping each answer and handing it to `emit`. */
 export const followMarks = (server: Server, emit: (marks: Marks) => void) => {
   let last = localStorage.getItem(marksStorageKey);
+  // What was last seen of what makes the marks. Kept out here, so a change
+  // made while the connection was down still shows as one once it's back
+  let settings: string | undefined;
+  let remits: Map<string, string> | undefined;
+  // A read that got no answer, for the next event or reconnection to make
+  let owed = false;
+
+  const remitOf = ({ name, state, remit }: Coordinator) =>
+    JSON.stringify([name, state, remit]);
+
+  /** Keeps a coordinator as seen, and whether that differs from before. */
+  const see = (seen: Map<string, string>, coordinator: Coordinator) => {
+    const now = remitOf(coordinator);
+    const moved = seen.get(coordinator.id) !== now;
+
+    seen.set(coordinator.id, now);
+
+    return moved;
+  };
 
   const named = Effect.gen(function* () {
     const coordinators = yield* Coordinators.Service;
@@ -131,31 +153,61 @@ export const followMarks = (server: Server, emit: (marks: Marks) => void) => {
         emit(marksIn(text));
       }),
     ),
-    Effect.ignore,
+    Effect.match({
+      onSuccess: () => {
+        owed = false;
+      },
+      onFailure: () => {
+        owed = true;
+      },
+    }),
   );
 
   const changes = Effect.gen(function* () {
     const infra = yield* Infra.Service;
     const coordinators = yield* Coordinators.Service;
 
-    const settings = infra.changes().pipe(
-      Stream.map(({ marks, repos }) => JSON.stringify([marks, repos])),
-      Stream.changes,
+    // Each says whether what it brought differs from what was last seen. The
+    // settings send what they have as soon as they're subscribed to
+    const saved = infra.changes().pipe(
+      Stream.map(({ marks, repos }) => {
+        const now = JSON.stringify([marks, repos]);
+        const moved = settings !== undefined && settings !== now;
+
+        settings = now;
+
+        return moved;
+      }),
     );
 
-    const remits = coordinators.changes().pipe(
+    const events = coordinators.changes().pipe(
       Stream.filter(CoordinatorChange.guards.Coordinator),
-      Stream.map(({ coordinator }) =>
-        JSON.stringify([
-          coordinator.id,
-          coordinator.name,
-          coordinator.state,
-          coordinator.remit,
-        ]),
+      // Before the first list, that list is what will say
+      Stream.map(
+        ({ coordinator }) => remits !== undefined && see(remits, coordinator),
       ),
     );
 
-    yield* Stream.merge(settings, remits).pipe(
+    // The coordinators send only changes, so they're listed on each
+    // subscription to find what changed without one
+    const listed = Stream.fromEffect(
+      coordinators.list().pipe(
+        Effect.map((all) => {
+          if (remits === undefined) {
+            remits = new Map(all.map((each) => [each.id, remitOf(each)]));
+
+            return false;
+          }
+
+          const seen = remits;
+
+          return all.map((each) => see(seen, each)).includes(true);
+        }),
+      ),
+    );
+
+    yield* Stream.merge(events, Stream.merge(listed, saved)).pipe(
+      Stream.filter((moved) => moved || owed),
       Stream.debounce("250 millis"),
       Stream.runForEach(() => read),
     );
