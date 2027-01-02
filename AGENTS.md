@@ -159,15 +159,17 @@ is how it gathers debt, so:
     `{ server: action }`, `observe` read back with `serverView`), and counts
     the page's RPC calls by tag (`rpcCalls`) to show nothing refetches.
 - Models and suites run with `mise run test:tear`, not in CI (slower, and the
-  browser suites need Chromium). Any change to what the dashboard, server or
-  worker does adds or updates a property test, model or suite. No Playwright
-  tests outside Tear's browser host.
+  browser suites need Chromium). Add or update a property test, model or suite
+  only when it earns its place (`testing`), not automatically on every change.
+  No Playwright tests outside Tear's browser host.
 
 ## Rollout
 
-`main` is the live branch: changes land there. CI is a check that runs after the
-push, not the way a change gets proved. Once `mise run check` passes for a
-change:
+`main` is the live branch (Try-first pace): changes land there quickly once
+`mise run check` passes, and long package suites and the thorough review run
+after it's live rather than blocking the swap or push. CI is a check that runs
+after the push, not the way a change gets proved. Once `mise run check` passes
+for a change:
 
 1. Commit the session's own changes through `dot git commit`, leaving other
    sessions' work alone, but don't push yet.
