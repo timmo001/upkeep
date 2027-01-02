@@ -5,7 +5,7 @@
  * the side on a desktop and from the bottom on a phone, as the shell's `gw-sheet` does for every sheet.
  *
  * What is to be looked at is a list on the left and the one picked on the
- * right (`<upkeep-split>`, with `Picked` keeping the pick in the address as
+ * right (`gw-split-layout`, with `Picked` keeping the pick in the address as
  * `change`), and what answers the item, its Approve and the rest, is at the
  * top with what the item is, never under a long list. A narrow screen shows
  * the list, and the one picked as a page of its own with a chevron back to
@@ -76,7 +76,8 @@ import { Picked, within } from "../shell/picked.ts";
 import type { Remote } from "../shell/remote.ts";
 import { withMark } from "../shell/mark-element.ts";
 import { markFor, marksContext } from "../shell/marks.ts";
-import "../shell/split.ts";
+import "@timmo001/groundwork-ui/define/gw-split-layout.ts";
+import { splitLayoutStyles } from "../shell/split-pages.ts";
 import "../pull/index.ts";
 import { memoised } from "../live/support.ts";
 import { namesOf } from "../sessions/moves.ts";
@@ -245,9 +246,7 @@ export class Review extends Sheet implements AnswerHost {
         gap: var(--gw-space-1) var(--gw-space-2);
       }
 
-      upkeep-split {
-        flex: 1;
-      }
+      ${splitLayoutStyles}
 
       .rows {
         display: grid;
@@ -603,6 +602,7 @@ export class Review extends Sheet implements AnswerHost {
     param: "change",
     sheet: "review",
     mark: "upkeepReviewFromList",
+    widthKey: "upkeep.review.list.width",
     row: (id) => this.proposalRow(id),
     list: () => within(this, "[data-list]"),
     enter: () => within(this, "[data-back]"),
@@ -1838,9 +1838,12 @@ export class Review extends Sheet implements AnswerHost {
     const chosen = this.picked.selected;
     const connected = this.loaded.kind === "ready";
 
-    return html`<upkeep-split
-      page=${this.picked.page ?? nothing}
+    return html`<gw-split-layout
+      page=${this.picked.page}
       storage-key="upkeep.review.list.width"
+      @back=${this.picked.onBack}
+      @before-focus=${this.picked.onBeforeFocus}
+      @toggle=${this.picked.leaving.onToggle}
     >
       <div class="rows" slot="list" data-list data-proposals>
         <gw-context-menu
@@ -1873,14 +1876,16 @@ export class Review extends Sheet implements AnswerHost {
         </gw-context-menu>
       </div>
       <div class="page" slot="detail" data-page-of=${chosen ?? ""}>
-        ${this.back("Back to the changes")}
-        ${
-          connected && chosen === undefined
-            ? html`<p class="muted">Pick a change to read it.</p>`
-            : this.pickedProposal()
-        }
+        ${this.picked.draw(
+          html`${this.back("Back to the changes")}
+          ${
+            connected && chosen === undefined
+              ? html`<p class="muted">Pick a change to read it.</p>`
+              : this.pickedProposal()
+          }`,
+        )}
       </div>
-    </upkeep-split>`;
+    </gw-split-layout>`;
   }
 
   private batch(item: Held) {
@@ -1935,9 +1940,12 @@ export class Review extends Sheet implements AnswerHost {
       )}
     </div>`;
 
-    return html`<upkeep-split
-      page=${this.picked.page ?? nothing}
+    return html`<gw-split-layout
+      page=${this.picked.page}
       storage-key="upkeep.review.list.width"
+      @back=${this.picked.onBack}
+      @before-focus=${this.picked.onBeforeFocus}
+      @toggle=${this.picked.leaving.onToggle}
     >
       <div class="rows" slot="list" data-list>
         ${this.picked.narrow ? summary : nothing}
@@ -1968,10 +1976,12 @@ export class Review extends Sheet implements AnswerHost {
         </ul>
       </div>
       <div class="page" slot="detail" data-page-of=${chosen ?? ""}>
-        ${this.back("Back to the files")}
-        ${this.picked.narrow ? nothing : summary} ${changeDiff(detail)}
+        ${this.picked.draw(
+          html`${this.back("Back to the files")}
+          ${this.picked.narrow ? nothing : summary} ${changeDiff(detail)}`,
+        )}
       </div>
-    </upkeep-split>`;
+    </gw-split-layout>`;
   }
 
   /** What a code or skill review shows: its change as the server keeps it, or why there's none. */

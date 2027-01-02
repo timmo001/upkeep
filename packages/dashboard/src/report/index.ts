@@ -36,7 +36,8 @@ import { openContext, remoteContext } from "../shell/contexts.ts";
 import { githubTargetOf } from "../shell/github-link.ts";
 import { Picked, within } from "../shell/picked.ts";
 import { followAddress } from "../shell/route.ts";
-import "../shell/split.ts";
+import "@timmo001/groundwork-ui/define/gw-split-layout.ts";
+import { splitLayoutStyles } from "../shell/split-pages.ts";
 
 type Listing =
   | { readonly kind: "loading" }
@@ -132,9 +133,7 @@ export class ReportSheet extends LitElement {
       );
     }
 
-    upkeep-split {
-      flex: 1;
-    }
+    ${splitLayoutStyles}
 
     .list {
       display: flex;
@@ -266,6 +265,7 @@ export class ReportSheet extends LitElement {
     param: "id",
     sheet: "report",
     mark: "upkeepReportFromList",
+    widthKey: "upkeep.report.list.width",
     row: (id) => this.rowOf(id),
     list: () => within(this, ".rows"),
     enter: () => within(this, "[data-action=back]"),
@@ -591,7 +591,7 @@ export class ReportSheet extends LitElement {
 
   override updated() {
     this.toggleAttribute("data-narrow", this.picked.narrow);
-    this.dataset["page"] = this.picked.page ?? "split";
+    this.dataset["page"] = this.picked.narrow ? this.picked.page : "split";
 
     if (this.refocus && this.shown.kind !== "loading") {
       this.refocus = false;
@@ -716,13 +716,18 @@ export class ReportSheet extends LitElement {
   }
 
   override render() {
-    return html`<upkeep-split
-      page=${this.picked.page ?? nothing}
+    return html`<gw-split-layout
+      page=${this.picked.page}
       storage-key="upkeep.report.list.width"
+      @back=${this.picked.onBack}
+      @before-focus=${this.picked.onBeforeFocus}
+      @toggle=${this.picked.leaving.onToggle}
     >
       <div class="list" slot="list" data-list>${this.rowsView()}</div>
-      <div slot="detail" data-detail>${this.reportView()}</div>
-    </upkeep-split>`;
+      <div slot="detail" data-detail>
+        ${this.picked.draw(this.reportView())}
+      </div>
+    </gw-split-layout>`;
   }
 }
 

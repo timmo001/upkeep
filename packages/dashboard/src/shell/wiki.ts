@@ -29,7 +29,8 @@ import { valueOf } from "../search/sheet.ts";
 import { openContext, remoteContext } from "./contexts.ts";
 import { followGithubLink } from "./github-link.ts";
 import { Picked, within } from "./picked.ts";
-import "./split.ts";
+import "@timmo001/groundwork-ui/define/gw-split-layout.ts";
+import { splitLayoutStyles } from "./split-pages.ts";
 
 type Listing =
   | { readonly kind: "loading" }
@@ -94,9 +95,7 @@ export class WikiSheet extends LitElement {
       );
     }
 
-    upkeep-split {
-      flex: 1;
-    }
+    ${splitLayoutStyles}
 
     .list {
       display: flex;
@@ -228,6 +227,7 @@ export class WikiSheet extends LitElement {
     param: "path",
     sheet: "wiki",
     mark: "upkeepWikiFromList",
+    widthKey: "upkeep.wiki.list.width",
     row: (path) => this.rowOf(path),
     list: () => within(this, ".rows"),
     enter: () => within(this, "[data-back]"),
@@ -476,7 +476,7 @@ export class WikiSheet extends LitElement {
 
   override updated() {
     this.toggleAttribute("data-narrow", this.picked.narrow);
-    this.dataset["page"] = this.picked.page ?? "split";
+    this.dataset["page"] = this.picked.narrow ? this.picked.page : "split";
   }
 
   private rowsView() {
@@ -602,9 +602,12 @@ export class WikiSheet extends LitElement {
       0,
     );
 
-    return html`<upkeep-split
-      page=${this.picked.page ?? nothing}
+    return html`<gw-split-layout
+      page=${this.picked.page}
       storage-key="upkeep.wiki.list.width"
+      @back=${this.picked.onBack}
+      @before-focus=${this.picked.onBeforeFocus}
+      @toggle=${this.picked.leaving.onToggle}
     >
       <div class="list" slot="list" data-list>
         <div class="bar">
@@ -626,26 +629,28 @@ export class WikiSheet extends LitElement {
         ${this.rowsView()}
       </div>
       <div class="detail" slot="detail" data-detail>
-        ${
-          this.picked.narrow
-            ? html`<gw-button
-                class="back"
-                size="small"
-                appearance="plain"
-                variant="neutral"
-                labels="hide"
-                label="Back to the wiki"
-                title="Back to the wiki"
-                icon=${phCaretLeft}
-                data-back
-                @click=${() => this.picked.back()}
-                >Back to the wiki</gw-button
-              >`
-            : nothing
-        }
-        ${this.pageView()}
+        ${this.picked.draw(
+          html`${
+            this.picked.narrow
+              ? html`<gw-button
+                  class="back"
+                  size="small"
+                  appearance="plain"
+                  variant="neutral"
+                  labels="hide"
+                  label="Back to the wiki"
+                  title="Back to the wiki"
+                  icon=${phCaretLeft}
+                  data-back
+                  @click=${() => this.picked.back()}
+                  >Back to the wiki</gw-button
+                >`
+              : nothing
+          }
+          ${this.pageView()}`,
+        )}
       </div>
-    </upkeep-split>`;
+    </gw-split-layout>`;
   }
 }
 

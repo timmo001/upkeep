@@ -65,7 +65,8 @@ import { Sheet, sheetStyles, valueOf, type Services } from "../search/sheet.ts";
 import { Picked, within } from "../shell/picked.ts";
 import { type OpenHeld, heldContext } from "../shell/held.ts";
 import type { Remote } from "../shell/remote.ts";
-import "../shell/split.ts";
+import "@timmo001/groundwork-ui/define/gw-split-layout.ts";
+import { splitLayoutStyles } from "../shell/split-pages.ts";
 import { askerOf } from "../needs/groups.ts";
 import { spans } from "../permission/details.ts";
 import { type AnswerHost, HeldAnswers } from "./answers.ts";
@@ -157,9 +158,7 @@ export class Decisions extends Sheet implements AnswerHost {
         );
       }
 
-      upkeep-split {
-        flex: 1;
-      }
+      ${splitLayoutStyles}
 
       .list {
         display: flex;
@@ -511,6 +510,7 @@ export class Decisions extends Sheet implements AnswerHost {
     param: "held",
     sheet: "decisions",
     mark: "upkeepDecisionFromList",
+    widthKey: "upkeep.decisions.list.width",
     row: (id) => this.rowOf(id),
     list: () => within(this, ".items"),
     enter: () => this.answerFor(),
@@ -1307,7 +1307,7 @@ export class Decisions extends Sheet implements AnswerHost {
 
   override updated() {
     this.toggleAttribute("data-narrow", this.picked.narrow);
-    this.dataset["page"] = this.picked.page ?? "split";
+    this.dataset["page"] = this.picked.narrow ? this.picked.page : "split";
     this.dataset["selected"] = this.picked.selected ?? "";
 
     if (this.opening) return;
@@ -1488,9 +1488,12 @@ export class Decisions extends Sheet implements AnswerHost {
         ? this.closed
         : undefined;
 
-    return html`<upkeep-split
-      page=${this.picked.page ?? nothing}
+    return html`<gw-split-layout
+      page=${this.picked.page}
       storage-key="upkeep.decisions.list.width"
+      @back=${this.picked.onBack}
+      @before-focus=${this.picked.onBeforeFocus}
+      @toggle=${this.picked.leaving.onToggle}
     >
       <div class="list" slot="list">
         ${this.bar(shown.length, entries)}
@@ -1537,36 +1540,38 @@ export class Decisions extends Sheet implements AnswerHost {
         }
       </div>
       <div class="detail" slot="detail" data-detail>
-        ${
-          this.picked.narrow
-            ? html`<gw-button
-                class="back"
-                size="small"
-                appearance="plain"
-                variant="neutral"
-                labels="hide"
-                label="Back to the decisions"
-                title="Back to the decisions"
-                icon=${phCaretLeft}
-                data-back
-                @click=${() => this.picked.back()}
-                >Back to the decisions</gw-button
-              >`
-            : nothing
-        }
-        ${
-          closed !== undefined
-            ? this.closedView(closed)
-            : entry === undefined
-              ? shown.length === 0 && connected
-                ? html`<gw-empty-state heading="Nothing waiting on you"
-                    >Nothing is held under this view.</gw-empty-state
-                  >`
-                : nothing
-              : this.card(entry)
-        }
+        ${this.picked.draw(
+          html`${
+            this.picked.narrow
+              ? html`<gw-button
+                  class="back"
+                  size="small"
+                  appearance="plain"
+                  variant="neutral"
+                  labels="hide"
+                  label="Back to the decisions"
+                  title="Back to the decisions"
+                  icon=${phCaretLeft}
+                  data-back
+                  @click=${() => this.picked.back()}
+                  >Back to the decisions</gw-button
+                >`
+              : nothing
+          }
+          ${
+            closed !== undefined
+              ? this.closedView(closed)
+              : entry === undefined
+                ? shown.length === 0 && connected
+                  ? html`<gw-empty-state heading="Nothing waiting on you"
+                      >Nothing is held under this view.</gw-empty-state
+                    >`
+                  : nothing
+                : this.card(entry)
+          }`,
+        )}
       </div>
-    </upkeep-split>`;
+    </gw-split-layout>`;
   }
 }
 

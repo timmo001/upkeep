@@ -1,18 +1,18 @@
 /**
  * Which one of a sheet's list is picked, for a sheet that is a list with a page
- * for each (Decisions, Review, Reports, the wiki page): `<upkeep-split>` lays
- * the two out, this keeps the one picked in the address under `param` and
- * says which of them fills the sheet on a narrow screen, where picking one is
- * a page of its own. There picking one adds a history entry, so Back, the
- * chevron and Escape return to the list with the focus on its row and its
- * scroll where it was; on a wide screen the list and the page sit side by
- * side, so picking writes over the entry and the arrow keys never add one. The
- * address names the one picked only while its sheet is open.
+ * for each (Decisions, Review, Reports, the wiki page): `gw-split-layout` lays
+ * the two out, this keeps the one picked in the address under `param` and the
+ * history entries for the narrow screen's two pages. There picking one adds an
+ * entry, so Back, the chevron and Escape return to the list with the focus on
+ * its row and its scroll where it was; on a wide screen the list and the page
+ * sit side by side, so picking writes over the entry and the arrow keys never
+ * add one. The address names the one picked only while its sheet is open.
+ *
+ * The sheet's layout takes `page`, `onBack` and `onBeforeFocus`.
  */
 import { sheetQuery } from "@timmo001/groundwork-ui/adaptive.ts";
-import { withViewTransition } from "@timmo001/groundwork-ui/motion.ts";
 import type { ReactiveController, ReactiveControllerHost } from "lit";
-import { splitNarrowQuery } from "./split.ts";
+import { carryWidth, type Drawn, Leaving, pagedQuery } from "./split-pages.ts";
 import { pushRow } from "./entry.ts";
 
 export interface PickedHost extends ReactiveControllerHost, HTMLElement {
@@ -27,6 +27,8 @@ export interface PickedOptions {
   readonly sheet: string;
   /** What the history entry a list pushes is marked with, so Back can step back to it. */
   readonly mark: string;
+  /** The layout's `storage-key`, for a width kept before it. */
+  readonly widthKey: string;
   /** A row of the list, for the focus to return to. */
   readonly row: (id: string) => HTMLElement | null | undefined;
   /** What scrolls in the list, to put it back where it was. */
@@ -55,8 +57,10 @@ export class Picked implements ReactiveController {
   private entering = false;
   /** Whether the one picked was picked for the page (`select`), not by the user. */
   private automatic = false;
+  /** The layout's `toggle` listener, and the page as it travels away. */
+  readonly leaving: Leaving;
 
-  private readonly screen = window.matchMedia(splitNarrowQuery);
+  private readonly screen = window.matchMedia(pagedQuery);
   private readonly bottom = window.matchMedia(sheetQuery());
 
   constructor(
@@ -65,6 +69,8 @@ export class Picked implements ReactiveController {
   ) {
     this.chosen = this.addressed();
     this.isNarrow = this.screen.matches;
+    carryWidth(options.widthKey);
+    this.leaving = new Leaving(host);
     host.addController(this);
   }
 
@@ -78,13 +84,17 @@ export class Picked implements ReactiveController {
     return this.isNarrow;
   }
 
-  /** Which page fills the sheet; none while the two sit side by side. */
-  get page(): Page | undefined {
-    return this.isNarrow
-      ? this.chosen === undefined
-        ? "list"
-        : "detail"
-      : undefined;
+  /** The pane that shows where only one does. */
+  get page(): Page {
+    return this.chosen === undefined ? "list" : "detail";
+  }
+
+  /** The page to draw in the layout's detail. */
+  draw(detail: Drawn) {
+    return this.leaving.draw(
+      this.isNarrow && this.chosen === undefined,
+      detail,
+    );
   }
 
   hostConnected() {
@@ -108,29 +118,52 @@ export class Picked implements ReactiveController {
   }
 
   hostUpdated() {
-    const { row, list, enter } = this.options;
-
-    // The list was hidden behind the page: its scroll and its row come back with it
-    if (
-      this.isNarrow &&
-      this.chosen === undefined &&
-      this.returnTo !== undefined
-    ) {
-      const scroller = list();
-
-      if (scroller !== null && scroller !== undefined)
-        scroller.scrollTop = this.listScroll;
-
-      row(this.returnTo)?.focus({ preventScroll: true });
-      this.returnTo = undefined;
-    }
-
-    // The page holds the focus, so Escape reaches it
+    // Another was picked from the page: the page keeps the focus, so Escape reaches it
     if (this.entering && this.isNarrow && this.chosen !== undefined) {
       this.entering = false;
-      void Promise.resolve(enter()).then((found) => found?.focus());
+      this.enter();
     }
   }
+
+  private enter() {
+    void Promise.resolve(this.options.enter()).then((found) => found?.focus());
+  }
+
+  readonly onBack = (event: Event) => {
+    if (event.target !== event.currentTarget) return;
+
+    event.preventDefault();
+    this.back();
+  };
+
+  /** The layout is about to move the focus: the page's own answer on the way in, the row on the way back. */
+  readonly onBeforeFocus = (
+    event: CustomEvent<{ readonly page: Page }>,
+  ): void => {
+    if (event.target !== event.currentTarget) return;
+
+    if (event.detail.page === "detail") {
+      // After the layout has put the focus on the page
+      this.entering = false;
+      queueMicrotask(() => this.enter());
+
+      return;
+    }
+
+    const id = this.returnTo;
+
+    if (id === undefined) return;
+
+    event.preventDefault();
+
+    const scroller = this.options.list();
+
+    if (scroller !== null && scroller !== undefined)
+      scroller.scrollTop = this.listScroll;
+
+    this.options.row(id)?.focus({ preventScroll: true });
+    this.returnTo = undefined;
+  };
 
   private readonly onScreen = () => {
     const was = this.isNarrow;
@@ -164,38 +197,24 @@ export class Picked implements ReactiveController {
 
     const asked = this.addressed();
 
-    if (asked !== this.chosen)
-      this.show(asked, asked === undefined ? "gw-back" : "gw-forward");
+    if (asked !== this.chosen) this.show(asked);
   };
 
-  /** What picking or leaving one shows: on a narrow screen the list and the page swap as pages. */
-  private show(id: string | undefined, type: "gw-forward" | "gw-back") {
+  /** What picking or leaving one shows, noting where to come back to while the list is out of sight. */
+  private show(id: string | undefined) {
     this.automatic = false;
 
-    const change = () => {
-      this.chosen = id;
-      this.options.changed?.(id);
-      this.host.requestUpdate();
-    };
+    if (this.isNarrow) {
+      if (id === undefined) this.returnTo = this.chosen;
+      else this.listScroll = this.options.list()?.scrollTop ?? this.listScroll;
 
-    if (!this.isNarrow) {
-      change();
-
-      return;
+      // Coming from the list, the layout says when the page can take the focus
+      this.entering = id !== undefined && this.chosen !== undefined;
     }
 
-    if (id === undefined) this.returnTo = this.chosen;
-    else this.listScroll = this.options.list()?.scrollTop ?? this.listScroll;
-
-    this.entering = id !== undefined;
-
-    void withViewTransition(
-      async () => {
-        change();
-        await this.host.updateComplete;
-      },
-      { types: [type] },
-    );
+    this.chosen = id;
+    this.options.changed?.(id);
+    this.host.requestUpdate();
   }
 
   /** One is picked from the list or by a jump: on a narrow screen it takes an entry of its own to go back through. */
@@ -212,7 +231,7 @@ export class Picked implements ReactiveController {
       pushRow({ [this.options.mark]: true }, url);
     else history.replaceState(history.state, "", url);
 
-    this.show(id, "gw-forward");
+    this.show(id);
   }
 
   /** One is picked for the page to show, with no entry and no page change: the first on a wide screen, the next after one is answered. */
@@ -245,7 +264,7 @@ export class Picked implements ReactiveController {
 
     url.searchParams.delete(this.options.param);
     history.replaceState(history.state, "", url);
-    this.show(undefined, "gw-back");
+    this.show(undefined);
   }
 
   /** Escape closes the page before it closes the sheet, which hears the key after this: true when it did. */
