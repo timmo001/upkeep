@@ -18,12 +18,7 @@ import { BunRuntime } from "@effect/platform-bun";
 import { MachineId } from "@upkeep/api/ids";
 import * as Runtime from "@upkeep/worker/runtime/Runtime";
 import { Effect, Layer, Redacted, Schedule, Schema } from "effect";
-import {
-  FetchHttpClient,
-  HttpClient,
-  HttpClientError,
-  HttpClientRequest,
-} from "effect/http";
+import { workerHttp } from "./worker-http.ts";
 
 const [
   server = "",
@@ -51,36 +46,6 @@ const orphaned = suiteAlive.pipe(
   }),
 );
 
-const githubApi = /^https:\/\/api\.github\.com(?=\/|$)/;
-
-const refused = (request: HttpClientRequest.HttpClientRequest) =>
-  new HttpClientError.HttpClientError({
-    reason: new HttpClientError.TransportError({
-      request,
-      description:
-        "refused: this suite gave its worker no GitHub stand-in, and no suite may reach the real GitHub",
-    }),
-  });
-
-/** Fetch, with GitHub's API answered by the stand-in, and refused without one. */
-const http = Layer.effect(
-  HttpClient.HttpClient,
-  Effect.map(HttpClient.HttpClient, (client) =>
-    HttpClient.mapRequestEffect(client, (request) => {
-      if (!githubApi.test(request.url)) return Effect.succeed(request);
-
-      if (github === "") return Effect.fail(refused(request));
-
-      return Effect.succeed(
-        HttpClientRequest.setUrl(
-          request,
-          request.url.replace(githubApi, github),
-        ),
-      );
-    }),
-  ),
-).pipe(Layer.provide(FetchHttpClient.layer));
-
 Runtime.layer({
   server,
   machine: Schema.decodeSync(MachineId)(machine),
@@ -89,7 +54,7 @@ Runtime.layer({
   version: "0.0.0-test",
   reportLoad: false,
 }).pipe(
-  Layer.provide(http),
+  Layer.provide(workerHttp(github)),
   Layer.launch,
   Effect.raceFirst(orphaned),
   BunRuntime.runMain,

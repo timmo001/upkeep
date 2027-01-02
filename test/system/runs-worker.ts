@@ -15,7 +15,7 @@ import { defineStep } from "@upkeep/api/steps";
 import * as Runtime from "@upkeep/worker/runtime/Runtime";
 import { CurrentRun, registerSteps } from "@upkeep/worker/runtime/Steps";
 import { Effect, FileSystem, Layer, Redacted, Schema } from "effect";
-import { FetchHttpClient } from "effect/http";
+import { workerHttp } from "./worker-http.ts";
 
 const [server = "", machine = "", secret = "", config = "", ran = ""] =
   process.argv.slice(2);
@@ -65,4 +65,4 @@ Runtime.layerWith(
     reportLoad: false,
   },
   steps,
-).pipe(Layer.provide(FetchHttpClient.layer), Layer.launch, BunRuntime.runMain);
+).pipe(Layer.provide(workerHttp()), Layer.launch, BunRuntime.runMain);
