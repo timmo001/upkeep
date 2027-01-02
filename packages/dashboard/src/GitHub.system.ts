@@ -252,7 +252,8 @@ const kinds = {
 } as const;
 
 /** The words as they read, however the page breaks its lines. */
-const spaced = (text: string) => text.replace(/\s+/g, " ");
+const spaced = (text: string) =>
+  text.replaceAll("\u2060", "").replace(/\s+/g, " ");
 
 const ascending = (numbers: ReadonlyArray<number>) =>
   numbers.toSorted((a, b) => a - b);
