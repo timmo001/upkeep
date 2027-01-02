@@ -714,6 +714,7 @@ export const look = (at: Slices) =>
       const holds =
         facts.writing !== false ||
         facts.connected !== false ||
+        facts.driven !== false ||
         facts.processor === undefined;
 
       kept = {

@@ -97,8 +97,10 @@ export interface Facts {
   readonly kind: Kind | undefined;
   /** A file open for writing that may be someone's work. */
   readonly writing: boolean | undefined;
-  /** Someone outside it is connected to it, or it's connected to something outside it. */
+  /** Someone outside it is connected to it, or, unless it's a browser, it's connected to something outside it. */
   readonly connected: boolean | undefined;
+  /** What started a headless browser may still be driving it. */
+  readonly driven: boolean | undefined;
   /** It holds what runs dev servers or terminals of the user's, or this worker. */
   readonly supervises: boolean | undefined;
 }
@@ -168,15 +170,19 @@ export const connections = (
   // Its own processes talking to each other aren't someone
   const outside = (each: Socket) => !own.has(pair(each.remote, each.local));
 
+  // Someone else's connection to a port it listens on
+  const incoming = sockets.some(
+    (each) =>
+      !each.udp &&
+      (each.state === "01" || each.state === "03") &&
+      ports.has(addressOf(each.local).port) &&
+      outside(each),
+  );
+
   return {
+    incoming,
     connected:
-      sockets.some(
-        (each) =>
-          !each.udp &&
-          (each.state === "01" || each.state === "03") &&
-          ports.has(addressOf(each.local).port) &&
-          outside(each),
-      ) ||
+      incoming ||
       held.some(
         (each) => (each.state === "01" || each.state === "02") && outside(each),
       ),
@@ -380,13 +386,140 @@ const held = (pids: ReadonlyArray<number>, output: string | undefined) =>
       [...network.served].flatMap((inode) => mine.get(inode) ?? []),
     );
 
+    const kind = kindOf(processes, listeners);
+    const browser = kind === "browser";
+
+    // A browser's own connections to its page or its maker keep nobody waiting
+    const tcp = browser ? network.incoming : network.connected;
+
     return {
       writing,
-      kind: kindOf(processes, listeners),
+      kind,
       connected:
-        network.connected ||
-        (unix === undefined ? undefined : unixConnected(unix, inodes)),
+        tcp || (unix === undefined ? undefined : unixConnected(unix, inodes)),
+      driven: browser ? yield* drivenOf(processes) : false,
     };
+  });
+
+/** Init and the user's service manager, which only adopt what's left behind. */
+const adopts = (pid: number) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+
+    if (pid === 1) return true;
+
+    const name = yield* fs.readFileString(`/proc/${pid}/comm`);
+    const cgroup = yield* fs.readFileString(`/proc/${pid}/cgroup`);
+
+    return name === "systemd\n" && /\/init\.scope\n?$/.test(cgroup);
+  });
+
+/** The pipe a process holds on a descriptor, and which way round: read or written. */
+const pipeAt = (pid: number, fd: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const proc = `/proc/${pid}`;
+    const pipe = yield* unlessGone(fs.readLink(`${proc}/fd/${fd}`), "");
+
+    if (!pipe.startsWith("pipe:[")) return undefined;
+
+    const info = yield* unlessGone(
+      fs.readFileString(`${proc}/fdinfo/${fd}`),
+      "",
+    );
+
+    const flags = /^flags:\s+(\d+)/m.exec(info)?.[1];
+
+    return flags === undefined
+      ? undefined
+      : { pipe, mode: parseInt(flags, 8) & 3 };
+  });
+
+/** Whether a process holds the other end of one of these pipes; undefined where an agent's process won't say. */
+const holdsOtherEnd = (pid: number, ends: ReadonlyMap<string, number>) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+
+    for (const fd of yield* fs.readDirectory(`/proc/${pid}/fd`)) {
+      const held = yield* pipeAt(pid, fd);
+      const theirs = held === undefined ? undefined : ends.get(held.pipe);
+
+      if (theirs !== undefined && theirs !== held?.mode) return true;
+    }
+
+    return false;
+  }).pipe(
+    Effect.catchReason("PlatformError", "NotFound", () =>
+      Effect.succeed(false),
+    ),
+    // Another user's, or one that hides itself, is only a driver among the agents
+    Effect.catchReason("PlatformError", "PermissionDenied", () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+
+        const cgroup = yield* unlessGone(
+          fs.readFileString(`/proc/${pid}/cgroup`),
+          "",
+        );
+
+        return cgroup.includes("/app-agents.slice/") ? undefined : false;
+      }),
+    ),
+  );
+
+/**
+ * Whether what started a headless browser may still be driving it: it's still
+ * its parent, or holds a pipe to it, which no socket table shows. Undefined
+ * where that can't be told.
+ */
+export const drivenOf = (processes: ReadonlyArray<Process>) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const inside = new Set(processes.map((each) => each.pid));
+
+    // The browser itself, not what it starts to draw or report crashes with
+    const browsers = processes.filter(
+      (each) =>
+        !each.args.includes("--type=") &&
+        !each.name.startsWith("chrome_crashpad"),
+    );
+
+    if (browsers.length === 0) return undefined;
+
+    const ends = new Map<string, number>();
+
+    for (const { pid, parent } of browsers) {
+      if (!inside.has(parent)) {
+        if (parent === 0) return undefined;
+
+        if (!(yield* adopts(parent))) return true;
+      }
+
+      // Where `--remote-debugging-pipe` talks
+      for (const fd of ["3", "4"]) {
+        const held = yield* pipeAt(pid, fd);
+
+        if (held !== undefined) ends.set(held.pipe, held.mode);
+      }
+    }
+
+    if (ends.size === 0) return false;
+
+    let unknown = false;
+
+    for (const entry of yield* fs.readDirectory("/proc")) {
+      const pid = Number(entry);
+
+      if (!Number.isInteger(pid) || inside.has(pid)) continue;
+
+      const holds = yield* holdsOtherEnd(pid, ends);
+
+      if (holds === true) return true;
+
+      unknown ||= holds === undefined;
+    }
+
+    return unknown ? undefined : false;
   });
 
 const supervisesIn = (pids: ReadonlyArray<number>) =>
@@ -443,6 +576,7 @@ export const factsOf = (
         writing: undefined,
         kind: undefined,
         connected: undefined,
+        driven: undefined,
       })),
     );
 
@@ -548,10 +682,15 @@ const keeps = ({ facts, persistent }: Seen) => {
   if (facts.writing === true) return "It has a file open for writing.";
 
   if (facts.connected === true)
-    return "Something is connected to it, or it's connected to something else.";
+    return facts.kind === "browser"
+      ? "Something is connected to it."
+      : "Something is connected to it, or it's connected to something else.";
+
+  if (facts.driven === true) return "What started it is still running.";
 
   return facts.kind === undefined ||
     persistent === undefined ||
+    facts.driven === undefined ||
     facts.writing === undefined ||
     facts.connected === undefined
     ? "Not all that says whether it's needed could be read."
@@ -582,7 +721,8 @@ export const judge = (
       do:
         now - seen.termedAt >= limits.killSeconds * 1000 &&
         facts.writing === false &&
-        facts.connected === false
+        facts.connected === false &&
+        facts.driven === false
           ? "kill"
           : "nothing",
     };

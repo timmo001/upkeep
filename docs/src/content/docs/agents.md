@@ -218,7 +218,10 @@ only when all of these hold:
 - It holds no file open for writing but its own output file. Files under `/tmp`
   count, apart from a headless browser's own throwaway profile there.
 - Nobody is connected to it and it's connected to nothing else, Unix sockets
-  included.
+  included. A headless browser's own connections, to its page or its maker,
+  don't count; someone connected to it still does.
+- What started a headless browser is gone: its parent is init or your service
+  manager, and nothing holds the other end of its debugging pipe.
 - It wasn't started to go on after its agent.
 
 Anything that couldn't be read means it isn't stopped. Any other idle command is

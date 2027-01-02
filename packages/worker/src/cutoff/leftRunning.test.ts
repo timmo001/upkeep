@@ -10,6 +10,7 @@ import { defaultLeftLimits as limits } from "@upkeep/api/infra/Schema";
 import { Effect } from "effect";
 import {
   connections,
+  drivenOf,
   endedOf,
   factsOf,
   judge,
@@ -41,6 +42,7 @@ const facts: Facts = {
   kind: "server",
   writing: false,
   connected: false,
+  driven: false,
   supervises: false,
 };
 
@@ -215,6 +217,89 @@ const socket = (
   state,
   inode,
 });
+
+test("a headless browser is kept while someone is connected to it or drives it", () => {
+  const browser = (over: Partial<Facts>) =>
+    verdict(read({ kind: "browser", ...over }));
+
+  expect(browser({})).toBe("stop");
+  // A client on its DevTools port or a Unix socket
+  expect(browser({ connected: true })).toBe("leave");
+  expect(browser({ driven: true })).toBe("leave");
+  expect(browser({ driven: undefined })).toBe("leave");
+  expect(
+    verdict({ termedAt: now - 2 * minute, ...read({ driven: true }) }),
+  ).toBe("nothing");
+});
+
+test("a browser's connections to elsewhere aren't someone connected to it", () => {
+  // On the DevTools port, and one it opened to a page
+  const devtools = socket("0100007F:2406", "00000000:0000", "0A", "1");
+  const page = socket("1701A8C0:C36A", "54DFB2C0:01BB", "01", "2");
+  const client = socket("0100007F:2406", "0100007F:C000", "01", "3");
+  const other = socket("0100007F:C000", "0100007F:2406", "01", "4");
+  const mine = new Set(["1", "2"]);
+
+  expect(connections([devtools, page], mine)).toMatchObject({
+    incoming: false,
+    connected: true,
+  });
+  // Its own processes talking to each other
+  expect(
+    connections([devtools, page, client, other], new Set(["1", "2", "3", "4"]))
+      .incoming,
+  ).toBe(false);
+  expect(
+    connections([devtools, page, client, other], new Set(["1", "2", "3"]))
+      .incoming,
+  ).toBe(true);
+});
+
+test("a browser is driven while its starter lives, or something holds its pipe", async () => {
+  // A stand-in: a process that reads a real pipe on descriptor 3, as another writes it
+  const shell = Bun.spawn(
+    [
+      "bash",
+      "-c",
+      "exec 3< <(echo $BASHPID; exec sleep 60); read -ru3 p; echo $p; exec sleep 61",
+    ],
+    { stdout: "pipe" },
+  );
+
+  const reader = shell.stdout.getReader();
+  const writer = Number(new TextDecoder().decode((await reader.read()).value));
+
+  const browser = (parent: number): Process => ({
+    pid: shell.pid,
+    parent,
+    name: "chromium",
+    args: "chromium\0--headless\0",
+    state: "S",
+  });
+
+  const driven = (parent: number) =>
+    Effect.runPromise(
+      drivenOf([browser(parent)]).pipe(Effect.provide(BunServices.layer)),
+    );
+
+  try {
+    // Started by this test, which is still running
+    expect(await driven(process.pid)).toBe(true);
+    // Adopted by init, its pipe still written
+    expect(await driven(1)).toBe(true);
+    // A parent that's gone, so what adopted it can't be told
+    expect(await driven(2 ** 22 + 1).catch(() => undefined)).toBeUndefined();
+
+    process.kill(writer);
+    await Bun.sleep(200);
+
+    // Left behind: adopted, with nothing at the other end of its pipe
+    expect(await driven(1)).toBe(false);
+  } finally {
+    shell.kill();
+    await shell.exited;
+  }
+}, 60_000);
 
 test("a server's own processes aren't someone connected to it, and anything else is", () => {
   const server = socket("0100007F:1F90", "00000000:0000", "0A", "1");
