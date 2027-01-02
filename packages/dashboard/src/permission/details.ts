@@ -9,9 +9,14 @@ import "@timmo001/groundwork-ui/define/gw-alert.ts";
 import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-expansion.ts";
 import "@timmo001/groundwork-ui/define/gw-facts.ts";
+import { cardReasonOf } from "@upkeep/api/held/asked-by";
 import { codeSpans } from "@upkeep/api/held/code-spans";
 import { chatQuery, remoteChat, remoteThread } from "@upkeep/api/held/links";
-import type { PermissionContext } from "@upkeep/api/held/Schema";
+import type {
+  AskedPart,
+  AskedReason,
+  PermissionContext,
+} from "@upkeep/api/held/Schema";
 import type { SessionId, WorkId } from "@upkeep/api/ids";
 import { css, html, LitElement, nothing } from "lit";
 import { isPlainClick } from "../shell/plain-click.ts";
@@ -112,6 +117,37 @@ export class PermissionDetails extends LitElement {
 
     .label {
       font-size: var(--gw-font-size-xs, 0.75rem);
+    }
+
+    .asked-by {
+      line-height: 1.55;
+    }
+
+    .asked-label,
+    .asked-reason {
+      color: var(--gw-color-text-secondary);
+    }
+
+    .asked-part {
+      padding: 0.0625rem var(--gw-space-1, 0.25rem);
+      border-radius: var(--gw-radius-control, 0.375rem);
+      background: var(
+        --gw-color-surface-lower,
+        var(--gw-color-surface-default)
+      );
+      color: var(--gw-color-text-primary);
+      box-decoration-break: clone;
+      -webkit-box-decoration-break: clone;
+      overflow-wrap: anywhere;
+    }
+
+    .asked-list {
+      margin: var(--gw-space-1, 0.25rem) 0 0;
+      padding-inline-start: var(--gw-space-4, 1rem);
+    }
+
+    .asked-text {
+      white-space: pre-line;
     }
 
     gw-alert,
@@ -370,6 +406,50 @@ export class PermissionDetails extends LitElement {
     </gw-facts>`;
   }
 
+  private askedPart(part: AskedPart) {
+    const why = cardReasonOf(part);
+
+    return html`<code class="asked-part">${part.part}</code>${
+        why === undefined
+          ? nothing
+          : html`<span class="asked-reason">: ${spans(why)}</span>`
+      }`;
+  }
+
+  private askedReason(askedBy: AskedReason | undefined) {
+    if (askedBy === undefined) return nothing;
+
+    const [only] = askedBy.parts;
+
+    if (
+      askedBy.parts.length === 1 &&
+      only !== undefined &&
+      askedBy.text === undefined
+    )
+      return html`<p class="asked-by" data-asked-reason>
+        <span class="asked-label">Asked because of</span>
+        ${this.askedPart(only)}
+      </p>`;
+
+    if (askedBy.parts.length === 0 && askedBy.text !== undefined)
+      return html`<p class="asked-by" data-asked-reason>
+        <span class="asked-label">Asked because of:</span>
+        <span class="asked-text">${spans(askedBy.text)}</span>
+      </p>`;
+
+    return html`<div class="asked-by" data-asked-reason>
+      <p class="label">Asked because of</p>
+      <ul class="asked-list">
+        ${askedBy.parts.map((part) => html`<li>${this.askedPart(part)}</li>`)}
+        ${
+          askedBy.text === undefined
+            ? nothing
+            : html`<li class="asked-text">${spans(askedBy.text)}</li>`
+        }
+      </ul>
+    </div>`;
+  }
+
   override render() {
     const { context } = this;
 
@@ -398,7 +478,7 @@ export class PermissionDetails extends LitElement {
               >${context.truncated}</gw-alert
             >`
       }
-      ${this.blocks(context)}
+      ${this.askedReason(context.askedBy)} ${this.blocks(context)}
       <!-- What the card puts right after the code, such as its answers -->
       <slot></slot>
       ${this.facts(context)}

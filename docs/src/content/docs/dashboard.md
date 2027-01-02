@@ -589,8 +589,11 @@ with that answer. After a **Deny**, an answer that comes too late saves and
 allows nothing: the Inbox says it was already answered with Deny.
 
 Every permission request is also kept for 90 days, including one of a session
-Upkeep doesn't own, which gets no card: what was asked, who asked, how it ended
-and who answered, with secrets hidden. `upkeep held records` reads them.
+Upkeep doesn't own, which gets no card: what was asked, which part of a shell
+command triggered the guard and why when reported, who asked, how it ended and
+who answered, with secrets hidden. `upkeep held records` reads them. On a
+shell card, the parts that asked sit above the whole command, with plain-words
+reasons and no raw rule patterns.
 
 A subagent's request gets a card like any other, which says whose subagent
 asked. It's asked of the coordinator of the session the subagent works for, or

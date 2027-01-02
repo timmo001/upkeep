@@ -4622,6 +4622,73 @@ test("a permission no coordinator can be woken for waits with its coordinator, n
   expect(result.passedOn).toBeUndefined();
 });
 
+test("a coordinator's permission wake shows the asked-by parts before the whole command", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const held = yield* Held.Service;
+      const top = yield* coordinatorOf(upkeep);
+      const worker = yield* begin({ work: (yield* newWork(upkeep)).id });
+
+      yield* held.asked({
+        session: worker.id,
+        machine: MachineId.make("box"),
+        request: "per_wake_part",
+        action: "shell",
+        resources: ["true; ssh a@b.test 'gh pr comment 1'"],
+        role: "builder",
+      });
+
+      yield* (yield* Asking).hold(
+        {
+          key: `permission:${worker.id}:per_wake_part`,
+          kind: "permission",
+          coordinator: upkeep,
+          title: "Run ssh",
+          summary: "true; ssh a@b.test 'gh pr comment 1'",
+          choices: [],
+          about: { session: worker.id },
+          permission: {
+            id: "per_wake_part",
+            sentence: "Run `ssh`",
+            tool: "shell",
+            code: "true; ssh a@b.test 'gh pr comment 1'",
+            language: "bash",
+            sessionTitle: "Builder",
+            machine: "box",
+            action: "shell",
+            resources: ["true; ssh a@b.test 'gh pr comment 1'"],
+            askedBy: {
+              parts: [
+                {
+                  part: "ssh a@b.test 'gh pr comment 1'",
+                  rule: "ssh *gh *",
+                },
+              ],
+            },
+          },
+        },
+        upkeep,
+      );
+
+      yield* settle;
+
+      return (yield* fixture.delivered).find(
+        (delivery) => delivery.session === top.id,
+      )?.message;
+    }),
+  );
+
+  expect(result).toBeDefined();
+  const partAt = result?.indexOf("Asked because of:") ?? -1;
+  const codeAt = result?.indexOf("```bash") ?? -1;
+
+  expect(partAt).toBeGreaterThan(-1);
+  expect(codeAt).toBeGreaterThan(partAt);
+  expect(result).toContain("ssh a@b.test 'gh pr comment 1'");
+  expect(result).toContain("rule `ssh *gh *`");
+});
+
 test("an item for a coordinator with no live session goes to General", async () => {
   const result = await run(
     Effect.gen(function* () {

@@ -38,6 +38,7 @@
  * and the session's `moved`. `model_cooldowns` is its table too.
  */
 import { CurrentCaller } from "@upkeep/api/auth";
+import { formatWakeAskedBy } from "@upkeep/api/held/asked-by";
 import {
   type Coordinator,
   CoordinatorNotFound,
@@ -7993,6 +7994,9 @@ export const layerSql = Layer.effectContext(
           ? [item.summary]
           : [
               `Session ${item.about.session ?? "unknown"}${item.about.work === undefined ? "" : `, ${item.about.work}`}${asked.repository === undefined ? "" : `, ${asked.repository}`} on ${asked.machine}. ${asked.sentence}.`,
+              ...(asked.askedBy === undefined
+                ? []
+                : [formatWakeAskedBy(asked.askedBy)]),
               fenced(asked.code, asked.language),
             ]),
         `Yours to answer until ${DateTime.formatIso(until)}, then it's denied, with upkeep_held_answer and note { verdict, rule?, why }. Allow it once (choice allow-once) only if it's correct and safe. Otherwise deny it (choice deny) and say in text what to do instead: a denial is better than asking the user. You can't give a lasting answer.`,

@@ -14,6 +14,7 @@ import type {
   PermissionRecord,
   PermissionReply,
 } from "@upkeep/api/held/Schema";
+import { parseAskedBy } from "@upkeep/api/held/asked-by";
 import {
   calledWith,
   pullCallOf,
@@ -144,6 +145,11 @@ export const make = (options: {
       folder === undefined ? undefined : yield* pushRepositoryOf(folder),
     );
 
+    const askedBy =
+      request.action === "shell" || request.action === "shell.listed"
+        ? parseAskedBy(request.message)
+        : undefined;
+
     return {
       ...(Option.isSome(pushRepository) && {
         pushRepository: pushRepository.value,
@@ -168,6 +174,7 @@ export const make = (options: {
       ...(request.save != null && { save: request.save }),
       ...((request.metadata?.required === true ||
         pullCallOf(request) !== undefined) && { required: true }),
+      ...(askedBy !== undefined && { askedBy }),
     } satisfies AskedPermission;
   });
 

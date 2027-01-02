@@ -56,6 +56,9 @@
  * 32: attached files upload over plain HTTP, and messages carry them by id.
  * 33: workers report every permission request and how it ended, and held items
  * carry who has a permission and answers from OpenCode.
+ * `askedBy` on `PermissionContext` and `PermissionFacts` (so `AskedPermission`,
+ * `RecordedPermission` and `PermissionRecord`) didn't raise it: an older server
+ * or dashboard ignores it, and an older worker never sends it.
  */
 export const protocol = 33;
 

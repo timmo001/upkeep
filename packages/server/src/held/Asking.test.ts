@@ -356,3 +356,81 @@ test("the third request of a kind in a week is raised once, and neither the user
   ]);
   expect(result[4]?.kind).toBe("shell git push");
 });
+
+test("askedBy is redacted on the record and card and decides nothing", async () => {
+  const token = "ghp_1234567890abcdef1234567890abcdef1234";
+
+  const result = await run(
+    server(
+      Effect.gen(function* () {
+        const held = yield* Service;
+        const asking = yield* Asking;
+
+        yield* held.asked({
+          session,
+          machine: MachineId.make("box"),
+          request: "per_asked_by",
+          action: "shell",
+          resources: ["echo ok"],
+          command: "echo ok",
+          role: "builder",
+          askedBy: {
+            parts: [
+              {
+                part: `curl -H "Authorization: Bearer ${token}" https://example.com`,
+                rule: "curl *",
+              },
+            ],
+            text: `extra ${token}`,
+          },
+        });
+
+        const item = yield* asking.hold(
+          {
+            key: `permission:${session}:per_asked_by`,
+            kind: "permission",
+            coordinator: upkeep,
+            title: "Run echo",
+            summary: "echo ok",
+            choices: [],
+            about: { session },
+            permission: {
+              id: "per_asked_by",
+              sentence: "Run `echo`",
+              tool: "shell",
+              code: "echo ok",
+              language: "bash",
+              sessionTitle: "Builder",
+              machine: "box",
+              action: "shell",
+              resources: ["echo ok"],
+              askedBy: {
+                parts: [
+                  {
+                    part: `curl -H "Authorization: Bearer ${token}" https://example.com`,
+                    rule: "curl *",
+                  },
+                ],
+              },
+            },
+          },
+          upkeep,
+        );
+
+        return {
+          records: yield* held.records({}),
+          item,
+          barred: yield* asking.barred(item.id),
+        };
+      }),
+    ),
+  );
+
+  expect(JSON.stringify(result.records)).not.toContain(token);
+  expect(JSON.stringify(result.item.permission?.askedBy)).not.toContain(token);
+  expect(result.records[0]?.askedBy?.parts[0]?.rule).toBe("curl *");
+  expect(result.records[0]?.askedBy?.text).toContain("[redacted]");
+  expect(result.item.permission?.hidden).toBe(true);
+  // Safe command stays non-barred even when askedBy mentions curl
+  expect(result.barred).toBe(false);
+});

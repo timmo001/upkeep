@@ -5,6 +5,7 @@
  * isn't in those is left out.
  */
 import { Option, Schema } from "effect";
+import { cardReasonOf, parseAskedBy, redactAskedBy } from "./asked-by.ts";
 import { lastingFolder, mcpScriptTool } from "./kinds.ts";
 import { codeSpans } from "./code-spans.ts";
 import { linked, remoteChat, threadLinks } from "./links.ts";
@@ -886,6 +887,9 @@ export const hideSecrets = (
       resources: context.resources.map(hide),
     }),
     ...(context.save !== undefined && { save: context.save.map(hide) }),
+    ...(context.askedBy !== undefined && {
+      askedBy: redactAskedBy(context.askedBy, hide),
+    }),
     code: hide(context.code),
     sessionTitle: hide(context.sessionTitle),
     ...(context.detail !== undefined && { detail: hide(context.detail) }),
@@ -970,6 +974,9 @@ export const permissionContext = (read: Read): PermissionContext => {
 
   const own = string(read.request.message);
 
+  const askedBy =
+    what.tool === "shell" ? parseAskedBy(read.request.message) : undefined;
+
   const detail =
     what.detail ??
     (what.tool === "shell" || own === undefined ? undefined : oneLine(own));
@@ -985,6 +992,7 @@ export const permissionContext = (read: Read): PermissionContext => {
     sessionTitle: read.sessionTitle,
     machine: read.machine,
     ...(detail !== undefined && { detail }),
+    ...(askedBy !== undefined && { askedBy }),
     ...(what.workdir !== undefined && { workdir: what.workdir }),
     ...(what.scripts !== undefined && { scripts: what.scripts }),
     ...(said !== undefined && { said }),
@@ -1215,6 +1223,37 @@ export interface Card {
   readonly scriptOpen?: boolean | undefined;
 }
 
+const inboxAskedBy = (askedBy: NonNullable<PermissionContext["askedBy"]>) => {
+  const [only] = askedBy.parts;
+
+  if (
+    askedBy.parts.length === 1 &&
+    only !== undefined &&
+    askedBy.text === undefined
+  ) {
+    const why = cardReasonOf(only);
+
+    return [
+      `Asked because of ${span(only.part)}${why === undefined ? "" : `: ${literal(why)}`}`,
+      "",
+    ];
+  }
+
+  if (askedBy.parts.length === 0 && askedBy.text !== undefined)
+    return [`Asked because of: ${literal(askedBy.text)}`, ""];
+
+  return [
+    "Asked because of:",
+    ...askedBy.parts.map((part) => {
+      const why = cardReasonOf(part);
+
+      return `- ${span(part.part)}${why === undefined ? "" : `: ${literal(why)}`}`;
+    }),
+    ...(askedBy.text === undefined ? [] : [`- ${literal(askedBy.text)}`]),
+    "",
+  ];
+};
+
 /** The Inbox card: all of it inside the question, since a card is often shown alone. */
 export const permissionCard = (context: PermissionContext, card: Card) => {
   const { asker, upkeepUrl } = context;
@@ -1340,6 +1379,7 @@ export const permissionCard = (context: PermissionContext, card: Card) => {
     ...(context.said === undefined
       ? []
       : [`Last said: ${literal(context.said)}`, ""]),
+    ...(context.askedBy === undefined ? [] : inboxAskedBy(context.askedBy)),
     ...shown.flatMap((block) => [
       ...(context.scripts === undefined || block.label === undefined
         ? []

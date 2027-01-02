@@ -151,10 +151,11 @@ broke, the cause and the fix, and does the fix when it's obvious and the
 repository pushes first; otherwise it holds the fix as a decision with a
 recommendation.
 
-A permission request wakes a coordinator at once, on its own, with the whole
-command and the item's id, and it has 15 minutes to allow it once or deny it,
-saying what to do instead, or it's denied. One it can't allow, it may pass on to you when you
-asked for that very thing. See [Decisions](/dashboard/#decisions).
+A permission request wakes a coordinator at once, on its own, with the parts of
+the command that asked and why (when the guard reported them), the whole command
+and the item's id, and it has 15 minutes to allow it once or deny it, saying
+what to do instead, or it's denied. One it can't allow, it may pass on to you
+when you asked for that very thing. See [Decisions](/dashboard/#decisions).
 
 Your answer to a held item, with anything you wrote, wakes the session the item
 is about. When it names no session, it wakes the current session of the

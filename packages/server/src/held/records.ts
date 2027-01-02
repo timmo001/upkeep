@@ -18,6 +18,7 @@ import {
   type SettledPermission,
   type TheirReason,
 } from "@upkeep/api/held/Schema";
+import { redactAskedBy } from "@upkeep/api/held/asked-by";
 import { alwaysTheirs, countedKind, whyTheirs } from "@upkeep/api/held/kinds";
 import { redactSecrets } from "@upkeep/api/held/redact";
 import { DateTime, Effect, Option, Schema, Struct } from "effect";
@@ -299,6 +300,9 @@ export const make = (sql: SqlClient.SqlClient) => {
       action: masked(input.action),
       resources: input.resources.map(masked),
       ...(input.save !== undefined && { save: input.save.map(masked) }),
+      ...(input.askedBy !== undefined && {
+        askedBy: redactAskedBy(input.askedBy),
+      }),
       ...(theirs && { required: true, reason }),
       judged: true,
     });

@@ -924,6 +924,25 @@ export interface PermissionRefs extends Schema.Schema.Type<
   typeof PermissionRefs
 > {}
 
+/** One part of a shell command that caused a permission prompt, as the guard reported it. */
+export const AskedPart = Schema.Struct({
+  part: Schema.NonEmptyString,
+  /** The rule pattern that matched (`Rule:`), for the record and the coordinator. */
+  rule: Schema.optionalKey(Schema.NonEmptyString),
+  /** Why that part asked (`Reason:`), in plain words. */
+  reason: Schema.optionalKey(Schema.NonEmptyString),
+});
+
+export interface AskedPart extends Schema.Schema.Type<typeof AskedPart> {}
+
+/** Why a shell command asked for permission: the parsed parts, plus any plain text that didn't fit the two-line shape. */
+export const AskedReason = Schema.Struct({
+  parts: Schema.Array(AskedPart),
+  text: Schema.optionalKey(Schema.NonEmptyString),
+});
+
+export interface AskedReason extends Schema.Schema.Type<typeof AskedReason> {}
+
 /** Why a request is the user's alone: what its card says. */
 export const TheirReason = Schema.Literals([
   "listed",
@@ -1019,6 +1038,8 @@ export const PermissionContext = Schema.Struct({
   noLasting: Schema.optionalKey(Schema.NonEmptyString),
   /** The GitHub repository of the session's folder, from its `origin`. */
   repository: Schema.optionalKey(RepoSlug),
+  /** Which parts of a shell command asked for permission and why, parsed from the request's `message`. */
+  askedBy: Schema.optionalKey(AskedReason),
 });
 
 export interface PermissionContext extends Schema.Schema.Type<
@@ -1041,6 +1062,8 @@ export const PermissionFacts = Schema.Struct({
   resources: Schema.Array(Schema.String),
   save: Schema.optionalKey(Schema.Array(Schema.String)),
   required: Schema.optionalKey(Schema.Boolean),
+  /** Which parts of a shell command asked for permission and why, parsed from the request's `message`. */
+  askedBy: Schema.optionalKey(AskedReason),
 });
 
 /**

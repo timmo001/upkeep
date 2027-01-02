@@ -235,3 +235,41 @@ test("a subagent's request is on record with its parent, and its card names the 
 
   await base.dispose();
 });
+
+test("a shell request's message is parsed into askedBy on both the record and the card", async () => {
+  const { base, relay, session, state } = await open();
+
+  const request =
+    fake.raise(session.id, {
+      action: "shell",
+      resources: ["echo hi && $PY cmp.py"],
+      message: "Asked by: $PY cmp.py\nReason: `$PY` can't be read",
+    }) ?? "";
+
+  await base.runPromise(relay.pass);
+
+  const { cards, records } = await state();
+
+  expect(cards).toMatchObject([
+    {
+      state: "open",
+      permission: {
+        id: request,
+        askedBy: {
+          parts: [{ part: "$PY cmp.py", reason: "`$PY` can't be read" }],
+        },
+      },
+    },
+  ]);
+  expect(lines(records)).toMatchObject([
+    {
+      event: "asked",
+      request,
+      askedBy: {
+        parts: [{ part: "$PY cmp.py", reason: "`$PY` can't be read" }],
+      },
+    },
+  ]);
+
+  await base.dispose();
+});
