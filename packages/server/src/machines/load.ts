@@ -164,12 +164,18 @@ const keptBy = (
   return undefined;
 };
 
-/** How far under full a reading is, in points: more is more room for work. */
+/** How much of the processor is free, in percent; without a reading of it, what the load leaves. */
+const idle = ({ processor, loadAverage, threads }: MachineLoad) =>
+  100 -
+  (processor ?? Math.min(100, (100 * loadAverage) / Math.max(1, threads)));
+
+/** How far under full a reading is and how much processor is free, in points: more is more room for work. */
 export const headroom = (reading: MachineLoad, limits: LoadLimits) => {
   const full = fullLimits(reading, limits);
   const waits = waitingIn(reading);
 
   return (
+    idle(reading) +
     full.memory -
     percent(reading.memory) +
     0.5 * (full.swap - percent(reading.swap)) +

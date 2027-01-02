@@ -6,13 +6,14 @@
  * candidate too, and comes first among those that can take it now. A named machine
  * takes it however loaded, and a run's step or agent even when it takes no
  * runs, as it already has the run. Otherwise one that's full, stressed or held back is
- * passed over, and so is one just given as many sessions as it has lanes (one
- * while in use). A machine at its limit on agents is passed over too, even when
- * named, for starts the limit holds. A Herdr runner prefers the `herdrHome`
- * machine. Then the list's order; without one, a machine that reports its load before one that
- * doesn't, then the most room under its limits, and between those that don't
- * report, the fewest sessions per lane and the most lanes. The lowest id
- * settles a tie, so the same inputs always give the same answer.
+ * passed over, and so is one just given as many sessions as it has lanes. A
+ * machine at its limit on agents is passed over too, even when named, for
+ * starts the limit holds. A Herdr runner prefers the `herdrHome` machine. Then
+ * the most room under its limits and on its processor, with a machine that
+ * reports its load before one that doesn't; the list's order decides between
+ * those whose room is close. Between those that don't report, the list's order,
+ * then the fewest sessions per lane and the most lanes. The lowest id settles a
+ * tie, so the same inputs always give the same answer.
  */
 import { defaultLoadLimits, type LoadLimits } from "@upkeep/api/infra/Schema";
 import type { MachineId } from "@upkeep/api/ids";
@@ -69,11 +70,14 @@ const sessions = (machine: Machine, { live, reserved }: Counts) =>
 const perLane = (machine: Machine, counts: Counts) =>
   sessions(machine, counts) / Math.max(1, machine.placement.lanes);
 
+/** The room one session or run takes. */
+const agentRoom = 15;
+
 const room = (machine: Machine, counts: Counts) =>
   machine.load === undefined
     ? undefined
     : headroom(machine.load.reading, counts.limits) -
-      15 * (sessions(machine, counts) + (machine.runs ?? 0));
+      agentRoom * (sessions(machine, counts) + (machine.runs ?? 0));
 
 /** More room first, and any reading before none. */
 const byRoom = (a: number | undefined, b: number | undefined) =>
@@ -84,25 +88,52 @@ const byRoom = (a: number | undefined, b: number | undefined) =>
 const wished = (request: PlaceRequest, machine: Machine) =>
   request.wish === machine.id ? 0 : 1;
 
-const compare =
-  (request: PlaceRequest, counts: Counts) =>
-  (a: Machine, b: Machine): number =>
-    wished(request, a) - wished(request, b) ||
-    preferred(request, a) - preferred(request, b) ||
-    listed(request).indexOf(a.id) - listed(request).indexOf(b.id) ||
-    byRoom(room(a, counts), room(b, counts)) ||
-    (a.load === undefined ? perLane(a, counts) - perLane(b, counts) : 0) ||
-    b.placement.lanes - a.placement.lanes ||
-    (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+/** What comes before room: the wished machine, then Herdr's home. */
+const ahead = (request: PlaceRequest) => (a: Machine, b: Machine) =>
+  wished(request, a) - wished(request, b) ||
+  preferred(request, a) - preferred(request, b);
+
+/**
+ * The one with the most room. The list's order decides between those close to
+ * it, less than one session's room short.
+ */
+const pick = (
+  request: PlaceRequest,
+  open: ReadonlyArray<Machine>,
+  counts: Counts,
+) => {
+  const first = ahead(request);
+  const [lead] = open.toSorted(first);
+
+  if (lead === undefined) return undefined;
+
+  const most = Math.max(
+    ...open.flatMap((machine) =>
+      first(machine, lead) === 0 ? [room(machine, counts) ?? -Infinity] : [],
+    ),
+  );
+
+  const short = (machine: Machine) =>
+    most - (room(machine, counts) ?? -Infinity) < agentRoom ? 0 : 1;
+
+  return open.toSorted(
+    (a, b) =>
+      first(a, b) ||
+      short(a) - short(b) ||
+      listed(request).indexOf(a.id) - listed(request).indexOf(b.id) ||
+      byRoom(room(a, counts), room(b, counts)) ||
+      (a.load === undefined ? perLane(a, counts) - perLane(b, counts) : 0) ||
+      b.placement.lanes - a.placement.lanes ||
+      (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+  )[0];
+};
 
 /** Whether it may be given one more now: a burst of starts is spread before any reading shows it. */
 const ready = (request: PlaceRequest, machine: Machine, counts: Counts) =>
   canTakeWork(machine) &&
   (request.kind !== "session" ||
     (counts.reserved.get(machine.id) ?? 0) <
-      (machine.load?.reading.inUse === true
-        ? 1
-        : Math.max(1, machine.placement.lanes)));
+      Math.max(1, machine.placement.lanes));
 
 /** Whether it has as many agents at work as its limit allows; a run's agent has its lane instead. */
 const full = (
@@ -146,7 +177,7 @@ export const placeWithReason = (
       ? under.filter((machine) => ready(request, machine, counts))
       : under;
 
-  const [chosen] = open.toSorted(compare(request, counts));
+  const chosen = pick(request, open, counts);
 
   if (chosen !== undefined) return Choice.Placed({ machine: chosen.id });
 

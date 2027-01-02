@@ -300,11 +300,13 @@ const machine = (
   id: string,
   {
     memory,
+    processor,
     inUse,
     state = "calm",
     hold,
   }: {
     readonly memory?: number;
+    readonly processor?: number;
     readonly inUse?: boolean;
     readonly state?: "calm" | "full" | "stressed";
     readonly hold?: "battery";
@@ -341,6 +343,7 @@ const machine = (
           swap: { used: 0, total: 100 },
           loadAverage: 1,
           threads: 10,
+          ...(processor !== undefined && { processor }),
           ...(inUse !== undefined && { inUse }),
         },
       },
@@ -405,16 +408,26 @@ test("sessions just given to a machine spread the next ones, and cap a burst on 
 
   expect(given({ kind: "session" }, {})).toBe(first.id);
   expect(given({ kind: "session" }, { a: 1 })).toBe(second.id);
-  expect(given(listedOn("a", "b"), { a: 1 })).toBe(first.id);
-  expect(given(listedOn("a", "b"), { a: 2 })).toBe(second.id);
+  // One given leaves it a session's room short, so the list no longer decides
+  expect(given(listedOn("a", "b"), { a: 1 })).toBe(second.id);
+  expect(given(listedOn("a", "b"), { b: 2 })).toBe(first.id);
   expect(
     placeWithReason(listedOn("a"), [first], new Map(), counted({ a: 2 })),
   ).toEqual(Choice.Busy());
 
-  // One at a time while someone is at it
+  // Someone at it changes nothing: as many at once as its lanes
   const used = machine("a", { memory: 10, inUse: true });
 
-  expect(
-    place(listedOn("a", "b"), [used, second], new Map(), counted({ a: 1 })),
-  ).toBe(second.id);
+  expect(place(listedOn("a"), [used], new Map(), counted({ a: 1 }))).toBe(
+    used.id,
+  );
+});
+
+test("the most room wins over a list's order, which decides between close ones, and a busier processor has less", () => {
+  const busy = machine("a", { memory: 30, processor: 73 });
+  const idle = machine("b", { memory: 30, processor: 19 });
+  const near = machine("c", { memory: 30, processor: 30 });
+
+  expect(place(listedOn("a", "b"), [busy, idle])).toBe(idle.id);
+  expect(place(listedOn("c", "b"), [idle, near])).toBe(near.id);
 });

@@ -296,10 +296,12 @@ without an agent runner never gets an agent step.
 
 A coordinator can have an ordered list of machines for its workers, set beside
 its remit in **Settings**. A worker started without naming a machine goes to
-the first one on the list that can take it now, and waits if none can. Without a
-list it
-goes to the machine with the most room under its load limits, ahead of one that
-reports no load. **Coordinators run on**, under Times and rules, starts every
+the machine on the list with the most room that can take it now, and waits if
+none can. Room is how far it is under its load limits and how much of its
+processor is free, less what the sessions and runs already on it take. The
+list's order decides between machines whose room is close. Without a list every
+machine is a candidate, and one that reports its load comes ahead of one that
+doesn't. **Coordinators run on**, under Times and rules, starts every
 coordinator's own session on one machine: a fresh session moves there, and its
 workers stay where they are. Forgetting a machine takes it off every list, and
 clears **Coordinators run on** if it named it.
@@ -370,8 +372,8 @@ A machine that's full or stressed takes no new work, and nor does one with a
 
 A new session goes to another machine, and a run waits in the queue until a
 machine can take it, though one already leased keeps going. A machine also takes
-no more new sessions within 30 seconds than it has lanes (one while someone is at
-it), and runs one run at a time while someone is at it. A machine whose worker
+no more new sessions within 30 seconds than it has lanes,
+and runs one run at a time while someone is at it. A machine whose worker
 reports no load is never held back. One that does report is `stale` on a new
 connection, such as after a server restart, until its first report is in, and
 for 35 seconds at most.
