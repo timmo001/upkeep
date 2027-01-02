@@ -154,18 +154,20 @@ test("a save that leaves out who answers, where coordinators run, the load limit
   expect(saved.cleared).toEqual(saved.before);
 });
 
-test("the in-use limits and the disk floor are refused outside their ranges, and a save without them keeps them", async () => {
+test("limits, general and a machine's own, are refused outside their ranges, and a save without them keeps them", async () => {
   const older = {
     full: { memory: 70, swap: 50 },
     stressed: { memory: 85, swap: 75 },
     processorWaiting: 30,
   };
 
+  const laptop = MachineId.make("laptop");
+
   const newer = {
     ...older,
     opencodeAnswerSeconds: 1.5,
-    inUse: { memory: 50, processorWaiting: 10 },
     minFreeDiskGb: 0,
+    machines: { [laptop]: { inUse: { memory: 60, processorWaiting: 8 } } },
   };
 
   const saved = await run(
@@ -180,10 +182,10 @@ test("the in-use limits and the disk floor are refused outside their ranges, and
 
       const refused = yield* Effect.forEach(
         [
-          { inUse: { memory: 9, processorWaiting: 10 } },
-          { inUse: { memory: 71, processorWaiting: 10 } },
-          { inUse: { memory: 50, processorWaiting: 0.5 } },
-          { inUse: { memory: 50, processorWaiting: 31 } },
+          { machines: { [laptop]: { inUse: { memory: 9 } } } },
+          { machines: { [laptop]: { inUse: { memory: 71 } } } },
+          { machines: { [laptop]: { inUse: { processorWaiting: 31 } } } },
+          { machines: { [laptop]: { stressed: { memory: 69 } } } },
           { minFreeDiskGb: -1 },
         ],
         (bad) => Effect.flip(save({ ...newer, ...bad })),

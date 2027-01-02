@@ -192,6 +192,7 @@ export const layerService = Layer.effect(
               now,
               loadLimits,
               reportsLoad ? since.get(machine.id) : undefined,
+              machine.id,
             )
           : undefined;
 

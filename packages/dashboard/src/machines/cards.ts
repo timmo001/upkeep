@@ -120,6 +120,7 @@ const facts = (machine: Machine) => {
 export class MachineCards extends LitElement {
   static override readonly properties = {
     rename: { attribute: false },
+    limits: { attribute: false },
   };
 
   static override readonly styles = [
@@ -176,6 +177,7 @@ export class MachineCards extends LitElement {
   ];
 
   declare rename: (machine: Machine) => void;
+  declare limits: (machine: Machine) => void;
 
   private readonly moving = new ContextConsumer(this, {
     context: movingContext,
@@ -185,6 +187,7 @@ export class MachineCards extends LitElement {
   constructor() {
     super();
     this.rename = () => undefined;
+    this.limits = () => undefined;
     new Clock(this);
   }
 
@@ -283,6 +286,15 @@ export class MachineCards extends LitElement {
           data-rename-machine
           @click=${() => this.rename(machine)}
           >Rename</gw-button
+        >
+        <gw-button
+          slot="footer"
+          size="xs"
+          appearance="outlined"
+          variant="neutral"
+          data-machine-limits
+          @click=${() => this.limits(machine)}
+          >Limits</gw-button
         >
       </gw-card>
     </li>`;

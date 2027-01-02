@@ -6,7 +6,8 @@
  * candidate too, and comes first among those that can take it now. A named machine
  * takes it however loaded, and a run's step or agent even when it takes no
  * runs, as it already has the run. Otherwise one that's full, stressed or held back is
- * passed over, and so is one just given as many sessions as it has lanes. A
+ * passed over, and so is one just given as many sessions as it has lanes (one
+ * while someone is at a machine with limits of its own for that). A
  * machine at its limit on agents is passed over too, even when named, for
  * starts the limit holds. A Herdr runner prefers the `herdrHome` machine. Then
  * the most room under its limits and on its processor, with a machine that
@@ -77,7 +78,7 @@ const agentRoom = 15;
 const room = (machine: Machine, counts: Counts) =>
   machine.load === undefined
     ? undefined
-    : headroom(machine.load.reading, counts.limits) -
+    : headroom(machine.load.reading, counts.limits, machine.id) -
       agentRoom *
         ((counts.reserved.get(machine.id) ?? 0) + (machine.runs ?? 0));
 
@@ -130,12 +131,17 @@ const pick = (
   )[0];
 };
 
+/** Whether someone is at it and it has tighter limits of its own for that. */
+const heldForUse = (machine: Machine, { limits }: Counts) =>
+  machine.load?.reading.inUse === true &&
+  limits.machines?.[machine.id]?.inUse !== undefined;
+
 /** Whether it may be given one more now: a burst of starts is spread before any reading shows it. */
 const ready = (request: PlaceRequest, machine: Machine, counts: Counts) =>
   canTakeWork(machine) &&
   (request.kind !== "session" ||
     (counts.reserved.get(machine.id) ?? 0) <
-      Math.max(1, machine.placement.lanes));
+      (heldForUse(machine, counts) ? 1 : Math.max(1, machine.placement.lanes)));
 
 /** Whether it has as many agents at work as its limit allows; a run's agent has its lane instead. */
 const full = (

@@ -15,6 +15,7 @@ import {
   type Settings,
   type SettingsSave,
 } from "@upkeep/api/infra/Schema";
+import { MachineId } from "@upkeep/api/ids";
 import {
   emptyRecommendations,
   Recommendations as RecommendationsSchema,
@@ -59,16 +60,20 @@ const list = (keys: ReadonlyArray<string>) =>
   keys.length === 0 ? "none" : keys.join(", ");
 
 /** Why load limits can't work, if they can't. The floors keep the lower limits a machine calms down under above zero. */
-const senseless = (limits: LoadLimits) => {
-  const { full, stressed, minFreeDiskGb } = limits;
-
-  const { processorWaiting, opencodeAnswerSeconds, inUse } =
-    resolveLoadLimits(limits);
+const unworkable = (limits: ReturnType<typeof resolveLoadLimits>) => {
+  const {
+    full,
+    stressed,
+    processorWaiting,
+    opencodeAnswerSeconds,
+    inUse,
+    minFreeDiskGb,
+  } = limits;
 
   if ([full.memory, full.swap, stressed.memory, stressed.swap].some(over100))
     return "A memory or swap limit can't be over 100%";
 
-  if ([processorWaiting, inUse.processorWaiting].some(over100))
+  if ([processorWaiting, inUse?.processorWaiting ?? 0].some(over100))
     return "A processor waiting limit can't be over 100%";
 
   if (full.memory < 10 || full.swap < 15 || processorWaiting < 1)
@@ -80,20 +85,28 @@ const senseless = (limits: LoadLimits) => {
   if (stressed.memory < full.memory || stressed.swap < full.swap)
     return "Stressed can't be under full";
 
-  if (inUse.memory < 10 || inUse.processorWaiting < 1)
+  if (inUse !== undefined && (inUse.memory < 10 || inUse.processorWaiting < 1))
     return "While in use, full can't be under 10% memory or 1% waiting";
 
   if (
-    limits.inUse !== undefined &&
+    inUse !== undefined &&
     (inUse.memory > full.memory || inUse.processorWaiting > processorWaiting)
   )
     return "While in use, full can't be over what it is otherwise";
 
-  if (minFreeDiskGb !== undefined && minFreeDiskGb < 0)
-    return "The free disk floor can't be under 0";
+  if (minFreeDiskGb < 0) return "The free disk floor can't be under 0";
 
   return undefined;
 };
+
+/** The general limits' fault, or the first machine's whose own limits don't work over them. */
+const senseless = (limits: LoadLimits) =>
+  unworkable(resolveLoadLimits(limits)) ??
+  Object.keys(limits.machines ?? {}).flatMap((machine) => {
+    const why = unworkable(resolveLoadLimits(limits, MachineId.make(machine)));
+
+    return why === undefined ? [] : [`${why}, for ${machine}`];
+  })[0];
 
 const over100 = (percent: number) => percent > 100;
 

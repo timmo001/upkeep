@@ -356,10 +356,11 @@ each machine has, and says what state it's in:
 The state says since when, and whether memory, swap, the processor or OpenCode
 caused it. A stressed machine stays so until it has met no stressed limit for 60
 seconds, then is full, or calm if it has been under the lower numbers that long.
-While someone is at a machine it's full over 65% memory or 15% processor
-waiting. A busy processor with nothing waiting for it isn't full. A worker that
-sends no processor waiting yet is full once its load is 1.5 times its threads
-(0.8 in use), and clears under 1.1 times (0.4 in use).
+While someone is at a machine that has its own `inUse` limits, those say when
+it's full; on any other, being in use changes nothing. A busy processor with
+nothing waiting for it isn't full. A worker that sends no processor waiting yet
+is full once its load is 1.5 times its threads (0.8 under `inUse` limits), and
+clears under 1.1 times (0.4).
 
 A machine that's full or stressed takes no new work, and nor does one with a
 `hold`:
@@ -373,7 +374,8 @@ A machine that's full or stressed takes no new work, and nor does one with a
 
 A new session goes to another machine, and a run waits in the queue until a
 machine can take it, though one already leased keeps going. A machine also takes
-no more new sessions within 30 seconds than it has lanes,
+no more new sessions within 30 seconds than it has lanes (one while someone is at
+a machine with `inUse` limits),
 and runs one run at a time while someone is at it. A machine whose worker
 reports no load is never held back. One that does report is `stale` on a new
 connection, such as after a server restart, until its first report is in, and
@@ -415,8 +417,12 @@ are forgotten. Those of a retired coordinator go to its successor.
 
 The settings' `loadLimits` changes the numbers: `full` and `stressed`, each with
 `memory` and `swap` in percent, `processorWaiting` in percent,
-`opencodeAnswerSeconds`, `inUse` with its own `memory` and `processorWaiting`
-(neither over the limit otherwise), and `minFreeDiskGb`, where 0 means no floor.
+`opencodeAnswerSeconds`, and `minFreeDiskGb`, where 0 means no floor.
+`machines` gives a machine id its own of any of these, and what it leaves out
+comes from the general ones. Only there can it have `inUse`, with its own
+`memory` and `processorWaiting` (neither over the limit otherwise): they hold
+while someone is at it, which then also takes one new session at a time. In the
+dashboard, **Limits** on a machine's card in **Settings** sets them.
 A machine clears at 5 points of memory and 10 of swap under `full`, and under
 half of `processorWaiting` and `opencodeAnswerSeconds`. One of memory or swap is
 enough to be stressed at 7 and 15 points over `stressed`.

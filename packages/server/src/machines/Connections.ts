@@ -235,7 +235,7 @@ export const layer = Layer.effect(
             new Map(map).set(connection.machine, {
               reading,
               at: now,
-              verdict: judge(before, reading, now, limits),
+              verdict: judge(before, reading, now, limits, connection.machine),
             }),
           );
           yield* touch;

@@ -6,13 +6,15 @@
  * once memory has been short for 60 seconds, which a busy processor alone
  * never is. A machine stays stressed until no stressed limit has been met for
  * 60 seconds, and full until it has been well under for 60 seconds. While
- * someone is at the machine, the tighter in-use limits say when it's full.
+ * someone is at a machine that has limits of its own for that, those say when
+ * it's full.
  * Apart from the state, a connected machine is held back on its battery, with
  * a game or full-screen app up, short of free disk, or once its reports stop.
  * Times are milliseconds by the server's clock, as the machines' own may
  * disagree.
  */
 import { type LoadLimits, resolveLoadLimits } from "@upkeep/api/infra/Schema";
+import type { MachineId } from "@upkeep/api/ids";
 import type {
   LoadCause,
   LoadState,
@@ -74,25 +76,24 @@ const waitingIn = ({ processor, processorWaiting }: MachineLoad) =>
     ? 0
     : processorWaiting;
 
+type Resolved = ReturnType<typeof resolveLoadLimits>;
+
 /** Past these, one of memory or swap is nearly full and enough on its own. */
-const alone = ({ stressed }: LoadLimits) => ({
+const alone = ({ stressed }: Resolved) => ({
   memory: Math.min(100, stressed.memory + 7),
   swap: Math.min(100, stressed.swap + 15),
 });
 
-/** What says a machine is full as `reading` finds it: in use, or not. */
-const fullLimits = (reading: MachineLoad, limits: LoadLimits) => {
-  const resolved = resolveLoadLimits(limits);
-  const used = reading.inUse === true;
+/** What says a machine is full as `reading` finds it: in use with limits of its own for that, or not. */
+const fullLimits = (reading: MachineLoad, limits: Resolved) => {
+  const used = reading.inUse === true ? limits.inUse : undefined;
 
   return {
-    memory: used ? resolved.inUse.memory : limits.full.memory,
+    memory: used?.memory ?? limits.full.memory,
     swap: limits.full.swap,
-    processorWaiting: used
-      ? resolved.inUse.processorWaiting
-      : resolved.processorWaiting,
-    loadMultiple: used ? inUseLoadMultiple : loadMultiple,
-    opencodeAnswerMs: resolved.opencodeAnswerSeconds * 1000,
+    processorWaiting: used?.processorWaiting ?? limits.processorWaiting,
+    loadMultiple: used === undefined ? loadMultiple : inUseLoadMultiple,
+    opencodeAnswerMs: limits.opencodeAnswerSeconds * 1000,
   };
 };
 
@@ -122,7 +123,7 @@ const fullBy = (
 
 const stressedBy = (
   reading: MachineLoad,
-  limits: LoadLimits,
+  limits: Resolved,
 ): LoadCause | undefined => {
   const memory = percent(reading.memory);
   const swap = percent(reading.swap);
@@ -170,8 +171,12 @@ const idle = ({ processor, loadAverage, threads }: MachineLoad) =>
   (processor ?? Math.min(100, (100 * loadAverage) / Math.max(1, threads)));
 
 /** How far under full a reading is and how much processor is free, in points: more is more room for work. */
-export const headroom = (reading: MachineLoad, limits: LoadLimits) => {
-  const full = fullLimits(reading, limits);
+export const headroom = (
+  reading: MachineLoad,
+  limits: LoadLimits,
+  machine?: MachineId,
+) => {
+  const full = fullLimits(reading, resolveLoadLimits(limits, machine));
   const waits = waitingIn(reading);
 
   return (
@@ -196,6 +201,7 @@ export const holdOf = (
   now: number,
   limits: LoadLimits,
   awaitedSince?: number,
+  machine?: MachineId,
 ): MachineHold | undefined => {
   if (reported === undefined)
     return awaitedSince !== undefined && now - awaitedSince <= silentAfter
@@ -203,7 +209,7 @@ export const holdOf = (
       : undefined;
 
   const { reading, at } = reported;
-  const floor = resolveLoadLimits(limits).minFreeDiskGb * 1024 ** 3;
+  const floor = resolveLoadLimits(limits, machine).minFreeDiskGb * 1024 ** 3;
 
   if (now - at > silentAfter) return "stale";
 
@@ -237,9 +243,11 @@ export const judge = (
   reading: MachineLoad,
   now: number,
   limits: LoadLimits,
+  machine?: MachineId,
 ): Verdict => {
-  const stressed = stressedBy(reading, limits);
-  const busy = fullLimits(reading, limits);
+  const own = resolveLoadLimits(limits, machine);
+  const stressed = stressedBy(reading, own);
+  const busy = fullLimits(reading, own);
 
   const waits = waitingIn(reading);
   const waiting = waits !== undefined && waits >= busy.processorWaiting;

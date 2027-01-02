@@ -10,8 +10,9 @@ import { expect, test } from "bun:test";
 import { gen, property } from "@anomaly/tear/pbt";
 import { propTest } from "@anomaly/tear/pbt/bun";
 import { MachineId } from "@upkeep/api/ids";
+import { defaultLoadLimits } from "@upkeep/api/infra/Schema";
 import { Machine, type PlaceRequest } from "@upkeep/api/machines/Schema";
-import { Schema, type Types } from "effect";
+import { Schema, Struct, type Types } from "effect";
 import { Choice, place, placeWithReason } from "./place.ts";
 
 const decodeMachine = Schema.decodeUnknownSync(Machine);
@@ -399,9 +400,15 @@ test("without a list the most room wins, and a machine that reports its load bef
   );
 
   // In use, its limits are 10 points lower and the load's room smaller
-  expect(
-    place(any, [machine("a", { memory: 20, inUse: true }), tight, roomy]),
-  ).toBe(roomy.id);
+  const used = machine("a", { memory: 20, inUse: true });
+
+  const limits = Struct.assign(defaultLoadLimits, {
+    machines: { [used.id]: { inUse: { memory: 65, processorWaiting: 15 } } },
+  });
+
+  expect(place(any, [used, tight, roomy], new Map(), new Map(), limits)).toBe(
+    roomy.id,
+  );
 });
 
 test("sessions just given to a machine spread the next ones, and cap a burst on the first of a list", () => {
@@ -422,10 +429,22 @@ test("sessions just given to a machine spread the next ones, and cap a burst on 
 
   // Someone at it changes nothing: as many at once as its lanes
   const used = machine("a", { memory: 10, inUse: true });
+  const one = counted({ a: 1 });
 
-  expect(place(listedOn("a"), [used], new Map(), counted({ a: 1 }))).toBe(
-    used.id,
-  );
+  expect(place(listedOn("a"), [used], new Map(), one)).toBe(used.id);
+
+  // With limits of its own for that, one at a time
+  expect(
+    placeWithReason(
+      listedOn("a"),
+      [used],
+      new Map(),
+      one,
+      Struct.assign(defaultLoadLimits, {
+        machines: { [used.id]: { inUse: {} } },
+      }),
+    ),
+  ).toEqual(Choice.Busy());
 });
 
 test("the most room wins over a list's order, which decides between close ones, and a busier processor has less", () => {

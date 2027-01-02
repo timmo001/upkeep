@@ -50,7 +50,9 @@
  * whole and answers `sessions.message` with `WorkerOutdated`; an older server
  * drops the page's `brief` and asks a newer worker for neither; and an older
  * page asks for neither. The page is bundled into its server, so it's newer
- * than it only after a rollback, until it's loaded again.
+ * than it only after a rollback, until it's loaded again. `loadLimits.machines`
+ * and the end of the general `inUse` didn't: an older client ignores the one
+ * and what it still sends of the other is dropped.
  * 32: attached files upload over plain HTTP, and messages carry them by id.
  * 33: workers report every permission request and how it ended, and held items
  * carry who has a permission and answers from OpenCode.

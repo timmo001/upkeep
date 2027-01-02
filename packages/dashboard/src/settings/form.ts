@@ -6,12 +6,14 @@
  * `Settings` or `Profiles` can. Pure, and property-tested as a round trip.
  */
 import {
+  MachineLimits,
   type Profiles,
   type Settings,
   type LoadLimits,
   resolveLoadLimits,
 } from "@upkeep/api/infra/Schema";
 import type { Role } from "@upkeep/api/sessions/Schema";
+import { Option, Schema } from "effect";
 import { lines } from "./remit.ts";
 
 export const roles: ReadonlyArray<Role> = [
@@ -99,14 +101,12 @@ export interface LimitsForm {
   readonly stressedSwap: string;
   readonly processorWaiting: string;
   readonly opencodeAnswer: string;
-  readonly inUseMemory: string;
-  readonly inUseProcessorWaiting: string;
   readonly minFreeDisk: string;
 }
 
 /** The fields as they show: what `limits` leaves out shows its default. */
 export const toLimitsForm = (limits: LoadLimits): LimitsForm => {
-  const { processorWaiting, opencodeAnswerSeconds, inUse, minFreeDiskGb } =
+  const { processorWaiting, opencodeAnswerSeconds, minFreeDiskGb } =
     resolveLoadLimits(limits);
 
   return {
@@ -116,17 +116,14 @@ export const toLimitsForm = (limits: LoadLimits): LimitsForm => {
     stressedSwap: String(limits.stressed.swap),
     processorWaiting: String(processorWaiting),
     opencodeAnswer: String(opencodeAnswerSeconds),
-    inUseMemory: String(inUse.memory),
-    inUseProcessorWaiting: String(inUse.processorWaiting),
     minFreeDisk: String(minFreeDiskGb),
   };
 };
 
 /**
- * The limits the fields say, or nothing when one isn't a number. An in-use or
- * disk limit `saved` leaves out stays out while its field still shows the
- * default, so it goes on following the limits it defaults from: a written one
- * could be left looser than a lowered busy limit, which the server refuses.
+ * The limits the fields say, or nothing when one isn't a number. A disk limit
+ * `saved` leaves out stays out while its field still shows the default, so it
+ * goes on following it. The machines' own limits are the server's to keep.
  */
 export const fromLimitsForm = (
   form: LimitsForm,
@@ -145,34 +142,81 @@ export const fromLimitsForm = (
   const minFreeDiskGb = int(form.minFreeDisk);
   const shown = toLimitsForm(saved);
 
-  const waitingSet =
-    saved.inUse?.processorWaiting !== undefined ||
-    form.inUseProcessorWaiting !== shown.inUseProcessorWaiting;
-
-  const inUse = {
-    memory: int(form.inUseMemory),
-    ...(waitingSet && {
-      processorWaiting: int(form.inUseProcessorWaiting),
-    }),
-  };
-
   return [
     ...Object.values(limits.full),
     ...Object.values(limits.stressed),
     limits.processorWaiting,
     limits.opencodeAnswerSeconds,
-    ...Object.values(inUse),
     minFreeDiskGb,
   ].every(Number.isFinite)
     ? {
         ...limits,
-        ...((saved.inUse !== undefined ||
-          waitingSet ||
-          form.inUseMemory !== shown.inUseMemory) && { inUse }),
         ...((saved.minFreeDiskGb !== undefined ||
           form.minFreeDisk !== shown.minFreeDisk) && { minFreeDiskGb }),
       }
     : undefined;
+};
+
+/** A machine's own limits as its dialog holds them; an empty field is the general limit's. */
+export interface MachineLimitsForm extends LimitsForm {
+  readonly inUseMemory: string;
+  readonly inUseProcessorWaiting: string;
+}
+
+const text = (value: number | undefined) =>
+  value === undefined ? "" : String(value);
+
+export const toMachineForm = (own: MachineLimits = {}): MachineLimitsForm => ({
+  busyMemory: text(own.full?.memory),
+  busySwap: text(own.full?.swap),
+  stressedMemory: text(own.stressed?.memory),
+  stressedSwap: text(own.stressed?.swap),
+  processorWaiting: text(own.processorWaiting),
+  opencodeAnswer: text(own.opencodeAnswerSeconds),
+  inUseMemory: text(own.inUse?.memory),
+  inUseProcessorWaiting: text(own.inUse?.processorWaiting),
+  minFreeDisk: text(own.minFreeDiskGb),
+});
+
+/** The fields that say something, by the limit's name, or nothing when none does. */
+const said = (fields: Readonly<Record<string, string>>) => {
+  const entries = Object.entries(fields).flatMap(([key, value]) =>
+    value.trim() === "" ? [] : [[key, int(value)] as const],
+  );
+
+  return entries.length === 0 ? undefined : Object.fromEntries(entries);
+};
+
+const decodeMachineLimits = Schema.decodeUnknownOption(MachineLimits);
+
+/** The machine's own limits the fields say, or nothing when one isn't a number. */
+export const fromMachineForm = (
+  form: MachineLimitsForm,
+): MachineLimits | undefined => {
+  const full = said({ memory: form.busyMemory, swap: form.busySwap });
+
+  const stressed = said({
+    memory: form.stressedMemory,
+    swap: form.stressedSwap,
+  });
+
+  const inUse = said({
+    memory: form.inUseMemory,
+    processorWaiting: form.inUseProcessorWaiting,
+  });
+
+  return Option.getOrUndefined(
+    decodeMachineLimits({
+      ...(full !== undefined && { full }),
+      ...(stressed !== undefined && { stressed }),
+      ...said({
+        processorWaiting: form.processorWaiting,
+        opencodeAnswerSeconds: form.opencodeAnswer,
+        minFreeDiskGb: form.minFreeDisk,
+      }),
+      ...(inUse !== undefined && { inUse }),
+    }),
+  );
 };
 
 /** What to decode as `Settings`: numbers that aren't numbers come out as `NaN`, which fails. */

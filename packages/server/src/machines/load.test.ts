@@ -1,9 +1,10 @@
 import { expect, test } from "bun:test";
 import { gen, property } from "@anomaly/tear/pbt";
 import { propTest } from "@anomaly/tear/pbt/bun";
+import { MachineId } from "@upkeep/api/ids";
 import { defaultLoadLimits, LoadLimits } from "@upkeep/api/infra/Schema";
 import type { MachineLoad } from "@upkeep/api/machines/Schema";
-import { DateTime, Schema } from "effect";
+import { DateTime, Schema, Struct } from "effect";
 import {
   holdOf,
   judge,
@@ -21,15 +22,22 @@ const reading = (memory: number, swap: number, load = 1): MachineLoad => ({
   threads: 10,
 });
 
+/** The machine judged, and limits that give it tighter ones while in use. */
+const laptop = MachineId.make("laptop");
+
+const tighter = Struct.assign(defaultLoadLimits, {
+  machines: { [laptop]: { inUse: { memory: 65, processorWaiting: 15 } } },
+});
+
 /** The verdicts after each reading, taken at the given seconds. */
 const verdicts = (
   readings: ReadonlyArray<readonly [number, MachineLoad]>,
-  limits = defaultLoadLimits,
+  limits: LoadLimits = defaultLoadLimits,
 ) => {
   let before: Verdict | undefined;
 
   return readings.map(([seconds, each]) => {
-    before = judge(before, each, seconds * 1000, limits);
+    before = judge(before, each, seconds * 1000, limits, laptop);
 
     return before;
   });
@@ -37,7 +45,7 @@ const verdicts = (
 
 const judged = (
   readings: ReadonlyArray<readonly [number, MachineLoad]>,
-  limits = defaultLoadLimits,
+  limits: LoadLimits = defaultLoadLimits,
 ) => verdicts(readings, limits).map(({ state, cause }) => [state, cause]);
 
 test("a machine is full as soon as memory or swap passes its limit, or an older worker's load does", () => {
@@ -200,23 +208,30 @@ test("stressed becomes full once no stressed limit has been met for 60 seconds",
   expect(after.at(-1)).toMatchObject({ since: 195_000, cause: "memory" });
 });
 
-test("a machine in use is full at the lower limits, and calms down under those", () => {
+test("a machine in use with limits of its own for that is full at them, and calms down under them", () => {
   const used = (memory: number, load = 1) =>
     Object.assign({}, reading(memory, 0, load), { inUse: true });
 
-  expect(judged([[0, used(66)]])).toEqual([["full", "memory"]]);
-  expect(judged([[0, used(10, 8)]])).toEqual([["full", "processor"]]);
-  expect(judged([[0, reading(66, 0, 8)]])).toEqual([["calm", undefined]]);
+  // Without its own, being in use changes nothing
+  expect(judged([[0, used(66, 8)]])).toEqual([["calm", undefined]]);
+  expect(judged([[0, used(66)]], tighter)).toEqual([["full", "memory"]]);
+  expect(judged([[0, used(10, 8)]], tighter)).toEqual([["full", "processor"]]);
+  expect(judged([[0, reading(66, 0, 8)]], tighter)).toEqual([
+    ["calm", undefined],
+  ]);
 
   // 61% is within 5 points of 65, so it stays; 59% clears after 60 seconds
   expect(
-    judged([
-      [0, used(66)],
-      [15, used(61)],
-      [90, used(61)],
-      [105, used(59)],
-      [165, used(59)],
-    ]).map(([state]) => state),
+    judged(
+      [
+        [0, used(66)],
+        [15, used(61)],
+        [90, used(61)],
+        [105, used(59)],
+        [165, used(59)],
+      ],
+      tighter,
+    ).map(([state]) => state),
   ).toEqual(["full", "full", "full", "full", "calm"]);
 });
 
@@ -235,7 +250,10 @@ const pressed = (
 
 /** What a machine is after each reading, 15 seconds apart. */
 const every15 = (...readings: ReadonlyArray<MachineLoad>) =>
-  judged(readings.map((each, index) => [index * 15, each] as const));
+  judged(
+    readings.map((each, index) => [index * 15, each] as const),
+    tighter,
+  );
 
 test("a machine is full once programs have waited for the processor for 30 seconds, and clears after 60 under half", () => {
   // A processor flat out with nobody waiting isn't full
@@ -373,7 +391,7 @@ propTest(
   }),
 );
 
-test("limits saved with a load multiple still read, without it", () => {
+test("limits saved with a load multiple or an in-use limit for all still read, without them", () => {
   expect(
     Schema.decodeUnknownSync(LoadLimits)({
       full: { memory: 75, swap: 55 },
@@ -384,7 +402,6 @@ test("limits saved with a load multiple still read, without it", () => {
   ).toEqual({
     full: { memory: 75, swap: 55 },
     stressed: { memory: 85, swap: 75 },
-    inUse: { memory: 50 },
   });
 });
 

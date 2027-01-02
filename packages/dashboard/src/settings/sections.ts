@@ -321,7 +321,7 @@ export const settingsOf = (
   entry(
     "machines",
     "Machines",
-    "Each connected machine's load and what it's running, with the server's and dashboard's versions.",
+    "Each connected machine's load and what it's running, its own limits, with the server's and dashboard's versions.",
     "machines",
   ),
   entry(
@@ -358,18 +358,6 @@ export const settingsOf = (
     "opencode-answer",
     "Busy above OpenCode answer (s)",
     "Busy once OpenCode has taken this long to answer for 30 seconds.",
-    "machines",
-  ),
-  entry(
-    "in-use-memory",
-    "In use: busy above memory %",
-    "Lower memory limit while you're actively using a desktop or laptop.",
-    "machines",
-  ),
-  entry(
-    "in-use-processor-waiting",
-    "In use: busy above waiting %",
-    "Lower waiting limit while you're actively using a desktop or laptop.",
     "machines",
   ),
   entry(

@@ -4,7 +4,7 @@
  * baseline writes it, and a restore refuses any store without it, so a
  * legacy store can never be restored into this build.
  */
-import { Effect, Schema, SchemaGetter, Struct } from "effect";
+import { Effect, Schema, SchemaGetter } from "effect";
 import { CoordinatorId, Instant, MachineId, RepoSlug } from "../ids.ts";
 import { ColourName } from "../marks.ts";
 import { LeftLimits, Profile, Role } from "../sessions/Schema.ts";
@@ -35,6 +35,31 @@ const MemoryLimit = Schema.Struct({
   swap: Schema.Finite,
 });
 
+const OwnMemoryLimit = Schema.Struct({
+  memory: Schema.optionalKey(Schema.Finite),
+  swap: Schema.optionalKey(Schema.Finite),
+});
+
+/** One machine's own limits; what's left out comes from the general ones. */
+export const MachineLimits = Schema.Struct({
+  full: Schema.optionalKey(OwnMemoryLimit),
+  stressed: Schema.optionalKey(OwnMemoryLimit),
+  processorWaiting: Schema.optionalKey(Schema.Finite),
+  opencodeAnswerSeconds: Schema.optionalKey(Schema.Finite),
+  /** The full limits while someone is at it. Left out, being in use changes nothing. */
+  inUse: Schema.optionalKey(
+    Schema.Struct({
+      memory: Schema.optionalKey(Schema.Finite),
+      processorWaiting: Schema.optionalKey(Schema.Finite),
+    }),
+  ),
+  minFreeDiskGb: Schema.optionalKey(Schema.Finite),
+});
+
+export interface MachineLimits extends Schema.Schema.Type<
+  typeof MachineLimits
+> {}
+
 /**
  * When a machine counts as full or stressed. `processorWaiting` is the percent
  * of the time something waits for the processor, and `opencodeAnswerSeconds`
@@ -47,17 +72,12 @@ export const LoadLimits = Schema.Struct({
   processorWaiting: Schema.optionalKey(Schema.Finite),
   /** Left out, `defaultLoadLimits`'. */
   opencodeAnswerSeconds: Schema.optionalKey(Schema.Finite),
-  /** The full limits while someone is at the machine. Left out, `defaultInUseLimits`. */
-  inUse: Schema.optionalKey(
-    Schema.Struct({
-      memory: Schema.Finite,
-      processorWaiting: Schema.optionalKey(Schema.Finite),
-    }),
-  ),
   /** Under this much free disk a machine takes nothing new; 0 is no floor. Left out, `defaultMinFreeDiskGb`. */
   minFreeDiskGb: Schema.optionalKey(Schema.Finite),
   /** What's done with the commands an ended agent leaves running. Left out, `defaultLeftLimits`. */
   leftRunning: Schema.optionalKey(LeftLimits),
+  /** The machines with limits of their own. */
+  machines: Schema.optionalKey(Schema.Record(MachineId, MachineLimits)),
 });
 
 export interface LoadLimits extends Schema.Schema.Type<typeof LoadLimits> {}
@@ -81,28 +101,37 @@ export const defaultLoadLimits: LoadLimits = {
   opencodeAnswerSeconds: defaultOpencodeAnswerSeconds,
 };
 
-export const defaultInUseLimits = { memory: 65, processorWaiting: 15 };
-
 export const defaultMinFreeDiskGb = 25;
 
-/** `limits` with what it leaves out filled in; a default in-use limit is never looser than the full one. */
-export const resolveLoadLimits = (limits: LoadLimits = defaultLoadLimits) => {
-  const processorWaiting = limits.processorWaiting ?? defaultProcessorWaiting;
+/** What `machine` is held to: its own limits over the general ones, with what both leave out filled in. */
+export const resolveLoadLimits = (
+  limits: LoadLimits = defaultLoadLimits,
+  machine?: MachineId,
+) => {
+  const own = machine === undefined ? undefined : limits.machines?.[machine];
+  const full = { ...limits.full, ...own?.full };
 
-  return Struct.assign(limits, {
+  const processorWaiting =
+    own?.processorWaiting ?? limits.processorWaiting ?? defaultProcessorWaiting;
+
+  return {
+    full,
+    stressed: { ...limits.stressed, ...own?.stressed },
     processorWaiting,
     opencodeAnswerSeconds:
-      limits.opencodeAnswerSeconds ?? defaultOpencodeAnswerSeconds,
-    inUse: {
-      memory:
-        limits.inUse?.memory ??
-        Math.min(defaultInUseLimits.memory, limits.full.memory),
-      processorWaiting:
-        limits.inUse?.processorWaiting ??
-        Math.min(defaultInUseLimits.processorWaiting, processorWaiting),
-    },
-    minFreeDiskGb: limits.minFreeDiskGb ?? defaultMinFreeDiskGb,
-  });
+      own?.opencodeAnswerSeconds ??
+      limits.opencodeAnswerSeconds ??
+      defaultOpencodeAnswerSeconds,
+    inUse:
+      own?.inUse === undefined
+        ? undefined
+        : {
+            memory: own.inUse.memory ?? full.memory,
+            processorWaiting: own.inUse.processorWaiting ?? processorWaiting,
+          },
+    minFreeDiskGb:
+      own?.minFreeDiskGb ?? limits.minFreeDiskGb ?? defaultMinFreeDiskGb,
+  };
 };
 
 /** What's set for one project's mark; what's left out is found or falls back. */

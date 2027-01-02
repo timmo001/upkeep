@@ -51,6 +51,7 @@ import type {
 } from "@upkeep/api/infra/Schema";
 import {
   defaultLoadLimits,
+  defaultMinFreeDiskGb,
   NewToken,
   Profiles as ProfilesSchema,
   SettingsSave,
@@ -80,6 +81,7 @@ import {
   Predicate,
   Redacted,
   Schema,
+  Struct,
 } from "effect";
 import { patched } from "../search/patched.ts";
 import {
@@ -157,6 +159,8 @@ import {
 import { serverVersion } from "../shell/version.ts";
 import "../sessions/rename.ts";
 import type { RenameDialog } from "../sessions/rename.ts";
+import "./machine-limits.ts";
+import type { MachineLimitsDialog } from "./machine-limits.ts";
 import { loadFirst } from "../models/load.ts";
 import { askOrder, nameOf } from "../models/pick.ts";
 import "../models/picker.ts";
@@ -963,6 +967,7 @@ export class SettingsSheet extends Sheet implements Guard {
   private reads = 0;
   private confirmation: GwPopover | undefined;
   private readonly renamer = createRef<RenameDialog>();
+  private readonly limiter = createRef<MachineLimitsDialog>();
   private readonly recommender = createRef<GwDialog>();
 
   /** The row to put the focus back on once the list is shown again. */
@@ -3379,6 +3384,7 @@ export class SettingsSheet extends Sheet implements Guard {
       ${this.note("machines")}
       <upkeep-machine-cards
         .rename=${(machine: Machine) => void this.renameMachine(machine)}
+        .limits=${(machine: Machine) => void this.limitMachine(machine)}
       ></upkeep-machine-cards>
       ${this.loadLimitsGroup()}
     </section>`;
@@ -3410,8 +3416,6 @@ export class SettingsSheet extends Sheet implements Guard {
         ${limit("stressed-swap", "stressedSwap")}
         ${limit("processor-waiting", "processorWaiting")}
         ${limit("opencode-answer", "opencodeAnswer")}
-        ${limit("in-use-memory", "inUseMemory")}
-        ${limit("in-use-processor-waiting", "inUseProcessorWaiting")}
         ${limit("min-free-disk", "minFreeDisk")}
       </div>
       ${this.note("limits")}
@@ -3448,14 +3452,26 @@ export class SettingsSheet extends Sheet implements Guard {
     </div>`;
   }
 
-  /** Saves the limits over the settings as the server has them now; `null` goes back to the defaults. */
+  /** Saves the limits over the settings as the server has them now; `null` goes back to the defaults, but for the machines' own. */
   private saveLimits(loadLimits: LoadLimits | null) {
     this.call(
       "limits",
       Effect.flatMap(Infra.Service, (service) =>
-        Effect.flatMap(service.settings(), (current) =>
-          service.setSettings(Object.assign({}, current, { loadLimits })),
-        ),
+        Effect.flatMap(service.settings(), (current) => {
+          const machines = current.loadLimits?.machines;
+
+          return service.setSettings(
+            Object.assign({}, current, {
+              loadLimits:
+                loadLimits === null && machines !== undefined
+                  ? Struct.assign(defaultLoadLimits, {
+                      minFreeDiskGb: defaultMinFreeDiskGb,
+                      machines,
+                    })
+                  : loadLimits,
+            }),
+          );
+        }),
       ),
       (saved) => {
         // Unsaved edits to the other settings stay as they are
@@ -3465,6 +3481,52 @@ export class SettingsSheet extends Sheet implements Guard {
         this.limits = undefined;
 
         return "Saved";
+      },
+      (error) =>
+        Predicate.isTagged(error, "SettingsRefused")
+          ? error.message
+          : "Not saved.",
+    );
+  }
+
+  /** Asks for a machine's own limits and saves them over the settings as the server has them now. */
+  private async limitMachine(machine: Machine) {
+    const own = await this.limiter.value?.ask(
+      machine,
+      this.saved?.loadLimits ?? defaultLoadLimits,
+    );
+
+    if (own === undefined) return;
+
+    this.call(
+      "machines",
+      Effect.flatMap(Infra.Service, (service) =>
+        Effect.flatMap(service.settings(), (current) => {
+          const loadLimits = current.loadLimits ?? defaultLoadLimits;
+
+          const { [machine.id]: _before, ...others } =
+            loadLimits.machines ?? {};
+
+          return service.setSettings(
+            Object.assign({}, current, {
+              // Named even when empty, as the server keeps what a save leaves out
+              loadLimits: Struct.assign(loadLimits, {
+                machines:
+                  Object.keys(own).length === 0
+                    ? others
+                    : { ...others, [machine.id]: own },
+              }),
+            }),
+          );
+        }),
+      ),
+      (saved) => {
+        // Unsaved edits to the other settings stay as they are
+        if (!this.settingsDirty()) this.form = toForm(saved);
+
+        this.saved = saved;
+
+        return `Limits for ${nameOf(machine)} saved`;
       },
       (error) =>
         Predicate.isTagged(error, "SettingsRefused")
@@ -4534,7 +4596,10 @@ export class SettingsSheet extends Sheet implements Guard {
         >
       </gw-popover>
       ${this.recommendedDialog()}
-      <upkeep-rename-dialog ${ref(this.renamer)}></upkeep-rename-dialog>`;
+      <upkeep-rename-dialog ${ref(this.renamer)}></upkeep-rename-dialog>
+      <upkeep-machine-limits-dialog
+        ${ref(this.limiter)}
+      ></upkeep-machine-limits-dialog>`;
   }
 
   override updated() {
