@@ -8816,8 +8816,7 @@ export const layerSql = Layer.effectContext(
       for (const row of rows) {
         const { parent } = toOwner(row);
 
-        const above =
-          parent === undefined ? undefined : yield* rowOf(parent);
+        const above = parent === undefined ? undefined : yield* rowOf(parent);
 
         if (
           above?.role === "coordinator" &&
