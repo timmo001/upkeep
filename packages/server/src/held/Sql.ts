@@ -54,7 +54,6 @@ import { seenOf } from "@upkeep/api/held/pull";
 import { ServerConfig } from "../store/Config.ts";
 import {
   generalCoordinator,
-  machinesCoordinator,
   workCoordinator,
 } from "@upkeep/api/coordinators/Schema";
 import type { NewEntry } from "@upkeep/api/log/Schema";
@@ -536,14 +535,13 @@ export const layerSql = Layer.effectContext(
                     ];
 
                 // A pull request's own card is the user's review of its words.
-                // Anything else goes to a coordinator first: General's, when
-                // there's no record of it, unless it's General's own
+                // Anything else goes to a coordinator first: one with no record
+                // to General, unless it's a coordinator's own
                 const asked =
                   !permission || prompt?.pull === true
                     ? undefined
                     : request?.record === undefined &&
-                        first !== undefined &&
-                        first !== machinesCoordinator
+                        first === input.coordinator
                       ? generalCoordinator
                       : first;
 

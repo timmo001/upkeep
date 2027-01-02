@@ -3439,6 +3439,51 @@ test("no coordinator can allow a restart, a reboot, a comment or a pull request,
   });
 });
 
+test("a coordinator's own permission is General's to answer, and General's own is Machines'", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const scoped = yield* tokens;
+      const lead = SessionId.make("ses_upkeep_lead");
+      const worker = SessionId.make("ses_upkeep_worker");
+      const top = SessionId.make("ses_general_lead");
+      const general = CoordinatorId.make("general");
+
+      yield* team(scoped, lead, worker);
+
+      yield* Effect.flatMap(SessionsService, (sessions) =>
+        sessions.link({
+          session: top,
+          coordinator: general,
+          role: "coordinator",
+          machine: MachineId.make("box"),
+          runner: "headless",
+          directory: "/work",
+        }),
+      );
+      yield* Effect.flatMap(CoordinatorsService, (coordinators) =>
+        coordinators.attachSession({ coordinator: general, session: top }),
+      );
+
+      return yield* Effect.forEach([lead, top], (session) =>
+        recorded(scoped.worker, session, "per_own").pipe(
+          Effect.andThen(
+            outcomeValue(
+              Effect.flatMap(HeldService, (held) =>
+                held.hold(card(session, "per_own")),
+              ),
+              scoped.worker,
+            ),
+          ),
+        ),
+      );
+    }),
+  );
+
+  expect(result.map((item) => item.withCoordinator?.coordinator)).toEqual(
+    ["general", "machines"].map((id) => CoordinatorId.make(id)),
+  );
+});
+
 test("a coordinator allows or denies any request, but never allows nor passes on what only the user may", async () => {
   const result = await run(
     Effect.gen(function* () {
