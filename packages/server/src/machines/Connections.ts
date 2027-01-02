@@ -65,8 +65,8 @@ export class Connections extends Context.Service<
     /**
      * Stores what the worker said, then makes the connection the machine's,
      * closing an older one, all under the one permit so a concurrent `evict`
-     * can't land between the two. Does nothing past `persist` if its link has
-     * already closed.
+     * can't land between the two. If its link has already closed by then, the
+     * machine is away from now, unless another link of its own is live.
      */
     readonly ready: (
       connection: Connection,
@@ -254,31 +254,44 @@ export const layer = Layer.effect(
 
     const ready = (connection: Connection, persist: Effect.Effect<void>) =>
       permit.withPermit(
-        Effect.gen(function* () {
-          yield* persist;
+        // A dropped link interrupts the hello, which mustn't end it once saved
+        Effect.uninterruptible(
+          Effect.gen(function* () {
+            yield* persist;
 
-          if (!connection.isOpen()) return;
+            if (!connection.isOpen()) {
+              // Another link's own `closed` says when the machine went
+              if ((yield* Ref.get(live)).has(connection.machine)) return;
 
-          const old = (yield* Ref.get(live)).get(connection.machine);
+              const now = DateTime.formatIso(yield* DateTime.now);
 
-          if (old?.number === connection.number) return;
+              yield* sql`UPDATE machines SET away_since = ${now}
+                WHERE id = ${connection.machine}`.pipe(Effect.orDie);
 
-          if (old !== undefined) {
-            yield* remove(connection.machine);
-            yield* old.close;
-            yield* announce(connection.machine, false);
-          }
+              return yield* touch;
+            }
 
-          const now = yield* Clock.currentTimeMillis;
+            const old = (yield* Ref.get(live)).get(connection.machine);
 
-          yield* Ref.update(opened, (map) =>
-            new Map(map).set(connection.machine, now),
-          );
-          yield* Ref.update(live, (map) =>
-            new Map(map).set(connection.machine, connection),
-          );
-          yield* announce(connection.machine, true);
-        }),
+            if (old?.number === connection.number) return;
+
+            if (old !== undefined) {
+              yield* remove(connection.machine);
+              yield* old.close;
+              yield* announce(connection.machine, false);
+            }
+
+            const now = yield* Clock.currentTimeMillis;
+
+            yield* Ref.update(opened, (map) =>
+              new Map(map).set(connection.machine, now),
+            );
+            yield* Ref.update(live, (map) =>
+              new Map(map).set(connection.machine, connection),
+            );
+            yield* announce(connection.machine, true);
+          }),
+        ),
       );
 
     const closed = (connection: Connection, dropped: boolean) =>

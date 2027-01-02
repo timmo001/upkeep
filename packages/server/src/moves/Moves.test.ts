@@ -15,9 +15,31 @@ import { MachineId, SessionId } from "@upkeep/api/ids";
 import { MoveId, moveEnded, type Move } from "@upkeep/api/moves/Schema";
 import { Service } from "@upkeep/api/moves/Service";
 import * as Sessions from "@upkeep/api/sessions/Service";
-import { Effect, Layer, Option, Predicate, Ref, Stream } from "effect";
+import {
+  Context,
+  Deferred,
+  Effect,
+  Layer,
+  Option,
+  Predicate,
+  Ref,
+  Stream,
+} from "effect";
 import { TestClock } from "effect/testing";
 import { Channel } from "../machines/Channel.ts";
+import { Connections, type Connection } from "../machines/Connections.ts";
+import { layerChannel, layerService } from "../machines/Sql.ts";
+import {
+  attach,
+  capabilities,
+  handlers,
+  sayHello,
+  serverHooks,
+  until,
+  type ServerHooks,
+  type StandIn,
+} from "../machines/testing.ts";
+import * as Authenticate from "../tokens/Authenticated.ts";
 import {
   Fixture as SessionsFixture,
   layer as sessionsLayer,
@@ -717,6 +739,101 @@ test("a session whose machine stays away is handed over from its copy, subagents
 
       expect((yield* movesNow)[0]?.state).toBe("done");
     }),
+  );
+});
+
+/** The real channel, beside the stand-in one that moves calls. */
+class RealChannel extends Context.Service<
+  RealChannel,
+  (typeof Channel)["Service"]
+>()("test/RealChannel") {}
+
+// Moves reads when a machine went from the real Machines, fed by real links
+const linked = (hooks: ServerHooks) =>
+  layerSql.pipe(
+    Layer.provideMerge(
+      Layer.mergeAll(
+        handlers(hooks),
+        Authenticate.layer,
+        Layer.effect(RealChannel, Channel).pipe(Layer.provide(layerChannel)),
+      ).pipe(Layer.provideMerge(layerService)),
+    ),
+    Layer.provideMerge(sessionsLayer()),
+  );
+
+test("a machine whose link drops again during its hello is away from then, so its session is handed over only once that wait is up", async () => {
+  await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const hooks = yield* serverHooks;
+
+        yield* Effect.gen(function* () {
+          const fixture = yield* bothAble;
+
+          const channel = yield* RealChannel;
+          const connections = yield* Connections;
+
+          const dial = (id: MachineId) =>
+            attach(id).pipe(Effect.provideService(Channel, channel));
+
+          const hello = (worker: StandIn) =>
+            sayHello(worker, {
+              capabilities: {
+                ...capabilities,
+                tools: ["opencode"],
+                handover: true,
+              },
+            });
+
+          const dropped = (id: MachineId) =>
+            TestClock.withLive(
+              until(connections.connected, (all) => !all.includes(id)),
+            );
+
+          const first = yield* dial(alpha);
+
+          yield* hello(first);
+          yield* hello(yield* dial(beta));
+
+          const session = yield* builder;
+
+          yield* copied(session.id);
+          // Long enough that a wait counted from the server's start is over
+          yield* passed("10 minutes");
+          yield* first.drop;
+          yield* dropped(alpha);
+          // The channel moves calls is the stand-in's, so it loses alpha too
+          yield* fixture.disconnect("alpha");
+
+          const again = yield* dial(alpha);
+          const ready = connections.ready;
+          const settled = yield* Deferred.make<void>();
+
+          // The link goes once the hello is saved, before it counts
+          Object.assign(connections, {
+            ready: (connection: Connection, persist: Effect.Effect<void>) =>
+              ready(
+                connection,
+                persist.pipe(
+                  Effect.andThen(again.drop),
+                  Effect.andThen(TestClock.withLive(Effect.sleep("50 millis"))),
+                ),
+              ).pipe(Effect.ensuring(Deferred.succeed(settled, undefined))),
+          });
+
+          yield* Effect.exit(hello(again));
+          yield* Deferred.await(settled);
+          yield* passed("4 minutes");
+
+          expect(yield* movesNow).toEqual([]);
+
+          yield* passed("90 seconds");
+
+          expect((yield* movesNow)[0]?.state).toBe("landed");
+          expect((yield* on(session.id)).machine).toBe(beta);
+        }).pipe(Effect.provide(linked(hooks)));
+      }),
+    ),
   );
 });
 
