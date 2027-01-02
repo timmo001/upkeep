@@ -55,6 +55,7 @@ import {
   Ref,
   Schedule,
 } from "effect";
+import { endRunGroups } from "../checkouts/runGroup.ts";
 import { finishRetry, heartbeatDelay, transientDelay } from "./backoff.ts";
 import { HandBack } from "./HandBack.ts";
 import { Identity } from "./Hello.ts";
@@ -613,6 +614,7 @@ export const layer = Layer.effect(
             ? Effect.void
             : log.write(run.id, "error", firstLine(Cause.pretty(cause))),
         ),
+        Effect.ensuring(endRunGroups(run.id)),
         Effect.ensuring(
           Ref.update(entries, (all) => {
             const rest = new Map(all);

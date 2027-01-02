@@ -1,9 +1,10 @@
 /**
  * What a step runs for a repository gets a group of its own in the agents'
  * slice, out of the worker's service: the agents' limits hold it, and stopping
- * it ends everything it started. Where no group can be made, or outside a run,
- * it's spawned as it is.
+ * it ends everything it started, as the end of its run does. Where no group can
+ * be made, or outside a run, it's spawned as it is.
  */
+import type { RunId } from "@upkeep/api/ids";
 import { Duration, Effect, Exit, FileSystem, Option, Stream } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { CurrentRun } from "../runtime/Steps.ts";
@@ -43,6 +44,22 @@ const quietly = (
     Effect.timeout(Duration.seconds(10)),
     Effect.orElseSucceed(() => -1),
   );
+
+/** What ends the groups of each run that has made one. */
+const made = new Map<RunId, Effect.Effect<void>>();
+
+/**
+ * Ends what a run's commands left running. Only once the run itself ends, as a
+ * later step may use what an earlier one started.
+ */
+export const endRunGroups = (run: RunId) =>
+  Effect.suspend(() => {
+    const end = made.get(run) ?? Effect.void;
+
+    made.delete(run);
+
+    return end;
+  });
 
 /**
  * What to spawn for `command`. The scope it's called in ends the whole group
@@ -111,6 +128,19 @@ export const inRunGroup = Effect.fnUntraced(function* (
   }
 
   const unit = `upkeep-run-${id}-${crypto.randomUUID().slice(0, 8)}.scope`;
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+
+  made.set(
+    id,
+    quietly(
+      "systemctl",
+      ["--user", "stop", `upkeep-run-${id}-*.scope`],
+      {},
+    ).pipe(
+      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+      Effect.asVoid,
+    ),
+  );
 
   // Also what left the command's process group, which signals don't reach
   yield* Effect.addFinalizer((exit) =>

@@ -12,11 +12,13 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { afterAll, beforeAll, expect, test } from "bun:test";
+import { RunId } from "@upkeep/api/ids";
 import { Effect, Fiber } from "effect";
 import { claimedRun, makeCurrent } from "../runtime/fixtures.ts";
 import { CurrentRun } from "../runtime/Steps.ts";
 import { markClean } from "./block.ts";
 import * as Git from "./Git.ts";
+import { endRunGroups } from "./runGroup.ts";
 
 const groups =
   Bun.which("systemd-run") !== null &&
@@ -141,6 +143,36 @@ test.skipIf(!blocks)(
     expect(await Effect.runPromise(Fiber.join(first))).toMatchObject({
       exitCode: 0,
     });
+  },
+  30_000,
+);
+
+test.skipIf(!groups)(
+  "what a command that went well leaves running lasts until its run ends",
+  async () => {
+    const left = () =>
+      Bun.spawnSync(["pgrep", "-fx", "sleep 65.71"]).stdout.toString();
+
+    await Effect.runPromise(
+      inRun(
+        Effect.gen(function* () {
+          const git = yield* Git.make;
+
+          return yield* git.code(
+            "sh",
+            ["-c", "setsid sleep 65.71 >/dev/null 2>&1 </dev/null &"],
+            { cwd: folder },
+          );
+        }).pipe(Effect.provide(BunServices.layer)),
+      ),
+    );
+
+    // A later step may use it
+    expect(left().trim().split("\n")).toHaveLength(1);
+
+    await Effect.runPromise(endRunGroups(RunId.make("run_group")));
+
+    expect(left()).toBe("");
   },
   30_000,
 );
