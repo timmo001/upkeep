@@ -3,7 +3,9 @@
  * server, and the routes they speak it on. Raise `protocol` with any change
  * to an RPC group's shape; the server refuses a worker on another protocol,
  * and a release ships in the same rollout so mise-installed workers can
- * catch up. `sessions.link`'s optional `repo` didn't raise it: an older server
+ * catch up. A review commit's `message` didn't raise it: an older server drops
+ * it and an older worker ignores it, and either way the change lands as
+ * before. `sessions.link`'s optional `repo` didn't raise it: an older server
  * ignores it, the plugin retries without it on an older binary, and a bump
  * would strand machines not yet upgraded. Its optional `profile` and `named`
  * and `sessions.subagentModels` didn't either: an older server ignores those

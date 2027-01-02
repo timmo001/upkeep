@@ -75,7 +75,11 @@ import * as Git from "../../checkouts/Git.ts";
 import { RunLog } from "../../runtime/RunLog.ts";
 import { CurrentRun } from "../../runtime/Steps.ts";
 import { miseTasks } from "../deps/shared.ts";
-import { validation, withoutRunTrailers } from "./validation.ts";
+import {
+  validation,
+  withoutRunTrailers,
+  withoutRunTrailersOf,
+} from "./validation.ts";
 import { type Whose, whoseAnswered } from "../../checkouts/Checkouts.ts";
 import { applyPatch, whileMoved } from "../../checkouts/landing.ts";
 
@@ -331,7 +335,11 @@ const shown = Effect.fnUntraced(function* (detail: ReviewDetail) {
 
   const commits = yield* checkouts.commits(worktree).pipe(
     Effect.map((list) =>
-      list.map((each) => ({ sha: each.sha, subject: each.subject })),
+      list.map((each) => ({
+        sha: each.sha,
+        subject: each.subject,
+        message: each.message,
+      })),
     ),
     Effect.mapError((error) => new Cannot({ message: error.message })),
   );
@@ -372,7 +380,13 @@ const verified = Effect.fnUntraced(function* (detail: ReviewDetail) {
     });
   }
 
-  return { worktree, head: commits.at(-1)?.sha, patch };
+  return { worktree, head: commits.at(-1)?.sha, patch, commits };
+});
+
+/** A patch to apply and the commits it was made from, without the builder's run trailers. */
+const toApply = (patch: string, commits: ReadonlyArray<ReviewCommit>) => ({
+  patch: withoutRunTrailers(patch),
+  commits: withoutRunTrailersOf(commits),
 });
 
 /**
@@ -391,20 +405,20 @@ const patchFor = Effect.fnUntraced(function* (detail: ReviewDetail) {
         message: `The change has ${unnamed.length === 1 ? "a file" : "files"} Upkeep can't read the name of, so it wasn't landed: ${unnamed.map(({ path }) => path).join(", ")}`,
       });
 
-    return withoutRunTrailers(detail.patch);
+    return toApply(detail.patch, detail.commits);
   }
 
-  return withoutRunTrailers(
-    (yield* verified(detail).pipe(
-      Effect.mapError((error) =>
-        error instanceof Cannot
-          ? new Cannot({
-              message: `Only part of the change was kept. ${error.message}`,
-            })
-          : error,
-      ),
-    )).patch,
+  const found = yield* verified(detail).pipe(
+    Effect.mapError((error) =>
+      error instanceof Cannot
+        ? new Cannot({
+            message: `Only part of the change was kept. ${error.message}`,
+          })
+        : error,
+    ),
   );
+
+  return toApply(found.patch, found.commits);
 });
 
 /**
@@ -589,7 +603,7 @@ const pushShown = Effect.fnUntraced(function* (
  */
 const attempt = Effect.fnUntraced(function* (
   detail: ReviewDetail,
-  patch: string,
+  change: ReturnType<typeof toApply>,
   context: StepContext,
   whose: Whose,
 ) {
@@ -622,7 +636,13 @@ const attempt = Effect.fnUntraced(function* (
           message: `The change was rebased or merged onto history ${detail.branch} already has, so its patch can't land, and its kept worktree isn't here to push (${detail.worktree ?? "none was kept"}${detail.machine === undefined ? "" : ` on ${detail.machine}`})`,
         });
 
-      const applied = yield* applyPatch(git, tree, patch, author);
+      const applied = yield* applyPatch(
+        git,
+        tree,
+        change.patch,
+        author,
+        change.commits,
+      );
 
       if (applied.exitCode !== 0) {
         // The kept worktree is here: its commits can be rebased over the new tip instead
@@ -709,9 +729,9 @@ const byPatch = Effect.fnUntraced(function* (
   const log = yield* RunLog;
 
   return yield* patchFor(detail).pipe(
-    Effect.flatMap((patch) =>
+    Effect.flatMap((change) =>
       whileMoved(
-        attempt(detail, patch, context, whose).pipe(
+        attempt(detail, change, context, whose).pipe(
           Effect.tapError((error) =>
             error instanceof Moved
               ? log.warn(
@@ -874,19 +894,19 @@ const freshPrompt = (answered: Answered, note: string, applied: boolean) => {
  * patch can't carry, whose patch would repeat the base's commits as copies.
  */
 const earlier = Effect.fnUntraced(function* (detail: ReviewDetail) {
-  if (detail.rebased === true) return Option.none<string>();
+  if (detail.rebased === true) return Option.none<ReturnType<typeof toApply>>();
 
   if (detail.partial !== true)
-    return Option.some(withoutRunTrailers(detail.patch));
+    return Option.some(toApply(detail.patch, detail.commits));
 
   const found = yield* verified(detail).pipe(Effect.result);
 
   if (Result.isSuccess(found))
-    return Option.some(withoutRunTrailers(found.success.patch));
+    return Option.some(toApply(found.success.patch, found.success.commits));
 
   return found.failure instanceof Changed
-    ? Option.some(withoutRunTrailers(found.failure.patch))
-    : Option.none<string>();
+    ? Option.some(toApply(found.failure.patch, found.failure.commits))
+    : Option.none<ReturnType<typeof toApply>>();
 });
 
 /**
@@ -923,15 +943,16 @@ const startFresh = Effect.fnUntraced(function* (
           ),
         );
 
-      const patch = yield* earlier(detail);
+      const change = yield* earlier(detail);
 
       const applied =
-        Option.isSome(patch) &&
+        Option.isSome(change) &&
         (yield* applyPatch(
           git,
           tree,
-          patch.value,
+          change.value.patch,
           yield* Git.identityEnv(git, tree.path),
+          change.value.commits,
         )).exitCode === 0;
 
       yield* log.info(

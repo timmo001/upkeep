@@ -254,6 +254,8 @@ export interface About extends Schema.Schema.Type<typeof About> {}
 export const ReviewCommit = Schema.Struct({
   sha: Schema.NonEmptyString,
   subject: Schema.String,
+  /** The whole message as Git has it, which landing the patch keeps; without it `git am` reads it from the patch. */
+  message: Schema.optionalKey(Schema.String),
 });
 
 export interface ReviewCommit extends Schema.Schema.Type<typeof ReviewCommit> {}

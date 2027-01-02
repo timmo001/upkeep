@@ -121,6 +121,8 @@ export interface Worktree {
 export interface CommitInfo {
   readonly sha: Sha;
   readonly subject: string;
+  /** The whole message as Git has it. */
+  readonly message: string;
   readonly run?: string;
 }
 
@@ -1172,34 +1174,39 @@ export const make = (config: CheckoutsConfig) =>
       cwd: string,
       range: ReadonlyArray<string>,
     ) {
+      // NUL ends each field, the one byte a message can't hold
       const out = yield* git.run(
         [
           "log",
           "--reverse",
           "--topo-order",
-          "--format=%H%x1f%s%x1f%B%x1e",
+          "-z",
+          "--format=%H%x00%s%x00%B",
           ...range,
         ],
         options(cwd),
       );
 
-      return out.split("\x1e").flatMap((record): Array<CommitInfo> => {
-        const [sha = "", subject = "", body = ""] = record
-          .replace(/^\n/, "")
-          .split("\x1f");
+      const fields = out.split("\0");
 
-        if (sha === "") return [];
+      return Array.from(
+        { length: Math.floor(fields.length / 3) },
+        (_, at): CommitInfo => {
+          const [sha = "", subject = "", message = ""] = fields.slice(
+            at * 3,
+            at * 3 + 3,
+          );
 
-        const run = Trailer.runOf(body);
+          const run = Trailer.runOf(message);
 
-        return [
-          {
+          return {
             sha: decodeSha(sha),
             subject,
+            message,
             ...(run !== undefined && { run }),
-          },
-        ];
-      });
+          };
+        },
+      );
     });
 
     const commits = Effect.fn("Checkouts.commits")(function* (

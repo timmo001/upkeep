@@ -1449,21 +1449,13 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
 
         const semantic = yield* semanticOf(git, landing, pull.head);
 
-        const listed = yield* git
-          .run(
-            ["log", "--reverse", "--format=%H%x09%s", `${pull.head}..HEAD`],
-            { cwd: landing.path },
-          )
-          .pipe(Effect.mapError(failure));
-
-        const commits = listed
-          .split("\n")
-          .filter((line) => line !== "")
-          .map((line) => {
-            const [sha = "", ...subject] = line.split("\t");
-
-            return { sha, subject: subject.join("\t") };
-          });
+        const commits = (yield* checkouts
+          .commits({ ...landing, base: decodeSha(pull.head) })
+          .pipe(Effect.mapError(failure))).map(({ sha, subject, message }) => ({
+          sha,
+          subject,
+          message,
+        }));
 
         // What changed since he sent it back, for the review to mark
         const after =

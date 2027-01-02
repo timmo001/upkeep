@@ -487,6 +487,13 @@ const land = Effect.fn("skills.land")(function* (
 
     const semantic = yield* semanticOf(git, built.worktree);
 
+    // The whole message as the commit has it, which the subject asked for isn't
+    const message = (yield* checkouts
+      .commits(built.worktree)
+      .pipe(Effect.mapError(ofCheckouts))).find(
+      (each) => each.sha === made.value,
+    )?.message;
+
     yield* checkouts.keep(
       built.worktree,
       DateTime.makeUnsafe(now + Duration.toMillis(keepFor)),
@@ -498,7 +505,13 @@ const land = Effect.fn("skills.land")(function* (
         repo: built.worktree.repo,
         branch: built.worktree.branch ?? built.worktree.ref,
         base: built.worktree.base,
-        commits: [{ sha: made.value, subject }],
+        commits: [
+          {
+            sha: made.value,
+            subject,
+            ...(message !== undefined && { message }),
+          },
+        ],
         ...storedPatch(patch),
         ...diff,
         ...semantic,

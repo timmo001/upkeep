@@ -934,10 +934,8 @@ const rebase = async (app: Suite): Promise<Reply> => {
   const repo = "acme/rebase";
   const { origin, tree } = await loggedBuilder(app, repo);
 
-  // The repository refuses a patch adding a trailing space, so `git am` refuses the change; rebasing its commits applies no patch
-  await git(tree.path, ["config", "apply.whitespace", "error"]);
-  await write(`${tree.path}/src/note.txt`, "text \n");
-  await git(tree.path, ["commit", "--quiet", "--all", "--amend", "--no-edit"]);
+  // The repository omits `a/` and `b/` prefixes from `format-patch` output, so `git am` refuses the change; rebasing its commits applies no patch
+  await git(tree.path, ["config", "format.noprefix", "true"]);
 
   const item = await hold(
     app,

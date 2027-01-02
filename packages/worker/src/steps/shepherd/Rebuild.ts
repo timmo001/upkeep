@@ -1,16 +1,17 @@
 /**
  * A held fix's worktree made again on a machine that hasn't got it, from the
  * patch stored with its held item: a fresh worktree of the branch at the
- * item's base with `git am` run over the patch. A held fix's worktree lives on
+ * item's base with the patch applied to it. A held fix's worktree lives on
  * the machine that made it, which may be off when the user answers, so a
  * machine that can't open it is no reason to call the fix gone: without a
  * patch it waits for the machine that has it.
  */
 import { Service as Held } from "@upkeep/api/held/Service";
 import type { MachineId, RepoSlug, RunId } from "@upkeep/api/ids";
-import { Data, Effect, FileSystem, Result } from "effect";
+import { Data, Effect, Result } from "effect";
 import { Checkouts, type Worktree } from "../../checkouts/Checkouts.ts";
 import * as Git from "../../checkouts/Git.ts";
+import { applyPatch } from "../../checkouts/landing.ts";
 import type { HeldFix } from "./Store.ts";
 
 /** How rebuilding a held fix's worktree here went. */
@@ -44,7 +45,6 @@ export const rebuild = Effect.fnUntraced(function* (input: {
 }) {
   const held = yield* Held;
   const checkouts = yield* Checkouts;
-  const fs = yield* FileSystem.FileSystem;
   const git = yield* Git.make;
 
   const detail = yield* held
@@ -94,40 +94,20 @@ export const rebuild = Effect.fnUntraced(function* (input: {
     });
 
   const worktree = made.success;
-  const file = yield* fs.makeTempFileScoped({ suffix: ".patch" });
 
-  yield* fs.writeFileString(file, patch);
-
-  const name = yield* git.attempt(["config", "user.name"], {
-    cwd: worktree.path,
-  });
-
-  const email = yield* git.attempt(["config", "user.email"], {
-    cwd: worktree.path,
-  });
-
-  const applied = yield* git.attempt(
-    ["am", "--3way", "--keep-cr", "--quiet", file],
-    {
-      cwd: worktree.path,
-      env:
-        name.exitCode === 0 && email.exitCode === 0
-          ? {}
-          : {
-              GIT_COMMITTER_NAME: "Upkeep",
-              GIT_COMMITTER_EMAIL: "upkeep@users.noreply.github.com",
-            },
-    },
+  const applied = yield* applyPatch(
+    git,
+    worktree,
+    patch,
+    yield* Git.identityEnv(git, worktree.path),
+    detail.commits,
   );
 
-  if (applied.exitCode !== 0) {
-    yield* git.attempt(["am", "--abort"], { cwd: worktree.path });
-
+  if (applied.exitCode !== 0)
     return Rebuilt.Failed({
       why: `the patch doesn't apply to ${detail.base}: ${lastLines(`${applied.stdout}\n${applied.stderr}`)}`,
       elsewhere: elsewhere !== undefined,
     });
-  }
 
   const commit = (yield* git.run(["rev-parse", "HEAD"], {
     cwd: worktree.path,

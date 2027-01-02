@@ -57,6 +57,7 @@ import {
   leftUncommitted,
   PushRejected,
   type Pushed,
+  type CommitInfo,
   type Worktree,
 } from "../../checkouts/Checkouts.ts";
 import { agentEntered } from "../../checkouts/block.ts";
@@ -1257,7 +1258,7 @@ export const make = Effect.gen(function* () {
     conversation: Conversation,
     keepOpen: Effect.Effect<void>,
     latest: Latest,
-    commits: ReadonlyArray<{ readonly sha: string; readonly subject: string }>,
+    commits: ReadonlyArray<CommitInfo>,
     promptFor?: (
       built: string,
     ) => Effect.Effect<string, StepFailed, CurrentRun>,
@@ -1716,6 +1717,11 @@ export const make = Effect.gen(function* () {
 
       if (left !== undefined) return Result.fail(`The fix: ${left}`);
 
+      const commits = yield* checkouts.commits({
+        ...worktree,
+        base: pushed.sha,
+      });
+
       const landing = Effect.scoped(
         Effect.gen(function* () {
           const tree = yield* checkouts.worktree({
@@ -1735,6 +1741,7 @@ export const make = Effect.gen(function* () {
             tree,
             patch,
             yield* Git.identityEnv(git, tree.path),
+            commits,
           ).pipe(Effect.provideService(FileSystem.FileSystem, fs));
 
           if (applied.exitCode !== 0)
@@ -2588,6 +2595,7 @@ export const make = Effect.gen(function* () {
         commits: result.commits.map((each) => ({
           sha: each.sha,
           subject: each.subject,
+          message: each.message,
         })),
         ...body,
         reason: request.why,
