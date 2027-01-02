@@ -20,7 +20,7 @@
     "@fontsource-variable/geist-mono": "6.0.2",
     "@fontsource-variable/mona-sans": "6.0.2",
     "@timmo001/docs-kit": "0.134.1",
-    "@timmo001/groundwork-tokens": "0.134.0",
+    "@timmo001/groundwork-tokens": "0.134.1",
     "blume": "2.3.2",
     "sharp": "0.35.6"
   },
