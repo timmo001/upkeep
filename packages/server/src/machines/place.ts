@@ -70,14 +70,16 @@ const sessions = (machine: Machine, { live, reserved }: Counts) =>
 const perLane = (machine: Machine, counts: Counts) =>
   sessions(machine, counts) / Math.max(1, machine.placement.lanes);
 
-/** The room one session or run takes. */
+/** The room a session just given, or a run in hand, takes. */
 const agentRoom = 15;
 
+// A reading shows the sessions at work already, so only those just given count
 const room = (machine: Machine, counts: Counts) =>
   machine.load === undefined
     ? undefined
     : headroom(machine.load.reading, counts.limits) -
-      agentRoom * (sessions(machine, counts) + (machine.runs ?? 0));
+      agentRoom *
+        ((counts.reserved.get(machine.id) ?? 0) + (machine.runs ?? 0));
 
 /** More room first, and any reading before none. */
 const byRoom = (a: number | undefined, b: number | undefined) =>

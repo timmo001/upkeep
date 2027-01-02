@@ -390,8 +390,13 @@ test("without a list the most room wins, and a machine that reports its load bef
   expect(place(any, [silent, tight])).toBe(tight.id);
   expect(place(any, [silent])).toBe(silent.id);
 
-  // Each session or run there is 15 points of room
-  expect(place(any, [tight, roomy], counted({ c: 3 }))).toBe(tight.id);
+  // Those at work are in the reading; one just given is 15 points of room
+  const closer = machine("b", { memory: 30 });
+
+  expect(place(any, [closer, roomy], counted({ c: 3 }))).toBe(roomy.id);
+  expect(place(any, [closer, roomy], new Map(), counted({ c: 1 }))).toBe(
+    closer.id,
+  );
 
   // In use, its limits are 10 points lower and the load's room smaller
   expect(

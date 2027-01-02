@@ -298,7 +298,8 @@ A coordinator can have an ordered list of machines for its workers, set beside
 its remit in **Settings**. A worker started without naming a machine goes to
 the machine on the list with the most room that can take it now, and waits if
 none can. Room is how far it is under its load limits and how much of its
-processor is free, less what the sessions and runs already on it take. The
+processor is free, less what the sessions it was just given and the runs in hand
+take. The
 list's order decides between machines whose room is close. Without a list every
 machine is a candidate, and one that reports its load comes ahead of one that
 doesn't. **Coordinators run on**, under Times and rules, starts every
