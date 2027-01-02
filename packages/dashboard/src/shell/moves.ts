@@ -26,6 +26,7 @@ import {
   Duration,
   Effect,
   Fiber,
+  Latch,
   Option,
   Schedule,
   Stream,
@@ -42,8 +43,12 @@ export interface Moving {
   readonly since?: DateTime.Utc | undefined;
   readonly keeper?: MachineId | undefined;
   readonly machines: ReadonlyArray<Machine>;
-  /** Sessions that asked for one machine and started on another, those of the last hour among them. */
+  /** Sessions that asked for one machine and started on another, the last hour's among them once listed. */
   readonly wished: ReadonlyArray<Session>;
+  /** Whether the last hour's are listed, so what's drawn from `wished` won't change as they arrive. */
+  readonly wishedListed: boolean;
+  /** Lists the last hour's, which only Settings, Machines asks for. */
+  readonly listWished: () => void;
   readonly connection: Connection;
   /** Loads the moves and targets again, for a menu that is about to open. */
   readonly refresh: () => void;
@@ -54,6 +59,8 @@ export const emptyMoving: Moving = {
   targets: [],
   machines: [],
   wished: [],
+  wishedListed: false,
+  listWished: () => undefined,
   connection: "unpaired",
   refresh: () => undefined,
 };
@@ -71,9 +78,17 @@ export class MovesFeed {
   private loading = false;
   private queued = false;
   private generation = 0;
+  // Stays open once asked, so a reconnect lists them again
+  private readonly wishedAsked = Latch.makeUnsafe();
 
   constructor(private readonly emit: (state: Moving) => void) {
-    this.state = { ...emptyMoving, refresh: () => this.load() };
+    this.state = {
+      ...emptyMoving,
+      refresh: () => this.load(),
+      listWished: () => {
+        this.wishedAsked.openUnsafe();
+      },
+    };
   }
 
   private set(state: Moving) {
@@ -144,7 +159,9 @@ export class MovesFeed {
     this.queued = false;
 
     if (remote === undefined) {
-      this.set({ ...emptyMoving, refresh: this.state.refresh });
+      const { refresh, listWished } = this.state;
+
+      this.set({ ...emptyMoving, refresh, listWished });
 
       return;
     }
@@ -166,11 +183,13 @@ export class MovesFeed {
       });
     };
 
+    // Kept over a reconnect, so a card doesn't lose its line while they're listed again
+    const wished = new Map<string, Session>();
+
     const follow = Effect.gen({ self: this }, function* () {
       const moves = yield* MovesService.Service;
       const machines = yield* MachinesService.Service;
       const sessions = yield* SessionsService.Service;
-      const wished = new Map<string, Session>();
 
       const keep = (all: ReadonlyArray<Session>) => {
         const found = all.filter((each) => each.wished !== undefined);
@@ -215,17 +234,9 @@ export class MovesFeed {
         Effect.forkChild({ startImmediately: true }),
       );
 
-      const hourAgo = DateTime.subtractDuration(
-        yield* DateTime.now,
-        Duration.hours(1),
-      );
-
-      const [list, all, recent] = yield* Effect.all(
-        [moves.list(), machines.list(), sessions.list({ since: hourAgo })],
-        { concurrency: 3 },
-      );
-
-      keep(recent);
+      const [list, all] = yield* Effect.all([moves.list(), machines.list()], {
+        concurrency: 2,
+      });
 
       this.set({
         ...this.state,
@@ -242,9 +253,35 @@ export class MovesFeed {
 
       listed = true;
 
+      const show = Effect.sync(() =>
+        this.set({
+          ...this.state,
+          wished: [...wished.values()],
+          wishedListed: true,
+        }),
+      );
+
+      const wishing = this.wishedAsked.await.pipe(
+        Effect.andThen(DateTime.now),
+        Effect.flatMap((now) =>
+          sessions.list({
+            since: DateTime.subtractDuration(now, Duration.hours(1)),
+          }),
+        ),
+        // The cards aren't held back for a list that fails
+        Effect.tapError(() => show),
+        Effect.retry(Schedule.spaced("5 seconds")),
+        Effect.tap((recent) => Effect.sync(() => keep(recent))),
+        Effect.andThen(show),
+        Effect.andThen(Effect.never),
+      );
+
       yield* Effect.raceFirst(
-        Fiber.join(following),
-        Effect.raceFirst(Fiber.join(watching), Fiber.join(starting)),
+        wishing,
+        Effect.raceFirst(
+          Fiber.join(following),
+          Effect.raceFirst(Fiber.join(watching), Fiber.join(starting)),
+        ),
       );
     }).pipe(
       Effect.tapCause((cause) => Effect.sync(() => failed(cause))),

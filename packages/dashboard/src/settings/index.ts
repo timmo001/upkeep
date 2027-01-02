@@ -149,6 +149,7 @@ import { ContextConsumer } from "@lit/context";
 import { inOrder } from "../shell/order.ts";
 import { homeContext } from "../shell/home.ts";
 import { markFor, marksContext } from "../shell/marks.ts";
+import { movingContext } from "../shell/moves.ts";
 import "@timmo001/groundwork-ui/define/gw-split-layout.ts";
 import {
   carryWidth,
@@ -980,6 +981,11 @@ export class SettingsSheet extends Sheet implements Guard {
   private markedId: string | undefined;
   private markUntil = 0;
   private marking: ReturnType<typeof setTimeout> | undefined;
+
+  private readonly moving = new ContextConsumer(this, {
+    context: movingContext,
+    subscribe: true,
+  });
 
   /** `coordinators` is kept in the page's order, which everything here lists them in. */
   private readonly marks = new ContextConsumer(this, {
@@ -3382,11 +3388,20 @@ export class SettingsSheet extends Sheet implements Guard {
         Server ${this.running ?? "unknown"}, this dashboard ${buildVersion}
       </p>
       ${this.note("machines")}
-      <upkeep-machine-cards
-        .rename=${(machine: Machine) => void this.renameMachine(machine)}
-        .limits=${(machine: Machine) => void this.limitMachine(machine)}
-      ></upkeep-machine-cards>
-      ${this.loadLimitsGroup()}
+      ${
+        // A card grows by a line where a start went elsewhere, so they're drawn once that's known
+        this.moving.value?.wishedListed === true
+          ? html`<upkeep-machine-cards
+                .rename=${(machine: Machine) =>
+                  void this.renameMachine(machine)}
+                .limits=${(machine: Machine) => void this.limitMachine(machine)}
+              ></upkeep-machine-cards>
+              ${this.loadLimitsGroup()}`
+          : html`<gw-skeleton-lines
+              lines="6"
+              aria-busy="true"
+            ></gw-skeleton-lines>`
+      }
     </section>`;
   }
 
@@ -4603,6 +4618,9 @@ export class SettingsSheet extends Sheet implements Guard {
   }
 
   override updated() {
+    // Only this section's cards show where starts went, so it's what asks
+    if (this.shownSection() === "machines") this.moving.value?.listWished();
+
     this.dataset["section"] = this.shownSection() ?? "";
     this.dataset["page"] = this.narrow
       ? this.section === undefined
