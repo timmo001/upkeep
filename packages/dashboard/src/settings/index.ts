@@ -147,7 +147,13 @@ import { ContextConsumer } from "@lit/context";
 import { inOrder } from "../shell/order.ts";
 import { homeContext } from "../shell/home.ts";
 import { markFor, marksContext } from "../shell/marks.ts";
-import { splitNarrowQuery } from "../shell/split.ts";
+import "@timmo001/groundwork-ui/define/gw-split-layout.ts";
+import {
+  carryWidth,
+  Leaving,
+  pagedQuery,
+  splitLayoutStyles,
+} from "../shell/split-pages.ts";
 import { serverVersion } from "../shell/version.ts";
 import "../sessions/rename.ts";
 import type { RenameDialog } from "../sessions/rename.ts";
@@ -443,14 +449,12 @@ export class SettingsSheet extends Sheet implements Guard {
         );
       }
 
-      upkeep-split {
-        flex: 1;
-      }
+      ${splitLayoutStyles}
 
       /* Named only while a section is changing, so no other transition
          (the sheet's own) has this page in it */
-      :host([data-moving]) upkeep-split[page] > [slot],
-      :host([data-moving]) upkeep-split:not([page]) > [slot="detail"] {
+      :host([data-moving]) gw-split-layout[paged] > [slot],
+      :host([data-moving]) gw-split-layout:not([paged]) > [slot="detail"] {
         view-transition-name: upkeep-settings-page;
         view-transition-class: gw-page;
       }
@@ -986,7 +990,8 @@ export class SettingsSheet extends Sheet implements Guard {
     },
   });
 
-  private readonly screen = window.matchMedia(splitNarrowQuery);
+  private readonly leaving = new Leaving(this);
+  private readonly screen = window.matchMedia(pagedQuery);
   private readonly bottom = window.matchMedia(sheetQuery());
 
   /** Every setting there is, for the coordinators and kind of device, only when either changes. */
@@ -1077,6 +1082,7 @@ export class SettingsSheet extends Sheet implements Guard {
     this.cursor = undefined;
     this.narrow = this.screen.matches;
     this.addEventListener("keydown", this.onKey);
+    carryWidth(widthKey);
   }
 
   override connectedCallback() {
@@ -4011,16 +4017,26 @@ export class SettingsSheet extends Sheet implements Guard {
     else this.pick(id);
   }
 
-  /** What picking or leaving a section shows: the detail slides in, on a narrow screen as a page of its own. */
+  /** What picking or leaving a section shows: on a narrow screen the layout swaps the list and the section as pages, else the detail slides in here. */
   private show(id: SectionId | undefined, type: "gw-forward" | "gw-back") {
     this.recommender.value?.close();
     this.markedId = undefined;
+
+    const swaps =
+      this.narrow && (id === undefined) !== (this.section === undefined);
 
     if (this.narrow) {
       if (id === undefined) this.returnTo = this.section;
       else this.listScroll = this.found(".rows")?.scrollTop ?? this.listScroll;
 
-      this.focusBack = id !== undefined;
+      // Coming from the list, the layout says when the page can take the focus
+      this.focusBack = id !== undefined && this.section !== undefined;
+    }
+
+    if (swaps) {
+      this.section = id;
+
+      return;
     }
 
     this.toggleAttribute("data-moving", true);
@@ -4033,6 +4049,44 @@ export class SettingsSheet extends Sheet implements Guard {
       { types: [type] },
     ).finally(() => this.toggleAttribute("data-moving", false));
   }
+
+  private readonly onBack = (event: Event) => {
+    if (event.target !== event.currentTarget) return;
+
+    event.preventDefault();
+    this.select(undefined);
+  };
+
+  /** The layout is about to move the focus: the chevron on the way in, the row on the way back. */
+  private readonly onBeforeFocus = (
+    event: CustomEvent<{ readonly page: "list" | "detail" }>,
+  ) => {
+    if (event.target !== event.currentTarget) return;
+
+    if (event.detail.page === "detail") {
+      // After the layout has put the page in view, at its top: a setting a search jumped to is marked there
+      queueMicrotask(() => {
+        if (this.toMark === undefined) this.found("[data-back]")?.focus();
+        else this.requestUpdate();
+      });
+
+      return;
+    }
+
+    const id = this.returnTo;
+
+    if (id === undefined) return;
+
+    event.preventDefault();
+
+    const rows = this.found(".rows");
+
+    if (rows !== undefined) rows.scrollTop = this.listScroll;
+
+    this.cursor = id;
+    this.found(`.rows > [data-key="${id}"]`)?.focus();
+    this.returnTo = undefined;
+  };
 
   /** A section is picked: it is in the address, with an entry of its own to go back through on a narrow screen. */
   private pick(id: SectionId) {
@@ -4413,13 +4467,13 @@ export class SettingsSheet extends Sheet implements Guard {
 
     const shown = this.shownSection();
 
-    const page = this.narrow
-      ? this.section === undefined
-        ? "list"
-        : "detail"
-      : undefined;
-
-    return html`<upkeep-split page=${page ?? nothing} storage-key=${widthKey}>
+    return html`<gw-split-layout
+        page=${this.section === undefined ? "list" : "detail"}
+        storage-key=${widthKey}
+        @back=${this.onBack}
+        @before-focus=${this.onBeforeFocus}
+        @toggle=${this.leaving.onToggle}
+      >
         <div class="list" slot="list" data-pane="list">
           <gw-input
             class="search"
@@ -4438,7 +4492,8 @@ export class SettingsSheet extends Sheet implements Guard {
           ${this.rows(this.unsavedIn())}
         </div>
         <div slot="detail" data-pane="detail">
-          ${
+          ${this.leaving.draw(
+            this.narrow && this.section === undefined,
             shown === undefined
               ? nothing
               : html`<div class="page-title">
@@ -4462,10 +4517,10 @@ export class SettingsSheet extends Sheet implements Guard {
                     <h2>${sections[shown].title}</h2>
                     ${this.saving(shown)}
                   </div>
-                  ${this.body(shown)}`
-          }
+                  ${this.body(shown)}`,
+          )}
         </div>
-      </upkeep-split>
+      </gw-split-layout>
       <gw-popover
         confirm
         heading=${this.asking?.heading ?? ""}
@@ -4507,7 +4562,11 @@ export class SettingsSheet extends Sheet implements Guard {
     if (this.toMark !== undefined) {
       const element = this.markTarget(this.toMark);
 
-      if (element !== undefined) {
+      // Not while its page is still out of sight
+      if (
+        element !== undefined &&
+        getComputedStyle(element).visibility !== "hidden"
+      ) {
         this.markedId = this.toMark;
         this.dataset["marked"] = this.markedId;
         this.toMark = undefined;
@@ -4524,22 +4583,7 @@ export class SettingsSheet extends Sheet implements Guard {
         void chat.updateComplete.then(() => this.requestUpdate());
     }
 
-    // The list was hidden behind a page: its scroll and its row come back with it
-    if (
-      this.narrow &&
-      this.section === undefined &&
-      this.returnTo !== undefined
-    ) {
-      const rows = this.found(".rows");
-
-      if (rows !== undefined) rows.scrollTop = this.listScroll;
-
-      this.cursor = this.returnTo;
-      this.found(`.rows > [data-key="${this.returnTo}"]`)?.focus();
-      this.returnTo = undefined;
-    }
-
-    // The page holds the focus, so Escape reaches it
+    // Another section from a section's page: the page keeps the focus, so Escape reaches it
     if (this.focusBack && this.narrow && this.section !== undefined) {
       this.focusBack = false;
       this.found("[data-back]")?.focus();

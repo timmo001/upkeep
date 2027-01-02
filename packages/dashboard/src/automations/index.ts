@@ -75,7 +75,14 @@ import "@timmo001/groundwork-ui/define/gw-facts.ts";
 import "@timmo001/groundwork-ui/define/gw-input.ts";
 import "@timmo001/groundwork-ui/define/gw-skeleton.ts";
 import { pushRow } from "../shell/entry.ts";
-import { splitNarrowQuery } from "../shell/split.ts";
+import "@timmo001/groundwork-ui/define/gw-split-layout.ts";
+import { GwSplitLayout } from "@timmo001/groundwork-ui/gw-split-layout.ts";
+import {
+  carryWidth,
+  Leaving,
+  pagedQuery,
+  splitLayoutStyles,
+} from "../shell/split-pages.ts";
 import {
   DateTime,
   Deferred,
@@ -298,9 +305,7 @@ export class AutomationsSheet extends LitElement {
         );
       }
 
-      upkeep-split {
-        flex: 1;
-      }
+      ${splitLayoutStyles}
 
       /* The table takes the pane's height, so its rows scroll under its bar and headings */
       .list {
@@ -479,7 +484,8 @@ export class AutomationsSheet extends LitElement {
   /** The automation whose editor a row's menu asked for, to bring into view once it's drawn. */
   private reveal: AutomationId | undefined;
 
-  private readonly screen = window.matchMedia(splitNarrowQuery);
+  private readonly leaving = new Leaving(this);
+  private readonly screen = window.matchMedia(pagedQuery);
   private readonly bottom = window.matchMedia(sheetQuery());
 
   private readonly remote = new ContextConsumer(this, {
@@ -603,6 +609,7 @@ export class AutomationsSheet extends LitElement {
     this.folded = storedFolded();
     this.selected = this.addressed();
     this.narrow = this.screen.matches;
+    carryWidth(widthKey);
     this.peeked = [];
     this.rows = {};
     this.forms = {};
@@ -831,12 +838,64 @@ export class AutomationsSheet extends LitElement {
         this.listScroll = this.scroller()?.scrollTop ?? this.listScroll;
       }
 
-      this.focusBack = id !== undefined;
+      // Coming from the list, the layout says when the page can take the focus
+      this.focusBack = id !== undefined && this.selected !== undefined;
     }
 
     this.selected = id;
 
     if (id !== undefined) this.loadRuns(id);
+  }
+
+  private readonly onBack = (event: Event) => {
+    if (event.target !== event.currentTarget) return;
+
+    event.preventDefault();
+    this.back();
+  };
+
+  /** The layout is about to move the focus: the chevron on the way in, the row on the way back. */
+  private readonly onBeforeFocus = (
+    event: CustomEvent<{ readonly page: "list" | "detail" }>,
+  ) => {
+    const layout = event.currentTarget;
+
+    if (!(layout instanceof GwSplitLayout) || event.target !== layout) return;
+
+    if (event.detail.page === "detail") {
+      // Beside the table the focus stays on the row
+      if (!layout.paged) event.preventDefault();
+
+      // After the layout has put the page in view, at its top
+      queueMicrotask(() => {
+        if (layout.paged) this.found("[data-back]")?.focus();
+
+        this.revealEditor();
+      });
+
+      return;
+    }
+
+    const id = this.returnTo;
+
+    if (id === undefined) return;
+
+    event.preventDefault();
+    this.returnTo = undefined;
+    void this.returnFocus(id, layout.paged ? this.listScroll : undefined);
+  };
+
+  private revealEditor() {
+    if (this.reveal === undefined) return;
+
+    const editor = this.found(
+      `[data-editor="${CSS.escape(this.reveal)}"], [data-editor="missing"], [data-editor="failed"]`,
+    );
+
+    if (editor?.checkVisibility({ visibilityProperty: true }) !== true) return;
+
+    editor.scrollIntoView({ block: "start" });
+    this.reveal = undefined;
   }
 
   /** A row is picked: its detail shows, with an entry of its own to go back through on a narrow screen. */
@@ -1960,10 +2019,6 @@ export class AutomationsSheet extends LitElement {
     const view = this.viewNow();
     const item = view.items.find((found) => found.id === this.selected);
 
-    // With nothing open the table has the sheet's width, as each page does when narrow
-    const page =
-      this.selected === undefined ? "list" : this.narrow ? "detail" : undefined;
-
     return html`
       ${
         this.load === "unreachable"
@@ -1972,16 +2027,21 @@ export class AutomationsSheet extends LitElement {
             >`
           : nothing
       }
-      <upkeep-split
-        page=${page ?? nothing}
+      <gw-split-layout
+        page=${this.selected === undefined ? "list" : "detail"}
+        list-alone
+        list-width="48rem"
         storage-key=${widthKey}
-        list-default="48"
+        @back=${this.onBack}
+        @before-focus=${this.onBeforeFocus}
+        @toggle=${this.leaving.onToggle}
       >
         <div class="list" slot="list" data-pane="list">
           ${this.list(view, now)} ${this.parkedRepositories()}
         </div>
         <div slot="detail" data-pane="detail">
-          ${
+          ${this.leaving.draw(
+            this.selected === undefined,
             this.selected === undefined
               ? nothing
               : item === undefined
@@ -2002,10 +2062,10 @@ export class AutomationsSheet extends LitElement {
                         >Back to the list</gw-button
                       ></gw-empty-state
                     >`
-                : this.detail(item, now)
-          }
+                : this.detail(item, now),
+          )}
         </div>
-      </upkeep-split>
+      </gw-split-layout>
     `;
   }
 
@@ -2024,26 +2084,7 @@ export class AutomationsSheet extends LitElement {
       : "split";
 
     // Edit from a row's menu: the editor sits below the fold of the detail
-    if (this.reveal !== undefined) {
-      const editor = this.found(
-        `[data-editor="${CSS.escape(this.reveal)}"], [data-editor="missing"], [data-editor="failed"]`,
-      );
-
-      if (editor !== undefined) {
-        editor.scrollIntoView({ block: "start" });
-        this.reveal = undefined;
-      }
-    }
-
-    // The detail closed: the focus goes back to its row, at the scroll the list had
-    if (this.selected === undefined && this.returnTo !== undefined) {
-      const id = this.returnTo;
-      const scroll = this.narrow ? this.listScroll : undefined;
-
-      this.returnTo = undefined;
-
-      void this.returnFocus(id, scroll);
-    }
+    this.revealEditor();
 
     // The detail's own page holds the focus, so Escape reaches it
     if (this.focusBack && this.narrow && this.selected !== undefined) {
