@@ -1,7 +1,7 @@
 /**
  * Lane accounting and the claim loop. A worker has `placement.lanes` lanes
- * when it takes runs and offers a step, none otherwise; a claim asks for the
- * free ones.
+ * when it offers a step, none otherwise; a claim asks for the free ones. One
+ * closed to runs asks too, and the server decides what it still gets.
  * One fiber makes every claim, so one is in flight at a time, and a trigger
  * that arrives during one (a nudge, a run ending, a new link) claims once
  * more after it. Nothing is stopped when the lanes shrink below the runs
@@ -57,12 +57,7 @@ export const layer = Layer.effect(
     const freeLanes = Effect.gen(function* () {
       const state = yield* SubscriptionRef.get(hello.state);
 
-      if (
-        !State.$is("Connected")(state) ||
-        !state.placement.takesRuns ||
-        hello.steps.length === 0
-      )
-        return 0;
+      if (!State.$is("Connected")(state) || hello.steps.length === 0) return 0;
 
       const running = yield* executor.running;
 

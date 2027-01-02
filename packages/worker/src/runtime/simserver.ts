@@ -79,7 +79,6 @@ export interface ClaimCall {
   readonly running: number;
   /** The lanes in the placement the worker last got. */
   readonly lanes: number;
-  readonly takes: boolean;
 }
 
 export interface ProgressCall {
@@ -194,14 +193,14 @@ export const handlers = (
 
         const take = sim.runs
           .filter((found) => found.state === "queued")
-          .slice(0, lanes + (sim.sloppy ? 1 : 0));
+          // Closed to runs it still asks, and this queue has no update of its own
+          .slice(0, sim.given.takesRuns ? lanes + (sim.sloppy ? 1 : 0) : 0);
 
         sim.claims.push({
           asked: lanes,
           returned: take.length,
           running: inFlight,
           lanes: sim.given.lanes,
-          takes: sim.given.takesRuns,
         });
 
         take.forEach((found, index) => {

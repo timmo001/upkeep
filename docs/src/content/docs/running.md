@@ -381,7 +381,10 @@ it when no machine with room can run it.
 Whether a machine takes sessions is about agents from outside its runs, such as a
 coordinator's workers. A run's own agent starts on the machine running it, and if
 it can't, the run says why. Switching a machine to take no runs stops new ones
-only: a run already there still starts its agent and finishes.
+only, apart from its own updates: a run already there still starts its agent and
+finishes. The updates that still get through are runs for that machine with a
+`machine-stages` step and no agent step, so its health and disk checks wait until
+it takes runs again.
 
 What a run's step runs for a repository (its checks, tests, builds, lock files
 and installs) gets a systemd scope of its own in `app-agents.slice`, named

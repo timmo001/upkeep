@@ -1092,6 +1092,67 @@ test("Approve of a change with a kept worktree, or one made as a rebase, is plac
   expect(await settlePlacement("revise-fresh", kept)).toEqual([undefined]);
 });
 
+/** A run that only updates: a machine's stage with no agent step. */
+const update = definitionOf({
+  id: "machine-alpha-first-party",
+  machine: "alpha",
+  steps: [{ _tag: "machine-stages", stage: "first-party", machine: "alpha" }],
+});
+
+test("a machine closed to runs claims its own update and no other run, not even a health check with an agent step", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const runs = yield* Service;
+      const fixture = yield* Fixture;
+
+      yield* fixture.put(update);
+      yield* fixture.put(definitionOf({}));
+      yield* fixture.put(
+        definitionOf({
+          id: "machine-alpha-health",
+          machine: "alpha",
+          steps: [
+            { _tag: "machine-stages", stage: "health", machine: "alpha" },
+            {
+              _tag: "agent",
+              role: "builder",
+              prompt: "Look.",
+              output: "answer",
+            },
+          ],
+        }),
+      );
+      yield* fixture.put(
+        definitionOf({
+          id: "machine-alpha-noop",
+          machine: "alpha",
+          steps: [{ _tag: "noop" }],
+        }),
+      );
+      yield* fixture.connect("alpha", { takesRuns: false });
+
+      const queue = (automation: string) =>
+        runs.queue({
+          automation: AutomationId.make(automation),
+          fired: byHand,
+        });
+
+      yield* queue(String(noop));
+      yield* queue("machine-alpha-health");
+      yield* queue("machine-alpha-noop");
+
+      const own = yield* queue("machine-alpha-first-party");
+
+      return { own, claimed: yield* runs.claim({ machine: alpha, lanes: 4 }) };
+    }),
+  );
+
+  expect(result.claimed.map((each) => each.id)).toEqual(
+    result.own.run === undefined ? [] : [result.own.run.id],
+  );
+  expect(result.claimed).toHaveLength(1);
+});
+
 /** How many runs an unlisted machine takes of one that prefers alpha, once `arrange` has had its say about alpha. */
 const leftFor = (
   arrange: (fixture: Fixture["Service"]) => Effect.Effect<void>,

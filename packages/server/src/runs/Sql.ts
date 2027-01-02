@@ -234,6 +234,20 @@ const canRun = (
   );
 };
 
+/** Any run, unless the machine is closed to runs: then only its own update, and never one with an agent step. */
+const mayTake = (machine: Machine, row: Row) => {
+  if (machine.placement.takesRuns) return true;
+
+  if (row.machine !== machine.id) return false;
+
+  const tags = toRun(row).steps.map((step) => step._tag);
+
+  return (
+    tags.includes("machine-stages") &&
+    !tags.some((tag) => agentSteps.includes(tag))
+  );
+};
+
 /** How many runs a machine works on at once: one while someone is using it. */
 const atOnce = (machine: Machine) =>
   machine.load?.reading.inUse === true
@@ -384,7 +398,10 @@ const layerRuns = Layer.effect(
             (machine) =>
               (canTakeWork(machine) ||
                 pinned.some((row) => isOwnRun(machine, row))) &&
-              machine.placement.takesRuns &&
+              (machine.placement.takesRuns ||
+                pinned.some(
+                  (row) => isOwnRun(machine, row) && mayTake(machine, row),
+                )) &&
               (only === undefined || machine.id === only),
           ),
           (machine) =>
@@ -1158,7 +1175,7 @@ const layerRuns = Layer.effect(
           Effect.catchTag("MachineNotFound", () => Effect.succeed(undefined)),
         );
 
-      if (machine === undefined || !machine.placement.takesRuns) return [];
+      if (machine === undefined) return [];
 
       const now = yield* DateTime.now;
       const leaseUntil = iso(DateTime.addDuration(now, leaseFor));
@@ -1196,6 +1213,8 @@ const layerRuns = Layer.effect(
               ORDER BY queued_at, id LIMIT ${input.lanes}`;
 
             for (const row of already) {
+              if (!mayTake(machine, row)) continue;
+
               yield* sql`UPDATE runs SET lease_until = ${leaseUntil} WHERE id = ${row.id}`;
 
               ids.push(row.id);
@@ -1234,6 +1253,8 @@ const layerRuns = Layer.effect(
               const own = isOwnRun(machine, row);
 
               if (!own && !canTakeWork(machine)) continue;
+
+              if (!mayTake(machine, row)) continue;
 
               if (ids.length >= limit && !jumpsQueue(machine, row)) continue;
 
@@ -2134,8 +2155,12 @@ const layerRuns = Layer.effect(
       });
     });
 
-    // How much each machine took when last seen, and how many runs at once
-    const reached = new Map<MachineId, { takes: number; lanes: number }>();
+    // How much each machine took when last seen, whether it took runs, and how
+    // many at once
+    const reached = new Map<
+      MachineId,
+      { takes: number; open: boolean; lanes: number }
+    >();
 
     // Queued runs wait while a machine is full or held back, so it's nudged once
     // it takes more; and when one takes less, the rest are, as a run left for it
@@ -2147,16 +2172,22 @@ const layerRuns = Layer.effect(
           (machine) =>
             Effect.gen(function* () {
               const before = reached.get(machine.id);
-              const takes = machine.placement.takesRuns ? reach(machine) : 0;
+              const takes = reach(machine);
+              const open = machine.placement.takesRuns;
               const lanes = atOnce(machine);
 
-              reached.set(machine.id, { takes, lanes });
+              reached.set(machine.id, { takes, open, lanes });
 
               if (before === undefined) return;
 
-              const more = takes > before.takes;
+              const more = takes > before.takes || (open && !before.open);
 
-              if (!more && takes === before.takes && lanes >= before.lanes)
+              if (
+                !more &&
+                takes === before.takes &&
+                open === before.open &&
+                lanes >= before.lanes
+              )
                 return;
 
               const waiting =

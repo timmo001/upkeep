@@ -175,7 +175,12 @@ export const waitingShare = (processorWaiting: number) =>
 // Only picks the words: a stressed machine's cause names one of memory and swap, and often both are short
 const swapAlsoShort = 75;
 
-const lead = ({ state, cause, reading }: Load) => {
+const lead = ({ state, cause, reading }: Load, working: boolean) => {
+  // Processor pressure also counts what's held at its cap, so a busy machine
+  // with Upkeep's work on it isn't called slow
+  if (cause === "processor" && state === "full" && working)
+    return "Agents and runs already use all the processor they may have here";
+
   // A worker that sends no processor waiting is judged by its load
   if (cause === "processor")
     return reading.processorWaiting === undefined
@@ -216,7 +221,9 @@ export const reason = (machine: Machine, now: number) => {
   if (!machine.connected || load === undefined || load.state === "calm")
     return undefined;
 
-  return `${lead(load)}${lowered(load)}, ${forHowLong(DateTime.toEpochMillis(load.since), now)}.`;
+  const working = (machine.agents ?? 0) + (machine.runs ?? 0) > 0;
+
+  return `${lead(load, working)}${lowered(load)}, ${forHowLong(DateTime.toEpochMillis(load.since), now)}.`;
 };
 
 /** `3 agents waiting for a machine`, or nothing while none are. */

@@ -750,12 +750,6 @@ export default test<Act, undefined, { runtime: typeof runsHost }>({
 
     for (const claim of snap.claims) {
       assert(
-        claim.takes,
-        "no-claim-when-it-takes-no-runs",
-        JSON.stringify(claim),
-      );
-
-      assert(
         claim.running + claim.asked <= claim.lanes,
         "a-claim-asks-only-for-free-lanes",
         `a claim of ${claim.asked} with ${claim.running} running, on ${claim.lanes} lanes`,

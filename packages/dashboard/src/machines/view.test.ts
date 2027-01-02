@@ -29,11 +29,15 @@ const machine = (
     state,
     hold,
     inUse,
+    cause = "memory",
+    runs,
   }: {
     connected?: boolean;
     state?: LoadState;
     hold?: MachineHold;
     inUse?: boolean;
+    cause?: "memory" | "processor";
+    runs?: number | undefined;
   } = {},
 ): Machine => ({
   id: MachineId.make(id),
@@ -59,7 +63,7 @@ const machine = (
     load: {
       state,
       since: at,
-      ...(state !== "calm" && { cause: "memory" as const }),
+      ...(state !== "calm" && { cause }),
       reading: {
         at,
         memory: { used: 91, total: 100 },
@@ -72,6 +76,7 @@ const machine = (
     },
   }),
   ...(hold !== undefined && { hold }),
+  ...(runs !== undefined && { runs }),
 });
 
 test("stressed, busy, calm then off, by name within each", () => {
@@ -176,6 +181,18 @@ test("a held machine is busy, never stressed, and says what holds it", () => {
 
   expect(standingOf(stressed)).toBe("stressed");
   expect(rowWords(stressed)).toBe("Memory 91%, swap 88%");
+});
+
+test("a processor all taken up is put down to agents and runs only while some are on it", () => {
+  const said = (runs?: number) =>
+    reason(machine("a", { state: "full", cause: "processor", runs }), 120_000);
+
+  expect(said(1)).toBe(
+    "Agents and runs already use all the processor they may have here, for 2 minutes.",
+  );
+  expect(said()).toBe(
+    "More is waiting on the processor than it can run, for 2 minutes.",
+  );
 });
 
 test("a machine in use says so: a chip while calm, its lower limit while full", () => {
