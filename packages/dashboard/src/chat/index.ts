@@ -236,6 +236,7 @@ import {
   fillKept,
   messageStyles,
   pressedPicture,
+  ScrollStops,
 } from "./message-html.ts";
 import {
   pictureViewer,
@@ -923,6 +924,7 @@ export class Chat extends LitElement {
   private readonly freshAgents = new Set<SessionId>();
 
   private readonly runningLine = new AgentLine(this);
+  private scrollStops: ScrollStops | undefined;
 
   /** The memoised answers to who belongs to the chat that's open, each redone only when its inputs change. */
   private readonly entries = memoised(entriesOf);
@@ -1202,10 +1204,12 @@ export class Chat extends LitElement {
     });
     this.stopStreaming = watchStreaming(this.restream);
     document.addEventListener("visibilitychange", this.returned);
+    this.scrollStops?.connect();
   }
 
   override disconnectedCallback() {
     super.disconnectedCallback();
+    this.scrollStops?.disconnect();
     this.stopShares?.();
     this.stopShares = undefined;
     this.stopDisplay?.();
@@ -3289,6 +3293,13 @@ export class Chat extends LitElement {
     }
 
     void enrich(this.renderRoot);
+
+    if (this.scrollStops === undefined && this.renderRoot instanceof ShadowRoot) {
+      this.scrollStops = new ScrollStops(this.renderRoot);
+      this.scrollStops.connect();
+    }
+
+    this.scrollStops?.watch();
     fillKept(this.renderRoot, {
       file: (id) => this.keptFiles.get(id),
       address: (file) => this.picture(file),

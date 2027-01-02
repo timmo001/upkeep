@@ -254,6 +254,88 @@ class MessageHtml extends Directive {
 
 export const messageHtml = directive(MessageHtml);
 
+/**
+ * Watches tables and code blocks inside a message root so each gets a keyboard
+ * tab stop (`tabindex="0"`) only while it overflows, and keeps it while it has
+ * focus, as Groundwork's `gw-markdown` does.
+ */
+export class ScrollStops {
+  private readonly root: ShadowRoot;
+  private observed = new WeakSet<Element>();
+  private readonly fit = new ResizeObserver((entries) => {
+    const focused = this.root.activeElement;
+
+    // Every read before any write, so layout is worked out once
+    const stops = entries.map(({ target }) => ({
+      target,
+      stop:
+        target === focused ||
+        target.scrollWidth > target.clientWidth ||
+        target.scrollHeight > target.clientHeight,
+    }));
+
+    for (const { target, stop } of stops)
+      if (stop) target.setAttribute("tabindex", "0");
+      else target.removeAttribute("tabindex");
+  });
+
+  private readonly recheck = ({ target }: Event) => {
+    const scroller =
+      target instanceof Element ? target.closest("pre, table") : null;
+
+    if (scroller !== null && scroller.closest(".body, .reasoning") !== null) {
+      this.fit.unobserve(scroller);
+      this.fit.observe(scroller);
+    }
+  };
+
+  private readonly onToggle = ({ target }: Event) => {
+    if (target instanceof Element) this.watch(true, target);
+  };
+
+  private readonly afterFonts = () => {
+    void document.fonts?.ready.then(() => this.watch(true));
+  };
+
+  constructor(root: ShadowRoot) {
+    this.root = root;
+  }
+
+  connect() {
+    for (const type of ["load", "error", "focusout"])
+      this.root.addEventListener(type, this.recheck, true);
+
+    this.root.addEventListener("toggle", this.onToggle, true);
+    document.fonts?.addEventListener("loading", this.afterFonts);
+    this.afterFonts();
+  }
+
+  disconnect() {
+    for (const type of ["load", "error", "focusout"])
+      this.root.removeEventListener(type, this.recheck, true);
+
+    this.root.removeEventListener("toggle", this.onToggle, true);
+    document.fonts?.removeEventListener("loading", this.afterFonts);
+    this.fit.disconnect();
+    this.observed = new WeakSet();
+  }
+
+  watch(recheck = false, within: ParentNode = this.root) {
+    const inside =
+      within instanceof Element && within.closest(".body, .reasoning") !== null;
+
+    for (const scroller of within.querySelectorAll(
+      inside ? "pre, table" : ":is(.body, .reasoning) :is(pre, table)",
+    )) {
+      if (!recheck && this.observed.has(scroller)) continue;
+
+      this.observed.add(scroller);
+      this.fit.unobserve(scroller);
+      this.fit.observe(scroller);
+    }
+  }
+}
+
 /** Keeps a press on one of a message's folds. */
 export const foldToggled = (
   event: Event,
