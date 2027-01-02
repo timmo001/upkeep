@@ -318,6 +318,10 @@ shows as **starting on** that machine while the machine makes it, and counts as
 a worker. Its menu has
 **Cancel start**, and so does its chat, which moves to the agent by itself once
 it starts, under the coordinator that took it over when its own has retired.
+When the machine hasn't answered after ten minutes, the agent says **no answer
+after 10 minutes**, its coordinator is told once, and it no longer counts
+toward that machine's limit. It's still waited for, no second one is started,
+and **Cancel start** drops it.
 
 While a machine is stressed and the right column isn't showing (on a phone, or
 with the column closed), a red strip under the header names it, with a button

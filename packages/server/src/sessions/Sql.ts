@@ -567,6 +567,9 @@ const archiveLimit = Duration.minutes(1);
  */
 const startWaits = 15;
 
+/** A start its machine hasn't answered in this long is said, and gives back its place. It's still waited for. */
+const answerWithin = Duration.minutes(10);
+
 /** A machine away longer than this is taken to be off, and a start fails at once. */
 const awayBriefly = Duration.minutes(1);
 const keptFor = Duration.days(7);
@@ -898,6 +901,8 @@ export const layerSql = Layer.effectContext(
     const draining = yield* Semaphore.make(1);
     /** Waiting starts still being made, which a later pass leaves alone. */
     const launching = new Set<string>();
+    /** Gives back the machine's place of each of those, for one cancelled meanwhile. */
+    const holding = new Map<string, Effect.Effect<void>>();
     const nudge = yield* Queue.sliding<void>(1);
     const drainSoon = Queue.offer(nudge, undefined).pipe(Effect.asVoid);
     /** Waiting starts already warned that no model can take them. */
@@ -2860,7 +2865,8 @@ export const layerSql = Layer.effectContext(
      * a limit cools the model down, a provider error is retried once, too
      * much context goes to a bigger window. Each attempt has a key of its own,
      * from `keyFor`, kept until the start has a session. One that makes no
-     * session gives its reservation back.
+     * session gives its reservation back. `overdue` runs once if the machine
+     * takes `answerWithin` to answer; the answer is still taken when it comes.
      */
     const launchOn = (
       placed: MachineId,
@@ -2870,8 +2876,13 @@ export const layerSql = Layer.effectContext(
       coordinator: CoordinatorId,
       files: { readonly files?: ReadonlyArray<RequestFile> },
       keyFor: Effect.Effect<string>,
+      overdue: Effect.Effect<void>,
     ) =>
       Effect.gen(function* () {
+        const sayOverdue = yield* Effect.cached(
+          overdue.pipe(logged("saying a start has no answer")),
+        );
+
         const need = estimateTokens(spec.prompt) + estimateTokens(brief ?? "");
 
         const limits = yield* limitsOf(placed);
@@ -2925,11 +2936,17 @@ export const layerSql = Layer.effectContext(
               }),
             );
 
+          const clockedOut = yield* Effect.sleep(answerWithin).pipe(
+            // Apart from this start, so an answer never waits for what's said
+            Effect.andThen(Effect.forkIn(sayOverdue, scope)),
+            Effect.forkChild,
+          );
+
           const attempt = yield* (
             spec.role === "coordinator" && spec.prompt !== ""
               ? words.inFront(coordinator, `start:${key}`, spec.prompt, send)
               : send(spec.prompt)
-          ).pipe(Effect.result);
+          ).pipe(Effect.result, Effect.ensuring(Fiber.interrupt(clockedOut)));
 
           if (Result.isSuccess(attempt)) {
             const started = attempt.success;
@@ -2993,9 +3010,32 @@ export const layerSql = Layer.effectContext(
     const noModel = (title: string) =>
       `Couldn't start ${title}: every model in its list is cooled down, not signed in there or too small`;
 
+    /** Tells the coordinator a machine asked to start one of its agents hasn't answered. */
+    const sayUnanswered = Effect.fnUntraced(function* (
+      machine: MachineId,
+      start: { readonly role: Role; readonly title: string },
+      coordinator: CoordinatorId,
+      more = "",
+    ) {
+      const name = (yield* machineNames)(machine);
+      const text = `${name} hasn't answered after ${Duration.toMinutes(answerWithin)} minutes of starting ${start.role} ${start.title}. It may still start${more}`;
+
+      yield* warn(text, coordinator);
+
+      // Its own session may be the one that hasn't started
+      if (start.role !== "coordinator")
+        yield* wakeCoordinator(coordinator, "worker", text);
+    });
+
     /** A start its caller is waiting on: anything that makes no session is `NoRunner`. */
     const startOn = (
-      placed: MachineId,
+      {
+        machine: placed,
+        arrived,
+      }: {
+        readonly machine: MachineId;
+        readonly arrived: Effect.Effect<void>;
+      },
       spec: StartSpec,
       models: Models,
       brief: string | undefined,
@@ -3010,6 +3050,10 @@ export const layerSql = Layer.effectContext(
         coordinator,
         files,
         newId("start"),
+        arrived.pipe(
+          Effect.andThen(drainSoon),
+          Effect.andThen(sayUnanswered(placed, spec, coordinator, ".")),
+        ),
       ).pipe(
         Effect.catchTag("Unstarted", (unstarted) =>
           Effect.gen(function* () {
@@ -3032,7 +3076,7 @@ export const layerSql = Layer.effectContext(
       const files = yield* attached(fileIds);
       const { spec, prefer } = yield* bounded(asked, coordinator);
 
-      const { machine } = yield* placeOrWait({
+      const placement = yield* placeOrWait({
         spec,
         prefer,
         held: false,
@@ -3042,7 +3086,7 @@ export const layerSql = Layer.effectContext(
         ),
       );
 
-      return yield* startOn(machine, spec, models, brief, coordinator, files);
+      return yield* startOn(placement, spec, models, brief, coordinator, files);
     }, Effect.scoped);
 
     const briefFor = Effect.fnUntraced(function* (
@@ -3194,6 +3238,8 @@ export const layerSql = Layer.effectContext(
 
       if (cancelled) {
         noModelFor.delete(row.id);
+        yield* holding.get(row.id) ?? Effect.void;
+        yield* drainSoon;
         yield* markEnded(row, ended);
       }
 
@@ -3419,8 +3465,35 @@ export const layerSql = Layer.effectContext(
       const { machine: placed, arrived } = placement.success;
       const name = (yield* machineNames)(placed);
 
+      holding.set(row.id, arrived);
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => holding.delete(row.id)),
+      );
       yield* showQueued(row.id, "starting", `Starting on ${name}.`, placed);
       yield* given;
+
+      const overdue = Effect.gen(function* () {
+        yield* arrived;
+
+        // Cancelled meanwhile
+        if ((yield* rowOf(row.id))?.queued !== 1) return;
+
+        yield* showQueued(
+          row.id,
+          "starting",
+          `Starting on ${name}: no answer after ${Duration.toMinutes(answerWithin)} minutes.`,
+        );
+        yield* drainSoon;
+
+        // Once, though a restart asks the machine again
+        if (yield* claimKey(`unanswered:${row.id}`, row.id))
+          yield* sayUnanswered(
+            placed,
+            session,
+            coordinator,
+            ", and no second one will be started. Cancel it if you no longer want it.",
+          );
+      });
 
       let saved = waiting.attempt_key;
 
@@ -3444,6 +3517,7 @@ export const layerSql = Layer.effectContext(
         coordinator,
         files,
         keyFor,
+        overdue,
       ).pipe(Effect.result);
 
       if (Result.isFailure(attempt)) {
@@ -3682,7 +3756,7 @@ export const layerSql = Layer.effectContext(
       const { machine: placed, arrived } = placement.value;
 
       const { started, profile, position, refused } = yield* startOn(
-        placed,
+        placement.value,
         yield* inHome(bound.spec, owner, placed),
         models,
         brief,

@@ -7368,6 +7368,164 @@ test("a start its machine is slow to make holds up none behind it, counts there 
   expect(became(third.id)).toEqual([SessionId.make("ses_w3_alpha")]);
 });
 
+/** Leaves the first `n` starts alpha is asked for unanswered until `answer`. */
+const unanswered = (
+  fixture: Fixture["Service"],
+  n: number,
+  answer: Deferred.Deferred<void>,
+) =>
+  Effect.gen(function* () {
+    const asked = yield* Ref.make(0);
+
+    yield* Ref.set(
+      fixture.startGate,
+      Ref.getAndUpdate(asked, (count) => count + 1).pipe(
+        Effect.flatMap((count) =>
+          count < n ? Deferred.await(answer) : Effect.void,
+        ),
+      ),
+    );
+  });
+
+test("a start its machine never answers says so after ten minutes, once, gives the place back and is still taken or cancelled", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const sessions = yield* Service;
+      const answer = yield* Deferred.make<void>();
+
+      const home = yield* coordinatorOf(general);
+
+      yield* fixture.busy("alpha", true);
+
+      const slow = yield* begin({ title: "Slow" });
+
+      yield* TestClock.adjust("1 second");
+
+      const gone = yield* begin({ title: "Gone" });
+
+      yield* TestClock.adjust("1 second");
+
+      const third = yield* begin({ title: "Third" });
+
+      yield* TestClock.adjust("1 second");
+
+      const fourth = yield* begin({ title: "Fourth" });
+
+      yield* unanswered(fixture, 2, answer);
+      yield* limitAgents(fixture, "alpha", 3);
+      yield* fixture.busy("alpha", false);
+      yield* drained;
+
+      const full = yield* sessions.list({});
+
+      // Cancelled while the machine still hasn't answered: its place is free at once
+      yield* sessions.end({ session: gone.id });
+      yield* TestClock.adjust("30 seconds");
+      yield* drained;
+
+      const cancelled = yield* sessions.list({});
+
+      yield* TestClock.adjust("11 minutes");
+      yield* drained;
+
+      const late = yield* sessions.list({});
+
+      yield* TestClock.adjust("20 minutes");
+      yield* drained;
+
+      const told = toSession(yield* fixture.delivered, home.id);
+      const log = yield* logged;
+
+      yield* Deferred.succeed(answer, undefined);
+      yield* drained;
+
+      return {
+        slow,
+        gone,
+        third,
+        fourth,
+        full,
+        cancelled,
+        late,
+        told,
+        log,
+        asked: (yield* fixture.startAttempts).length,
+        stops: yield* fixture.stops,
+        after: yield* sessions.list({}),
+      };
+    }),
+  );
+
+  const { slow, gone, third, fourth, full, cancelled, late } = result;
+
+  const one = (all: typeof full, id: SessionId) =>
+    all.find((each) => each.id === id);
+
+  expect(one(full, third.id)).toMatchObject({ state: "waiting" });
+  expect(one(cancelled, gone.id)?.state).toBe("ended");
+  expect(one(cancelled, third.id)?.state).toBe("ended");
+  expect(one(cancelled, fourth.id)).toMatchObject({ state: "waiting" });
+  expect(one(cancelled, slow.id)?.until).toBe("Starting on alpha.");
+
+  expect(one(late, slow.id)).toMatchObject({
+    state: "starting",
+    queued: true,
+    until: "Starting on alpha: no answer after 10 minutes.",
+  });
+  expect(one(late, fourth.id)?.state).toBe("ended");
+
+  const said =
+    "alpha hasn't answered after 10 minutes of starting builder Slow. It may still start, and no second one will be started. Cancel it if you no longer want it.";
+
+  expect(result.log.filter((text) => text === said)).toHaveLength(1);
+  expect(result.told.filter((each) => each.message === said)).toHaveLength(1);
+
+  expect(
+    result.after.filter((each) => each.replaces === slow.id),
+  ).toMatchObject([{ id: "ses_w2_alpha", state: "running" }]);
+  expect(result.stops).toContain("ses_w3_alpha");
+  // The coordinator's own, and one for each start: none asked for twice
+  expect(result.asked).toBe(5);
+});
+
+test("a start its caller waits on that gets no answer gives the place back after ten minutes and says so", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const sessions = yield* Service;
+      const answer = yield* Deferred.make<void>();
+
+      yield* limitAgents(fixture, "alpha", 1);
+      yield* unanswered(fixture, 1, answer);
+
+      const slow = yield* Effect.forkChild(begin({ title: "Slow" }));
+
+      yield* drained;
+
+      const next = yield* begin({ title: "Next" });
+
+      yield* TestClock.adjust("11 minutes");
+      yield* drained;
+
+      const during = yield* sessions.list({});
+      const log = yield* logged;
+
+      yield* Deferred.succeed(answer, undefined);
+
+      return { next, during, log, slow: yield* Fiber.join(slow) };
+    }),
+  );
+
+  expect(result.during.find((each) => each.id === result.next.id)?.state).toBe(
+    "ended",
+  );
+  expect(result.log).toContain(
+    "alpha hasn't answered after 10 minutes of starting builder Slow. It may still start.",
+  );
+  expect(result.slow.state).toBe("running");
+});
+
 test("a wake sent to a waiting start reaches what it becomes, and so does reading its transcript", async () => {
   const result = await run(
     Effect.gen(function* () {
