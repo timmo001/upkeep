@@ -15,6 +15,7 @@ import {
 import type { RepoSlug, Sha } from "@upkeep/api/ids";
 import {
   Context,
+  Duration,
   Effect,
   FileSystem,
   Layer,
@@ -47,7 +48,13 @@ export interface CheckInput {
   readonly command: string;
   readonly kind: CheckKind;
   readonly speed: Speed;
+  /** How long it may run before it and everything it started are stopped. */
+  readonly limit?: Duration.Duration;
 }
+
+/** Why a command that reached its time limit failed. */
+export const stoppedAt = (limit: Duration.Duration) =>
+  `it was still running after ${Duration.toMinutes(limit)} minutes, so it was stopped`;
 
 export interface CheckResult {
   readonly passed: boolean;
@@ -186,6 +193,14 @@ export const layer = Layer.effect(
           Effect.catchTag("GitFailed", (error) =>
             Effect.succeed({ passed: false, summary: error.message }),
           ),
+          Effect.timeoutOrElse({
+            duration: input.limit ?? Duration.infinity,
+            orElse: () =>
+              Effect.succeed({
+                passed: false,
+                summary: `${input.command}: ${stoppedAt(input.limit ?? Duration.infinity)}`,
+              }),
+          }),
           Effect.onInterrupt(() => finish(false, "Interrupted")),
         );
 

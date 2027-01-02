@@ -20,6 +20,7 @@ import {
 import {
   Clock,
   DateTime,
+  Duration,
   Effect,
   FileSystem,
   Option,
@@ -36,6 +37,7 @@ import {
   type WouldPush,
 } from "../../checkouts/Checkouts.ts";
 import * as Git from "../../checkouts/Git.ts";
+import type { RepoSettings } from "./config.ts";
 import { DepsError } from "./engine/Policy.ts";
 import { Host } from "./Host.ts";
 
@@ -463,10 +465,15 @@ export type Checked =
   | { readonly passed: true; readonly ran: ReadonlyArray<string> }
   | { readonly passed: false; readonly command: string; readonly why: string };
 
+/** How long each of a repository's generate and check commands may run, so one that hangs can't hold up the rest. */
+export const limitFor = (config: RepoSettings, repo: string) =>
+  Duration.minutes(config.timeLimitMinutes[repo] ?? 30);
+
 /** Runs commands through `CheckRunner`, stopping at the first that fails. */
 export const runChecks = Effect.fnUntraced(function* (
   worktree: Worktree,
   commands: ReadonlyArray<string>,
+  limit: Duration.Duration,
   kind: "test" | "suite" = "suite",
 ) {
   const runner = yield* CheckRunner;
@@ -487,6 +494,7 @@ export const runChecks = Effect.fnUntraced(function* (
       command,
       kind,
       speed: "full",
+      limit,
     });
 
     if (!result.passed)

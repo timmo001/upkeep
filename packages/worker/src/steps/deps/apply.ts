@@ -13,8 +13,10 @@ import type { RepoSlug } from "@upkeep/api/ids";
 import { Service as Held } from "@upkeep/api/held/Service";
 import { Output, type StepContext } from "@upkeep/api/steps";
 import { Effect, FileSystem, Option, Path } from "effect";
+import { stoppedAt } from "../../agents/run/Checks.ts";
 import type { Checkouts } from "../../checkouts/Checkouts.ts";
 import type { Worktree } from "../../checkouts/Checkouts.ts";
+import * as Git from "../../checkouts/Git.ts";
 import type { DepsConfig, RepoSettings } from "./config.ts";
 import { Datasources } from "./engine/Datasources.ts";
 import * as Applier from "./engine/Applier.ts";
@@ -31,6 +33,7 @@ import {
   commandsFor,
   git,
   headOf,
+  limitFor,
   miseTasks,
   resetTo,
   run,
@@ -151,13 +154,29 @@ const changedFiles = Effect.fnUntraced(function* (path: string) {
 const generate = Effect.fnUntraced(function* (
   repo: string,
   path: string,
-  commands: ReadonlyArray<string> | undefined,
+  config: RepoSettings,
 ) {
+  const commands = config.generate[repo];
+
   if (commands === undefined || commands.length === 0) return;
 
   const host = yield* Host;
+  const limit = limitFor(config, repo);
 
-  for (const command of commands) yield* run(path, "sh", ["-c", command]);
+  for (const command of commands)
+    yield* run(path, "sh", ["-c", command]).pipe(
+      Effect.timeoutOrElse({
+        duration: limit,
+        orElse: () =>
+          Effect.fail(
+            new Git.GitFailed({
+              command,
+              exitCode: -1,
+              message: stoppedAt(limit),
+            }),
+          ),
+      }),
+    );
 
   yield* host.log.info(`${repo}: ${commands.join(", ")} ran`);
 });
@@ -234,7 +253,8 @@ const verify = Effect.fnUntraced(function* (input: {
     );
   }
 
-  const checked = yield* runChecks(worktree, commands);
+  const limit = limitFor(config, repo);
+  const checked = yield* runChecks(worktree, commands, limit);
 
   if (!checked.passed) return Option.some(`checks failed: ${checked.why}`);
 
@@ -260,7 +280,7 @@ const verify = Effect.fnUntraced(function* (input: {
     return Option.some(Regression.needsCheck);
   }
 
-  const ran = yield* runChecks(worktree, regression, "test");
+  const ran = yield* runChecks(worktree, regression, limit, "test");
 
   if (!ran.passed) {
     yield* host.log.warn(
@@ -300,8 +320,7 @@ export const land = Effect.fnUntraced(function* (input: {
     file.startsWith(".github/"),
   );
 
-  if (!workflowsOnly)
-    yield* generate(repo, worktree.path, config.generate[repo]);
+  if (!workflowsOnly) yield* generate(repo, worktree.path, config);
 
   const sha = yield* input.checkouts.commit(worktree, {
     message: input.message,

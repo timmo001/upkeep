@@ -39,6 +39,7 @@ import {
   git,
   headOf,
   holdPush,
+  limitFor,
   pushingOnce,
   readRepository,
   resetTo,
@@ -409,7 +410,7 @@ const land = Effect.fnUntraced(function* (
     );
   }
 
-  const checked = yield* runChecks(worktree, commands);
+  const checked = yield* runChecks(worktree, commands, limitFor(config, repo));
 
   if (!checked.passed) return yield* leave(`checks failed: ${checked.why}`);
 

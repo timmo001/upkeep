@@ -5,7 +5,12 @@
  * commands append to a file, so what ran is read off the disk.
  */
 /* oxlint-disable timmo-effect/prefer-platform-services -- fixtures need synchronous real git and files, outside the service under test */
-import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  existsSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
 import { BunServices } from "@effect/platform-bun";
 import { Sha } from "@upkeep/api/ids";
 import { layerSql } from "@upkeep/server/checks/Sql";
@@ -14,7 +19,7 @@ import { recording } from "@upkeep/server/log/testing";
 import * as Config from "@upkeep/server/store/Config";
 import * as Store from "@upkeep/server/store/Store";
 import { expect, test } from "bun:test";
-import { Effect, Layer, ManagedRuntime, Schema } from "effect";
+import { Duration, Effect, Layer, ManagedRuntime, Schema } from "effect";
 import { TestClock } from "effect/testing";
 import { removeRoot, repoSlug, sh, tempRoot } from "../../checkouts/testing.ts";
 import { claimedRun, makeCurrent } from "../../runtime/fixtures.ts";
@@ -42,13 +47,17 @@ const layer = runnerLayer.pipe(
 const withWorktree = async (
   body: (input: {
     readonly path: string;
-    readonly check: (command: string) => Promise<{
+    readonly check: (
+      command: string,
+      limit?: Duration.Duration,
+    ) => Promise<{
       readonly passed: boolean;
       readonly skipped: boolean;
+      readonly summary: string;
     }>;
     readonly runs: () => number;
     /** Time passes, so Checks can tell a later run from an earlier one. */
-    readonly tick: () => Promise<void>;
+    readonly tick: (by?: Duration.Input) => Promise<void>;
   }) => Promise<void>,
 ) => {
   const root = tempRoot();
@@ -72,7 +81,7 @@ const withWorktree = async (
 
     await body({
       path: root,
-      check: (command) =>
+      check: (command, limit) =>
         runtime.runPromise(
           Effect.gen(function* () {
             const runner = yield* CheckRunner;
@@ -84,10 +93,11 @@ const withWorktree = async (
               command,
               kind: "test",
               speed: "full",
+              ...(limit !== undefined && { limit }),
             });
           }).pipe(Effect.provideService(CurrentRun, current)),
         ),
-      tick: () => runtime.runPromise(TestClock.adjust("1 second")),
+      tick: (by = "1 second") => runtime.runPromise(TestClock.adjust(by)),
       runs: () => {
         try {
           return readFileSync(`${root}/ran.log`, "utf8").split("\n").length - 1;
@@ -130,6 +140,26 @@ test("a failure is run again every time", async () => {
     expect(runs()).toBe(2);
   });
 });
+
+test("a command at its time limit is stopped with what it started, and fails", async () => {
+  await withWorktree(async ({ check, runs, path, tick }) => {
+    const hung = check(
+      "(sleep 2; echo ran >> ran.log) & echo started > flag.log; sleep 60",
+      Duration.minutes(30),
+    );
+
+    while (!existsSync(`${path}/flag.log`)) await Bun.sleep(20);
+
+    await tick("30 minutes");
+
+    const result = await hung;
+
+    expect(result.passed).toBe(false);
+    expect(result.summary).toContain("still running after 30 minutes");
+    await Bun.sleep(3000);
+    expect(runs()).toBe(0);
+  });
+}, 20_000);
 
 test("a changed lockfile makes a pass stale", async () => {
   await withWorktree(async ({ check, runs, path }) => {

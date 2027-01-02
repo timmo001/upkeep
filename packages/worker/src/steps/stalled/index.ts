@@ -36,6 +36,7 @@ import {
   git,
   headOf,
   holdPush,
+  limitFor,
   pushingOnce,
   resetTo,
   runChecks,
@@ -402,7 +403,11 @@ const takeOverIn = Effect.fnUntraced(function* (
           continue;
         }
 
-        const checked = yield* runChecks(worktree, commands);
+        const checked = yield* runChecks(
+          worktree,
+          commands,
+          limitFor(config, repo),
+        );
 
         if (!checked.passed) {
           yield* keep(`checks failed: ${checked.why}`);

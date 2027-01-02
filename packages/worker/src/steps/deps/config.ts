@@ -1,10 +1,10 @@
 /**
  * The `deps` step's section of the worker's config (`settings.deps`): for
  * each repository the commands that check an update, that regenerate
- * committed files, and that make up its regression check. `bump`, `sync` and
- * `stalled-updates` read the same shapes from their own sections. Which
- * repositories it applies updates in isn't set here: a repository opts in by
- * turning Renovate off in its own config.
+ * committed files, and that make up its regression check, and how long each
+ * may run. `bump`, `sync` and `stalled-updates` read the same shapes from
+ * their own sections. Which repositories it applies updates in isn't set
+ * here: a repository opts in by turning Renovate off in its own config.
  */
 import { Effect, Schema } from "effect";
 
@@ -32,6 +32,10 @@ export const RepoCommands = {
   generate: ByRepo(Commands).pipe(Schema.withDecodingDefaultKey(none)),
   /** A repository's regression check: its commands, or none to leave a needed one to an agent. */
   regression: ByRepo(Regression).pipe(Schema.withDecodingDefaultKey(none)),
+  /** The minutes each of a repository's generate and check commands may run, where 30 isn't enough. */
+  timeLimitMinutes: ByRepo(Schema.Finite.check(Schema.isGreaterThan(0))).pipe(
+    Schema.withDecodingDefaultKey(none),
+  ),
 };
 
 export const RepoSettings = Schema.Struct(RepoCommands);
