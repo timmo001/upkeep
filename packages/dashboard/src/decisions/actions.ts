@@ -7,7 +7,10 @@
 import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-choice-group.ts";
 import "@timmo001/groundwork-ui/define/gw-menu-button.ts";
-import type { ChoiceItem } from "@timmo001/groundwork-ui/gw-choice-group.ts";
+import type {
+  ChoiceItem,
+  ChoiceText,
+} from "@timmo001/groundwork-ui/gw-choice-group.ts";
 import type { MenuItem } from "@timmo001/groundwork-ui/gw-menu-button.ts";
 import { codeSpans } from "@upkeep/api/held/code-spans";
 import {
@@ -18,7 +21,7 @@ import {
   replyFor,
 } from "@upkeep/api/held/Schema";
 import type { Whoami } from "@upkeep/api/infra/Schema";
-import { Predicate, Struct } from "effect";
+import { Struct } from "effect";
 import { html, nothing, type TemplateResult } from "lit";
 import { spans } from "../permission/details.ts";
 import type { CardAnswer } from "./card.ts";
@@ -201,24 +204,14 @@ export const rowAnswers = (item: Held, host: PermissionHost) =>
       : nothing,
   );
 
-/** Words as gw-choice-group takes them from its next release: plain, or parts with code among them. */
-type Words = string | ReadonlyArray<string | { readonly code: string }>;
-
 /** One answer that allows, as the card's list shows it and its button sends it. */
-export interface Allowance {
-  readonly value: string;
-  readonly label: Words;
-  readonly description?: Words;
-  readonly disabled?: boolean;
-  readonly reason?: Words;
-  /** A line above it, where the answers that reach further start. */
-  readonly separator?: boolean;
+export interface Allowance extends ChoiceItem {
   readonly answer: CardAnswer;
   /** The button's words while this is picked: the kind of answer. */
   readonly kind: string;
 }
 
-const parts = (text: string): Words => {
+const parts = (text: string): ChoiceText => {
   const found = [...text.matchAll(codeSpans)];
 
   if (found.length === 0) return text;
@@ -238,34 +231,6 @@ const parts = (text: string): Words => {
   ];
 };
 
-const plain = (words: Words) =>
-  Predicate.isString(words)
-    ? words
-    : words
-        .map((part) => (Predicate.isString(part) ? part : part.code))
-        .join("");
-
-/** The list's choices while gw-choice-group takes only strings, which also draws no `separator`. */
-export const allowanceOptions = (
-  allowances: ReadonlyArray<Allowance>,
-): ReadonlyArray<ChoiceItem> =>
-  allowances.map(
-    ({ value, label, description, disabled, reason, separator }) => {
-      const choice = {
-        value,
-        label: plain(label),
-        ...(disabled === true && { disabled }),
-        ...(separator === true && { separator }),
-      };
-
-      return Object.assign(
-        choice,
-        description === undefined ? {} : { description: plain(description) },
-        reason === undefined ? {} : { reason: plain(reason) },
-      );
-    },
-  );
-
 const kindOf = (choice: string) => {
   if (choice === "allow-once") return "Allow once";
 
@@ -275,15 +240,6 @@ const kindOf = (choice: string) => {
   if (choice === "allow-until-done") return "Allow until done";
 
   return "Always allow";
-};
-
-const barredReason = (item: Held, choice: Choice) => {
-  if (item.permission?.required === true)
-    return "This sign-in can't answer this one.";
-
-  return choice.id === scriptChoice
-    ? "This sign-in can't allow a tool for the rest of a script."
-    : lastingBarred;
 };
 
 /** An older card's "Allow for", which the list holds once for each scope. */
@@ -317,13 +273,13 @@ export const allowances = (
   ].flatMap((choice) => {
     const barred = barredFrom(item, me, choice);
 
-    const shared = {
+    const shared: Allowance = {
       value: choice.id,
       label: parts(choice.label),
       ...(choice.detail !== undefined && {
         description: parts(choice.detail.split("\n")[0] ?? ""),
       }),
-      ...(barred && { disabled: true, reason: barredReason(item, choice) }),
+      ...(barred && { disabled: true }),
       ...(choice === wide[0] && { separator: true }),
       answer: { choice: choice.id },
       kind: kindOf(choice.id),

@@ -55,7 +55,6 @@ import { askerOf } from "../needs/groups.ts";
 import { phDotsThreeVertical } from "../icons.ts";
 import {
   afterwards,
-  allowanceOptions,
   allowances,
   barredFrom,
   hasLasting,
@@ -635,9 +634,7 @@ export class HeldCard extends LitElement {
                   data-allowances
                   label="What to allow"
                   label-hidden
-                  .options=${guard([JSON.stringify(offered)], () =>
-                    allowanceOptions(offered),
-                  )}
+                  .options=${guard([JSON.stringify(offered)], () => offered)}
                   .value=${picked?.value ?? ""}
                   @change=${(event: Event) => this.pick(event, picked?.value)}
                 ></gw-choice-group>
