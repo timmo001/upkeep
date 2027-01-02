@@ -4634,12 +4634,27 @@ export const layerSql = Layer.effectContext(
 
       if (asked === undefined) return undefined;
 
+      // Sent again when its answer is lost, so each command is asked about once
+      if (
+        report.invocation !== undefined &&
+        !(yield* claimKey(
+          `left-asked:${machine}:${report.group}:${report.invocation}`,
+          row.id,
+        ))
+      )
+        return undefined;
+
       return {
         session: asked.id,
         words: [
-          `- ${row.title} left this on ${name}: ${report.command}`,
+          `- ${row.title} (${row.id}) left this on ${name}: ${report.command}`,
           `  ${facts}`,
-          `  To stop it: upkeep_sessions_stopLeft ${encodeStop({ machine: name, group: report.group, reason: "<why>" })}`,
+          // A worker from before gives no InvocationID, and can't stop one either
+          ...(report.invocation === undefined
+            ? []
+            : [
+                `  To stop it: upkeep_sessions_stopLeft ${encodeStop({ machine: name, group: report.group, invocation: report.invocation, reason: "<why>" })}`,
+              ]),
         ].join("\n"),
       };
     });
@@ -4727,6 +4742,16 @@ export const layerSql = Layer.effectContext(
         )
           continue;
 
+        if (
+          each.group !== undefined &&
+          each.invocation !== undefined &&
+          !(yield* claimKey(
+            `left-long:${input.machine}:${each.group}:${each.invocation}`,
+            theirs.id,
+          ))
+        )
+          continue;
+
         const used =
           each.processor >= 3600 && each.processor < 5400
             ? "an hour"
@@ -4774,7 +4799,11 @@ export const layerSql = Layer.effectContext(
       const done = yield* viaNewerWorker(
         machine.id,
         "stop a left command",
-        (worker) => worker["worker.stopLeft"]({ group: input.group }),
+        (worker) =>
+          worker["worker.stopLeft"]({
+            group: input.group,
+            invocation: input.invocation,
+          }),
       ).pipe(
         Effect.catchTags({
           WorkerOutdated: () =>
@@ -4807,6 +4836,8 @@ export const layerSql = Layer.effectContext(
           coordinator: decodeCoordinatorId(row.owner_coordinator),
           session: decodeSessionId(row.id),
         }),
+        // Two stops of one at once are one stop
+        key: `left-stopped:${machine.id}:${input.group}:${input.invocation}`,
         data: {
           leftRunning: {
             machine: machine.id,

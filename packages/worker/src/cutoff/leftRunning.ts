@@ -6,6 +6,7 @@
  * environment, which holds secrets. A machine without these groups has none,
  * and nothing is said. What's done with each is `judge`'s to say.
  */
+import type { WorkerStopLeft } from "@upkeep/api/channel";
 import { SessionId } from "@upkeep/api/ids";
 import {
   type LeftAnswer,
@@ -328,8 +329,6 @@ const Tracked = Schema.Struct({
   peak: Schema.optionalKey(Schema.Finite),
   /** Set once its working agent has been asked whether it's still needed. */
   asked: Schema.optionalKey(Schema.Boolean),
-  /** It took the name of one watched before, so a stop by that name may mean that one. */
-  replaced: Schema.optionalKey(Schema.Boolean),
   /** What's been reported of it, once each. */
   told: Schema.Array(Schema.String),
 });
@@ -499,7 +498,6 @@ const watch = (
   oc: OpenCode["Service"],
   found: ReadonlyArray<Group>,
   tracked: Map<string, Kept>,
-  replaced: ReadonlySet<string> = new Set(),
 ) =>
   Effect.gen(function* () {
     const strangers = found.filter(
@@ -545,7 +543,6 @@ const watch = (
         ...(owner.persistent !== undefined && {
           persistent: owner.persistent,
         }),
-        ...(replaced.has(group.unit) && { replaced: true }),
         samples: [],
         told: [],
       });
@@ -554,6 +551,17 @@ const watch = (
 
 /** A look and a stop both rewrite the state, one at a time. */
 const lock = Semaphore.makeUnsafe(1);
+
+/** A second stop of a unit waits for the first, then finds it gone. */
+const stops = new Map<string, Semaphore.Semaphore>();
+
+const stopping = (unit: string) => {
+  const one = stops.get(unit) ?? Semaphore.makeUnsafe(1);
+
+  stops.set(unit, one);
+
+  return one;
+};
 
 /** One look at the groups in a slice: whose they are, and what's done with those an ended agent left. */
 export const look = (at: Slices) =>
@@ -599,8 +607,6 @@ export const look = (at: Slices) =>
       tracked.delete(unit);
     };
 
-    const replaced = new Set<string>();
-
     for (const [unit, kept] of tracked) {
       const group = found.find((each) => each.unit === unit);
 
@@ -609,10 +615,8 @@ export const look = (at: Slices) =>
         group?.invocation !== undefined &&
         kept.invocation !== undefined &&
         group.invocation !== kept.invocation
-      ) {
-        replaced.add(unit);
+      )
         ended(unit, kept);
-      }
     }
 
     // What a version before paused or slowed is put back, once
@@ -649,7 +653,16 @@ export const look = (at: Slices) =>
       else tracked.set(unit, Struct.omit(kept, ["paused", "lowered"]));
     }
 
-    yield* watch(oc, found, tracked, replaced);
+    // A version before kept no chain, and the server is asked about all of it
+    for (const [unit, kept] of tracked) {
+      if (kept.chain !== undefined) continue;
+
+      const chain = yield* chainOf(oc, kept.session);
+
+      if (chain !== undefined) tracked.set(unit, { ...kept, chain });
+    }
+
+    yield* watch(oc, found, tracked);
 
     // Headless browsers nothing says the owner of, not yet listed
     const unowned = (yield* Effect.forEach(
@@ -735,12 +748,10 @@ export const look = (at: Slices) =>
         continue;
       }
 
-      const chain = kept.chain ?? (yield* chainOf(oc, kept.session));
+      const chain = kept.chain;
 
       // Only linked, or not known: the user's own, so nothing of it is read
       if (chain === undefined || !startedAll(chain, agents)) continue;
-
-      kept = { ...kept, chain };
 
       if (kept.command === undefined)
         kept = { ...kept, command: yield* textOf(group, undefined) };
@@ -754,6 +765,7 @@ export const look = (at: Slices) =>
         const processor =
           agents.get(top)?.endedAt !== undefined ||
           kept.asked === true ||
+          kept.persistent === true ||
           group.browser
             ? undefined
             : yield* processorOf(group);
@@ -767,6 +779,10 @@ export const look = (at: Slices) =>
             ask: {
               session: decodeSession(top),
               ...(top !== kept.session && { of: decodeSession(kept.session) }),
+              group: unit,
+              ...(kept.invocation !== undefined && {
+                invocation: kept.invocation,
+              }),
               command: kept.command ?? unit,
               processor,
             },
@@ -826,6 +842,11 @@ export const look = (at: Slices) =>
       if (verdict.do === "leave")
         kept = report(unit, kept, "left", verdict.why);
       else if (verdict.do === "ask") {
+        const why =
+          verdict.why === "busy"
+            ? `It has been working for ${limits.busyMinutes} minutes or more.`
+            : "It's listening for others to connect, and has been idle.";
+
         if (!kept.told.includes("asked"))
           asks.push({
             unit,
@@ -833,9 +854,9 @@ export const look = (at: Slices) =>
               unit,
               kept,
               "asked",
-              verdict.why === "busy"
-                ? `It has been working for ${limits.busyMinutes} minutes or more.`
-                : "It's listening for others to connect, and has been idle.",
+              kept.persistent === undefined
+                ? `${why} Whether it was started to go on after its agent can't be told.`
+                : why,
               group.memory,
             ),
           });
@@ -971,7 +992,12 @@ const emptiedWithin = (directory: string, seconds: number) =>
   );
 
 /** Whether a group may be stopped when asked to, and its first signal sent. */
-const termed = (at: Slices, oc: OpenCode["Service"], unit: string) =>
+const termed = (
+  at: Slices,
+  oc: OpenCode["Service"],
+  unit: string,
+  invocation: string,
+) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const sessions = yield* Sessions.Service;
@@ -990,19 +1016,23 @@ const termed = (at: Slices, oc: OpenCode["Service"], unit: string) =>
         };
 
       // One asked for again, its first answer lost on the way
-      return before.told.includes("stopped") &&
+      return before.invocation === invocation &&
+        before.told.includes("stopped") &&
         (yield* emptied(before.directory))
         ? { gone: before }
         : { refused: "It has already ended." };
     }
 
-    if (
-      before !== undefined &&
-      (before.invocation !== group.invocation ||
-        (before.replaced === true && before.told.length === 0))
-    )
+    if (group.invocation !== invocation)
       return {
         refused: "Another command has taken that name since it was reported.",
+      };
+
+    // The look says the old one under its name has ended, and watches this
+    if (before !== undefined && before.invocation !== invocation)
+      return {
+        refused:
+          "Upkeep hasn't looked at that command yet. Ask again in a minute.",
       };
 
     // One that started since the last look isn't watched yet
@@ -1046,12 +1076,15 @@ const termed = (at: Slices, oc: OpenCode["Service"], unit: string) =>
           "It holds what runs dev servers or terminals, or that couldn't be told.",
       };
 
+    // Read while its processes are there to say
+    const text = kept.command ?? (yield* textOf(group, undefined));
+
     if (!(yield* systemctl("kill", "--signal=SIGTERM", unit)))
       return { refused: "systemd didn't take the signal." };
 
     const named: Kept = {
       ...kept,
-      command: kept.command ?? (yield* textOf(group, undefined)),
+      command: text,
       // So no look asks about it, or says it ended by itself
       told: [...kept.told, "asked", "stopped"],
     };
@@ -1067,14 +1100,20 @@ const termed = (at: Slices, oc: OpenCode["Service"], unit: string) =>
   });
 
 /** Stops a command an ended agent left, when asked to: SIGTERM, then SIGKILL a minute later if it's still there. */
-export const stopLeft = (oc: OpenCode["Service"], unit: string, at?: Slices) =>
+export const stopLeft = (
+  oc: OpenCode["Service"],
+  { group: unit, invocation }: WorkerStopLeft,
+  at?: Slices,
+) =>
   Effect.gen(function* () {
     const where = at ?? (yield* slices);
 
     if (where === undefined)
       return { refused: "This machine has no groups to stop commands by." };
 
-    const claim = yield* lock.withPermits(1)(termed(where, oc, unit));
+    const claim = yield* lock.withPermits(1)(
+      termed(where, oc, unit, invocation),
+    );
 
     if ("refused" in claim) return claim;
 
@@ -1096,7 +1135,7 @@ export const stopLeft = (oc: OpenCode["Service"], unit: string, at?: Slices) =>
     return (yield* emptiedWithin(kept.directory, 15))
       ? { ...done, forced: true }
       : { refused: "It's still there after being forced." };
-  });
+  }).pipe(stopping(unit).withPermits(1));
 
 /**
  * Looks once a minute, only in a worker that's a user service: one run by hand
@@ -1208,6 +1247,9 @@ export const leftBy = (
 
       left.push({
         group: group.unit,
+        ...(group.invocation !== undefined && {
+          invocation: group.invocation,
+        }),
         command: yield* textOf(group, owner.command),
         ...(group.since !== undefined && {
           since: DateTime.makeUnsafe(group.since),

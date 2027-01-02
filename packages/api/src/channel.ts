@@ -129,7 +129,10 @@ export interface CatalogRequest extends Schema.Schema.Type<
 export const WorkerSessionRef = Schema.Struct({ session: SessionId });
 
 /** A command an ended agent left, by the name its group goes by on this machine. */
-export const WorkerStopLeft = Schema.Struct({ group: Schema.String });
+export const WorkerStopLeft = Schema.Struct({
+  group: Schema.String,
+  invocation: Schema.String,
+});
 
 export interface WorkerStopLeft extends Schema.Schema.Type<
   typeof WorkerStopLeft

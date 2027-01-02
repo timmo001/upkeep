@@ -283,6 +283,8 @@ export interface EndSession extends Schema.Schema.Type<typeof EndSession> {}
 export const LeftRunning = Schema.Struct({
   /** The group it runs in, such as `agent-command-<pid>-<time>.scope`. */
   group: Schema.String,
+  /** Systemd's InvocationID, which stopping it takes. A worker from before leaves it out. */
+  invocation: Schema.optionalKey(Schema.String),
   /** The machine's name, which the server adds. */
   machine: Schema.optionalKey(Schema.String),
   command: Schema.String,
@@ -298,6 +300,8 @@ export const StopLeft = Schema.Struct({
   /** The machine's name or id. */
   machine: Schema.NonEmptyString,
   group: Schema.NonEmptyString,
+  /** The InvocationID given with the group: a new command under an old name has another. */
+  invocation: Schema.NonEmptyString,
   /** Why, in a few words. */
   reason: Schema.NonEmptyString.check(Schema.isMaxLength(200)),
   /** The session an agent stops it from, which the plugin and the CLI stamp. */
@@ -392,6 +396,9 @@ export const LeftOvers = Schema.Struct({
         processor: Schema.Finite,
         /** The subagent of `session` whose command it is, where it isn't its own. */
         of: Schema.optionalKey(SessionId),
+        /** Which command it is, so it's asked about once. A worker from before leaves both out. */
+        group: Schema.optionalKey(Schema.String),
+        invocation: Schema.optionalKey(Schema.String),
       }),
     ),
   ),

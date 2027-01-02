@@ -112,7 +112,7 @@ const notes: Readonly<Record<string, string>> = {
   "wiki.search":
     "text is what to look for, and is needed; limit is 10 unless set",
   "sessions.stopLeft":
-    "Stops a command an ended agent left running. machine and group are the ones the message about it, or sessions.end, gives; reason is one line of why. Refused for a working agent's. It gets 60 seconds to end before it's forced, and this answers once it's gone",
+    "Stops a command an ended agent left running. machine, group and invocation are the ones the message about it, or sessions.end, gives; reason is one line of why. Refused for a working agent's, and for a newer command under the same name. It gets 60 seconds to end before it's forced, and this answers once it's gone",
   "sessions.start":
     "When every capable machine is full, or at its limit of agents, it returns at once with a waiting session (queued: true, state: 'waiting') and starts it once there's room, as a new session that replaces it. sessions.end cancels it, and wakes follow through once it starts. machine is a wish: with no room there it starts on another machine on the coordinator's list, and hint says where it started and why. Add needs only when it can run nowhere else, for hardware, a service or a checkout on that machine: it waits 20 minutes at most, then starts there anyway. A worktree, or a folder no other machine has had a session in, counts as a checkout need. files takes full paths on this machine: the session gets them on whichever machine it starts on and is told where, so pass the brief and the like there rather than naming a machine because of them. A path that doesn't exist, a folder or an .env file is refused before anything starts",
   "wiki.propose":

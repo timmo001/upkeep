@@ -233,19 +233,22 @@ means it isn't stopped.
 - A server on a TCP port, or a headless browser with a fixed DevTools port, that
   has been idle, an hour after its agents ended.
 
-The coordinator gets one message for all of them found at once, once each.
-Without an answer they stay as they are. A command started to go on after its
-agent is never asked about, and with no live coordinator session it's only in
-the Log. Any other idle command is listed once in the Log with its memory.
+The coordinator gets one message for all of them found at once, once each. It
+names each ended session and its id, and says so where it can't be told whether
+a command was started to go on after its agent. Without an answer they stay as
+they are. A command known to have been started to go on after its agent is never
+asked about, and with no live coordinator session it's only in the Log. Any
+other idle command is listed once in the Log with its memory.
 
 To stop one, an agent calls `sessions.stopLeft` with the machine, the group's
-name and why, as the message or `sessions.end` gives them. The worker only does
-it for a group it watches whose agents have all ended, never for a new one under
-an old name. It gets SIGTERM, then SIGKILL after 60 seconds, and the Log says who
-stopped it and why.
+name, its systemd InvocationID and why, as the message or `sessions.end` gives
+them. The worker only does it for a group it watches whose agents have all
+ended, never for a new one under an old name. It gets SIGTERM, then SIGKILL
+after 60 seconds, and the Log says who stopped it and why.
 
 A command of a working agent that has used an hour of processor is asked about
-once. Without an answer nothing happens.
+once, unless it was started to go on after its agent. Without an answer nothing
+happens.
 
 ## The brief after a compaction
 

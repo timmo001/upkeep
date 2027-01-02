@@ -516,9 +516,9 @@ export const standIns = Layer.effectContext(
             Effect.andThen(Ref.get(stopGate).pipe(Effect.flatten)),
             Effect.as(undefined),
           ),
-        "worker.stopLeft": ({ group }) =>
+        "worker.stopLeft": ({ group, invocation }) =>
           Effect.succeed(
-            group === "mine.scope"
+            group === "mine.scope" && invocation === "mine"
               ? { command: "bun run dev" }
               : { refused: "It has already ended." },
           ),

@@ -1882,13 +1882,15 @@ test("a coordinator is asked once about all its ended agents left, and nothing e
 
       const before = (yield* fixture.delivered).length;
 
-      const answer = yield* sessions.leftOvers({
+      // Sent again when the answer to it is lost
+      const send = sessions.leftOvers({
         machine: first.machine,
         sessions: [],
         reports: [],
         asks: [first, second].map((session, at) => ({
           session: session.id,
           group: `agent-command-${at}.scope`,
+          invocation: `run-${at}`,
           outcome: "asked",
           command: `bun run ${at}`,
           why: "It's listening for others to connect, and has been idle.",
@@ -1896,10 +1898,18 @@ test("a coordinator is asked once about all its ended agents left, and nothing e
         })),
       });
 
+      const answer = yield* send;
+
+      yield* settle;
+
+      const again = yield* send;
+
       yield* settle;
 
       return {
         answer,
+        again,
+        first: first.id,
         coordinator: coordinator.id,
         asked: (yield* fixture.delivered).slice(before),
       };
@@ -1907,20 +1917,23 @@ test("a coordinator is asked once about all its ended agents left, and nothing e
   );
 
   expect(result.answer.asks).toBe(true);
+  expect(result.again.asks).toBe(true);
   expect(result.asked).toHaveLength(1);
   expect(result.asked[0]?.session).toBe(result.coordinator);
 
   const message = result.asked[0]?.message;
 
-  expect(message).toContain("Builder left this on alpha: bun run 0");
-  expect(message).toContain("Reviewer left this on alpha: bun run 1");
+  expect(message).toContain(
+    `Builder (${result.first}) left this on alpha: bun run 0`,
+  );
+  expect(message).toContain("bun run 1");
   expect(message).toContain("It holds 2.0 GB of memory.");
   expect(message).toContain(
-    'upkeep_sessions_stopLeft {"machine":"alpha","group":"agent-command-1.scope","reason":"<why>"}',
+    'upkeep_sessions_stopLeft {"machine":"alpha","group":"agent-command-1.scope","invocation":"run-1","reason":"<why>"}',
   );
 });
 
-test("stopping a left command says what stopped, or plainly why not", async () => {
+test("stopping a left command says what stopped, or plainly why not, and one Log row per stop", async () => {
   const result = await run(
     Effect.gen(function* () {
       const fixture = yield* ready;
@@ -1929,7 +1942,12 @@ test("stopping a left command says what stopped, or plainly why not", async () =
       const stop = (machine: string, group: string) =>
         sessions
           .stopLeft(
-            { machine, group, reason: "Nothing uses it" },
+            {
+              machine,
+              group,
+              invocation: "mine",
+              reason: "Nothing uses it",
+            },
             { by: "agent", name: "General" },
           )
           .pipe(
@@ -1939,23 +1957,35 @@ test("stopping a left command says what stopped, or plainly why not", async () =
           );
 
       const answers = [
-        yield* stop("alpha", "mine.scope"),
+        ...(yield* Effect.all(
+          [stop("alpha", "mine.scope"), stop("alpha", "mine.scope")],
+          { concurrency: 2 },
+        )),
         yield* stop("alpha", "theirs.scope"),
         yield* stop("nowhere", "mine.scope"),
       ];
 
       yield* fixture.connect("alpha", { outdated: true });
 
-      return [...answers, yield* stop("alpha", "mine.scope")];
+      answers.push(yield* stop("alpha", "mine.scope"));
+
+      const rows = (yield* (yield* Log.Service).read({
+        kinds: ["session"],
+        limit: 50,
+      })).entries.filter((entry) => entry.text.startsWith("Stopped by"));
+
+      return { answers, rows: rows.length };
     }),
   );
 
-  expect(result).toEqual([
+  expect(result.answers).toEqual([
+    { command: "bun run dev", forced: false },
     { command: "bun run dev", forced: false },
     "It has already ended.",
     "No machine goes by nowhere.",
     "alpha's worker is an older version that can't do this yet. It updates itself within a few minutes: ask again then.",
   ]);
+  expect(result.rows).toBe(1);
 });
 
 test("only what Upkeep started is said to be, and asked about its long command", async () => {
@@ -1997,7 +2027,8 @@ test("only what Upkeep started is said to be, and asked about its long command",
 
       yield* sessions.end({ session: linked.id });
 
-      const answer = yield* sessions.leftOvers({
+      // Each is sent again when the answer to it is lost
+      const send = sessions.leftOvers({
         machine: own.machine,
         sessions: [own.id, subagent.id, linked.id, child.id],
         reports: [],
@@ -2006,11 +2037,17 @@ test("only what Upkeep started is said to be, and asked about its long command",
           {
             session: own.id,
             of: subagent.id,
+            group: "agent-command-2.scope",
+            invocation: "run-2",
             command: "cargo build",
             processor: 3600,
           },
         ],
       });
+
+      const answer = yield* send;
+
+      yield* send;
 
       return { answer, delivered: yield* (yield* Fixture).delivered };
     }),

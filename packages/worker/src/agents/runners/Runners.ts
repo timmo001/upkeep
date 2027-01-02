@@ -645,8 +645,8 @@ export const layer = Layer.effect(
           guard.settled,
           oc.compact(session).pipe(onSession(session)),
         ),
-      stopLeft: ({ group }) =>
-        stopLeft(oc, group).pipe(
+      stopLeft: (left) =>
+        stopLeft(oc, left).pipe(
           Effect.provideService(FileSystem.FileSystem, fs),
           Effect.provideService(Path.Path, path),
           Effect.provideService(

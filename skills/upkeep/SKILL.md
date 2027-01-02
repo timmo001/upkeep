@@ -29,8 +29,8 @@ a `role`, a `prompt` and a `why`, so the live view shows why it exists, and its
 `upkeep_sessions_transcript`, and see who owns one with
 `upkeep_sessions_ownerOf`. Wake one with `upkeep_sessions_wake`, and end a
 settled one with `upkeep_sessions_end`. What an ended agent leaves running is
-stopped with `upkeep_sessions_stopLeft`: the `machine` and `group` the message
-gives, and a `reason`.
+stopped with `upkeep_sessions_stopLeft`: the `machine`, `group` and
+`invocation` the message gives, and a `reason`.
 
 ## Talk to another coordinator
 
