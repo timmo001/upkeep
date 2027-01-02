@@ -294,6 +294,7 @@ const startWorker = async (app: App, machine: MachineId) => {
               checkouts: {
                 mirrors: `${dir}/git`,
                 worktrees: `${dir}/worktrees`,
+                remote: `file://${app.folder}/origins/{repo}.git`,
               },
             }),
           ),

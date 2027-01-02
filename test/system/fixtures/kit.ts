@@ -271,7 +271,12 @@ const startWorker = async (
         config,
         JSON.stringify({
           tools,
-          checkouts: { mirrors: `${dir}/git`, worktrees: `${dir}/worktrees` },
+          checkouts: {
+            mirrors: `${dir}/git`,
+            worktrees: `${dir}/worktrees`,
+            // Never github.com, which is where a checkout clones from by default
+            remote: `file://${app.folder}/origins/{repo}.git`,
+          },
         }),
       );
 

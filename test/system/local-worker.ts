@@ -6,9 +6,9 @@
  * what those reach comes from the environment the suite gives it: OpenCode's
  * registration under its own `XDG_STATE_HOME`, pointing at the suite's
  * stand-in, and a `plannotator` or `gh` on its `PATH` that answer for the
- * suite. When the suite gives a GitHub stand-in, every request for GitHub's
- * API goes there instead. Nothing here reaches the machine's own OpenCode,
- * Inbox or GitHub. It stops by itself once the suite's process is gone, so a
+ * suite. Every request for GitHub's API goes to the suite's GitHub stand-in,
+ * and is refused when it gives none. Nothing here reaches the machine's own
+ * OpenCode, Inbox or GitHub. It stops by itself once the suite's process is gone, so a
  * suite that is killed leaves no worker behind.
  *
  * Arguments: server URL, machine, token secret, config path, suite's pid,
@@ -18,7 +18,12 @@ import { BunRuntime } from "@effect/platform-bun";
 import { MachineId } from "@upkeep/api/ids";
 import * as Runtime from "@upkeep/worker/runtime/Runtime";
 import { Effect, Layer, Redacted, Schedule, Schema } from "effect";
-import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
+import {
+  FetchHttpClient,
+  HttpClient,
+  HttpClientError,
+  HttpClientRequest,
+} from "effect/http";
 
 const [
   server = "",
@@ -48,21 +53,33 @@ const orphaned = suiteAlive.pipe(
 
 const githubApi = /^https:\/\/api\.github\.com(?=\/|$)/;
 
-/** Fetch, with GitHub's API answered by the stand-in when there is one. */
-const http =
-  github === ""
-    ? FetchHttpClient.layer
-    : Layer.effect(
-        HttpClient.HttpClient,
-        Effect.map(HttpClient.HttpClient, (client) =>
-          HttpClient.mapRequest(client, (request) =>
-            HttpClientRequest.setUrl(
-              request,
-              request.url.replace(githubApi, github),
-            ),
-          ),
+const refused = (request: HttpClientRequest.HttpClientRequest) =>
+  new HttpClientError.HttpClientError({
+    reason: new HttpClientError.TransportError({
+      request,
+      description:
+        "refused: this suite gave its worker no GitHub stand-in, and no suite may reach the real GitHub",
+    }),
+  });
+
+/** Fetch, with GitHub's API answered by the stand-in, and refused without one. */
+const http = Layer.effect(
+  HttpClient.HttpClient,
+  Effect.map(HttpClient.HttpClient, (client) =>
+    HttpClient.mapRequestEffect(client, (request) => {
+      if (!githubApi.test(request.url)) return Effect.succeed(request);
+
+      if (github === "") return Effect.fail(refused(request));
+
+      return Effect.succeed(
+        HttpClientRequest.setUrl(
+          request,
+          request.url.replace(githubApi, github),
         ),
-      ).pipe(Layer.provide(FetchHttpClient.layer));
+      );
+    }),
+  ),
+).pipe(Layer.provide(FetchHttpClient.layer));
 
 Runtime.layer({
   server,
