@@ -39,6 +39,7 @@ import type { HeldId } from "@upkeep/api/ids";
 import { SessionId } from "@upkeep/api/ids";
 import {
   type Held,
+  noAnswer,
   type PermissionCall,
   replyFor,
   type ReviewDetail,
@@ -175,6 +176,9 @@ interface Hold {
 
 /** What a denied agent is told, so it leaves that step out and finishes its turn. */
 const denied = (answer: Held["answer"]) => {
+  // Upkeep's own words say it all
+  if (answer?.standing === noAnswer) return answer.text;
+
   const who = answer?.decidedBy === undefined ? "The user" : "Your coordinator";
   const words = answer?.text?.trim();
 

@@ -118,8 +118,14 @@ export const Answer = Schema.Struct({
 
 export interface Answer extends Schema.Schema.Type<typeof Answer> {}
 
-/** The words every surface shows for an agent's answer, or one a session recorded, or nothing for any other. */
+/** The `standing` of a permission denied because no coordinator answered it in time: Upkeep's rule, never the user's answer. */
+export const noAnswer = "no-answer";
+
+/** The words every surface shows for an agent's answer, one a session recorded or one nobody gave, or nothing for any other. */
 export const recordedLine = (answer: Answer | undefined) => {
+  if (answer?.standing === noAnswer)
+    return "Denied, as no coordinator answered in time";
+
   if (answer?.decidedBy !== undefined)
     return `Answered by the agent ${answer.decidedBy.name}`;
 

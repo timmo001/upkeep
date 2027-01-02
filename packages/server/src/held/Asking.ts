@@ -1,6 +1,7 @@
 /**
- * Who a permission is asked of, and when: a coordinator first, then the user.
- * The server's own side of `held`, provided by its layer.
+ * Who a permission is asked of, and for how long: a coordinator, which may
+ * pass on only what no coordinator can allow. The server's own side of `held`,
+ * provided by its layer.
  */
 import type {
   Held,
@@ -12,8 +13,8 @@ import type { CoordinatorId, HeldId, SessionId } from "@upkeep/api/ids";
 import { Context, Duration, type Effect } from "effect";
 import type { make as makeRecords } from "./records.ts";
 
-/** How long a coordinator has a permission before the user does. */
-export const coordinatorTime = Duration.minutes(5);
+/** How long a coordinator has a permission before it's denied. */
+export const coordinatorTime = Duration.minutes(15);
 
 /** The wait before the first look for permissions whose time is up, and after a failed one. */
 export const retryAfter = Duration.seconds(10);
@@ -21,7 +22,7 @@ export const retryAfter = Duration.seconds(10);
 export class Asking extends Context.Service<
   Asking,
   {
-    /** Holds an item, giving a permission to `first` when the user isn't asked at once. */
+    /** Holds an item, giving a permission to `first`, or to General with no record of it; a pull request's own card stays the user's. */
     readonly hold: (
       input: NewHeld,
       first: CoordinatorId | undefined,

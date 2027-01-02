@@ -433,7 +433,9 @@ on with the rest of its turn. Until then it isn't yours: there's no card in
 Decisions or a chat, no count, no "permission" label and no notification. The
 chat it belongs to has one line, "General is answering a permission", which
 shows the card, with who has it and until when, if you want to answer it now.
-After 5 minutes it comes to you, saying why. The server decides when, not the
+With no answer in 15 minutes it's denied, never passed to you: the agent is
+told nobody answered, to leave that step out, carry on and tell its
+coordinator. The server decides when, not the
 clock of the device you're looking at.
 
 Three kinds no coordinator can allow, however they're asked, and the server

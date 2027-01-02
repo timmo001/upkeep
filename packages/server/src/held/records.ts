@@ -5,6 +5,7 @@
  */
 import {
   type Answer,
+  noAnswer,
   type PermissionContext,
   type PermissionEnding,
   PermissionRecord,
@@ -240,7 +241,8 @@ export const endingOf = (
     ...(session !== undefined && { answeredIn: session }),
     ...(card.scope !== undefined && { scope: card.scope }),
     ...(card.note !== undefined && { note: card.note }),
-    ...(card.standing !== undefined && { standing: card.standing }),
+    ...(card.standing !== undefined &&
+      card.standing !== noAnswer && { standing: card.standing }),
   };
 };
 

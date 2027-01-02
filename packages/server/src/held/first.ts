@@ -1,7 +1,8 @@
 /**
- * Who's asked about a permission: a coordinator first, then the user. Which
- * coordinator that is, what an agent may say, and the third of a kind going to
- * whoever looks after the rules.
+ * Who's asked about a permission: a coordinator, never the user unless it
+ * passes on what no coordinator can allow. Which coordinator that is, what an
+ * agent may say, and the third of a kind going to whoever looks after the
+ * rules.
  */
 import {
   generalCoordinator,

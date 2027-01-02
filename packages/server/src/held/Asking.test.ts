@@ -1,10 +1,10 @@
 /**
- * Who a permission is asked of: the 5 minutes a coordinator has it, kept
+ * Who a permission is asked of: the 15 minutes a coordinator has it, kept
  * across a restart, the card a request on the user's list gets, and the third
  * of a kind in a week.
  */
 import { expect, test } from "bun:test";
-import type { NewHeld } from "@upkeep/api/held/Schema";
+import { type NewHeld, recordedLine } from "@upkeep/api/held/Schema";
 import { Service } from "@upkeep/api/held/Service";
 import { CoordinatorId, MachineId, SessionId } from "@upkeep/api/ids";
 import { Effect, Layer, Struct } from "effect";
@@ -54,7 +54,7 @@ const run = <A, E>(
     body.pipe(Effect.provide(beneath()), Effect.provide(TestClock.layer())),
   );
 
-test("a permission a coordinator has goes to the user after 5 minutes, counted across a restart, and only once", async () => {
+test("a permission no coordinator answers is denied after 15 minutes, never the user's, counted across a restart and only once", async () => {
   const result = await run(
     Effect.gen(function* () {
       const held = yield* server(
@@ -63,7 +63,7 @@ test("a permission a coordinator has goes to the user after 5 minutes, counted a
 
           const item = yield* (yield* Asking).hold(permission(false), upkeep);
 
-          yield* TestClock.adjust("3 minutes");
+          yield* TestClock.adjust("10 minutes");
 
           return item;
         }),
@@ -74,7 +74,7 @@ test("a permission a coordinator has goes to the user after 5 minutes, counted a
           const service = yield* Service;
           const read = service.get({ held: held.id });
 
-          yield* TestClock.adjust("1 minute");
+          yield* TestClock.adjust("4 minutes");
           const before = yield* read;
 
           yield* TestClock.adjust("70 seconds");
@@ -90,9 +90,14 @@ test("a permission a coordinator has goes to the user after 5 minutes, counted a
 
   expect(result.held.withCoordinator?.coordinator).toBe(upkeep);
   expect(result.before.withCoordinator).toEqual(result.held.withCoordinator);
-  expect(result.after.withCoordinator).toBeUndefined();
-  expect(result.after.passedOn?.reason).toBe(
-    "The coordinator didn't answer within 5 minutes.",
+  expect(result.after.state).toBe("answered");
+  expect(result.after.passedOn).toBeUndefined();
+  expect(result.after.answer?.choice).toBe("deny");
+  expect(result.after.answer?.text).toContain(
+    "Nobody answered this within 15 minutes",
+  );
+  expect(recordedLine(result.after.answer)).toBe(
+    "Denied, as no coordinator answered in time",
   );
   expect(result.again).toBeUndefined();
 });

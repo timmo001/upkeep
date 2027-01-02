@@ -7866,7 +7866,7 @@ export const layerSql = Layer.effectContext(
               `Session ${item.about.session ?? "unknown"}${item.about.work === undefined ? "" : `, ${item.about.work}`}${asked.repository === undefined ? "" : `, ${asked.repository}`} on ${asked.machine}. ${asked.sentence}.`,
               fenced(asked.code, asked.language),
             ]),
-        `Yours to answer until ${DateTime.formatIso(until)}, then the user's, with upkeep_held_answer and note { verdict, rule?, why }. Allow it once (choice allow-once) only if it's correct and safe. Otherwise deny it (choice deny) and say in text what to do instead: a denial is better than asking the user. You can't give a lasting answer.`,
+        `Yours to answer until ${DateTime.formatIso(until)}, then it's denied, with upkeep_held_answer and note { verdict, rule?, why }. Allow it once (choice allow-once) only if it's correct and safe. Otherwise deny it (choice deny) and say in text what to do instead: a denial is better than asking the user. You can't give a lasting answer.`,
         barred
           ? "You can't allow this one: it could bring Home Assistant down, restart or power off a machine, or post in the user's name. Deny it, or pass it on with upkeep_held_escalate and a reason only if the user asked for that very thing."
           : "This one isn't passed on: allow it or deny it.",

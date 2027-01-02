@@ -4443,7 +4443,7 @@ test("a permission wakes the coordinator that has it at once, one wake each with
   expect(result.woken[1]).toContain(result.second.id);
 });
 
-test("after a coordinator starts fresh only its new session speaks for it, and a request waiting over the switch still goes to the user in 5 minutes", async () => {
+test("after a coordinator starts fresh only its new session speaks for it, and a request waiting over the switch is still denied in 15 minutes", async () => {
   const result = await run(
     Effect.gen(function* () {
       yield* ready;
@@ -4472,7 +4472,7 @@ test("after a coordinator starts fresh only its new session speaks for it, and a
         fresh: yield* speaks(fresh.id),
       };
 
-      yield* TestClock.adjust("6 minutes");
+      yield* TestClock.adjust("16 minutes");
       yield* settle;
 
       return {
@@ -4485,11 +4485,9 @@ test("after a coordinator starts fresh only its new session speaks for it, and a
 
   expect(result.before).toBe(true);
   expect(result.after).toEqual({ old: false, fresh: true });
-  expect(result.waited.state).toBe("open");
-  expect(result.waited.withCoordinator).toBeUndefined();
-  expect(result.waited.passedOn?.reason).toBe(
-    "The coordinator didn't answer within 5 minutes.",
-  );
+  expect(result.waited.state).toBe("answered");
+  expect(result.waited.answer?.choice).toBe("deny");
+  expect(result.waited.passedOn).toBeUndefined();
 });
 
 test("a permission no coordinator can be woken for waits with its coordinator, not the user", async () => {

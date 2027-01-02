@@ -23,6 +23,7 @@ import {
   Held,
   pulledBackLine,
   recordedLine,
+  noAnswer,
   PermissionContext,
   ReviewDetail,
   PullOutcome,
@@ -1595,16 +1596,44 @@ export const layerSql = Layer.effectContext(
           AND with_coordinator IS NOT NULL RETURNING *`,
       );
 
+    /** Denies one no coordinator answered: it's never passed to the user. */
+    const denyUnanswered = Effect.fnUntraced(function* (held: HeldId) {
+      const at = yield* DateTime.now;
+
+      const answer = encodeAnswer({
+        choice: "deny",
+        text: `Nobody answered this within ${Duration.toMinutes(coordinatorTime)} minutes, so it's denied. Leave that step out, carry on with the rest of your task, and tell your coordinator.`,
+        // Any source but OpenCode's own, so the worker replies to the prompt
+        from: "cli",
+        standing: noAnswer,
+        at,
+      });
+
+      const denied = yield* moved(
+        sql<Row>`UPDATE held SET state = 'answered',
+          answer = ${JSON.stringify(answer)},
+          settled_at = ${DateTime.formatIso(at)},
+          with_coordinator = NULL, ask_user_at = NULL
+          WHERE id = ${held} AND state = 'open'
+          AND with_coordinator IS NOT NULL RETURNING *`,
+      );
+
+      if (denied !== undefined)
+        yield* note(
+          denied,
+          `${denied.title}: ${recordedLine(denied.answer) ?? ""}`,
+          {
+            notable: true,
+          },
+        );
+    });
+
     // The time is kept in the row, so a restart neither loses it nor starts it again
-    const passOnLate = Effect.gen(function* () {
+    const denyLate = Effect.gen(function* () {
       const late = yield* sql<{ readonly id: string }>`SELECT id FROM held
         WHERE state = 'open' AND ask_user_at <= ${DateTime.formatIso(yield* DateTime.now)}`;
 
-      for (const { id } of late)
-        yield* passOn(
-          decodeId(id),
-          `The coordinator didn't answer within ${Duration.toMinutes(coordinatorTime)} minutes.`,
-        );
+      for (const { id } of late) yield* denyUnanswered(decodeId(id));
 
       // Each has the same time, so none held from now on is due before these
       const [next] = yield* sql<{
@@ -1621,10 +1650,9 @@ export const layerSql = Layer.effectContext(
       );
     }).pipe(
       Effect.catchCause((cause) =>
-        Effect.logError(
-          "Passing permissions on to the user failed",
-          cause,
-        ).pipe(Effect.andThen(Effect.sleep(retryAfter))),
+        Effect.logError("Denying unanswered permissions failed", cause).pipe(
+          Effect.andThen(Effect.sleep(retryAfter)),
+        ),
       ),
     );
 
@@ -1690,7 +1718,7 @@ export const layerSql = Layer.effectContext(
     // Waits first, so the Inbox and the notifications are listening by then
     yield* Effect.sleep(retryAfter).pipe(
       Effect.andThen(bringIntoLine),
-      Effect.andThen(Effect.forever(passOnLate)),
+      Effect.andThen(Effect.forever(denyLate)),
       Effect.forkScoped,
     );
 
