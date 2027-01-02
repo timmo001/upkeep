@@ -44,7 +44,7 @@ import { explainedFiles } from "../review/code.ts";
 import { unified, wholePage } from "../review/diff.ts";
 import { checkedOf, Sheet, valueOf } from "../search/sheet.ts";
 import { movingContext } from "../shell/moves.ts";
-import { named, namedStyles } from "../shell/mark-element.ts";
+import { withMark } from "../shell/mark-element.ts";
 import { markFor, marksContext } from "../shell/marks.ts";
 import type { Remote } from "../shell/remote.ts";
 import { pullStyles } from "./styles.ts";
@@ -127,7 +127,7 @@ export class Pull extends Sheet {
     failure: { state: true },
   };
 
-  static override readonly styles = [pullStyles, namedStyles];
+  static override readonly styles = pullStyles;
 
   declare held: HeldId;
   declare private read: Read | "loading" | "failed";
@@ -463,7 +463,7 @@ export class Pull extends Sheet {
             : html`<gw-chip size="xs" tone="warning">Asked again</gw-chip>`
         }
         <span
-          >${named(
+          >${withMark(
             markFor(
               this.marks.value,
               item.coordinator,
@@ -480,7 +480,7 @@ export class Pull extends Sheet {
   }
 
   private repoNamed(repo: string) {
-    return named(markFor(this.marks.value, repo, repo), repo);
+    return withMark(markFor(this.marks.value, repo, repo), repo);
   }
 
   private headFacts(card: PullCard) {

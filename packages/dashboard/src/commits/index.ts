@@ -25,6 +25,9 @@ import type { Commit, CommitRange } from "@upkeep/api/sidebar";
 import { ContextConsumer } from "@lit/context";
 import { inOrder } from "../shell/order.ts";
 import { homeContext } from "../shell/home.ts";
+import { withMark } from "../shell/mark-element.ts";
+import { markFor, marksContext } from "../shell/marks.ts";
+import type { MarkData } from "@timmo001/groundwork-ui/mark.ts";
 import "@timmo001/groundwork-ui/define/gw-alert.ts";
 import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-chip.ts";
@@ -90,7 +93,9 @@ const keepSinceInAddress = (since: number | undefined) => {
   history.replaceState(history.state, "", url);
 };
 
-const options = (list: ReadonlyArray<{ value: string; label: string }>) => list;
+const options = (
+  list: ReadonlyArray<{ value: string; label: string; mark?: MarkData }>,
+) => list;
 
 export class CommitsSheet extends Sheet {
   static override readonly properties = {
@@ -173,6 +178,10 @@ export class CommitsSheet extends Sheet {
   declare private paging: boolean;
   declare private error: string | undefined;
 
+  private readonly marks = new ContextConsumer(this, {
+    context: marksContext,
+    subscribe: true,
+  });
   private readonly homeCoordinator = new ContextConsumer(this, {
     context: homeContext,
     subscribe: true,
@@ -464,6 +473,7 @@ export class CommitsSheet extends Sheet {
             (found) => ({
               value: found.id,
               label: found.name,
+              mark: markFor(this.marks.value, found.id, found.name),
             }),
           ),
         ])}
@@ -487,6 +497,7 @@ export class CommitsSheet extends Sheet {
             .map((repo) => ({
               value: repo,
               label: repo,
+              mark: markFor(this.marks.value, repo, repo),
             })),
         ])}
         @change=${(event: Event) => this.chooseRepo(event)}
@@ -540,7 +551,16 @@ export class CommitsSheet extends Sheet {
       >
       <div class="meta">
         <span class="mono">${commit.sha.slice(0, 7)}</span>
-        ${named ? html`<span>${commit.repo}</span>` : nothing}
+        ${
+          named
+            ? html`<span
+                >${withMark(
+                  markFor(this.marks.value, commit.repo, commit.repo),
+                  commit.repo,
+                )}</span
+              >`
+            : nothing
+        }
         <span>${commit.author}</span>
         <span title=${new Date(commit.at).toLocaleString()}
           >${timeText(commit.at, now)}</span
@@ -680,6 +700,7 @@ export class CommitsSheet extends Sheet {
       state: this.details.get(picked) ?? { kind: "loading" },
       now,
       back: this.md.backButton("Back to the commits"),
+      marks: this.marks.value,
       onPick: (commit) => this.md.pick(keyOf(commit)),
       onRetry: () => void this.readPicked(picked),
     });

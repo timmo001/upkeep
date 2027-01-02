@@ -95,6 +95,8 @@ import { copy } from "../sessions/actions.ts";
 import { stateWords } from "../sessions/nav.ts";
 import { sheetActionsContext } from "../shell/contexts.ts";
 import { homeContext } from "../shell/home.ts";
+import { withMark } from "../shell/mark-element.ts";
+import { type Marks, markFor, marksContext } from "../shell/marks.ts";
 import { itemLink } from "../shell/item-link.ts";
 import { MasterDetail, masterDetailStyles } from "../shell/master-detail.ts";
 import { type Home, inOrder } from "../shell/order.ts";
@@ -361,6 +363,10 @@ export class WorkSheet extends Sheet {
     { readonly kind: LinkKind; readonly text: string }
   >;
 
+  private readonly marks = new ContextConsumer(this, {
+    context: marksContext,
+    subscribe: true,
+  });
   private readonly homeCoordinator = new ContextConsumer(this, {
     context: homeContext,
     subscribe: true,
@@ -402,12 +408,13 @@ export class WorkSheet extends Sheet {
       ),
   );
 
-  /** The table's rows, again when the queue changes, the time they say does or a coordinator is named. */
+  /** The table's rows, again when the queue changes, the time they say does or a coordinator is named or marked. */
   private readonly tabled = memoised(
     (
       rows: ReadonlyArray<Row>,
       _tick: number,
       _coordinators: ReadonlyArray<Coordinator>,
+      _marks: Marks | undefined,
     ) => ({
       rows: rowsOf(rows, (id) => this.nameOf(id)),
       entries: new Map(rows.map((row) => [String(row.work.id), row])),
@@ -442,6 +449,7 @@ export class WorkSheet extends Sheet {
       entry: (row) => this.entries.get(String(row["id"])),
       now: () => Date.now(),
       nameOf: (id) => this.nameOf(id),
+      marks: () => this.marks.value,
     },
     (rows, shown) => this.oldestOf(rows, shown),
   );
@@ -1502,14 +1510,20 @@ export class WorkSheet extends Sheet {
         }
       </div>
       <p class="quiet ident" data-ident>
-        ${[
+        ${withMark(
+          markFor(
+            this.marks.value,
+            work.coordinator,
+            this.nameOf(work.coordinator),
+          ),
           this.nameOf(work.coordinator),
-          work.kind,
-          work.stage ?? "no stage",
-          stateLabel[work.state],
-          ...work.repos,
-          work.id,
-        ].join(" · ")}
+        )}
+        · ${work.kind} · ${work.stage ?? "no stage"} ·
+        ${stateLabel[work.state]}${work.repos.map(
+          (repo) =>
+            html` · ${withMark(markFor(this.marks.value, repo, repo), repo)}`,
+        )}
+        · ${work.id}
       </p>
       <div class="actions">
         ${
@@ -1839,6 +1853,7 @@ export class WorkSheet extends Sheet {
       rows,
       Math.floor(now / 15_000),
       this.coordinators,
+      this.marks.value,
     );
 
     this.entries = table.entries;

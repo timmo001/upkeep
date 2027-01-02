@@ -14,6 +14,8 @@ import type { CommitCompare, CommitDetail } from "@upkeep/api/sidebar";
 import { css, html, nothing, type TemplateResult } from "lit";
 import { keyed } from "lit/directives/keyed.js";
 import { openOutside } from "../android-app.ts";
+import { withMark } from "../shell/mark-element.ts";
+import { type Marks, markFor } from "../shell/marks.ts";
 import "../diff/index.ts";
 import { phGithubLogo } from "../icons.ts";
 import {
@@ -197,6 +199,8 @@ export const commitDetail = (options: {
   readonly back: TemplateResult | typeof nothing;
   readonly onPick: (commit: CommitRef) => void;
   readonly onRetry: () => void;
+  /** For the repository's mark beside its name. */
+  readonly marks: Marks | undefined;
 }) => {
   const { picked, state } = options;
 
@@ -212,7 +216,10 @@ export const commitDetail = (options: {
               : `${shortRef(picked.base)}...${shortRef(picked.head)}`
           }</code
         >
-        ${picked.repo}</span
+        ${withMark(
+          markFor(options.marks, picked.repo, picked.repo),
+          picked.repo,
+        )}</span
       >
       <gw-button
         size="small"

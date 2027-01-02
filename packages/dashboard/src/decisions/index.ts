@@ -79,7 +79,7 @@ import { followLink } from "./links.ts";
 import { Roster } from "./roster.ts";
 import { placeOf } from "../shell/order.ts";
 import { homeContext } from "../shell/home.ts";
-import { named, namedStyles } from "../shell/mark-element.ts";
+import { withMark } from "../shell/mark-element.ts";
 import { markFor, marksContext } from "../shell/marks.ts";
 import {
   ageText,
@@ -139,7 +139,6 @@ export class Decisions extends Sheet implements AnswerHost {
 
   static override readonly styles = [
     sheetStyles,
-    namedStyles,
     css`
       :host {
         display: flex;
@@ -906,7 +905,7 @@ export class Decisions extends Sheet implements AnswerHost {
       <div class="meta">
         <gw-chip size="xs">${chipOf(entry)}</gw-chip>
         <span
-          >${named(
+          >${withMark(
             markFor(this.marks.value, coordinatorOf(entry), name),
             name,
           )}</span
@@ -1158,7 +1157,7 @@ export class Decisions extends Sheet implements AnswerHost {
         <gw-chip size="small">${kindLabel[item.kind]}</gw-chip>
         <gw-chip size="small" tone="neutral">Closed</gw-chip>
         <span
-          >${named(
+          >${withMark(
             markFor(
               this.marks.value,
               item.coordinator,

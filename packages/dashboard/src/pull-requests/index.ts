@@ -136,7 +136,7 @@ import {
 import "../diff/index.ts";
 import { type Choices, choicesFor, generalOnly, send } from "./ask.ts";
 import { homeContext } from "../shell/home.ts";
-import { named, namedStyles } from "../shell/mark-element.ts";
+import { withMark } from "../shell/mark-element.ts";
 import { markFor, marksContext } from "../shell/marks.ts";
 import { defaultAsk, messageOf } from "./brief.ts";
 import {
@@ -410,7 +410,6 @@ export class UpkeepPullRequests extends LitElement {
     rowStyles,
     detailStyles,
     shepherdStyles,
-    namedStyles,
     css`
       :host {
         --gw-section-gap: 0;
@@ -2033,7 +2032,7 @@ export class UpkeepPullRequests extends LitElement {
         >${
           // Filtered to one repository, every row would have the same mark
           this.repo === undefined
-            ? named(markFor(this.marks.value, item.repo, short), short)
+            ? withMark(markFor(this.marks.value, item.repo, short), short)
             : short
         }</strong
       ><span class="visually-hidden">${item.repo}</span> ${number}</span

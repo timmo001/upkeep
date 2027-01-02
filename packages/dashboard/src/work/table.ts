@@ -14,6 +14,8 @@ import type { CoordinatorId } from "@upkeep/api/ids";
 import { groups, type Row } from "@upkeep/api/work/Queue";
 import { DateTime } from "effect";
 import { html, nothing } from "lit";
+import { withMark } from "../shell/mark-element.ts";
+import { type Marks, markFor } from "../shell/marks.ts";
 import { phChatCircle } from "../icons.ts";
 import { since } from "../live/support.ts";
 import { cut, drawn, line, named } from "../shell/table.ts";
@@ -32,6 +34,7 @@ export interface Cells {
   readonly entry: (row: TableRow) => Row | undefined;
   readonly now: () => number;
   readonly nameOf: (id: CoordinatorId) => string;
+  readonly marks: () => Marks | undefined;
 }
 
 export const rowsOf = (
@@ -160,9 +163,14 @@ export const columnsOf = (
       const workers = onIt(row);
 
       return html`<span style=${quiet}
-        >${cells.nameOf(row.work.coordinator)}${
-          workers === "" ? "" : ` · ${workers}`
-        }</span
+        >${withMark(
+          markFor(
+            cells.marks(),
+            row.work.coordinator,
+            cells.nameOf(row.work.coordinator),
+          ),
+          cells.nameOf(row.work.coordinator),
+        )}${workers === "" ? "" : ` · ${workers}`}</span
       >`;
     }),
   },
