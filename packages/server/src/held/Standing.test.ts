@@ -223,7 +223,36 @@ test("a card says why it's the user's alone, whatever the worker says", async ()
       shell("curl -X POST http://ha:8123/api/services/homeassistant/restart"),
     ],
     ["machine", shell("sudo reboot")],
-    ["stops", shell("mise run stop")],
+    // Only can't be told, or only named for it: a coordinator is asked first
+    [undefined, shell("mise run stop")],
+    [undefined, shell("ssh $=S $H 'mkdir -p ~/.cache/scratch/desktop'")],
+    [undefined, shell("ssh $=S $H 'bash -s' < /tmp/desk.sh")],
+    [
+      undefined,
+      shell(
+        "ssh -o BatchMode=yes me@desktop.local 'export XDG_RUNTIME_DIR=/run/user/1000; systemctl --user show hypridle'",
+      ),
+    ],
+    [undefined, shell("uv venv --clear --python 3.14 $tools/ha-2026.12.4")],
+    [
+      undefined,
+      shell("uv pip install --quiet --python $py homeassistant==2026.12.4"),
+    ],
+    [
+      undefined,
+      shell("$py scripts/demo/requirements.py frontend template hassio camera"),
+    ],
+    [
+      undefined,
+      shell(
+        'nice "$B" --screenshot=/tmp/page.png "file://$HOME/notes/ha-home-notes/page/index.html"',
+      ),
+    ],
+    // What plainly goes down stays yours, through SSH too
+    ["home-assistant", shell("ssh $=S $H 'ha core restart'")],
+    ["home-assistant", shell("ssh $H 'docker restart homeassistant'")],
+    ["stops", shell("cd /config && docker compose down")],
+    ["machine", shell("ssh $H 'sudo systemctl poweroff'")],
     // Marked by OpenCode's side: its list, unless what it is says more
     ["listed", marked("home-assistant_diagnostics__get_diagnostics")],
     ["listed", marked("home-assistant_config__reload_config_entry")],
@@ -233,7 +262,7 @@ test("a card says why it's the user's alone, whatever the worker says", async ()
       shell("ha-bridge homeassistant restart", { required: true }),
     ],
     ["machine", shell("sudo reboot", { required: true })],
-    ["stops", shell("mise run stop", { required: true })],
+    ["listed", shell("mise run stop", { required: true })],
     ["comment", shell("gh pr comment 1 --body hi", { required: true })],
   ];
 

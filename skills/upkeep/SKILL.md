@@ -70,8 +70,9 @@ prompt is different: Upkeep wakes its coordinator with the item's id, and that
 answer is the coordinator's own, `allow-once` or `deny` with a `note`
 (`verdict`: `none`, `fix-rule`, `use-tool` or `new-allow`; the `rule`; `why`).
 Pass on what you can't settle with `upkeep_held_escalate` and a reason. A
-request that's the user's alone (on their list, anything that could bring down
-Home Assistant, a comment, reply or review, or opening or editing a pull request) is never yours;
+request that's the user's alone (on their list, anything that plainly restarts,
+stops, updates or restores Home Assistant or reboots a machine, a comment, reply or review, or opening or editing a pull request) is never yours. One that only
+can't be told, such as a command over SSH to a host in a variable, comes to you: read the whole command, and pass it on if it would do one of those;
 a plain reload of one integration, or of one kind of Home Assistant's own config,
 by a tool or `ha-bridge`, doesn't bring it down, though a reload by `curl`, or a
 shell line that does anything more than that reload, is still the user's. Nor is a lasting answer: only the

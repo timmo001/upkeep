@@ -435,12 +435,16 @@ The server decides when, not the clock of the device you're looking at.
 General's own requests come straight to you.
 
 Some requests are yours alone, however they're asked: one on your always-ask
-list (one OpenCode marks as required), anything that could bring down Home
-Assistant, whether by a command, a tool or an MCP server, a comment, reply or
-review posted as you or the bot, a close with a comment included, and opening or
-editing a pull request. Issues aren't comments. The server decides
-from the whole request, and when it can't tell, it's yours. A call that plainly
-names something harmless, such as `light.turn_on`, still goes to a coordinator.
+list (one OpenCode marks as required), anything that plainly restarts, stops,
+updates or restores Home Assistant, whether by a command, a tool or an MCP
+server, a reboot or power off of a machine, a comment, reply or review posted as
+you or the bot, a close with a comment included, and opening or editing a pull
+request. Issues aren't comments. The server decides from the whole request. Where
+it only can't tell, such as a command sent over SSH to a host held in a variable,
+or a package or folder that just has Home Assistant's name in its own, a
+coordinator is asked first and can pass it on. No answer to one of those lasts. A
+call that plainly names something harmless, such as `light.turn_on`, goes to a
+coordinator too.
 So does a plain reload: one integration by its entry or entity, or one of
 Home Assistant's own, such as `automation.reload`, asked by a tool or by the
 bridge's command. In a shell it counts only when the whole line is one

@@ -8,6 +8,7 @@ import { Option, Predicate, Schema } from "effect";
 
 import type { TheirReason } from "./Schema.ts";
 import {
+  basename,
   commandsOf,
   onlySets,
   programOf,
@@ -382,7 +383,7 @@ const hasPowerWord = (words: ReadonlyArray<string>) =>
   words.some(
     (word, at) =>
       powerWords.has(word) ||
-      (word === "init" && /^[06]$/.test(words[at + 1] ?? "")),
+      (/^(?:tel)?init$/.test(word) && /^[06]$/.test(words[at + 1] ?? "")),
   );
 
 /** Words for what stops something, or changes it under itself. */
@@ -2129,10 +2130,99 @@ const downReason = ({
   return hasPowerWord(wordsIn(said)) ? "machine" : "stops";
 };
 
+/** A version of a package asked for, such as `homeassistant==2026.1`. */
+const pinned = /^[\w.[\]-]+(?:==|>=|<=|~=|!=)[\w.*+!-]+$/;
+
+/** A script by its path, whose arguments are its own. */
+const scriptFile = /\/[^/]*\.(?:py|[cm]?[jt]s|sh)$/;
+
+/** Programs whose arguments are files. */
+const filePrograms =
+  /^(?:rm|rmdir|mkdir|touch|cp|mv|ln|ls|cat|chmod|chown|stat|du)$/;
+
+/** Home Assistant's own programs, by whatever path they're run. */
+const homeAssistantPrograms =
+  /^(?:ha|hass|hassio|haos|ha-bridge|homeassistant|supervisor)$/;
+
+/** A file or folder that only has Home Assistant's name in its own. */
+const onlyNamed = (word: string) =>
+  word.includes("/") &&
+  // An address, or a place on another machine, says where it reaches
+  !/^(?!file:)[^/]*[@:]/.test(word) &&
+  !isHomeAssistantFolder(word) &&
+  !homeAssistantPrograms.test(basename(word));
+
+/**
+ * A line without the names that can't be what goes down: a package's version,
+ * a file or folder, and a script's argument. Beside a word that stops something
+ * only a file tool's files are taken out.
+ */
+const withoutNames = (text: string) =>
+  text.split(/[;&|()<>`\n]+/).map((segment) => {
+    const words = segment.split(/\s+/).filter((word) => word !== "");
+    const program = programOf(unwrap(words)[0] ?? "") ?? "";
+    const calm = !hasStopWord(wordsIn(segment));
+
+    if (!calm && !filePrograms.test(program)) return segment;
+
+    const script = words.findIndex(
+      (word) => scriptFile.test(word) && !namesHomeAssistant(basename(word)),
+    );
+
+    return words
+      .filter(
+        (word, at) =>
+          !onlyNamed(word) &&
+          !(calm && pinned.test(word)) &&
+          !(
+            calm &&
+            script >= 0 &&
+            at > script &&
+            /^(?:hassio|homeassistant|ha[-_][\w.-]+)$/.test(word)
+          ),
+      )
+      .join(" ");
+  });
+
+/**
+ * Whether what might bring something down plainly does: a machine's power, or
+ * Home Assistant by more than a name. What the check only can't tell is for a
+ * coordinator, who reads the whole of it.
+ */
+const plainlyDown = (request: KindRequest, reason: TheirReason) => {
+  if (reason === "machine") return true;
+
+  if (!isShell(request.action)) return reason === "home-assistant";
+
+  const { command, resources, directory, workdir, repository } = request;
+
+  if (
+    [directory, workdir].some(
+      (folder) => folder !== undefined && isHomeAssistantFolder(folder),
+    ) ||
+    (repository !== undefined && isHomeAssistantRepository(repository))
+  )
+    return true;
+
+  return [command ?? "", ...resources].some((raw) => {
+    const flat = unquoted(withoutSayings(raw, directory ?? ""));
+
+    // Where a command goes does nothing by itself, whatever it's called
+    const said = flat.replace(/(?<![\w-])cd [^\s;&|]+/g, "cd");
+
+    return (
+      restApi.test(flat) ||
+      runsOnHomeAssistant.test(said) ||
+      goesTo(flat, workdir ?? directory ?? "").some(isHomeAssistantFolder) ||
+      withoutNames(said).some(namesHomeAssistant)
+    );
+  });
+};
+
 /**
  * Why a request is the user's alone, reading all of it; nothing when it isn't.
- * `excused` leaves out what only reads or can't be Home Assistant, which mustn't
- * widen what lasts.
+ * `excused` leaves out what only reads or can't be Home Assistant, and what
+ * only can't be told, which mustn't widen what lasts.
  */
 const readTheirs = (
   asked: KindRequest,
@@ -2159,8 +2249,14 @@ const readTheirs = (
     ? harmlessConfig(request) && !stopsHomeAssistant.test(spoken(input ?? ""))
     : plainlyHarmless(request) || organises(request);
 
-  if (!harmless && (saves || mayBringDown(request, excused)))
-    return saves ? "home-assistant" : downReason(request);
+  if (!harmless && (saves || mayBringDown(request, excused))) {
+    if (saves) return "home-assistant";
+
+    const reason = downReason(request);
+
+    // What goes on may still post in the user's name
+    if (!excused || plainlyDown(request, reason)) return reason;
+  }
 
   if (isShell(action)) {
     const lines = [command ?? "", ...resources];
