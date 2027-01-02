@@ -356,16 +356,6 @@ export class Sessions extends LitElement {
       --gw-nav-list-tree-dash: 2 3;
     }
 
-    /* Only coordinators have marks, but the list keeps a mark's width empty
-       before every agent: none there, and the usual size for the marks */
-    gw-nav-list.agents {
-      --gw-mark-size: 0px;
-    }
-
-    gw-nav-list.agents::part(mark) {
-      --gw-mark-size: initial;
-    }
-
     gw-nav-list.agents::part(icon) {
       margin-inline: 0;
     }
