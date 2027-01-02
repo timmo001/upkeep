@@ -117,6 +117,11 @@ export const Coordinator = Schema.Struct({
   checkpoint: Schema.optionalKey(Checkpoint),
   /** The machines its workers use, in order of preference. Left out or empty, any machine. */
   workerMachines: Schema.optionalKey(Schema.Array(MachineId)),
+  /**
+   * When it was put to sleep: `session` is then the one that was archived,
+   * and anything sent to it starts a new one.
+   */
+  asleepAt: Schema.optionalKey(Instant),
 });
 
 export interface Coordinator extends Schema.Schema.Type<typeof Coordinator> {}
@@ -572,6 +577,32 @@ export class CannotRetire extends Schema.TaggedError<CannotRetire>()(
       "own-successor",
       "already-retired",
       "successor-retired",
+    ]),
+  },
+) {}
+
+/** Puts an area coordinator to sleep: its session is archived until something is sent to it. */
+export const SleepRequest = Schema.Struct({
+  coordinator: CoordinatorId,
+  reason: Schema.optionalKey(Schema.NonEmptyString),
+});
+
+export interface SleepRequest extends Schema.Schema.Type<typeof SleepRequest> {}
+
+/** General and the coordinator that answers requests never sleep, nor one with something still going on. */
+export class CannotSleep extends Schema.TaggedError<CannotSleep>()(
+  "CannotSleep",
+  {
+    coordinator: CoordinatorId,
+    reason: Schema.Literals([
+      "general",
+      "home",
+      "not-running",
+      "not-idle",
+      "live-workers",
+      "queued-starts",
+      "open-permissions",
+      "pending-wakes",
     ]),
   },
 ) {}

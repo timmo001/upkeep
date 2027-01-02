@@ -60,7 +60,10 @@
  * carry who has a permission and answers from OpenCode.
  * `askedBy` on `PermissionContext` and `PermissionFacts` (so `AskedPermission`,
  * `RecordedPermission` and `PermissionRecord`) didn't raise it: an older server
- * or dashboard ignores it, and an older worker never sends it.
+ * or dashboard ignores it, and an older worker never sends it. A coordinator's
+ * optional `asleepAt` and `coordinators.sleep` didn't either: an older client
+ * ignores the one and never calls the other, workers read neither, and a bump
+ * would strand machines not yet upgraded.
  */
 export const protocol = 33;
 

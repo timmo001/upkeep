@@ -24,6 +24,7 @@ export const toolTags = [
   "coordinators.brief",
   "coordinators.freshSession",
   "coordinators.checkpoint",
+  "coordinators.sleep",
   "coordinators.status",
   "work.get",
   "work.list",

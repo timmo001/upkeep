@@ -18,16 +18,22 @@ import type {
   FreshSession,
   Tile,
 } from "@upkeep/api/coordinators/Schema";
+import type {
+  CannotSleep,
+  CoordinatorNotFound,
+  CoordinatorRetired,
+} from "@upkeep/api/coordinators/Schema";
 import { CoordinatorId, type SessionId } from "@upkeep/api/ids";
 import * as Log from "@upkeep/api/log/Service";
 import type { Machine } from "@upkeep/api/machines/Schema";
+import type { NotDelivered } from "@upkeep/api/requests/Schema";
 import {
   type LinkFailed,
   NoRunner,
   type Session,
 } from "@upkeep/api/sessions/Schema";
 import type { Work } from "@upkeep/api/work/Schema";
-import { Context, Effect, Layer, Ref } from "effect";
+import { Context, type Duration, Effect, Layer, Ref } from "effect";
 
 export interface Wake {
   readonly coordinator: CoordinatorId;
@@ -44,7 +50,8 @@ export interface Wake {
 export interface StartFresh {
   readonly coordinator: CoordinatorId;
   readonly handover: string;
-  readonly reason: FreshSession["reason"];
+  /** `wake` for one started by something sent to it while it slept. */
+  readonly reason: FreshSession["reason"] | "wake";
   readonly replaces?: SessionId;
   /** Files that go with the handover, by id. */
   readonly files?: ReadonlyArray<string> | undefined;
@@ -56,7 +63,42 @@ export interface StartFresh {
   readonly commit: Effect.Effect<boolean>;
 }
 
+/** Something sent to a coordinator that may be asleep. */
+export interface WakeUp {
+  readonly coordinator: CoordinatorId;
+  readonly message: string;
+  readonly files?: ReadonlyArray<string> | undefined;
+}
+
+export interface Sleep {
+  readonly coordinator: CoordinatorId;
+  /** A few words for why, kept on the ended session. */
+  readonly reason: string;
+  /** Only when its session has been idle this long. */
+  readonly idleFor?: Duration.Duration;
+  /** Records it as asleep, just before its session ends. */
+  readonly mark: Effect.Effect<void>;
+}
+
+export type SleepOutcome =
+  | { readonly busy: CannotSleep["reason"] }
+  | { readonly busy: undefined; readonly rest: Effect.Effect<void> };
+
+/** Starts a sleeping coordinator a session with the message; false when it isn't asleep. */
+type WakeAsleep = (
+  input: WakeUp,
+) => Effect.Effect<
+  boolean,
+  | CoordinatorNotFound
+  | CoordinatorRetired
+  | NoRunner
+  | LinkFailed
+  | NotDelivered
+>;
+
 interface SessionsImpl {
+  /** Ends a coordinator's session so it sleeps, unless something is still going on. */
+  readonly sleep: (s: Sleep) => Effect.Effect<SleepOutcome>;
   /** Whether the wake was sent or stored. */
   readonly wake: (w: Wake) => Effect.Effect<boolean>;
   readonly startFresh: (
@@ -135,6 +177,9 @@ export class CoordinatorHooks extends Context.Service<
     readonly registerCheckpoints: (drop: DropCheckpoint) => Effect.Effect<void>;
     readonly dropCheckpoint: DropCheckpoint;
     readonly registerSessions: (impl: SessionsImpl) => Effect.Effect<void>;
+    readonly registerWakeUp: (wake: WakeAsleep) => Effect.Effect<void>;
+    readonly wakeUp: WakeAsleep;
+    readonly sleep: SessionsImpl["sleep"];
     readonly enrichBrief: EnrichBrief;
     readonly wikiState: (c: CoordinatorId) => Effect.Effect<string | undefined>;
     readonly serverTiles: ServerTiles;
@@ -159,6 +204,7 @@ export const layer = Layer.effect(
     const known = yield* Ref.make<Machines | undefined>(undefined);
     const answering = yield* Ref.make<Home | undefined>(undefined);
     const checkpoints = yield* Ref.make<DropCheckpoint | undefined>(undefined);
+    const waking = yield* Ref.make<WakeAsleep | undefined>(undefined);
 
     const home = Effect.gen(function* () {
       const read = yield* Ref.get(answering);
@@ -253,6 +299,22 @@ export const layer = Layer.effect(
       return impl ? yield* impl.session(id) : undefined;
     });
 
+    const wakeUp = Effect.fn("CoordinatorHooks.wakeUp")(function* (
+      input: WakeUp,
+    ) {
+      const impl = yield* Ref.get(waking);
+
+      return impl ? yield* impl(input) : false;
+    });
+
+    const sleep = Effect.fn("CoordinatorHooks.sleep")(function* (s: Sleep) {
+      const impl = yield* Ref.get(sessions);
+
+      if (impl) return yield* impl.sleep(s);
+
+      return { busy: "not-running" as const };
+    });
+
     return CoordinatorHooks.of({
       session,
       registerBrief: (impl) => Ref.set(brief, impl),
@@ -265,6 +327,9 @@ export const layer = Layer.effect(
       registerCheckpoints: (drop) => Ref.set(checkpoints, drop),
       dropCheckpoint,
       registerSessions: (impl) => Ref.set(sessions, impl),
+      registerWakeUp: (wake) => Ref.set(waking, wake),
+      wakeUp,
+      sleep,
       enrichBrief,
       wikiState,
       serverTiles,

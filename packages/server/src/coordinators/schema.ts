@@ -53,4 +53,5 @@ export const columns: ReadonlyArray<Column> = [
   { table: "coordinators", name: "last_checkpoint_at", type: "TEXT" },
   { table: "coordinators", name: "checkpoints_since", type: "TEXT" },
   { table: "coordinators", name: "worker_machines", type: "TEXT" },
+  { table: "coordinators", name: "asleep_at", type: "TEXT" },
 ];

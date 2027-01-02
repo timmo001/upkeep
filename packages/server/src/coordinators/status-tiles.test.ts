@@ -52,6 +52,11 @@ test("the session row says its state, how long and how full, and how long it has
     said(sessionRow(session({ state: "ended", endedAt: ago(180) }), now)),
   ).toEqual(["not running for 3h", "off"]);
   expect(said(sessionRow(undefined, now))).toEqual(["not running", "off"]);
+  expect(
+    said(
+      sessionRow(session({ state: "ended", endedAt: ago(180) }), now, ago(180)),
+    ),
+  ).toEqual(["sleeping for 3h", "off"]);
 });
 
 test("the model row names the model it is on, or would start on, and says when that is down its list", () => {

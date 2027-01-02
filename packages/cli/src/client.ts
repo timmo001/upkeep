@@ -74,6 +74,7 @@ const slow: ReadonlySet<string> = new Set<Tag>([
   "coordinators.freshSession",
   "coordinators.reply",
   "coordinators.send",
+  "coordinators.sleep",
   "github.refreshAttention",
   "github.shepherdAdd",
   "infra.backup",

@@ -546,6 +546,7 @@ test("a slow send is answered either way, and the thread is told of one that may
           }),
         settleFresh: () => Effect.succeed(Effect.void),
         startFresh: () => Effect.die("Nothing starts here"),
+        sleep: () => Effect.die("Nothing sleeps here"),
         session: () => Effect.succeed(undefined),
       });
 
@@ -645,6 +646,7 @@ test("the user's own, light users' and speakers' go to the coordinator Settings 
           }),
         settleFresh: () => Effect.succeed(Effect.void),
         startFresh: () => Effect.die("Nothing starts here"),
+        sleep: () => Effect.die("Nothing sleeps here"),
         session: () => Effect.succeed(undefined),
       });
 

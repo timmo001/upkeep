@@ -3909,6 +3909,8 @@ test("an old coordinator isn't asked for a handover mid-conversation, while a qu
   const result = await run(
     Effect.gen(function* () {
       const fixture = yield* ready;
+      // Kept awake: one idle this long would be asleep, with nothing to hand over
+      yield* (yield* CoordinatorHooks).registerHome(Effect.succeed(upkeep));
       const sessions = yield* Service;
       const held = yield* Held.Service;
       const sql = yield* SqlClient.SqlClient;
@@ -9610,4 +9612,268 @@ test("Upkeep leaves a reviewer the user is talking to for an hour after the last
   expect(result.answered).toBe("idle");
   expect(result.within).toBe("idle");
   expect(result.after).toEqual({ by: "upkeep", reason: "its report is in" });
+});
+
+// ---- sleeping coordinators --------------------------------------------
+
+const refusal = (coordinator: CoordinatorId) =>
+  Coordinators.Service.use((coordinators) =>
+    coordinators.sleep({ coordinator }).pipe(
+      Effect.as("slept"),
+      Effect.catchTag("CannotSleep", (error) => Effect.succeed(error.reason)),
+    ),
+  );
+
+/** Upkeep with its own session, put to sleep. */
+const asleep = Effect.gen(function* () {
+  const own = yield* coordinatorOf(upkeep);
+
+  yield* settle;
+  yield* Coordinators.Service.use((coordinators) =>
+    coordinators.sleep({ coordinator: upkeep }),
+  );
+
+  return own;
+});
+
+const upkeepNow = Effect.gen(function* () {
+  const coordinators = yield* Coordinators.Service;
+  const sessions = yield* Service;
+  const record = yield* coordinators.get({ coordinator: upkeep });
+
+  return {
+    record,
+    session:
+      record.session === undefined
+        ? undefined
+        : yield* sessions.get({ session: record.session }),
+  };
+});
+
+test("general, home and a coordinator with something going on don't sleep", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      yield* ready;
+
+      const hooks = yield* CoordinatorHooks;
+      const sql = yield* SqlClient.SqlClient;
+
+      const never = yield* refusal(upkeep);
+
+      yield* coordinatorOf(general);
+      yield* coordinatorOf(kestrel);
+      yield* coordinatorOf(upkeep);
+
+      const ofGeneral = yield* refusal(general);
+
+      yield* hooks.registerHome(Effect.succeed(kestrel));
+
+      const ofHome = yield* refusal(kestrel);
+
+      const worker = yield* begin({ work: (yield* newWork(upkeep)).id });
+      const working = yield* refusal(upkeep);
+
+      yield* askedFirst(worker.id, "Push");
+      yield* settle;
+
+      // Only the permission is left
+      yield* sql`UPDATE sessions SET state = 'ended' WHERE id = ${worker.id}`;
+
+      const asked = yield* refusal(upkeep);
+
+      return {
+        never,
+        ofGeneral,
+        ofHome,
+        working,
+        asked,
+        record: (yield* upkeepNow).record,
+      };
+    }),
+  );
+
+  expect(result.never).toBe("not-running");
+  expect(result.ofGeneral).toBe("general");
+  expect(result.ofHome).toBe("home");
+  expect(result.working).toBe("live-workers");
+  expect(result.asked).toBe("open-permissions");
+  expect(result.record.asleepAt).toBeUndefined();
+});
+
+test("a sleeping coordinator keeps its archived session, and a wake to it or to the coordinator starts one once", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const sessions = yield* Service;
+      const hooks = yield* CoordinatorHooks;
+      const own = yield* asleep;
+
+      const slept = yield* upkeepNow;
+      const stops = yield* fixture.stops;
+      const startsBefore = (yield* fixture.started).length;
+
+      yield* Effect.all(
+        [
+          sessions.wake({
+            session: own.id,
+            reason: "reply",
+            message: "By its session",
+          }),
+          hooks.wake({
+            coordinator: upkeep,
+            reason: "ask",
+            message: "By its name",
+          }),
+        ],
+        { concurrency: "unbounded" },
+      );
+      yield* settle;
+
+      return {
+        own,
+        slept,
+        stops,
+        starts: (yield* fixture.started).length - startsBefore,
+        woken: yield* upkeepNow,
+        said: [
+          ...(yield* fixture.prompts),
+          ...(yield* fixture.delivered).map((delivery) => delivery.message),
+        ].join("\n"),
+      };
+    }),
+  );
+
+  expect(result.slept.record.session).toBe(result.own.id);
+  expect(result.slept.record.asleepAt).toBeDefined();
+  expect(result.slept.session).toMatchObject({
+    state: "ended",
+    ended: { by: "upkeep", reason: "sleeping (idle)" },
+  });
+  expect(result.stops).toContain(result.own.id);
+  expect(result.starts).toBe(1);
+  expect(result.woken.record.asleepAt).toBeUndefined();
+  expect(result.woken.session?.replaces).toBe(result.own.id);
+  expect(result.said).toContain("By its session");
+  expect(result.said).toContain("By its name");
+});
+
+test("a permission for a sleeping coordinator wakes it rather than going to General", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+
+      yield* coordinatorOf(general);
+
+      const own = yield* asleep;
+      const worker = yield* begin({ work: (yield* newWork(upkeep)).id });
+
+      yield* askedFirst(worker.id, "Push while asleep");
+      yield* settle;
+
+      return {
+        own,
+        woken: yield* upkeepNow,
+        prompts: yield* fixture.prompts,
+      };
+    }),
+  );
+
+  expect(result.woken.record.asleepAt).toBeUndefined();
+  expect(result.woken.session?.replaces).toBe(result.own.id);
+  expect(result.prompts.at(-1)).toContain("Push while asleep");
+});
+
+test("an answer for a sleeping coordinator wakes it rather than going to General", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const sql = yield* SqlClient.SqlClient;
+      const held = yield* Held.Service;
+
+      yield* coordinatorOf(general);
+      const own = yield* coordinatorOf(upkeep);
+      const worker = yield* begin({ work: (yield* newWork(upkeep)).id });
+      const ask = yield* permission(worker.id, "Push later");
+
+      yield* settle;
+
+      // Its asker gone, and the permission still the user's to answer
+      yield* sql`UPDATE sessions SET state = 'ended' WHERE id = ${worker.id}`;
+      yield* Coordinators.Service.use((coordinators) =>
+        coordinators.sleep({ coordinator: upkeep }),
+      );
+      yield* held.answer({
+        held: ask.id,
+        choice: "allow-for",
+        scope: "these-repos",
+        from: "dashboard",
+      });
+      yield* settle;
+
+      return {
+        own,
+        woken: yield* upkeepNow,
+        told: (yield* fixture.delivered).filter((delivery) =>
+          delivery.message.startsWith("The user allowed"),
+        ),
+      };
+    }),
+  );
+
+  expect(result.woken.session?.replaces).toBe(result.own.id);
+  expect(result.told.map((delivery) => delivery.session)).toEqual([
+    result.woken.record.session ?? "",
+  ]);
+});
+
+test("an area coordinator idle for 15 minutes with nothing going on is put to sleep", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      yield* ready;
+
+      const coordinators = yield* Coordinators.Service;
+      const director = yield* coordinatorOf(general);
+      const own = yield* coordinatorOf(upkeep);
+      const other = yield* coordinatorOf(kestrel);
+
+      yield* begin({ work: (yield* newWork(kestrel)).id });
+      yield* settle;
+      yield* idleSince([director.id, own.id, other.id]);
+
+      // Idle since long before: only the sweep's own 3 minutes pass
+      yield* TestClock.adjust("15 minutes");
+      yield* settle;
+
+      const asleepNow = (yield* coordinators.list())
+        .filter((each) => each.asleepAt !== undefined)
+        .map((each) => each.id);
+
+      return { asleepNow };
+    }),
+  );
+
+  expect(result.asleepNow).toEqual([upkeep]);
+});
+
+test("a coordinator only just idle stays awake", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      yield* ready;
+
+      const own = yield* coordinatorOf(upkeep);
+
+      yield* TestClock.adjust("20 minutes");
+      yield* idleSince(
+        [own.id],
+        undefined,
+        DateTime.formatIso(yield* DateTime.now),
+      );
+      yield* TestClock.adjust("9 minutes");
+      yield* settle;
+
+      return yield* upkeepNow;
+    }),
+  );
+
+  expect(result.record.asleepAt).toBeUndefined();
 });

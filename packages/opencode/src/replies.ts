@@ -3,7 +3,9 @@
  * a reply to the session that sent the message, and goes on doing so until
  * that session is deleted, while a fresh start only ends and archives it. So
  * such a reply is passed on to the coordinator's current session, and the old
- * one gets a stub it isn't to act on.
+ * one gets a stub it isn't to act on. An OpenCode automation that targets
+ * the session of a coordinator that has since slept or started fresh is
+ * passed on the same way, which wakes a sleeping one.
  */
 import {
   Deferred,
@@ -53,6 +55,22 @@ const repliesIn = (text: string): ReadonlyArray<string> => {
 
   return found.length === Number(count) ? found : [];
 };
+
+/**
+ * Automation runs and the sessions they hit, shared by every instance of the
+ * plugin: each hears every event, and only the one for the session's folder
+ * sees its steps.
+ */
+const heard = new Set<string>();
+const deciding = new Map<string, Deferred.Deferred<void>>();
+const automationStubs = new Set<string>();
+
+/** One automation run's message, as it's put in a session's inbox. */
+export interface Run {
+  readonly sessionID: string;
+  readonly id: string;
+  readonly text: string;
+}
 
 /** As much of OpenCode's prompt hook event as is read, with the text it may rewrite. */
 export interface Prompt {
@@ -118,7 +136,8 @@ export const make = (call: Call) => {
   const wake = (sessionID: string, text: string) =>
     Effect.gen(function* () {
       // One that ran out of time may still have landed, so a retry can arrive twice; that beats losing it
-      const sent = yield* within("15 seconds", "wake", {
+      // Waking a sleeping coordinator starts a session, which can take most of a minute
+      const sent = yield* within("1 minute", "wake", {
         session: sessionID,
         reason: "reply",
         message: text,
@@ -169,32 +188,83 @@ export const make = (call: Call) => {
       );
     });
 
+  /** Passes the prompt of an ended coordinator session on; true once it has been. */
+  const forward = (
+    sessionID: string,
+    text: string,
+    replies: ReadonlyArray<string>,
+  ) =>
+    Effect.gen(function* () {
+      if (!(yield* isEnded(sessionID))) return false;
+
+      // False with no live session to pass it to, so this one is all it has
+      return yield* passOn(sessionID, text, replies);
+    });
+
   return {
     /** Passes an Inbox prompt to a replaced session on, leaving the stub in its place. Dies when it couldn't, so Plannotator shows the reply as undelivered. */
     onPrompt: (event: Prompt) =>
       Effect.gen(function* () {
         // Anything else is for this session to answer, stub and all
-        if (event.metadata?.source !== "plannotator-inbox") {
+        if (
+          event.metadata?.source !== "plannotator-inbox" &&
+          event.metadata?.source !== "automation"
+        ) {
           stubbed.delete(event.sessionID);
+          automationStubs.delete(event.sessionID);
 
           return;
         }
 
-        if (!(yield* isEnded(event.sessionID))) return;
-
-        const passed = yield* passOn(
+        const passed = yield* forward(
           event.sessionID,
           event.prompt.text,
           repliesIn(event.prompt.text),
         );
 
-        // No live session replaced it, so this one is all the reply has
         if (!passed) return;
 
         event.prompt.text = stub;
         stubbed.add(event.sessionID);
       }),
+    /**
+     * Passes an automation's run on. It's already in the session's inbox, so
+     * the text stays, and the session's next step is not to run.
+     */
+    onAutomation: (run: Run) =>
+      Effect.suspend(() => {
+        if (heard.has(run.id)) return Effect.void;
+
+        heard.add(run.id);
+
+        const decided = Deferred.makeUnsafe<void>();
+        deciding.set(run.sessionID, decided);
+
+        return forward(run.sessionID, run.text, [run.id]).pipe(
+          Effect.map((passed) => {
+            if (passed) automationStubs.add(run.sessionID);
+          }),
+          Effect.ensuring(
+            Effect.suspend(() => {
+              deciding.delete(run.sessionID);
+
+              return Deferred.succeed(decided, undefined);
+            }),
+          ),
+        );
+      }),
+    /** Waits for an automation's run that's being passed on from this session. */
+    settled: (sessionID: string) =>
+      Effect.suspend(() => {
+        const decided = deciding.get(sessionID);
+
+        return decided === undefined ? Effect.void : Deferred.await(decided);
+      }),
     /** True once for a session whose next step is for the stub, which is then not to run. */
-    takeStub: (sessionID: string) => stubbed.delete(sessionID),
+    takeStub: (sessionID: string) => {
+      const prompted = stubbed.delete(sessionID);
+
+      return automationStubs.delete(sessionID) || prompted;
+    },
   };
 };

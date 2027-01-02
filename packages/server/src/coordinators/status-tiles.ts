@@ -67,8 +67,21 @@ const lasted = (at: DateTime.Utc, now: DateTime.Utc) => {
 export const sessionRow = (
   session: SessionFacts | undefined,
   now: DateTime.Utc,
+  /** When it was put to sleep, if it's sleeping. */
+  asleepAt?: DateTime.Utc,
 ): Tile => {
   if (session === undefined || session.state === "ended") {
+    if (asleepAt !== undefined) {
+      const slept = lasted(asleepAt, now);
+
+      return row(
+        now,
+        "Session",
+        slept === undefined ? "sleeping" : `sleeping for ${slept}`,
+        "off",
+      );
+    }
+
     const since = session?.endedAt ?? session?.stateSince;
     const age = since === undefined ? undefined : lasted(since, now);
 

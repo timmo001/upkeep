@@ -172,44 +172,80 @@ export default Plugin.define({
         named.take,
       );
 
+      const replies = Replies.make(call);
+
       // Without a binary that speaks this protocol, a session event has nothing to call
       if (Result.isSuccess(ready))
         yield* context.event
-          .subscribe({ types: ["session.created", "session.compaction.ended"] })
+          .subscribe({
+            types: [
+              "session.created",
+              "session.compaction.ended",
+              "session.inbox.enqueued",
+            ],
+          })
           .pipe(
             Stream.runForEach((event) =>
-              event.type === "session.created"
-                ? Effect.gen(function* () {
-                    const { parentID, model } = event.data;
+              Effect.gen(function* () {
+                if (event.type === "session.inbox.enqueued") {
+                  const { item, inboxID, sessionID } = event.data;
 
-                    // A child created without a model runs on the default one
-                    const fallback =
-                      parentID !== undefined && model === undefined
-                        ? yield* context.model.default().pipe(
-                            Effect.map((found) => found.data ?? undefined),
-                            Effect.catchCause(() => Effect.succeed(undefined)),
-                          )
-                        : undefined;
+                  if (
+                    item.type !== "synthetic" ||
+                    item.payload.metadata?.["source"] !== "automation"
+                  )
+                    return;
 
-                    yield* sessions.onCreated({
-                      sessionID: event.data.sessionID,
-                      directory: event.data.location.directory,
-                      parentID,
-                      title: event.data.title,
-                      agent: event.data.agent,
-                      metadata: event.data.metadata,
-                      model: model ?? fallback,
-                    });
-                  })
-                : sessions.onCompacted(event.data.sessionID),
+                  yield* replies
+                    .onAutomation({
+                      sessionID,
+                      id: inboxID,
+                      text: item.payload.text,
+                    })
+                    .pipe(
+                      Effect.catchCause((cause) =>
+                        Effect.logError(
+                          "upkeep: an automation couldn't be passed on",
+                          cause,
+                        ),
+                      ),
+                      // Started at once, so a step waits for it
+                      Effect.forkScoped({ startImmediately: true }),
+                    );
+
+                  return;
+                }
+
+                if (event.type === "session.compaction.ended")
+                  return yield* sessions.onCompacted(event.data.sessionID);
+
+                const { parentID, model } = event.data;
+
+                // A child created without a model runs on the default one
+                const fallback =
+                  parentID !== undefined && model === undefined
+                    ? yield* context.model.default().pipe(
+                        Effect.map((found) => found.data ?? undefined),
+                        Effect.catchCause(() => Effect.succeed(undefined)),
+                      )
+                    : undefined;
+
+                yield* sessions.onCreated({
+                  sessionID: event.data.sessionID,
+                  directory: event.data.location.directory,
+                  parentID,
+                  title: event.data.title,
+                  agent: event.data.agent,
+                  metadata: event.data.metadata,
+                  model: model ?? fallback,
+                });
+              }),
             ),
             Effect.catchCause((cause) =>
               Effect.logError("upkeep: the session events stopped", cause),
             ),
             Effect.forkScoped,
           );
-
-      const replies = Replies.make(call);
 
       if (Result.isSuccess(ready))
         yield* context.session.hook("prompt", (event) =>
@@ -218,6 +254,8 @@ export default Plugin.define({
 
       yield* context.session.hook("experimental.step", (step) =>
         Effect.gen(function* () {
+          yield* replies.settled(step.sessionID);
+
           // The reply went to the coordinator's current session, so this one
           // makes no model call. The interrupt stops this step, so it can't be
           // waited for here: the sleep holds the call back until it lands

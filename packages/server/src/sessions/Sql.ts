@@ -43,6 +43,7 @@ import {
   type Coordinator,
   CoordinatorNotFound,
   machinesCoordinator,
+  type CannotSleep,
 } from "@upkeep/api/coordinators/Schema";
 import * as Coordinators from "@upkeep/api/coordinators/Service";
 import {
@@ -174,7 +175,11 @@ import {
 } from "effect";
 import type { RpcClientError } from "effect/rpc";
 import { SqlClient } from "effect/sql";
-import { CoordinatorHooks } from "../coordinators/Hooks.ts";
+import {
+  CoordinatorHooks,
+  type Sleep,
+  type SleepOutcome,
+} from "../coordinators/Hooks.ts";
 import { Channel, type WorkerClient } from "../machines/Channel.ts";
 import { canTakeWork } from "../machines/load.ts";
 import { mayTake, place } from "../machines/place.ts";
@@ -2474,11 +2479,28 @@ export const layerSql = Layer.effectContext(
       row: Row,
       input: Sent,
     ): Effect.fn.Return<void, SessionEnded | NoRunner> {
-      const successor =
-        (yield* liveSuccessor(row)) ??
-        (row.role === "coordinator"
-          ? yield* liveSessionOf(decodeCoordinatorId(row.owner_coordinator))
-          : undefined);
+      const live = Effect.gen(function* () {
+        return (
+          (yield* liveSuccessor(row)) ??
+          (row.role === "coordinator"
+            ? yield* liveSessionOf(decodeCoordinatorId(row.owner_coordinator))
+            : undefined)
+        );
+      });
+
+      let successor = yield* live;
+
+      // A sleeping coordinator is started with what was sent to it
+      if (
+        successor === undefined &&
+        row.role === "coordinator" &&
+        input.checkpoint !== true
+      ) {
+        if (yield* wakeAsleep(row, input)) return;
+
+        // Woken by something else meanwhile
+        successor = yield* live;
+      }
 
       if (successor === undefined)
         return yield* new SessionEnded({ session: decodeSessionId(row.id) });
@@ -2493,6 +2515,42 @@ export const layerSql = Layer.effectContext(
         files: input.files,
       });
     });
+
+    /** Whether the coordinator was asleep, and is now started with the message. */
+    const wakeAsleep = (row: Row, input: Pick<Sent, "message" | "files">) => {
+      const coordinator = decodeCoordinatorId(row.owner_coordinator);
+
+      return hooks
+        .wakeUp({
+          coordinator,
+          message: input.message,
+          files: input.files,
+        })
+        .pipe(
+          Effect.catchTags({
+            CoordinatorNotFound: () => Effect.succeed(false),
+            CoordinatorRetired: () => Effect.succeed(false),
+          }),
+          // Not `SessionEnded`: it still sleeps, and the next try may start it
+          Effect.catch((error) =>
+            warn(
+              `Couldn't start ${coordinator} from sleep: ${error._tag}`,
+              coordinator,
+            ).pipe(
+              Effect.andThen(
+                currentSessionOf(coordinator).pipe(
+                  Effect.flatMap((session) =>
+                    session === undefined
+                      ? Effect.void
+                      : holdUnreachable(coordinator, session),
+                  ),
+                ),
+              ),
+              Effect.andThen(Effect.fail(new NoRunner({}))),
+            ),
+          ),
+        );
+    };
 
     const wake = Effect.fn("Sessions.wake")(function* (input: Sent) {
       const row = yield* requireRow(input.session);
@@ -2602,6 +2660,22 @@ export const layerSql = Layer.effectContext(
 
     const hasLiveSession = (coordinator: CoordinatorId) =>
       liveSessionOf(coordinator).pipe(Effect.map((row) => row !== undefined));
+
+    const isAsleep = (coordinator: CoordinatorId) =>
+      coordinators.get({ coordinator }).pipe(
+        Effect.map(
+          (found) => found.state === "active" && found.asleepAt !== undefined,
+        ),
+        Effect.catchTag("CoordinatorNotFound", () => Effect.succeed(false)),
+      );
+
+    /** Live, or asleep and started by what's sent to it. */
+    const reachable = (coordinator: CoordinatorId) =>
+      hasLiveSession(coordinator).pipe(
+        Effect.flatMap((live) =>
+          live ? Effect.succeed(true) : isAsleep(coordinator),
+        ),
+      );
 
     // ---- start, link, fresh ---------------------------------------------
 
@@ -4799,7 +4873,12 @@ export const layerSql = Layer.effectContext(
 
       if (row === undefined || coordinator === undefined) return undefined;
 
-      const asked = yield* liveSessionOf(coordinator);
+      // A sleeping coordinator is asked on the session it left, which wakes it
+      const asked =
+        (yield* liveSessionOf(coordinator))?.id ??
+        ((yield* isAsleep(coordinator))
+          ? yield* currentSessionOf(coordinator)
+          : undefined);
 
       if (asked === undefined) return undefined;
 
@@ -4814,7 +4893,7 @@ export const layerSql = Layer.effectContext(
         return undefined;
 
       return {
-        session: asked.id,
+        session: asked,
         words: [
           `- ${row.title} (${row.id}) left this on ${name}: ${report.command}`,
           `  ${facts}`,
@@ -7691,6 +7770,15 @@ export const layerSql = Layer.effectContext(
       const everywhere = item.answer?.picked === "allow-everywhere";
       const owner = everywhere ? machinesCoordinator : item.coordinator;
       const heir = (yield* heirOf(owner))?.id ?? owner;
+
+      // Asleep, it's started first and then told as any live one
+      if (yield* isAsleep(heir))
+        yield* tryWakeCoordinator(
+          heir,
+          "reply",
+          "An answer came in while you slept; it follows as a message.",
+        );
+
       const own = yield* liveSessionOf(heir);
       const row = own ?? (yield* liveSessionOf(general));
 
@@ -8035,7 +8123,7 @@ export const layerSql = Layer.effectContext(
         if (to === general && asker !== undefined && asker === generals)
           continue;
 
-        if (!(yield* hasLiveSession(to))) continue;
+        if (!(yield* reachable(to))) continue;
 
         if (yield* tryWakeCoordinator(to, "held", text)) {
           yield* markTold(item);
@@ -8076,7 +8164,7 @@ export const layerSql = Layer.effectContext(
       let sent = items.length === 0;
 
       if (!sent) {
-        const to = (yield* hasLiveSession(target)) ? target : general;
+        const to = (yield* reachable(target)) ? target : general;
 
         sent = yield* tryWakeCoordinator(to, "held", heldText(items, to));
 
@@ -8894,7 +8982,132 @@ export const layerSql = Layer.effectContext(
       Effect.forkScoped,
     );
 
+    // ---- sleeping coordinators ------------------------------------------
+
+    /** What still needs the coordinator's session, so it can't sleep yet. */
+    const busy = Effect.fnUntraced(function* (
+      coordinator: CoordinatorId,
+      current: Row,
+      idleFor: Duration.Duration | undefined,
+    ): Effect.fn.Return<CannotSleep["reason"] | undefined> {
+      if (current.queued === 1) return "queued-starts";
+
+      if (idleFor !== undefined) {
+        const since = DateTime.toEpochMillis(
+          DateTime.makeUnsafe(current.state_at ?? current.started_at),
+        );
+
+        if (
+          current.state !== "idle" ||
+          DateTime.toEpochMillis(yield* DateTime.now) - since <
+            Duration.toMillis(idleFor)
+        )
+          return "not-idle";
+      }
+
+      // Its own subagents go with it, unless one is still working
+      const own = new Set(
+        (yield* subagentsOf(current)).map((subagent) => subagent.id),
+      );
+
+      const others = (yield* sql<Row>`SELECT * FROM sessions
+        WHERE owner_coordinator = ${coordinator} AND role != 'coordinator'
+        AND state != 'ended'`.pipe(Effect.orDie)).filter(
+        (row) => !own.has(row.id),
+      );
+
+      if (others.some((row) => row.queued === 1)) return "queued-starts";
+
+      if (others.length > 0 || (yield* busyBelow(current.id, false)))
+        return "live-workers";
+
+      const permissions = yield* held.list({
+        kinds: ["permission"],
+        states: ["open"],
+        area: "all",
+      });
+
+      if (
+        permissions.some(
+          (item) => item.withCoordinator?.coordinator === coordinator,
+        )
+      )
+        return "open-permissions";
+
+      const pending = yield* sql<{ readonly id: string }>`SELECT w.id
+        FROM session_wakes w JOIN sessions s ON s.id = w.session
+        WHERE s.owner_coordinator = ${coordinator} AND s.role = 'coordinator'
+        LIMIT 1`.pipe(Effect.orDie);
+
+      // Held items still being gathered are about to wake it
+      return pending.length > 0 || gathering.has(coordinator)
+        ? "pending-wakes"
+        : undefined;
+    });
+
+    const sleepSession = Effect.fnUntraced(function* (
+      input: Sleep,
+    ): Effect.fn.Return<SleepOutcome> {
+      const current = yield* liveSessionOf(input.coordinator);
+
+      if (current === undefined) {
+        // One whose session is already gone can still be woken from it
+        if ((yield* currentSessionOf(input.coordinator)) === undefined)
+          return { busy: "not-running" };
+
+        if (input.idleFor !== undefined) return { busy: "not-idle" };
+
+        yield* input.mark;
+
+        return { busy: undefined, rest: Effect.void };
+      }
+
+      const ended: Ended = {
+        by: "upkeep",
+        reason: `sleeping (${input.reason})`,
+      };
+
+      // Under `state`, so a wake is either seen here or finds the session ended
+      const refused = yield* state.withPermits(1)(
+        Effect.gen(function* () {
+          const row = yield* rowOf(current.id);
+
+          if (row === undefined || row.state === "ended")
+            return "not-running" as const;
+
+          const reason = yield* busy(input.coordinator, row, input.idleFor);
+
+          if (reason !== undefined) return reason;
+
+          yield* input.mark;
+
+          const at = yield* nowIso;
+
+          yield* sql`UPDATE sessions SET state = 'ended', ended_at = ${at},
+            state_at = ${at}, ended = ${encodeJson(ended)}
+            WHERE id = ${row.id}`.pipe(Effect.orDie);
+
+          return undefined;
+        }),
+      );
+
+      if (refused !== undefined) return { busy: refused };
+
+      const rest = Effect.gen(function* () {
+        for (const subagent of yield* subagentsOf(current))
+          yield* endOne(subagent, ended, false);
+
+        // `current` still reads as live, so all that follows an end is done
+        yield* markEnded(current, ended);
+        yield* note(`Archived ${current.title}: sleeping`, current);
+        yield* inTime(current, stopInOpenCode(current));
+      });
+
+      return { busy: undefined, rest };
+    });
+
     yield* hooks.registerSessions({
+      sleep: sleepSession,
       cooled: cooledNow(),
       session: (id) =>
         rowOf(id).pipe(

@@ -10,6 +10,7 @@ import type {
   AttachSession,
   Brief,
   CannotRetire,
+  CannotSleep,
   CheckpointRequest,
   Coordinator,
   CoordinatorChange,
@@ -29,6 +30,7 @@ import type {
   RemitClash,
   Reply,
   Retire,
+  SleepRequest,
   Routed,
   RouteSubject,
   Send,
@@ -124,6 +126,17 @@ export interface Interface {
   ) => Effect.Effect<
     Coordinator,
     CoordinatorNotFound | CoordinatorRetired | NoRunner
+  >;
+  /**
+   * Archives an area coordinator's session and marks it asleep, keeping
+   * `session` on the archived one; the next thing sent to it, or a
+   * `freshSession`, starts a new one. Asleep already changes nothing.
+   */
+  readonly sleep: (
+    input: SleepRequest,
+  ) => Effect.Effect<
+    Coordinator,
+    CoordinatorNotFound | CoordinatorRetired | CannotSleep
   >;
   readonly retire: (
     input: Retire,

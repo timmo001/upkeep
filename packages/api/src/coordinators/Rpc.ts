@@ -13,6 +13,7 @@ import {
   AttachSession,
   Brief,
   CannotRetire,
+  CannotSleep,
   CheckpointRequest,
   Coordinator,
   CoordinatorChange,
@@ -32,6 +33,7 @@ import {
   RemitClash,
   Reply,
   Retire,
+  SleepRequest,
   Routed,
   RouteSubject,
   Send,
@@ -119,6 +121,11 @@ export class Rpcs extends RpcGroup.make(
     success: Coordinator,
     error: Schema.Union([CoordinatorNotFound, CoordinatorRetired, NoRunner]),
   }),
+  Rpc.make("coordinators.sleep", {
+    payload: SleepRequest,
+    success: Coordinator,
+    error: Schema.Union([CoordinatorNotFound, CoordinatorRetired, CannotSleep]),
+  }),
   Rpc.make("coordinators.retire", {
     payload: Retire,
     success: Coordinator,
@@ -153,6 +160,7 @@ export const layerRemote = Layer.effect(
         call(client["coordinators.attachSession"](input)),
       freshSession: (input) => call(client["coordinators.freshSession"](input)),
       checkpoint: (input) => call(client["coordinators.checkpoint"](input)),
+      sleep: (input) => call(client["coordinators.sleep"](input)),
       retire: (input) => call(client["coordinators.retire"](input)),
       changes: () => stream(client["coordinators.changes"]()),
     });

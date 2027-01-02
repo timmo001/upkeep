@@ -187,6 +187,8 @@ export class Fixture extends Context.Service<
     >;
     /** The `brief` each start was given, in order. */
     readonly briefs: Effect.Effect<ReadonlyArray<string | undefined>>;
+    /** The prompt each start was given, in order. */
+    readonly prompts: Effect.Effect<ReadonlyArray<string | undefined>>;
     readonly compacts: Effect.Effect<ReadonlyArray<string>>;
     readonly stops: Effect.Effect<ReadonlyArray<string>>;
     /** The sessions whose turn a worker was asked to stop, leaving them open. */
@@ -278,6 +280,7 @@ export const standIns = Layer.effectContext(
     >(new Map());
 
     const briefs = yield* Ref.make<ReadonlyArray<string | undefined>>([]);
+    const prompts = yield* Ref.make<ReadonlyArray<string | undefined>>([]);
     const attempts = yield* Ref.make<ReadonlyArray<string>>([]);
     const startAttempts = yield* Ref.make<ReadonlyArray<string>>([]);
     const delivered = yield* Ref.make<ReadonlyArray<Delivery>>([]);
@@ -433,6 +436,7 @@ export const standIns = Layer.effectContext(
                 new Map(all).set(id, machine),
               );
               yield* Ref.update(briefs, (all) => [...all, brief]);
+              yield* Ref.update(prompts, (all) => [...all, spec.prompt]);
             }
 
             yield* yield* Ref.get(startGate);
@@ -1025,6 +1029,7 @@ export const standIns = Layer.effectContext(
       hang,
       unanswered: Ref.get(unanswered),
       delivered: Ref.get(delivered),
+      prompts: Ref.get(prompts),
       started: Ref.get(starts).pipe(
         Effect.map((all) =>
           [...all.entries()].map(([key, { session }]) => ({ key, session })),

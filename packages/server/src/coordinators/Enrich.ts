@@ -466,7 +466,9 @@ export const layer = Layer.effectDiscard(
         const rows = yield* Effect.all(
           [
             sessionOf(coordinator).pipe(
-              Effect.map((session) => [sessionRow(session, now)]),
+              Effect.map((session) => [
+                sessionRow(session, now, coordinator.asleepAt),
+              ]),
               quietly("session row", []),
             ),
             Effect.gen(function* () {

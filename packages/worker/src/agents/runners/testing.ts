@@ -124,6 +124,7 @@ export const coordinatorsLayer = Layer.succeed(
     brief: unused,
     attachSession: unused,
     freshSession: unused,
+    sleep: unused,
     checkpoint: unused,
     status: unused,
     retire: unused,

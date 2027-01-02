@@ -9,10 +9,12 @@
  * after the transaction commits, so a slow neighbour never holds the store
  * and `changes` only ever shows committed rows.
  */
+import { RequestFileId } from "@upkeep/api/files";
 import {
   AlreadyDeclined,
   type AttachSession,
   CannotRetire,
+  CannotSleep,
   type CheckpointRequest,
   Coordinator,
   CoordinatorChange,
@@ -33,6 +35,7 @@ import {
   RemitClash,
   type Reply,
   type Retire,
+  type SleepRequest,
   type RouteSubject,
   type Send,
   type SetStatus,
@@ -74,7 +77,7 @@ import {
 import { SqlClient } from "effect/sql";
 import { newId } from "../store/ids.ts";
 import { firstClash } from "./clash.ts";
-import { CoordinatorHooks } from "./Hooks.ts";
+import { CoordinatorHooks, type StartFresh, type WakeUp } from "./Hooks.ts";
 import { closurePrompt, promptFor } from "./prompt.ts";
 import { seeds } from "./seed.ts";
 import { wakeText } from "./wake.ts";
@@ -93,6 +96,7 @@ interface CoordinatorRow {
   readonly last_checkpoint_at: string | null;
   readonly checkpoints_since: string | null;
   readonly worker_machines: string | null;
+  readonly asleep_at: string | null;
 }
 
 interface MessageRow {
@@ -138,6 +142,11 @@ const briefFirst: ReadonlyArray<HeldItem["kind"]> = [
   "unowned-session",
 ];
 
+/** A fresh start, asked for or made by something sent to a sleeping coordinator. */
+type Starting = Omit<FreshSession, "reason"> & {
+  readonly reason: StartFresh["reason"];
+};
+
 const briefKind = (item: HeldItem) => {
   const rank = briefFirst.indexOf(item.kind);
 
@@ -145,6 +154,10 @@ const briefKind = (item: HeldItem) => {
 };
 
 const general = CoordinatorId.make("general");
+
+/** How long an area coordinator sits idle before it's put to sleep, and how often that's looked for. */
+export const sleepAfter = Duration.minutes(15);
+export const sleepSweep = Duration.minutes(3);
 
 const decodeCoordinator = Schema.decodeUnknownSync(Coordinator);
 const decodeMessage = Schema.decodeUnknownSync(Message);
@@ -184,6 +197,7 @@ const coordinatorOf = (row: CoordinatorRow): Coordinator =>
       ["session", row.session],
       ["state", row.state],
       ["successor", row.successor],
+      ["asleepAt", row.asleep_at],
       [
         "workerMachines",
         row.worker_machines === null ? null : decodeJson(row.worker_machines),
@@ -1055,7 +1069,8 @@ export const layerSql = Layer.effect(
         Effect.gen(function* () {
           const row = yield* requireCoordinator(input.coordinator);
 
-          yield* sql`UPDATE coordinators SET session = ${input.session} WHERE id = ${row.id}`;
+          yield* sql`UPDATE coordinators SET session = ${input.session}, asleep_at = NULL
+            WHERE id = ${row.id}`;
 
           if (checkpointed)
             yield* sql`UPDATE coordinators SET last_checkpoint_at = ${at},
@@ -1131,6 +1146,9 @@ export const layerSql = Layer.effect(
         return yield* retiredError(input.coordinator, row.successor);
       }
 
+      // Asleep, it has nothing in hand to save
+      if (row.asleep_at !== null) return coordinatorOf(row);
+
       yield* dropExpired();
 
       const at = DateTime.formatIso(yield* DateTime.now);
@@ -1185,7 +1203,7 @@ export const layerSql = Layer.effect(
 
     /** Hands what a fresh start that waited was carrying to the session started meanwhile; undefined when it can't. */
     const joinSession = Effect.fnUntraced(function* (
-      input: FreshSession,
+      input: Starting,
       session: SessionId,
     ) {
       const found = yield* hooks.session(session);
@@ -1225,7 +1243,7 @@ export const layerSql = Layer.effect(
 
     /** `arrived` is the session the coordinator had when the call came in. */
     const startOrJoin = Effect.fnUntraced(function* (
-      input: FreshSession,
+      input: Starting,
       arrived: string | null,
     ) {
       const row = yield* requireCoordinator(input.coordinator);
@@ -1331,6 +1349,150 @@ export const layerSql = Layer.effect(
         ),
       );
     });
+
+    const wakeUp = Effect.fn("Coordinators.wakeUp")(function* (input: WakeUp) {
+      const asleep = requireCoordinator(input.coordinator).pipe(
+        Effect.map((row) =>
+          row.state === "active" && row.asleep_at !== null ? row : undefined,
+        ),
+      );
+
+      // Asked outside the permit too: a wake made by a start that holds it,
+      // with the coordinator awake again, must not wait on itself
+      if ((yield* asleep) === undefined) return false;
+
+      const run = yield* Effect.gen(function* () {
+        const rest = yield* oneFreshAtATime(input.coordinator).withPermit(
+          Effect.gen(function* () {
+            const row = yield* asleep;
+
+            if (row === undefined) return undefined;
+
+            const { rest } = yield* startOrJoin(
+              {
+                coordinator: input.coordinator,
+                handover: input.message,
+                reason: "wake",
+                ...(input.files !== undefined && {
+                  files: input.files.map((file) => RequestFileId.make(file)),
+                }),
+              },
+              row.session,
+            );
+
+            return rest;
+          }),
+        );
+
+        if (rest === undefined) return false;
+
+        yield* rest;
+
+        return true;
+      }).pipe(Effect.forkIn(scope));
+
+      return yield* Fiber.join(run);
+    });
+
+    const putToSleep = Effect.fnUntraced(function* (
+      input: SleepRequest,
+      idleFor?: Duration.Duration,
+    ) {
+      const row = yield* requireCoordinator(input.coordinator);
+
+      if (row.state === "retired") {
+        return yield* retiredError(input.coordinator, row.successor);
+      }
+
+      const kept =
+        input.coordinator === general
+          ? "general"
+          : input.coordinator === (yield* hooks.home)
+            ? "home"
+            : undefined;
+
+      if (kept !== undefined) {
+        return yield* new CannotSleep({
+          coordinator: input.coordinator,
+          reason: kept,
+        });
+      }
+
+      if (row.asleep_at !== null) return coordinatorOf(row);
+
+      const at = DateTime.formatIso(yield* DateTime.now);
+
+      const outcome = yield* hooks.sleep({
+        coordinator: input.coordinator,
+        reason: input.reason ?? "idle",
+        ...(idleFor !== undefined && { idleFor }),
+        mark: sql`UPDATE coordinators SET asleep_at = ${at},
+          checkpoint_pending_at = NULL, checkpoint_reason = NULL
+          WHERE id = ${row.id}`.pipe(Effect.orDie, Effect.asVoid),
+      });
+
+      if (outcome.busy !== undefined) {
+        return yield* new CannotSleep({
+          coordinator: input.coordinator,
+          reason: outcome.busy,
+        });
+      }
+
+      const slept = coordinatorOf(yield* requireCoordinator(input.coordinator));
+
+      yield* publishCoordinator(slept);
+      yield* talk(`${row.name} is sleeping`, input.coordinator);
+      // Under the permit, so a wake starts nothing in a folder still being left
+      yield* outcome.rest;
+
+      return slept;
+    });
+
+    const sleepFor = (input: SleepRequest, idleFor?: Duration.Duration) =>
+      // Detached: a coordinator putting itself to sleep cuts its own call off
+      oneFreshAtATime(input.coordinator)
+        .withPermit(putToSleep(input, idleFor))
+        .pipe(Effect.forkIn(scope), Effect.flatMap(Fiber.join));
+
+    const sleep = Effect.fn("Coordinators.sleep")((input: SleepRequest) =>
+      sleepFor(input),
+    );
+
+    /** Puts every area coordinator that has sat idle with nothing going on to sleep. */
+    const sleepIdle = Effect.gen(function* () {
+      for (const each of yield* list()) {
+        if (
+          each.id === general ||
+          each.state !== "active" ||
+          each.asleepAt !== undefined ||
+          each.session === undefined
+        )
+          continue;
+
+        yield* sleepFor({ coordinator: each.id }, sleepAfter).pipe(
+          Effect.catchTag("CannotSleep", () => Effect.void),
+          Effect.catchCause((cause) =>
+            Effect.logError(`Putting ${each.id} to sleep failed`, cause),
+          ),
+        );
+      }
+    });
+
+    yield* hooks.registerWakeUp((input) =>
+      wakeUp(input).pipe(Effect.catchTag("SqlError", Effect.die)),
+    );
+
+    yield* Effect.sleep(sleepSweep).pipe(
+      Effect.andThen(
+        sleepIdle.pipe(
+          Effect.catchCause((cause) =>
+            Effect.logError("Putting idle coordinators to sleep failed", cause),
+          ),
+        ),
+      ),
+      Effect.forever,
+      Effect.forkScoped,
+    );
 
     const retire = Effect.fn("Coordinators.retire")(function* (input: Retire) {
       const result = yield* sql.withTransaction(
@@ -1443,6 +1605,8 @@ export const layerSql = Layer.effect(
         freshSession(input).pipe(Effect.catchTag("SqlError", Effect.die)),
       checkpoint: (input) =>
         checkpoint(input).pipe(Effect.catchTag("SqlError", Effect.die)),
+      sleep: (input) =>
+        sleep(input).pipe(Effect.catchTag("SqlError", Effect.die)),
       retire: (input) =>
         retire(input).pipe(Effect.catchTag("SqlError", Effect.die)),
       changes: () => Stream.fromPubSub(pubsub),

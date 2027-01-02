@@ -224,6 +224,19 @@ Plannotator sends straight to the old session, to a message that session
 wrote, is passed on by the plugin to the new one, and the old session doesn't
 act on it.
 
+## Sleeping coordinators
+
+An area coordinator whose session has sat idle for 15 minutes is put to sleep
+when it has no live or waiting workers, no permission to answer and nothing on
+its way to it. `coordinators.sleep` does the same on request. General and the
+coordinator that answers requests never sleep.
+
+Sleeping ends and archives the session. Nothing asks it to save first, so what
+it hadn't written to the wiki stays only in the old session's transcript.
+Anything sent to it starts a new session from its saved state, in the same
+folder: a message, a permission, an answer, a command a worker left running, or
+an OpenCode automation aimed at the old session.
+
 ## Retiring a coordinator
 
 `coordinators.retire` moves a coordinator's open work and messages to a

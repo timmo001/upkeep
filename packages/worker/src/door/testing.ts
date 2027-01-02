@@ -1780,6 +1780,7 @@ export class Server {
         brief: unused,
         attachSession: unused,
         freshSession: unused,
+        sleep: unused,
         checkpoint: unused,
         status: unused,
         retire: unused,

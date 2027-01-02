@@ -164,3 +164,36 @@ test("the same reply sent again is passed on only once", async () => {
   expect(wakes).toHaveLength(1);
   expect(again.prompt.text).toBe(stub);
 });
+
+test("an automation's run on an ended coordinator session is passed on once, and its step doesn't run", async () => {
+  const wakes: Array<unknown> = [];
+  const replies = make(binary(ended, wakes));
+  const run = { sessionID: "ses_slept", id: "msg_aut_1", text: "Check CI" };
+
+  // Every instance of the plugin hears the run
+  await Effect.runPromise(replies.onAutomation(run));
+  await Effect.runPromise(make(binary(ended, wakes)).onAutomation(run));
+  await Effect.runPromise(replies.settled("ses_slept"));
+
+  expect(wakes).toEqual([
+    { session: "ses_slept", reason: "reply", message: "Check CI" },
+  ]);
+  expect(replies.takeStub("ses_slept")).toBe(true);
+  expect(replies.takeStub("ses_slept")).toBe(false);
+});
+
+test("an automation's run on a live session is left to it", async () => {
+  const wakes: Array<unknown> = [];
+  const replies = make(binary({ role: "coordinator", state: "idle" }, wakes));
+
+  await Effect.runPromise(
+    replies.onAutomation({
+      sessionID: "ses_live",
+      id: "msg_aut_2",
+      text: "Check CI",
+    }),
+  );
+
+  expect(wakes).toEqual([]);
+  expect(replies.takeStub("ses_live")).toBe(false);
+});
