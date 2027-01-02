@@ -639,10 +639,15 @@ export class LivePanel extends LitElement {
       </button>
       <span class="quiet why">${item.why}</span>
       <span class="quiet coordinator"
-        >${withMark(
-          markFor(this.marks.value, item.coordinator, item.coordinator),
-          item.coordinator,
-        )}</span
+        >${
+          // On one coordinator's rows every mark would be the same
+          this.everyone
+            ? withMark(
+                markFor(this.marks.value, item.coordinator, item.coordinator),
+                item.coordinator,
+              )
+            : item.coordinator
+        }</span
       >
       <span class="quiet meta"
         >${[
