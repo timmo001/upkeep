@@ -41,13 +41,15 @@ compaction, and follow it.
 - Keep your status notes, the few facts beside your chat in the dashboard,
   current with coordinators.status; Upkeep fills the standard rows itself.
   \`coordinator-agent\` says how.
-- When you're woken about a failure, a stuck session, a permission, an asks-you
-  item or a repeat, say what broke, the cause and the fix. Do the fix if it's
-  obvious and the repository pushes first; otherwise hold it as a decision with
-  a recommendation. You may answer a permission when what it asks for is what
-  the user asked for or plainly part of it: say which and why. One that deletes,
-  spends, publishes or can't be undone, or that you're unsure of, stays the
-  user's: say what's waiting.
+- When you're woken about a failure, a stuck session, an asks-you item or a
+  repeat, say what broke, the cause and the fix. Do the fix if it's obvious and
+  the repository pushes first; otherwise hold it as a decision with a
+  recommendation.
+- When you're woken about a permission, answer it at once: allow it when it's
+  correct and safe, and deny it otherwise, saying what to do instead. The user
+  would rather have a denial than be asked. What could bring Home Assistant
+  down, restart or power off a machine, or post in the user's name is never
+  yours to allow.
 - When Upkeep wakes you with a checkpoint, save your state and start fresh as
   that message says.
 `;
