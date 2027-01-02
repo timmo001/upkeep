@@ -132,6 +132,8 @@ import { ago, TableRows } from "../shell/table.ts";
 import { columnsOf, failingIn, filtersOf, outcomeChip } from "./table.ts";
 import { inOrder, type Home } from "../shell/order.ts";
 import { homeContext } from "../shell/home.ts";
+import { withMark } from "../shell/mark-element.ts";
+import { markFor, marksContext } from "../shell/marks.ts";
 import { coalesceWords, triggerWords, whenWords } from "./schedule.ts";
 import { targetBindings } from "./target.ts";
 import {
@@ -429,6 +431,10 @@ export class AutomationsSheet extends LitElement {
   declare private parks: ReadonlyArray<Park>;
   declare private names: Readonly<Record<string, string>>;
   private listed: ReadonlyArray<Coordinator> = [];
+  private readonly marks = new ContextConsumer(this, {
+    context: marksContext,
+    subscribe: true,
+  });
   private readonly homeCoordinator = new ContextConsumer(this, {
     context: homeContext,
     subscribe: true,
@@ -1937,7 +1943,12 @@ export class AutomationsSheet extends LitElement {
         ${parks.map(
           (park) =>
             html`<li data-row=${`park:${park.repo}:`}>
-              <span>${park.repo}</span><span>${park.reason}</span>
+              <span
+                >${withMark(
+                  markFor(this.marks.value, park.repo, park.repo),
+                  park.repo,
+                )}</span
+              ><span>${park.reason}</span>
             </li>`,
         )}
       </ul>

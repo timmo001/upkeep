@@ -58,6 +58,8 @@ import { MasterDetail, masterDetailStyles } from "../shell/master-detail.ts";
 import { movingContext } from "../shell/moves.ts";
 import { type Names, namesOf } from "../sessions/moves.ts";
 import type { Remote } from "../shell/remote.ts";
+import { withMark } from "../shell/mark-element.ts";
+import { markFor, marksContext } from "../shell/marks.ts";
 import { countBy, matchesQuery } from "../shell/search.ts";
 import { applyChange, keyOf } from "./apply.ts";
 import {
@@ -304,6 +306,10 @@ export class LivePanel extends LitElement {
     decode: (raw) => (raw === null || raw === "" ? undefined : raw),
   });
 
+  private readonly marks = new ContextConsumer(this, {
+    context: marksContext,
+    subscribe: true,
+  });
   private readonly remote = new ContextConsumer(this, {
     context: remoteContext,
     subscribe: true,
@@ -632,7 +638,12 @@ export class LivePanel extends LitElement {
         <span class="title">${each.label}</span>
       </button>
       <span class="quiet why">${item.why}</span>
-      <span class="quiet coordinator">${item.coordinator}</span>
+      <span class="quiet coordinator"
+        >${withMark(
+          markFor(this.marks.value, item.coordinator, item.coordinator),
+          item.coordinator,
+        )}</span
+      >
       <span class="quiet meta"
         >${[
           item.why,
@@ -753,7 +764,16 @@ export class LivePanel extends LitElement {
               ${index === 0 ? nothing : html`<gw-divider></gw-divider>`}
               <div class="line">
                 <strong>${describe(item).label}</strong>
-                <span class="quiet">${item.coordinator}</span>
+                <span class="quiet"
+                  >${withMark(
+                    markFor(
+                      this.marks.value,
+                      item.coordinator,
+                      item.coordinator,
+                    ),
+                    item.coordinator,
+                  )}</span
+                >
               </div>
               <div>${item.why}</div>
               ${

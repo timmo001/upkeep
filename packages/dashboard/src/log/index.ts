@@ -59,6 +59,8 @@ import {
 } from "../shell/contexts.ts";
 import { MasterDetail, masterDetailStyles } from "../shell/master-detail.ts";
 import type { Remote } from "../shell/remote.ts";
+import { withMark } from "../shell/mark-element.ts";
+import { markFor, marksContext } from "../shell/marks.ts";
 import { matchesQuery } from "../shell/search.ts";
 import {
   phArrowClockwise,
@@ -346,6 +348,10 @@ export class LogPanel extends LitElement {
     },
   );
 
+  private readonly marks = new ContextConsumer(this, {
+    context: marksContext,
+    subscribe: true,
+  });
   private readonly remote = new ContextConsumer(this, {
     context: remoteContext,
     subscribe: true,
@@ -770,6 +776,10 @@ export class LogPanel extends LitElement {
     this.virtual.getVirtualizer().measureElement(element);
   };
 
+  private markedCoordinator(id: string) {
+    return withMark(markFor(this.marks.value, id, id), id);
+  }
+
   private entryRow(
     entry: Entry,
     start: number,
@@ -811,7 +821,16 @@ export class LogPanel extends LitElement {
           >
           <span class="title" data-text>${entry.text}</span>
         </button>
-        <span class="quiet coordinator">${entry.coordinator ?? ""}</span>
+        <span class="quiet coordinator"
+          >${
+            entry.coordinator === undefined
+              ? ""
+              : // On one coordinator's log every row would have the same mark
+                this.everyone
+                ? this.markedCoordinator(entry.coordinator)
+                : entry.coordinator
+          }</span
+        >
         ${
           [entry.coordinator, entry.run, entry.automation].some(
             (part) => part !== undefined,
@@ -1071,7 +1090,7 @@ export class LogPanel extends LitElement {
           entry.coordinator === undefined
             ? nothing
             : html`<dt>${talk === undefined ? "Coordinator" : "From"}</dt>
-                <dd>${entry.coordinator}</dd>`
+                <dd>${this.markedCoordinator(entry.coordinator)}</dd>`
         }
         ${
           talk === undefined
