@@ -10,15 +10,21 @@ import type { MarkData } from "@timmo001/groundwork-ui/mark.ts";
 import { CoordinatorChange } from "@upkeep/api/coordinators/Schema";
 import * as Coordinators from "@upkeep/api/coordinators/Service";
 import * as Infra from "@upkeep/api/infra/Service";
-import { type Mark, MarkList, marksPath } from "@upkeep/api/marks";
+import { Mark, marksPath } from "@upkeep/api/marks";
 import { bearer } from "@upkeep/api/protocol";
 import { unauthorized } from "@upkeep/api/remote";
 import { Effect, Fiber, Option, Schedule, Schema, Stream } from "effect";
 import type { Server } from "./plain-http.ts";
 import type { Remote } from "./remote.ts";
 
+/** A mark as kept here: a coordinator's has its name, for its letters. */
+const Named = Schema.Struct({
+  ...Mark.fields,
+  name: Schema.optionalKey(Schema.String),
+});
+
 /** By a repository's `owner/name` or a coordinator's id, in lower case. */
-export type Marks = ReadonlyMap<string, Mark>;
+export type Marks = ReadonlyMap<string, typeof Named.Type>;
 
 export const marksContext = createContext<Marks>(Symbol("upkeep.marks"));
 
@@ -26,9 +32,11 @@ export const noMarks: Marks = new Map();
 
 export const marksStorageKey = "upkeep.marks";
 
-const decode = Schema.decodeUnknownOption(Schema.fromJsonString(MarkList));
+const decode = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Array(Named)),
+);
 
-const byKey = (list: MarkList): Marks =>
+const byKey = (list: ReadonlyArray<typeof Named.Type>): Marks =>
   new Map(list.map((each) => [each.key.toLowerCase(), each]));
 
 const marksIn = (text: string | null) =>
@@ -52,7 +60,7 @@ export const markFor = (
   if (mark === undefined) return { name };
 
   return {
-    name,
+    name: mark.name ?? name,
     color: mark.colour.light,
     colorDark: mark.colour.dark,
     ...(mark.logo !== undefined && {
@@ -84,7 +92,29 @@ const fetchMarks = (server: Server) =>
 export const followMarks = (server: Server, emit: (marks: Marks) => void) => {
   let last = localStorage.getItem(marksStorageKey);
 
-  const read = fetchMarks(server).pipe(
+  const named = Effect.gen(function* () {
+    const coordinators = yield* Coordinators.Service;
+
+    const names = new Map<string, string>(
+      (yield* coordinators.list()).map(({ id, name }) => [id, name]),
+    );
+
+    const text = yield* fetchMarks(server);
+
+    return Option.match(decode(text), {
+      onNone: () => text,
+      onSome: (list) =>
+        JSON.stringify(
+          list.map((mark) => {
+            const name = names.get(mark.key);
+
+            return name === undefined ? mark : { ...mark, name };
+          }),
+        ),
+    });
+  });
+
+  const read = named.pipe(
     Effect.retry({ schedule: Schedule.spaced("5 seconds"), times: 5 }),
     Effect.tap((text) =>
       Effect.sync(() => {
