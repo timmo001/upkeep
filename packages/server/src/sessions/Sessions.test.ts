@@ -191,7 +191,6 @@ test("a session starts under each owner path, and nothing unowned goes anywhere 
         ),
         work: yield* Effect.flip(begin({ work: WorkId.make("work_nope") })),
         run: yield* Effect.flip(begin({ run: RunId.make("run_nope") })),
-        asBuilder: yield* Effect.flip(begin({ coordinator: upkeep })),
         coordinator: yield* Effect.flip(
           begin({
             role: "coordinator",
@@ -261,10 +260,6 @@ test("a session starts under each owner path, and nothing unowned goes anywhere 
   expect(result.failures.run).toMatchObject({
     _tag: "LinkFailed",
     reason: "run-unknown",
-  });
-  expect(result.failures.asBuilder).toMatchObject({
-    _tag: "LinkFailed",
-    reason: "conflict",
   });
   expect(result.failures.coordinator).toMatchObject({
     _tag: "CoordinatorNotFound",
@@ -532,6 +527,51 @@ test("link returns a known session as it is, refuses another owner and a worker'
     coordinator: general,
     flagged: "unowned",
   });
+});
+
+test("what a coordinator starts or links is its own: by who asked or by name, over the unowned placeholder", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      yield* ready;
+      const sessions = yield* Service;
+      const held = yield* Held.Service;
+      const chief = yield* coordinatorOf(upkeep);
+
+      const asked = yield* begin({ by: chief.id });
+      const named = yield* begin({ coordinator: kestrel });
+      const workers = yield* begin({ by: asked.id });
+
+      const link = {
+        session: SessionId.make("ses_placeholder"),
+        machine: alpha,
+        runner: "headless",
+        directory: "/work",
+      } as const;
+
+      yield* sessions.link(link);
+
+      const claimed = yield* sessions.link({ ...link, coordinator: kestrel });
+
+      const open = yield* held.list({
+        kinds: ["unowned-session"],
+        states: ["open"],
+        area: "all",
+      });
+
+      return { asked, named, workers, claimed, open };
+    }),
+  );
+
+  expect(result.asked.owner).toEqual({ coordinator: upkeep });
+  expect(result.named.owner).toEqual({ coordinator: kestrel });
+  expect(result.workers.owner).toEqual({
+    coordinator: general,
+    flagged: "unowned",
+  });
+  expect(result.claimed.owner).toEqual({ coordinator: kestrel });
+  expect(result.open.map((item) => item.about.session)).toEqual([
+    result.workers.id,
+  ]);
 });
 
 test("a linked session nothing else places goes to the coordinator whose remit claims its folder's repository; one nothing claims is asked about in plain words, under its current name, until it ends", async () => {

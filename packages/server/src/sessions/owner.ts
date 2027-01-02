@@ -2,9 +2,9 @@
  * Who a session belongs to, decided without I/O from what the caller asked
  * for and what the neighbours said about it. The chain: the parent session's
  * owner, else the work's owner, else the run's coordinator, else the named
- * coordinator (only for a coordinator's own session), else the coordinator
- * whose remit claims the folder's repository, else General flagged as
- * unowned. There is no "newest coordinator" path, and nothing is guessed: a
+ * coordinator, else that of the coordinator's session that asked, else the
+ * coordinator whose remit claims the folder's repository, else General flagged
+ * as unowned. There is no "newest coordinator" path, and nothing is guessed: a
  * given parent, work, run or coordinator that doesn't resolve is refused.
  * `start` and `link` look the facts up, then ask this.
  */
@@ -21,6 +21,8 @@ export interface OwnerRequest {
   readonly work?: WorkId | undefined;
   readonly run?: RunId | undefined;
   readonly coordinator?: CoordinatorId | undefined;
+  /** The session that asked for this one. */
+  readonly by?: SessionId | undefined;
   /** The repository the session's folder is a checkout of. */
   readonly repo?: RepoSlug | undefined;
 }
@@ -35,6 +37,8 @@ export interface OwnerFacts {
   readonly run?: CoordinatorId | undefined;
   /** Whether the named coordinator exists and isn't retired. */
   readonly coordinatorActive?: boolean | undefined;
+  /** The coordinator whose own session asked. */
+  readonly by?: CoordinatorId | undefined;
   /** The coordinator whose remit claims the repository. */
   readonly repo?: CoordinatorId | undefined;
 }
@@ -93,13 +97,13 @@ export const chooseOwner = (
   }
 
   if (coordinator !== undefined) {
-    if (request.role !== "coordinator") return Result.fail("conflict");
-
     if (facts.coordinatorActive !== true)
       return Result.fail("coordinator-unknown");
 
     return Result.succeed(owned(coordinator, {}));
   }
+
+  if (facts.by !== undefined) return Result.succeed(owned(facts.by, {}));
 
   if (facts.repo !== undefined) return Result.succeed(owned(facts.repo, {}));
 

@@ -90,6 +90,7 @@ const stamped: ReadonlyMap<string, string> = new Map([
   ["held.escalate", "session"],
   ["held.withdraw", "session"],
   ["work.update", "session"],
+  ["sessions.start", "by"],
   // `session` is the one it ends
   ["sessions.end", "by"],
   ["sessions.stopLeft", "by"],
@@ -143,6 +144,9 @@ const extras: ReadonlySet<string> = new Set(["suggestions", "spoken"]);
 /** What `sessions.end` can go without: the server records an end from the plugin's token that has no `by` as an agent's, unnamed. No other tool's `by` is ever left out. */
 const endExtras: ReadonlySet<string> = new Set(["by", "reason"]);
 
+/** What `sessions.start` can go without: the session still starts, placed without knowing who asked. */
+const startExtras: ReadonlySet<string> = new Set(["by"]);
+
 /**
  * A tool call. An installed binary older than a reply's `suggestions` or
  * `spoken`, or than the `by` and `reason` of `sessions.end`, refuses the whole
@@ -167,7 +171,11 @@ export const callTool = (
         );
 
         const spare =
-          service === "sessions" && op === "end" ? endExtras : extras;
+          service === "sessions" && op === "end"
+            ? endExtras
+            : service === "sessions" && op === "start"
+              ? startExtras
+              : extras;
 
         if (
           input === null ||
@@ -178,6 +186,7 @@ export const callTool = (
 
         // Without the plugin's token the call is the machine's own pairing's, and with no `by` that can be recorded as the user's
         if (
+          op === "end" &&
           names.includes("by") &&
           (yield* Effect.promise(() => token())) === undefined
         )

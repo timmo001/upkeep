@@ -29,6 +29,8 @@
  * `notifier.computers` and `notifier.setComputer` didn't: only the dashboard,
  * which the server itself serves, calls them. A session list's `since` didn't:
  * an older server drops it and lists every session, as the dashboard did.
+ * Nor did `sessions.start`'s `by`: an older server drops it, and the plugin
+ * retries without it on an older binary.
  * `sessions.scriptStuck` and `sessions.nudgeFailed` didn't either: an older
  * worker never calls them, and a newer one logs that an older server refused
  * its report. Nor did `worker.stopScript`, which the server only asks of a

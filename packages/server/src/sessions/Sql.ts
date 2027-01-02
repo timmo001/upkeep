@@ -1325,11 +1325,24 @@ export const layerSql = Layer.effectContext(
             )
           : undefined;
 
+      const asker =
+        request.parent === undefined &&
+        request.work === undefined &&
+        request.run === undefined &&
+        request.coordinator === undefined &&
+        request.by !== undefined
+          ? yield* rowOf(request.by)
+          : undefined;
+
+      const by =
+        asker?.role === "coordinator" ? toOwner(asker).coordinator : undefined;
+
       const lookedUpRepo =
         request.parent === undefined &&
         request.work === undefined &&
         request.run === undefined &&
         request.coordinator === undefined &&
+        by === undefined &&
         request.repo !== undefined;
 
       const claimed = lookedUpRepo
@@ -1346,6 +1359,7 @@ export const layerSql = Layer.effectContext(
         work,
         run,
         coordinatorActive,
+        by,
         repo,
       } satisfies OwnerFacts;
     });
@@ -3740,17 +3754,24 @@ export const layerSql = Layer.effectContext(
 
     /** `start`, with files to go with the prompt. */
     const startWith = Effect.fnUntraced(function* (
-      spec: StartSpec,
+      asked: StartSpec,
       fileIds: ReadonlyArray<string> | undefined,
       commit: Effect.Effect<boolean> = Effect.succeed(true),
     ) {
       const owner = yield* ownerForStart({
-        role: spec.role,
-        parent: spec.parent,
-        work: spec.work,
-        run: spec.run,
-        coordinator: spec.coordinator,
+        role: asked.role,
+        parent: asked.parent,
+        work: asked.work,
+        run: asked.run,
+        coordinator: asked.coordinator,
+        by: asked.by,
       });
+
+      // Its plugin may link it before the start is recorded, so it has to carry the owner
+      const spec =
+        owner.flagged === undefined
+          ? Object.assign({}, asked, { coordinator: owner.coordinator })
+          : asked;
 
       const models = yield* profileFor(spec.role, owner);
       const brief = yield* briefFor(spec.role, owner.coordinator);
@@ -3966,6 +3987,28 @@ export const layerSql = Layer.effectContext(
       if (known !== undefined) {
         if (ownerKey(toOwner(known)) === ownerKey(owner))
           return toSession(known);
+
+        // The unowned placeholder stands in for nobody, so a real owner replaces it
+        if (
+          toOwner(known).flagged !== undefined &&
+          owner.flagged === undefined
+        ) {
+          yield* sql`UPDATE sessions SET owner = ${encodeJson(owner)}, owner_coordinator = ${owner.coordinator},
+            owner_work = ${owner.work ?? null}, parent = ${owner.parent ?? null} WHERE id = ${input.session}`.pipe(
+            Effect.orDie,
+          );
+          yield* publish(input.session);
+          yield* withdrawUnowned(known);
+
+          const claimed = yield* requireRow(input.session).pipe(Effect.orDie);
+
+          yield* note(
+            `Moved ${claimed.title} to ${owner.coordinator}`,
+            claimed,
+          );
+
+          return toSession(claimed);
+        }
 
         return yield* new LinkFailed({
           session: input.session,

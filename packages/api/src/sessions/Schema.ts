@@ -222,7 +222,7 @@ export const Need = Schema.Struct({
 
 export interface Need extends Schema.Schema.Type<typeof Need> {}
 
-/** What `start` takes. `coordinator` is only for a coordinator's own session. */
+/** What `start` takes. */
 export const StartSpec = Schema.Struct({
   title: Schema.NonEmptyString,
   role: Role,
@@ -232,6 +232,12 @@ export const StartSpec = Schema.Struct({
   work: Schema.optionalKey(WorkId),
   run: Schema.optionalKey(RunId),
   coordinator: Schema.optionalKey(CoordinatorId),
+  by: Schema.optionalKey(
+    SessionId.annotate({
+      description:
+        "Filled in with the session that asks. With no parent, work, run or coordinator, what a coordinator's session starts is its coordinator's",
+    }),
+  ),
   machine: Schema.optionalKey(
     MachineId.annotate({
       description:

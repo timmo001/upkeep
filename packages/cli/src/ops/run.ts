@@ -52,6 +52,7 @@ const stamped: ReadonlyMap<string, string> = new Map([
   ["wiki.reject", "session"],
   ["sessions.say", "by"],
   ["sessions.command", "by"],
+  ["sessions.start", "by"],
   ["sessions.end", "by"],
   ["sessions.stopLeft", "by"],
 ]);
@@ -63,10 +64,13 @@ export const withSession = Effect.fnUntraced(function* (
 ) {
   const field = stamped.get(op.tag);
 
-  // An agent ending or stopping is who its shell says, whatever it wrote
-  // itself, and the CLI always asks what an end leaves running: a server from
-  // before it ignores it
-  const theirs = op.tag === "sessions.end" || op.tag === "sessions.stopLeft";
+  // An agent starting, ending or stopping is who its shell says, whatever it
+  // wrote itself, and the CLI always asks what an end leaves running: a server
+  // from before it ignores it
+  const theirs =
+    op.tag === "sessions.start" ||
+    op.tag === "sessions.end" ||
+    op.tag === "sessions.stopLeft";
 
   const asked =
     op.tag === "sessions.end" && Predicate.isObject(json)
