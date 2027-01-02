@@ -43,7 +43,7 @@ import { fetchCommit, fetchCommits, fetchCompare } from "../needs/client.ts";
 import { whenText } from "../needs/view.ts";
 import { Sheet, valueOf } from "../search/sheet.ts";
 import { serverContext } from "../shell/contexts.ts";
-import { MasterDetail, masterDetailStyles } from "../shell/master-detail.ts";
+import { PickedRow, pickedRowStyles } from "../shell/picked-row.ts";
 import { Refused, serverOf } from "../shell/plain-http.ts";
 import type { Remote } from "../shell/remote.ts";
 import {
@@ -114,7 +114,7 @@ export class CommitsSheet extends Sheet {
   };
 
   static override readonly styles = [
-    masterDetailStyles,
+    pickedRowStyles,
     commitDetailStyles,
     css`
       .bar > gw-chip {
@@ -192,7 +192,7 @@ export class CommitsSheet extends Sheet {
     subscribe: true,
   });
 
-  private readonly md = new MasterDetail<string>(this, {
+  private readonly picks = new PickedRow<string>(this, {
     sheet: "commits",
     param: "commit",
     widthKey: "upkeep.commits.list.width",
@@ -328,14 +328,14 @@ export class CommitsSheet extends Sheet {
     // Picked here, once the list is drawn, so a narrow screen has a list to go back to
     if (wanted !== undefined) {
       this.wanted = undefined;
-      this.md.pick(wanted);
+      this.picks.pick(wanted);
     }
 
-    const picked = this.md.selected;
+    const picked = this.picks.selected;
 
     if (picked !== this.asked && serverOf(this.server.value) !== undefined) {
       this.asked = picked;
-      this.md.found(".pane.detail")?.scrollTo(0, 0);
+      this.picks.found(".pane.detail")?.scrollIntoView({ block: "start" });
 
       if (picked !== undefined) void this.readPicked(picked);
     }
@@ -530,8 +530,8 @@ export class CommitsSheet extends Sheet {
     return html`<li
       class="item"
       data-row=${key}
-      aria-current=${this.md.selected === key ? "true" : nothing}
-      @click=${() => this.md.pick(key)}
+      aria-current=${this.picks.selected === key ? "true" : nothing}
+      @click=${() => this.picks.pick(key)}
     >
       <button
         type="button"
@@ -582,8 +582,8 @@ export class CommitsSheet extends Sheet {
     return html`<li
       class="item"
       data-row=${key}
-      aria-current=${this.md.selected === key ? "true" : nothing}
-      @click=${() => this.md.pick(key)}
+      aria-current=${this.picks.selected === key ? "true" : nothing}
+      @click=${() => this.picks.pick(key)}
     >
       <button
         type="button"
@@ -604,7 +604,7 @@ export class CommitsSheet extends Sheet {
   }
 
   private rows(now: number) {
-    const tabbable = this.md.tabbable();
+    const tabbable = this.picks.tabbable();
     const named = showsRepository(this.repos, this.repo);
 
     const commits = html`<ul aria-label="Commits">
@@ -626,7 +626,7 @@ export class CommitsSheet extends Sheet {
   }
 
   private list(now: number) {
-    this.md.stops = [...this.ranges, ...this.commits].map(keyOf);
+    this.picks.stops = [...this.ranges, ...this.commits].map(keyOf);
 
     return html`${this.bar()}
     ${
@@ -687,7 +687,7 @@ export class CommitsSheet extends Sheet {
   }
 
   private detail(now: number) {
-    const picked = this.md.selected;
+    const picked = this.picks.selected;
     const ref = picked === undefined ? undefined : refOf(picked);
 
     if (picked === undefined || ref === undefined)
@@ -699,9 +699,9 @@ export class CommitsSheet extends Sheet {
       picked: ref,
       state: this.details.get(picked) ?? { kind: "loading" },
       now,
-      back: this.md.backButton("Back to the commits"),
+      back: this.picks.backButton("Back to the commits"),
       marks: this.marks.value,
-      onPick: (commit) => this.md.pick(keyOf(commit)),
+      onPick: (commit) => this.picks.pick(keyOf(commit)),
       onRetry: () => void this.readPicked(picked),
     });
   }
@@ -709,7 +709,7 @@ export class CommitsSheet extends Sheet {
   override render() {
     const now = Date.now();
 
-    return this.md.render(this.list(now), this.detail(now));
+    return this.picks.render(this.list(now), this.detail(now));
   }
 }
 

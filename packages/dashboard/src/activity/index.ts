@@ -2,8 +2,8 @@
  * The Activity sheet's content, `<upkeep-activity>`: what's happening
  * beyond what needs him, one panel at a time under Groundwork's segmented
  * tabs: Runs and checks and the Log. Each tab is a list with its
- * filter bar and the picked row's detail beside it (see the shared layout in
- * `shell/master-detail.ts`), drawn only while it's the one showing, so a
+ * filter bar and the picked row's detail beside it (`gw-split-layout`, with
+ * `shell/picked-row.ts`), drawn only while it's the one showing, so a
  * closed tab follows no stream. A jump to one of them (`open("log")`,
  * Automations to its run, Work to its live items) opens this sheet on that
  * tab. The tab he last looked at is kept on this device and opens first next

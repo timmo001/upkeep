@@ -98,7 +98,7 @@ import { homeContext } from "../shell/home.ts";
 import { withMark } from "../shell/mark-element.ts";
 import { type Marks, markFor, marksContext } from "../shell/marks.ts";
 import { itemLink } from "../shell/item-link.ts";
-import { MasterDetail, masterDetailStyles } from "../shell/master-detail.ts";
+import { PickedRow, pickedRowStyles } from "../shell/picked-row.ts";
 import { type Home, inOrder } from "../shell/order.ts";
 import type { Remote } from "../shell/remote.ts";
 import { ago, TableRows } from "../shell/table.ts";
@@ -258,7 +258,7 @@ export class WorkSheet extends Sheet {
   };
 
   static override readonly styles = [
-    masterDetailStyles,
+    pickedRowStyles,
     css`
       /* The table takes the pane's height, so its rows scroll under its bar and headings */
       .list {
@@ -391,7 +391,7 @@ export class WorkSheet extends Sheet {
   private readonly table = createRef<GwTable>();
   private readonly tableRows = new TableRows(this.table);
 
-  private readonly md = new MasterDetail<WorkId>(this, {
+  private readonly picks = new PickedRow<WorkId>(this, {
     sheet: "work",
     param: "work",
     widthKey,
@@ -458,8 +458,8 @@ export class WorkSheet extends Sheet {
     super();
     new Clock(this);
     // The table has the whole width until a piece is open beside it
-    this.md.listAlone = true;
-    this.md.listFallbackRem = 36;
+    this.picks.listAlone = true;
+    this.picks.listFallbackRem = 36;
     this.queue = undefined;
     this.older = false;
     this.problem = undefined;
@@ -583,7 +583,7 @@ export class WorkSheet extends Sheet {
     if (this.lone?.id === item.id) this.lone = item;
 
     if (
-      this.md.selected === item.id ||
+      this.picks.selected === item.id ||
       this.claims.some((claim) => claim.work === item.id)
     )
       this.refreshClaims();
@@ -676,7 +676,7 @@ export class WorkSheet extends Sheet {
 
   /** Reads a picked piece the queue doesn't hold, once per pick. */
   private fetchLone() {
-    const id = this.md.selected;
+    const id = this.picks.selected;
     const remote = this.remote.value;
 
     if (id !== this.asked) {
@@ -771,7 +771,7 @@ export class WorkSheet extends Sheet {
       failed();
       this.fail(work.id, message);
 
-      if (from === "menu" && this.md.selected !== work.id)
+      if (from === "menu" && this.picks.selected !== work.id)
         toast(`${work.title}: ${message}`, { tone: "danger", key: "work" });
     };
 
@@ -928,7 +928,7 @@ export class WorkSheet extends Sheet {
             this.creating = undefined;
             this.asked = created.id;
             this.lone = created;
-            this.md.pick(created.id);
+            this.picks.pick(created.id);
             this.refresh();
           },
           onFailure: (error) => {
@@ -1105,10 +1105,10 @@ export class WorkSheet extends Sheet {
 
     if (id === undefined) return;
 
-    this.tableScroll = this.md.narrow
+    this.tableScroll = this.picks.narrow
       ? this.tableRows.scroller()?.scrollTop
       : undefined;
-    this.md.pick(id);
+    this.picks.pick(id);
   };
 
   /** The table's search, filters and folding are its own: what stays of them is kept here. */
@@ -1260,7 +1260,7 @@ export class WorkSheet extends Sheet {
         this.creating = this.creating === undefined ? emptyCreating : undefined;
 
         // The form is over the list, which a piece's own page hides
-        if (this.md.narrow) this.md.back();
+        if (this.picks.narrow) this.picks.back();
       }}
       >New work</gw-button
     >`;
@@ -1430,21 +1430,21 @@ export class WorkSheet extends Sheet {
         data-step=${label.toLowerCase()}
         ?disabled=${to === undefined}
         @click=${() => {
-          if (to !== undefined) this.md.pick(to.work.id);
+          if (to !== undefined) this.picks.pick(to.work.id);
         }}
         >${label}</gw-button
       >`;
 
     return html`<div class="head">
       ${
-        this.md.narrow
-          ? this.md.backButton("Back to the work")
+        this.picks.narrow
+          ? this.picks.backButton("Back to the work")
           : html`<gw-button
               size="small"
               appearance="outlined"
               variant="neutral"
               data-action="close"
-              @click=${() => this.md.back()}
+              @click=${() => this.picks.back()}
               >Close</gw-button
             >`
       }
@@ -1800,7 +1800,7 @@ export class WorkSheet extends Sheet {
 
     const wanted = asked.work;
 
-    this.md.pick(wanted);
+    this.picks.pick(wanted);
     void this.updateComplete.then(() =>
       this.tableRows.returnFocus(wanted, undefined),
     );
@@ -1809,7 +1809,7 @@ export class WorkSheet extends Sheet {
   protected override updated(changed: PropertyValues) {
     super.updated(changed);
     this.jumped();
-    this.feed(this.md.selected);
+    this.feed(this.picks.selected);
     this.fetchLone();
     this.dataset["load"] =
       this.queue === undefined && !this.older ? "loading" : "ready";
@@ -1866,7 +1866,7 @@ export class WorkSheet extends Sheet {
       contained
       fill
       pressable-rows
-      current-row=${this.md.selected ?? ""}
+      current-row=${this.picks.selected ?? ""}
       search="always"
       search-label="Title, who, kind, repo, id"
       filters-label="Work filters"
@@ -1891,7 +1891,7 @@ export class WorkSheet extends Sheet {
   override render() {
     const now = Date.now();
     const rows = this.rows();
-    const picked = this.md.selected;
+    const picked = this.picks.selected;
 
     const row =
       picked === undefined
@@ -1939,7 +1939,7 @@ export class WorkSheet extends Sheet {
                   size="small"
                   appearance="outlined"
                   variant="neutral"
-                  @click=${() => this.md.back()}
+                  @click=${() => this.picks.back()}
                   >Back to the list</gw-button
                 ></gw-empty-state
               >`
@@ -1948,7 +1948,7 @@ export class WorkSheet extends Sheet {
                 aria-busy="true"
               ></gw-skeleton-lines>`;
 
-    return this.md.render(list, detail);
+    return this.picks.render(list, detail);
   }
 }
 

@@ -125,7 +125,7 @@ import { entryHere } from "../shell/entry.ts";
 import { heldContext, emptyHeld } from "../shell/held.ts";
 import { followGithubLink, itemUrlOf } from "../shell/github-link.ts";
 import { itemLink } from "../shell/item-link.ts";
-import { MasterDetail, masterDetailStyles } from "../shell/master-detail.ts";
+import { PickedRow, pickedRowStyles } from "../shell/picked-row.ts";
 import { Refused, type Server, serverOf } from "../shell/plain-http.ts";
 import { uuid } from "../shell/uuid.ts";
 import {
@@ -406,7 +406,7 @@ export class UpkeepPullRequests extends LitElement {
   };
 
   static override readonly styles = [
-    masterDetailStyles,
+    pickedRowStyles,
     rowStyles,
     detailStyles,
     shepherdStyles,
@@ -525,7 +525,7 @@ export class UpkeepPullRequests extends LitElement {
   private shepherdTimer: ReturnType<typeof setInterval> | undefined;
   private stopFollowing: (() => void) | undefined;
 
-  private readonly md = new MasterDetail<string>(this, {
+  private readonly picks = new PickedRow<string>(this, {
     sheet: "pull-requests",
     param: "item",
     widthKey: "upkeep.pull-requests.list.width",
@@ -588,11 +588,11 @@ export class UpkeepPullRequests extends LitElement {
   constructor() {
     super();
     // The list has the whole width until something is open beside it
-    this.md.listAlone = true;
-    this.md.listFallbackRem = 44;
+    this.picks.listAlone = true;
+    this.picks.listFallbackRem = 44;
     new Clock(this);
     this.addEventListener("click", (event) =>
-      followGithubLink(event, this.open.value, this.md.selected),
+      followGithubLink(event, this.open.value, this.picks.selected),
     );
     this.items = [];
     this.meta = emptyMeta;
@@ -801,7 +801,7 @@ export class UpkeepPullRequests extends LitElement {
   // The detail, and reading ahead
 
   private selectedItem() {
-    const url = this.md.selected;
+    const url = this.picks.selected;
 
     return url === undefined
       ? undefined
@@ -810,7 +810,7 @@ export class UpkeepPullRequests extends LitElement {
 
   /** The picked address, when it's a pull request or issue the sheet doesn't keep. */
   private outsideSelected() {
-    const url = this.md.selected;
+    const url = this.picks.selected;
 
     return url !== undefined &&
       (this.load === "ready" || this.load === "refused") &&
@@ -885,7 +885,7 @@ export class UpkeepPullRequests extends LitElement {
 
   /** Follows a link in one item's page to another's. */
   private readonly followItem = (url: string) => {
-    this.md.follow(keptFor(this.items, url)?.url ?? url);
+    this.picks.follow(keptFor(this.items, url)?.url ?? url);
   };
 
   /** Shows what a jump into the sheet asked for. */
@@ -903,13 +903,13 @@ export class UpkeepPullRequests extends LitElement {
 
     const url = keptFor(this.items, asked)?.url ?? asked;
 
-    if (this.md.selected === undefined) this.md.pick(url);
-    else this.md.follow(url);
+    if (this.picks.selected === undefined) this.picks.pick(url);
+    else this.picks.follow(url);
   }
 
   /** The address takes the item's own, once the sheet or the read says what that is. */
   private settleAddress() {
-    const url = this.md.selected;
+    const url = this.picks.selected;
 
     if (url === undefined || this.itemOf(url) !== undefined) return;
 
@@ -924,7 +924,7 @@ export class UpkeepPullRequests extends LitElement {
     // The same page by another address, so it isn't read for that
     if (this.lastOutside === url) this.lastOutside = to;
 
-    this.md.rename(to);
+    this.picks.rename(to);
   }
 
   // Keys
@@ -946,10 +946,10 @@ export class UpkeepPullRequests extends LitElement {
     const place = this.placeOf();
     const to = step === "next" ? place?.next : place?.previous;
 
-    if (to === undefined || this.md.selected === undefined) return;
+    if (to === undefined || this.picks.selected === undefined) return;
 
     event.preventDefault();
-    this.md.pick(to.url);
+    this.picks.pick(to.url);
   };
 
   // Where the picked item stands
@@ -1000,7 +1000,7 @@ export class UpkeepPullRequests extends LitElement {
   }
 
   private placeOf(): Neighbours | undefined {
-    const url = this.md.selected;
+    const url = this.picks.selected;
 
     if (url === undefined) return undefined;
 
@@ -1138,7 +1138,7 @@ export class UpkeepPullRequests extends LitElement {
   /** Whether the control that ran something on an item is no longer on screen. */
   private gone(item: PullRequestItem, from: From) {
     return (
-      from === "menu" || !this.isConnected || this.md.selected !== item.url
+      from === "menu" || !this.isConnected || this.picks.selected !== item.url
     );
   }
 
@@ -2078,7 +2078,7 @@ export class UpkeepPullRequests extends LitElement {
 
     const pills = this.pills(item).filter((pill) => !said.has(pill.key));
 
-    const picked = this.md.selected === item.url;
+    const picked = this.picks.selected === item.url;
     const github = item.github;
     const held = this.heldOf(item);
     const waiting = this.approving.get(item.url);
@@ -2107,7 +2107,7 @@ export class UpkeepPullRequests extends LitElement {
         )
           return;
 
-        this.md.pick(item.url);
+        this.picks.pick(item.url);
       }}
     >
       <button
@@ -2260,7 +2260,7 @@ export class UpkeepPullRequests extends LitElement {
                       if (found instanceof HTMLElement)
                         found.removeAttribute("collapsed");
 
-                      this.md.pick(first.url);
+                      this.picks.pick(first.url);
                     }}
                     >Go through</gw-button
                   >`
@@ -2515,18 +2515,19 @@ export class UpkeepPullRequests extends LitElement {
 
       // Stepping or a link onto a row further down shows the whole group, and it stays
       if (
-        group.items.findIndex((each) => each.url === this.md.selected) >= first
+        group.items.findIndex((each) => each.url === this.picks.selected) >=
+        first
       )
         this.unrolled.add(group.id);
 
       return this.unrolled.has(group.id) ? group.items.length : first;
     });
 
-    this.md.stops = groups.flatMap((group, index) =>
+    this.picks.stops = groups.flatMap((group, index) =>
       group.items.slice(0, rows[index]).map((each) => each.url),
     );
 
-    const tabbable = this.md.tabbable();
+    const tabbable = this.picks.tabbable();
 
     if (this.view === "shepherd") return this.shepherdList(now);
 
@@ -2605,9 +2606,9 @@ export class UpkeepPullRequests extends LitElement {
   private shepherdList(now: number) {
     const watched = this.watchedShown();
 
-    this.md.stops = watched.map((found) => found.url);
+    this.picks.stops = watched.map((found) => found.url);
 
-    const tabbable = this.md.tabbable();
+    const tabbable = this.picks.tabbable();
     const live = this.prs.filter((each) => each.state !== "stopped").length;
 
     const empty =
@@ -2691,8 +2692,8 @@ export class UpkeepPullRequests extends LitElement {
                             class="item watched"
                             data-row=${found.url}
                             data-state=${found.pr.state}
-                            aria-current=${this.md.selected === found.url ? "true" : nothing}
-                            @click=${() => this.md.pick(found.url)}
+                            aria-current=${this.picks.selected === found.url ? "true" : nothing}
+                            @click=${() => this.picks.pick(found.url)}
                           >
                             <button
                               type="button"
@@ -2991,7 +2992,7 @@ export class UpkeepPullRequests extends LitElement {
             : `${label}: ${to.title} (${key})${kind === "next" && entry?.kind === "ready" ? ", read ahead" : ""}`
         }
         @click=${() => {
-          if (to !== undefined) this.md.pick(to.url);
+          if (to !== undefined) this.picks.pick(to.url);
         }}
         >${label}</gw-button
       >`;
@@ -2999,7 +3000,7 @@ export class UpkeepPullRequests extends LitElement {
 
     return html`<div class="step-bar">
       <div class="where">
-        ${this.md.backButton("Back to the list")}
+        ${this.picks.backButton("Back to the list")}
         ${
           place === undefined
             ? nothing
@@ -3914,7 +3915,7 @@ export class UpkeepPullRequests extends LitElement {
   }
 
   private detailView() {
-    const url = this.md.selected;
+    const url = this.picks.selected;
 
     if (url === undefined)
       return html`<gw-empty-state
@@ -4169,7 +4170,7 @@ export class UpkeepPullRequests extends LitElement {
     if (this.load === "ready" || this.load === "refused") this.settleAddress();
 
     // A sheet opened to a pull request that isn't in the scope shown still finds it: widen to all
-    const url = this.md.selected;
+    const url = this.picks.selected;
 
     if (
       url !== undefined &&
@@ -4197,7 +4198,7 @@ export class UpkeepPullRequests extends LitElement {
     const list = this.listView(now);
     const detail = this.detailView();
 
-    return html`${this.md.render(list, detail)} ${this.popovers()}`;
+    return html`${this.picks.render(list, detail)} ${this.popovers()}`;
   }
 
   override updated() {

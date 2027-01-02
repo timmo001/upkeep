@@ -54,7 +54,7 @@ import {
   selectedContext,
 } from "../shell/contexts.ts";
 import { stateWords } from "../sessions/nav.ts";
-import { MasterDetail, masterDetailStyles } from "../shell/master-detail.ts";
+import { PickedRow, pickedRowStyles } from "../shell/picked-row.ts";
 import { movingContext } from "../shell/moves.ts";
 import { type Names, namesOf } from "../sessions/moves.ts";
 import type { Remote } from "../shell/remote.ts";
@@ -188,7 +188,7 @@ export class LivePanel extends LitElement {
   };
 
   static override readonly styles = [
-    masterDetailStyles,
+    pickedRowStyles,
     moreStyles,
     css`
       .item {
@@ -299,7 +299,7 @@ export class LivePanel extends LitElement {
   /** The key whose detail is read or shown. */
   private explainedKey: string | undefined;
 
-  private readonly md = new MasterDetail<string>(this, {
+  private readonly picks = new PickedRow<string>(this, {
     sheet: undefined,
     param: "live",
     widthKey: "upkeep.live.list.width",
@@ -446,7 +446,7 @@ export class LivePanel extends LitElement {
       this.workCleared = false;
 
       if (target?.area === "live" && target.params.key !== undefined)
-        this.md.pick(target.params.key);
+        this.picks.pick(target.params.key);
     }
 
     if (remote === undefined) {
@@ -608,7 +608,7 @@ export class LivePanel extends LitElement {
   private row(each: Row, now: number, tabbable: boolean) {
     const { item } = each;
     const fresh = freshness(this.checks, item, now);
-    const picked = this.md.selected === each.key;
+    const picked = this.picks.selected === each.key;
     const machine = machineOf(item);
 
     return html`<li
@@ -622,7 +622,7 @@ export class LivePanel extends LitElement {
       data-machine=${item.machine ?? ""}
       data-fresh=${fresh?.state ?? ""}
       aria-current=${picked ? "true" : nothing}
-      @click=${() => this.md.pick(each.key)}
+      @click=${() => this.picks.pick(each.key)}
     >
       <button
         type="button"
@@ -828,7 +828,7 @@ export class LivePanel extends LitElement {
       data-detail=${detail?.kind ?? "loading"}
     >
       <div class="page-title">
-        ${this.md.backButton("Back to the list")}
+        ${this.picks.backButton("Back to the list")}
         <h2>${named?.label ?? key}</h2>
         ${
           named === undefined
@@ -938,11 +938,11 @@ export class LivePanel extends LitElement {
     const away = this.workTime;
     const rows = this.described(this.items, this.names());
     const view = this.view(rows, this.query, this.picked);
-    const key = this.md.selected;
+    const key = this.picks.selected;
 
-    this.md.stops = view.shown.map((row) => row.key);
+    this.picks.stops = view.shown.map((row) => row.key);
 
-    const tabbable = this.md.tabbable();
+    const tabbable = this.picks.tabbable();
 
     const list = html`${this.bar(view.counts)}
       ${
@@ -1038,7 +1038,7 @@ export class LivePanel extends LitElement {
             now,
           );
 
-    return this.md.render(list, detail);
+    return this.picks.render(list, detail);
   }
 
   override updated() {
@@ -1047,7 +1047,7 @@ export class LivePanel extends LitElement {
     this.dataset["static"] = this.workTime === undefined ? "loading" : "ready";
     this.dataset["query"] = this.query;
     this.dataset["kinds"] = this.picked.join(",");
-    this.follows(this.md.selected);
+    this.follows(this.picks.selected);
   }
 }
 

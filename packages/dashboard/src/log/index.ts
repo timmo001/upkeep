@@ -57,7 +57,7 @@ import {
   remoteContext,
   selectedContext,
 } from "../shell/contexts.ts";
-import { MasterDetail, masterDetailStyles } from "../shell/master-detail.ts";
+import { PickedRow, pickedRowStyles } from "../shell/picked-row.ts";
 import type { Remote } from "../shell/remote.ts";
 import { withMark } from "../shell/mark-element.ts";
 import { markFor, marksContext } from "../shell/marks.ts";
@@ -187,7 +187,7 @@ export class LogPanel extends LitElement {
   };
 
   static override readonly styles = [
-    masterDetailStyles,
+    pickedRowStyles,
     moreStyles,
     css`
       .scroll {
@@ -324,7 +324,7 @@ export class LogPanel extends LitElement {
   private pickFirst = false;
   private readonly scroller = createRef<HTMLDivElement>();
 
-  private readonly md = new MasterDetail<LogEntryId>(this, {
+  private readonly picks = new PickedRow<LogEntryId>(this, {
     sheet: undefined,
     param: "entry",
     widthKey: "upkeep.log.list.width",
@@ -460,7 +460,7 @@ export class LogPanel extends LitElement {
 
       if (target?.area === "log") {
         if (target.params.entry !== undefined)
-          this.md.pick(target.params.entry);
+          this.picks.pick(target.params.entry);
         else
           this.pickFirst =
             target.params.run !== undefined ||
@@ -755,10 +755,12 @@ export class LogPanel extends LitElement {
 
     if (this.pickFirst && first !== undefined && this.load === "ready") {
       this.pickFirst = false;
-      this.md.pick(first.id);
+      this.picks.pick(first.id);
     }
 
-    this.follows(this.entries.find((found) => found.id === this.md.selected));
+    this.follows(
+      this.entries.find((found) => found.id === this.picks.selected),
+    );
   }
 
   private focused: LogEntryId | undefined;
@@ -788,7 +790,7 @@ export class LogPanel extends LitElement {
     tabbable: boolean,
   ) {
     const focus = this.jump()?.entry === entry.id;
-    const picked = this.md.selected === entry.id;
+    const picked = this.picks.selected === entry.id;
 
     return html`<div
       class="entry"
@@ -807,7 +809,7 @@ export class LogPanel extends LitElement {
       <div
         class="item"
         aria-current=${picked ? "true" : nothing}
-        @click=${() => this.md.pick(entry.id)}
+        @click=${() => this.picks.pick(entry.id)}
       >
         <button
           type="button"
@@ -1037,7 +1039,7 @@ export class LogPanel extends LitElement {
               ? {
                   ...action,
                   run: () => {
-                    this.md.pick(entry.id);
+                    this.picks.pick(entry.id);
                     action.run();
                   },
                 }
@@ -1076,7 +1078,7 @@ export class LogPanel extends LitElement {
       data-row=${`detail:${entry.id}`}
     >
       <div class="page-title">
-        ${this.md.backButton("Back to the log")}
+        ${this.picks.backButton("Back to the log")}
         <h2>${entry.kind}</h2>
         <gw-chip size="small" tone=${tones[entry.level]}
           >${entry.level}</gw-chip
@@ -1247,15 +1249,15 @@ export class LogPanel extends LitElement {
       jump?.entry === undefined ? undefined : `entry ${jump.entry}`,
     ].filter((each) => each !== undefined);
 
-    this.md.stops = this.shown.map((entry) => entry.id);
+    this.picks.stops = this.shown.map((entry) => entry.id);
 
-    const cursor = this.md.tabbable();
+    const cursor = this.picks.tabbable();
 
     const tabbable = drawn.some(({ entry }) => entry.id === cursor)
       ? cursor
       : drawn[0]?.entry.id;
 
-    const key = this.md.selected;
+    const key = this.picks.selected;
 
     const entry =
       key === undefined
@@ -1375,7 +1377,7 @@ export class LogPanel extends LitElement {
           ? this.load === "ready" && !this.paging
             ? html`<div class="details">
                 <div class="page-title">
-                  ${this.md.backButton("Back to the log")}
+                  ${this.picks.backButton("Back to the log")}
                 </div>
                 <gw-empty-state
                   class="empty"
@@ -1391,7 +1393,7 @@ export class LogPanel extends LitElement {
               ></gw-skeleton-lines>`
           : this.detailView(entry);
 
-    return this.md.render(list, detail);
+    return this.picks.render(list, detail);
   }
 }
 
