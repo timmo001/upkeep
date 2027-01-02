@@ -6,8 +6,8 @@
  * the other side is withdrawn; only what the Inbox is for reaches it; an
  * empty day sends no Daily summary.
  *
- * Each trial runs every scenario once, `emptyDay` first (a day with
- * answered decisions isn't empty) and the rest in an order the seed picks:
+ * Each trial runs every scenario once, `emptyDay` first (a day with a push
+ * isn't empty) and the rest in an order the seed picks:
  *
  * - `emptyDay`: the Daily summary run by hand on a day with nothing notable
  *   ends with nothing: no agent starts, nothing reaches the Inbox.
@@ -24,11 +24,9 @@
  *   and an output held without urgency stay out of the Inbox until Send to
  *   Inbox, which sends each once, except the permission, which blocks a
  *   session and goes by itself; an urgent one goes by itself.
- * - `busyDay`: after he answered a decision, the same run finds something,
- *   so the quiet day wasn't quiet by accident. The summary reads the day
- *   before, and the server's clock starts two days behind the workers', so
- *   that the rows the workers make connecting are older than that, and
- *   `busyDay` catches it up to the day before first.
+ * - `busyDay`: after a push, the same run sends the Inbox one summary of it,
+ *   so the quiet day wasn't quiet by accident. The workers read the pushed
+ *   commit from a GitHub stand-in.
  *
  * Across the trial: every answer reaches its session at most once, and no
  * Inbox question is withdrawn twice.
@@ -41,20 +39,22 @@ import {
   AutomationId,
   CoordinatorId,
   type HeldId,
+  RepoSlug,
   type RunId,
   type SessionId,
+  Sha,
 } from "@upkeep/api/ids";
 import { Service as Inbox } from "@upkeep/api/inbox/Service";
 import { Service as Log } from "@upkeep/api/log/Service";
 import { Fired, type Queued } from "@upkeep/api/runs/Schema";
 import { Service as Runs } from "@upkeep/api/runs/Service";
+import { Service as Summary } from "@upkeep/api/summary/Service";
 import { Service as Sessions } from "@upkeep/api/sessions/Service";
 import { Effect, Predicate, Result, Schema } from "effect";
 import {
   type App,
   asPlugin,
   closeApp,
-  day,
   endOf,
   getHeld,
   newWork,
@@ -90,6 +90,25 @@ const coordinatorId = Schema.decodeSync(CoordinatorId);
 const automationId = Schema.decodeSync(AutomationId);
 
 const kestrel = coordinatorId("kestrel");
+
+/** The commit the busy day pushed, and its parent. */
+const pushed = Sha.make("a".repeat(40));
+const under = "b".repeat(40);
+
+/** GitHub's stand-in: the one commit the busy day pushed, and nothing else. */
+const serveGitHub = () =>
+  Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: (incoming) =>
+      new URL(incoming.url).pathname === `/repos/acme/busy/commits/${pushed}`
+        ? Response.json({
+            sha: pushed,
+            commit: { message: "Fix a typo" },
+            parents: [{ sha: under }],
+          })
+        : new Response("{}", { status: 404 }),
+  });
 
 const heldKinds: ReadonlyArray<HeldKind> = [
   "decision",
@@ -152,7 +171,9 @@ type Reply =
   | {
       readonly op: "busyDay";
       readonly decision: string;
-      readonly agents: number;
+      readonly result: string | undefined;
+      /** The messages the run sent to the Inbox. */
+      readonly sent: ReadonlyArray<string>;
       readonly log: ReadonlyArray<string>;
     };
 
@@ -172,24 +193,24 @@ interface Expected {
 interface Decisions extends App {
   last: Reply | undefined;
   readonly expected: Array<Expected>;
-  /** Whether the server's clock has caught up to the day the workers' summary reads. */
-  caughtUp: boolean;
+  readonly github: ReturnType<typeof serveGitHub>;
 }
 
-/**
- * The server's clock starts two days behind the workers', so the rows the
- * connecting workers make are older than the day the summary reads and that
- * day is empty. `busyDay` catches the clock up to it before it answers a
- * decision.
- */
 const open = async (ctx: { readonly seed: bigint }): Promise<Decisions> => {
+  const github = serveGitHub();
+
   const app = await openApp(ctx, {
     automations: ["daily-summary"],
-    clockOffset: -2 * day,
+    github: github.url.origin,
     pages: { "coordinators/kestrel.md": "# Kestrel coordinator\n\nNotes.\n" },
   });
 
-  return Object.assign(app, { last: undefined, expected: [], caughtUp: false });
+  return Object.assign(app, { github, last: undefined, expected: [] });
+};
+
+const close = async (app: Decisions) => {
+  await closeApp(app);
+  await app.github.stop(true);
 };
 
 const delivered = (app: Decisions, expected: Expected) =>
@@ -298,6 +319,11 @@ const summarise = (app: Decisions) =>
     }),
   );
 
+const resultOf = (ended: ReturnType<typeof endOf>) =>
+  ended !== undefined && Predicate.isTagged(ended, "Ended")
+    ? ended.result
+    : undefined;
+
 const emptyDay = async (app: Decisions): Promise<Reply> => {
   const before = sentToInbox(app).length;
   const { loaded, queued } = await summarise(app);
@@ -316,10 +342,7 @@ const emptyDay = async (app: Decisions): Promise<Reply> => {
     op: "emptyDay",
     loaded,
     decision: decisionOf(queued),
-    result:
-      ended !== undefined && Predicate.isTagged(ended, "Ended")
-        ? ended.result
-        : undefined,
+    result: resultOf(ended),
     agents: run === undefined ? 0 : (await agentsOf(app, run.id)).length,
     sent: sentToInbox(app).length - before,
     log: run === undefined ? [] : await logOf(app, run.id),
@@ -506,57 +529,41 @@ const reach = async (app: Decisions): Promise<Reply> => {
 };
 
 const busyDay = async (app: Decisions): Promise<Reply> => {
-  const n = ++app.turn;
+  const before = sentToInbox(app).length;
 
-  if (!app.caughtUp) {
-    app.clock.advance(day);
-    app.caughtUp = true;
-  }
-
-  // An answered decision makes the day worth a summary
+  // A push inside the last day makes the day worth a summary
   await on(
     app,
-    Effect.gen(function* () {
-      const held = yield* Held;
-
-      const item = yield* held.hold({
-        kind: "decision",
-        coordinator: kestrel,
-        title: `Which colour ${n}?`,
-        summary: "Asked about a colour.",
-        choices: [{ id: "blue", label: "Blue" }],
-        about: {},
-      });
-
-      yield* held.answer({ held: item.id, choice: "blue", from: "dashboard" });
-    }),
+    Effect.flatMap(Summary, (summary) =>
+      summary.add({
+        repo: RepoSlug.make("acme/busy"),
+        branch: "main",
+        commit: pushed,
+        line: "Fixed a typo.",
+      }),
+    ),
   );
 
   const { queued } = await summarise(app);
   const run = queued.run;
 
-  // The run goes on to the agent, or ends if it can't start one
-  const seen =
+  const ended =
     run === undefined
-      ? { agents: [], log: [] }
+      ? undefined
       : await waitFor(
-          "the busy day's run to find something",
-          async () => {
-            const agents = await agentsOf(app, run.id);
-            const log = await logOf(app, run.id);
-
-            return agents.length > 0 || endOf(app, run.id) !== undefined
-              ? { agents, log }
-              : undefined;
-          },
+          "the busy day's run to end",
+          () => endOf(app, run.id),
           45_000,
         );
 
   return {
     op: "busyDay",
     decision: decisionOf(queued),
-    agents: seen.agents.length,
-    log: seen.log,
+    result: resultOf(ended),
+    sent: sentToInbox(app)
+      .slice(before)
+      .map((message) => message.body),
+    log: run === undefined ? [] : await logOf(app, run.id),
   };
 };
 
@@ -588,7 +595,7 @@ const system = host<Decisions, Act, Reply, Snap>({
     return app.last;
   },
   observe: async (app) => observe(app),
-  close: closeApp,
+  close,
 });
 
 /** The latest scenario's reply, judged once, at the check after it. */
@@ -662,15 +669,15 @@ const judge = (reply: Reply) => {
     case "busyDay":
       expect(reply.decision, "busy-day-queued").toEqual("Queued");
       assert(
-        reply.agents > 0 ||
-          reply.log.some((text) => text.includes("things for")),
-        "busy-day-finds-something",
-        reply.log.join(" | "),
+        reply.result === "done",
+        "busy-day-ends-done",
+        `${reply.result}: ${reply.log.join(" | ")}`,
       );
+      expect(reply.sent.length, "busy-day-sends-one-summary").toEqual(1);
       assert(
-        !reply.log.some((text) => text.includes("nothing important")),
-        "busy-day-isnt-quiet",
-        reply.log.join(" | "),
+        reply.sent[0]?.includes("Fixed a typo.") === true,
+        "busy-day-summary-lists-the-push",
+        reply.sent[0] ?? "",
       );
   }
 };
@@ -681,7 +688,7 @@ export default test<Act, State, { system: typeof system }>({
   hosts: { system },
   state: () => ({ done: [] }),
   choices(w) {
-    // A day with answered decisions isn't empty, so the empty one goes first
+    // A day with a push isn't empty, so the empty one goes first
     if (!w.state.done.includes("emptyDay"))
       return [choice<Act>({ op: "emptyDay" })];
 

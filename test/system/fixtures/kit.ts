@@ -59,6 +59,8 @@ import { RpcClient, RpcSerialization } from "effect/rpc";
 import { fileURLToPath } from "node:url";
 import {
   io,
+  removeTrial,
+  roomOn,
   movableClock,
   type MovableClock,
   type ServedOpenCode,
@@ -115,6 +117,11 @@ export interface Options {
   readonly repos?: ReadonlyArray<string>;
   /** What a GitHub pass counts for, in Settings. */
   readonly ciChecks?: CiChecks;
+  /**
+   * A GitHub stand-in's origin: the workers' requests for GitHub's API go
+   * there, with a token from a stand-in `gh`.
+   */
+  readonly github?: string;
   /** Whether to start the two workers; without them only the server runs. */
   readonly workers?: boolean;
   /** Where the server's clock starts, as milliseconds from real time. */
@@ -247,6 +254,7 @@ const startWorker = async (
   app: Omit<App, "opencode">,
   machine: MachineId,
   tools: ReadonlyArray<string>,
+  github = "",
 ): Promise<OpenCode> => {
   const dir = `${app.folder}/${machine}`;
   const config = `${dir}/worker.json`;
@@ -279,7 +287,7 @@ const startWorker = async (
   await spawnBun(
     app.processes,
     script,
-    [app.base, machine, secretOf(machine), config, String(process.pid)],
+    [app.base, machine, secretOf(machine), config, String(process.pid), github],
     {
       PATH: `${app.folder}/bin:${process.env.PATH ?? ""}`,
       HOME: dir,
@@ -320,6 +328,13 @@ export const openApp = async (
         `#!/bin/sh\necho 'inbox_off: no Inbox here' >&2\nexit 1\n`,
         { mode: 0o755 },
       );
+
+      if (options.github !== undefined)
+        yield* fs.writeFileString(
+          `${made}/bin/gh`,
+          "#!/bin/sh\necho gh-stand-in-token\n",
+          { mode: 0o755 },
+        );
 
       yield* git(undefined, [
         "init",
@@ -439,9 +454,17 @@ export const openApp = async (
       ? [
           [
             workerA,
-            await startWorker(partial, workerA, ["opencode", "plannotator"]),
+            await startWorker(
+              partial,
+              workerA,
+              ["opencode", "plannotator"],
+              options.github,
+            ),
           ],
-          [workerB, await startWorker(partial, workerB, ["opencode"])],
+          [
+            workerB,
+            await startWorker(partial, workerB, ["opencode"], options.github),
+          ],
         ]
       : [],
   );
@@ -463,6 +486,8 @@ export const openApp = async (
         ? true
         : undefined;
     });
+
+    for (const machine of workers) await on(app, roomOn(machine));
 
     await waitFor("worker-a's Inbox door", async () => {
       const doors = await on(
@@ -488,11 +513,7 @@ export const closeApp = async (app: App) => {
 
   for (const { server } of app.opencode.values()) await server.stop(true);
 
-  await io(
-    Effect.flatMap(FileSystem.FileSystem, (fs) =>
-      fs.remove(app.folder, { recursive: true }),
-    ),
-  );
+  await io(removeTrial(app.folder));
 };
 
 /** New work under `coordinator`, with only a build stage. */
