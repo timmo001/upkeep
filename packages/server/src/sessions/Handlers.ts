@@ -14,7 +14,7 @@
 import { Unauthorized } from "@upkeep/api/infra/Schema";
 import type { MachineId, RunId } from "@upkeep/api/ids";
 import { Service as Runs } from "@upkeep/api/runs/Service";
-import type { SessionRef, StartSpec } from "@upkeep/api/sessions/Schema";
+import type { Link, SessionRef, StartSpec } from "@upkeep/api/sessions/Schema";
 import { Service } from "@upkeep/api/sessions/Service";
 import { ServerRpcs } from "@upkeep/api/server";
 import { DateTime, Effect, Layer, Option } from "effect";
@@ -83,6 +83,19 @@ export const layer = Layer.unwrap(
       );
     });
 
+    /** An agent's link: plugin and cli tokens never link a coordinator row, since real ones come from the server or worker. */
+    const requireLink = Effect.fnUntraced(function* (input: Link) {
+      const caller = yield* requireScope(...editors);
+
+      if (
+        input.role === "coordinator" &&
+        (caller.scope === "plugin" || caller.scope === "cli")
+      )
+        return yield* refuse(
+          `A ${caller.scope} token can't link a coordinator session`,
+        );
+    });
+
     /** An agent step's end: a session on its own machine, of a run whose lease it still holds. */
     const requireEnd = Effect.fnUntraced(function* (input: SessionRef) {
       const caller = yield* requireScope(...editors);
@@ -133,7 +146,7 @@ export const layer = Layer.unwrap(
         requireStart(input).pipe(Effect.andThen(sessions.start(input))),
       ),
       ServerRpcs.toLayerHandler("sessions.link", (input) =>
-        requireScope(...editors).pipe(Effect.andThen(sessions.link(input))),
+        requireLink(input).pipe(Effect.andThen(sessions.link(input))),
       ),
       ServerRpcs.toLayerHandler("sessions.wake", (input) =>
         requireScope(...editors).pipe(Effect.andThen(sessions.wake(input))),

@@ -69,8 +69,8 @@ so Upkeep asks for no microphone permission.
 
 ## Home screen shortcuts
 
-A long press on the app's icon has shortcuts to the chat, Decisions, Work and
-Automations. To put one coordinator on the home screen, open its ⋮ (on its row
+A long press on the app's icon has shortcuts to Chat, Just ask, Decisions and
+Work. To put one coordinator on the home screen, open its ⋮ (on its row
 in the left column, or at the top of its chat) and pick **Add to home screen**.
 The launcher asks you to confirm, and the shortcut opens that coordinator's
 chat. If your launcher can't pin shortcuts, or the app is too old to ask it,

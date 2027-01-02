@@ -21,6 +21,7 @@ import {
   readingCommands,
   whyNoLimited,
 } from "@upkeep/api/held/limited";
+import { RepoSlug } from "@upkeep/api/ids";
 import { redactSecrets } from "@upkeep/api/held/redact";
 import type * as Log from "@upkeep/api/log/Service";
 import { DateTime, Effect, Predicate, Schema } from "effect";
@@ -30,6 +31,7 @@ import { newId } from "../store/ids.ts";
 import { sha256HexText } from "../tokens/hash.ts";
 
 const isFields = Schema.is(Schema.Record(Schema.String, Schema.Json));
+const isRepoSlug = Schema.is(RepoSlug);
 
 /** How far a choice reaches; the others are for the named repositories. */
 const reaches = new Map([
@@ -237,7 +239,11 @@ export const lastingOf = Effect.fnUntraced(function* (
   input: RecordedPermission,
 ) {
   const named = namedRepository(input);
-  const repository = named ?? input.repository;
+
+  // A bare name (`gh.repo_create` with no owner) or a URL isn't a repository
+  // slug Settings can read back, so only an `owner/name` stands in for one
+  const repository =
+    named !== undefined && isRepoSlug(named) ? named : input.repository;
 
   const facts = {
     action: redactSecrets(input.action),

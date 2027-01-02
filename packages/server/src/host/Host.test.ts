@@ -4720,3 +4720,48 @@ test("a pull request on a permission is taken only from its session's worker, an
   expect(result.plugin).toContain("Only the user's own answer counts");
   expect(result.unclaimed).toStartWith("Unauthorized");
 });
+
+test("plugin and cli tokens can't link a coordinator session row", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const scoped = yield* tokens;
+
+      const linkAs = (session: string, role: "coordinator" | "builder") =>
+        Effect.flatMap(SessionsService, (sessions) =>
+          sessions.link({
+            session: SessionId.make(session),
+            ...(role === "coordinator" && {
+              coordinator: CoordinatorId.make("general"),
+            }),
+            role,
+            machine: MachineId.make("box"),
+            runner: "headless",
+            directory: "/work",
+          }),
+        );
+
+      return {
+        pluginCoord: yield* outcome(
+          linkAs("ses_fake_p", "coordinator"),
+          scoped.plugin,
+        ),
+        cliCoord: yield* outcome(
+          linkAs("ses_fake_c", "coordinator"),
+          scoped.cli,
+        ),
+        pluginBuilder: yield* outcome(
+          linkAs("ses_real_p", "builder"),
+          scoped.plugin,
+        ),
+      };
+    }),
+  );
+
+  expect(result.pluginCoord).toBe(
+    "Unauthorized: A plugin token can't link a coordinator session",
+  );
+  expect(result.cliCoord).toBe(
+    "Unauthorized: A cli token can't link a coordinator session",
+  );
+  expect(result.pluginBuilder).toBe("ok");
+});

@@ -1442,3 +1442,30 @@ test("a card with no lasting answer says why, and one with an answer doesn't", a
   );
   expect(result.offered.permission?.noLasting).toBeUndefined();
 });
+
+test("gh.repo_create with no owner doesn't save a broken repository name", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const held = yield* Service;
+
+      const askBare = Struct.omit(
+        tool("gh.repo_create", "weather-archive private", {
+          name: "weather-archive",
+          visibility: "private",
+        }),
+        ["repository", "pushRepository"],
+      );
+
+      const { card } = yield* ask(askBare);
+
+      return {
+        choices: card.choices.map((each) => each.label),
+        saved: yield* held.standing(),
+      };
+    }),
+  );
+
+  expect(
+    result.choices.every((label) => !label.includes("in weather-archive")),
+  ).toBe(true);
+});

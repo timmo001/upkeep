@@ -127,7 +127,7 @@ const notes: Readonly<Record<string, string>> = {
   "held.escalate":
     "Passes a permission your coordinator has on to the user, saying why in reason. Only for what no coordinator can allow (it could bring Home Assistant down, reboot or power off a machine, or post in the user's name), and only when the user asked for that very thing. Any other is refused: deny it instead",
   "held.withdraw":
-    "Pulls back an open item of your own coordinator, never answers it: say why in reason, which Decisions, the Log and the Inbox show as 'Pulled back by <coordinator>: <reason>'. Only a coordinator's session pulls back an item with choices, such as a permission; an asks-you item then stays settled until GitHub shows new activity on it. An item already answered or closed is refused (AlreadyAnswered with the answer that stood, or HeldClosed), never pulled back",
+    "Pulls back an open item of your own coordinator, never answers it: say why in reason, which Decisions, the Log and the Inbox show as 'Pulled back by <coordinator>: <reason>'. Only a coordinator's session pulls back an item with choices, and no agent ever pulls back a permission (answer it, or pass it on with held.escalate); an asks-you item then stays settled until GitHub shows new activity on it. An item already answered or closed is refused (AlreadyAnswered with the answer that stood, or HeldClosed), never pulled back",
 };
 
 /** The fields of an input schema, required ones starred, since the contract carries no descriptions. */

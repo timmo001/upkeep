@@ -24,8 +24,8 @@
  * once it lands.
  *
  * An urgent item Held opens notifies by itself, with an expiry and, for a
- * permission, Allow once and Deny buttons the service worker answers in
- * place (the Android app opens Decisions for them instead, as does a tap);
+ * permission, Allow once and Deny buttons the service worker and the Android
+ * app answer in place (a tap still opens Decisions);
  * when the item is answered, withdrawn or superseded the push is taken
  * back, from the devices it was sent to and no others, and the pop-up from
  * the desktops that can close one (those with `gdbus`). The key is forgotten
