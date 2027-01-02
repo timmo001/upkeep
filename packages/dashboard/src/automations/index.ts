@@ -614,6 +614,7 @@ export class AutomationsSheet extends LitElement {
     this.rows = {};
     this.forms = {};
     this.editor = undefined;
+    this.addEventListener("keydown", this.onListEscape);
   }
 
   /** The automation the address names. */
@@ -946,6 +947,21 @@ export class AutomationsSheet extends LitElement {
             each instanceof Element &&
             each.getAttribute("aria-expanded") === "true",
         )
+    )
+      return;
+
+    event.preventDefault();
+    event.stopPropagation();
+    this.back();
+  };
+
+  /** Beside the table the layout takes Escape in the detail only: from the list it lets go of the one picked too, before the sheet hears the key. */
+  private readonly onListEscape = (event: KeyboardEvent) => {
+    if (
+      event.key !== "Escape" ||
+      event.defaultPrevented ||
+      this.narrow ||
+      this.selected === undefined
     )
       return;
 
