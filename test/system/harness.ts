@@ -36,6 +36,7 @@ import * as Link from "@upkeep/worker/runtime/Link";
 import * as Runtime from "@upkeep/worker/runtime/Runtime";
 import * as Registry from "@upkeep/worker/steps/registry";
 import {
+  ConfigProvider,
   Effect,
   FileSystem,
   Layer,
@@ -360,6 +361,12 @@ export const workerHost = (machine: Machine) =>
       ).pipe(
         Layer.provide(tear.httpClient),
         Layer.provide(BunServices.layer),
+        // A home of its own, where the worker puts its pop-ups
+        Layer.provide(
+          ConfigProvider.layer(
+            ConfigProvider.fromUnknown({ HOME: tear.dataDir }),
+          ),
+        ),
         Layer.provideMerge(tear.runtime),
       ),
     observe: () => Effect.succeed<WorkerSnapshot>({ machine }),
