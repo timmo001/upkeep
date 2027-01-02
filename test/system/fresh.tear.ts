@@ -39,6 +39,7 @@ import {
   startSession,
   workerA,
 } from "./fixtures/kit.ts";
+import { pause, waitFor } from "./local.ts";
 
 const scenarios = ["compacts", "fresh"] as const;
 
@@ -95,7 +96,8 @@ interface Step {
 type Reply =
   | {
       readonly op: "compacts";
-      readonly whileWorking: Step;
+      /** `marked`: whether a checkpoint is pending, set before its prompt is sent in the background. */
+      readonly whileWorking: Step & { readonly marked: boolean };
       readonly whenDone: Step;
       readonly idleAgain: number;
       readonly wiki: ReadonlyArray<string>;
@@ -188,8 +190,14 @@ const compacts = async (app: Fresh): Promise<Reply> => {
 
   await goesIdle(app, session.id);
 
+  const coordinator = await on(
+    app,
+    Effect.flatMap(Coordinators, (each) => each.get({ coordinator: kestrel })),
+  );
+
   const whileWorking = {
     state: (await sessionOf(app, session.id)).state,
+    marked: coordinator.checkpoint?.pending !== undefined,
     asked: asked(),
   };
 
@@ -202,12 +210,18 @@ const compacts = async (app: Fresh): Promise<Reply> => {
 
   await goesIdle(app, session.id);
 
+  await waitFor("the checkpoint to be asked for", () =>
+    asked() > 0 ? true : undefined,
+  );
+
   const whenDone = {
     state: (await sessionOf(app, session.id)).state,
     asked: asked(),
   };
 
   await goesIdle(app, session.id);
+  // Long enough for a second prompt to arrive, if one was sent
+  await pause(1000);
 
   return {
     op: "compacts",
@@ -313,6 +327,10 @@ const system = host<Fresh, Act, Reply, Snap>({
 const judge = (reply: Reply) => {
   switch (reply.op) {
     case "compacts":
+      expect(
+        reply.whileWorking.marked,
+        "idle-while-working-isnt-marked",
+      ).toEqual(false);
       expect(reply.whileWorking.asked, "idle-while-working-isnt-asked").toEqual(
         0,
       );
