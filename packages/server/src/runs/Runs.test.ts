@@ -1129,6 +1129,17 @@ test("a machine closed to runs claims its own update and no other run, not even 
           steps: [{ _tag: "noop" }],
         }),
       );
+
+      // Checks and cleaning aren't updates, agent step or not
+      for (const stage of ["health", "disk", "clean"])
+        yield* fixture.put(
+          definitionOf({
+            id: `machine-alpha-${stage}-alone`,
+            machine: "alpha",
+            steps: [{ _tag: "machine-stages", stage, machine: "alpha" }],
+          }),
+        );
+
       yield* fixture.connect("alpha", { takesRuns: false });
 
       const queue = (automation: string) =>
@@ -1136,6 +1147,9 @@ test("a machine closed to runs claims its own update and no other run, not even 
           automation: AutomationId.make(automation),
           fired: byHand,
         });
+
+      for (const stage of ["health", "disk", "clean"])
+        yield* queue(`machine-alpha-${stage}-alone`);
 
       yield* queue(String(noop));
       yield* queue("machine-alpha-health");

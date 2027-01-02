@@ -383,8 +383,8 @@ coordinator's workers. A run's own agent starts on the machine running it, and i
 it can't, the run says why. Switching a machine to take no runs stops new ones
 only, apart from its own updates: a run already there still starts its agent and
 finishes. The updates that still get through are runs for that machine with a
-`machine-stages` step and no agent step, so its health and disk checks wait until
-it takes runs again.
+`machine-stages` step and no agent step, for any stage but `health`, `disk` and
+`clean`, so its checks and cleaning wait until it takes runs again.
 
 What a run's step runs for a repository (its checks, tests, builds, lock files
 and installs) gets a systemd scope of its own in `app-agents.slice`, named

@@ -234,17 +234,25 @@ const canRun = (
   );
 };
 
+/** The `dot up` stages that check or clean a machine rather than update it. */
+const notUpdates: ReadonlyArray<string> = ["clean", "disk", "health"];
+
 /** Any run, unless the machine is closed to runs: then only its own update, and never one with an agent step. */
 const mayTake = (machine: Machine, row: Row) => {
   if (machine.placement.takesRuns) return true;
 
   if (row.machine !== machine.id) return false;
 
-  const tags = toRun(row).steps.map((step) => step._tag);
+  const { steps } = toRun(row);
 
   return (
-    tags.includes("machine-stages") &&
-    !tags.some((tag) => agentSteps.includes(tag))
+    steps.some((step) => Predicate.isTagged(step, "machine-stages")) &&
+    !steps.some(
+      (step) =>
+        agentSteps.includes(step._tag) ||
+        (Predicate.isTagged(step, "machine-stages") &&
+          notUpdates.includes(step.stage)),
+    )
   );
 };
 
