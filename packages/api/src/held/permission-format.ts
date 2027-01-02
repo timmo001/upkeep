@@ -5,7 +5,7 @@
  * isn't in those is left out.
  */
 import { Option, Schema } from "effect";
-import { mcpScriptTool } from "./kinds.ts";
+import { lastingFolder, mcpScriptTool } from "./kinds.ts";
 import { codeSpans } from "./code-spans.ts";
 import { linked, remoteChat, threadLinks } from "./links.ts";
 import { redactSecrets } from "./redact.ts";
@@ -947,6 +947,12 @@ export interface Read {
   readonly directory: string;
 }
 
+/** A folder as its lasting answers name it, where it may have one. */
+const folderSpan = (path: string) =>
+  span(
+    (lastingFolder(path) ?? path).replace(/^external_directory |\/\*$/g, ""),
+  );
+
 export const permissionContext = (read: Read): PermissionContext => {
   const part = pendingPart(read.request, read.messages);
   const call = pullCallOf(read.request);
@@ -971,7 +977,7 @@ export const permissionContext = (read: Read): PermissionContext => {
   const whole = hideSecrets({
     id: read.request.id,
     sentence: outside
-      ? `Reach outside the project folder: ${read.request.resources.slice(0, 3).map(span).join(", ")}`
+      ? `Reach outside the project folder: ${read.request.resources.slice(0, 3).map(folderSpan).join(", ")}`
       : what.sentence,
     tool: what.tool,
     code: what.code,

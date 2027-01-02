@@ -32,10 +32,10 @@ const lib = repoSlug("timmo001/lib");
 /** An answer for a while's detail, and what every one of them covers too. */
 // The first line sits under the button; a card folds the rest
 const forAWhile =
-  "Any files, but not to force, delete, write over one or run something else.\nWhat's always yours still asks.";
+  "Any files, but never to force, delete, overwrite or run something else.\nWhat's always yours still asks.";
 
 const asksToo =
-  "Like every answer that ends, it also covers `which`, `command -v` and asking a program on Upkeep's list for `--help` or `--version`.";
+  "An answer that ends also covers `which`, `command -v` and a listed program's `--help` or `--version`.";
 
 const run = <A, E>(
   body: Effect.Effect<

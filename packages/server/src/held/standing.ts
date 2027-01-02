@@ -375,7 +375,7 @@ const folderDetail = (action: string, folder: string, machine: string) =>
 
 /** What every answer for a while covers beside what its label names. */
 const asksToo =
-  "Like every answer that ends, it also covers `which`, `command -v` and asking a program on Upkeep's list for `--help` or `--version`.";
+  "An answer that ends also covers `which`, `command -v` and a listed program's `--help` or `--version`.";
 
 /** Where a tool's answer covers less than every call of it. */
 const narrowed = new Map([
@@ -451,7 +451,7 @@ const limitedWords = (kinds: ReadonlyArray<string>) => {
 
   return {
     what: `every ${label}`,
-    detail: `Any files, but not to force, delete, write over one or run something else.\n${theirs}${also === undefined ? "" : ` ${also}`}${pushing}${renders} ${asksToo}`,
+    detail: `Any files, but never to force, delete, overwrite or run something else.\n${theirs}${also === undefined ? "" : ` ${also}`}${pushing}${renders} ${asksToo}`,
   };
 };
 

@@ -5,7 +5,6 @@
  */
 import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-divider.ts";
-import "@timmo001/groundwork-ui/define/gw-expansion.ts";
 import "@timmo001/groundwork-ui/define/gw-menu-button.ts";
 import type { MenuItem } from "@timmo001/groundwork-ui/gw-menu-button.ts";
 import {
@@ -121,21 +120,14 @@ const lasting = (item: Held, choice: Choice, host: PermissionHost) =>
 
 /**
  * A detail's lines after its first, which are too long to sit under a button:
- * folded below them all, and said once where two choices say the same.
+ * said below them all, and once where two choices say the same.
  */
-const folded = (choices: ReadonlyArray<Choice>) => {
-  const more = [
+const afterwards = (choices: ReadonlyArray<Choice>) =>
+  [
     ...new Set(
       choices.flatMap((choice) => choice.detail?.split("\n").slice(1) ?? []),
     ),
-  ];
-
-  return more.length === 0
-    ? nothing
-    : html`<gw-expansion heading="More on the answers that end" data-covers>
-        ${more.map((line) => html`<p class="scope">${spans(line)}</p>`)}
-      </gw-expansion>`;
-};
+  ].map((line) => html`<p class="scope">${spans(line)}</p>`);
 
 /** Why a lasting answer can't be pressed, said over it in a menu. */
 const lastingBarred = "This sign-in can't give a lasting answer.";
@@ -253,5 +245,5 @@ export const lastingAnswers = (item: Held, host: PermissionHost) => {
   return html`${near.map((choice) => lasting(item, choice, host))}
   ${wide.length === 0 ? nothing : html`<gw-divider></gw-divider>`}
   ${wide.map((choice) => lasting(item, choice, host))}
-  ${folded([...near, ...wide])}`;
+  ${afterwards([...near, ...wide])}`;
 };

@@ -388,7 +388,6 @@ export class HeldCard extends LitElement {
     }
 
     .answers gw-divider,
-    .answers gw-expansion,
     .answers .scope {
       flex-basis: 100%;
     }
