@@ -1265,9 +1265,14 @@ export class Chat extends LitElement {
       return;
     }
 
-    // To the chat, which closes any sheet or drawer over it
-    this.openConsumer.value?.open("chat");
-    this.selectedConsumer.value?.select(picked.id);
+    // To the chat, which closes any sheet or drawer over it. A sheet holding
+    // typed text asks first, and the share waits in the coordinator's box
+    const open = this.openConsumer.value;
+
+    open?.leaveThen(() => {
+      open.open("chat");
+      this.selectedConsumer.value?.select(picked.id);
+    });
 
     const known = readDraft(picked.id);
 
