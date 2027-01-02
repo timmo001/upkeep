@@ -406,19 +406,23 @@ interface Turn {
   >;
 }
 
-/** What a stored message goes with besides its files: its skills, or the command it runs. */
+/** What a stored message goes with besides its files: its skills, or the command it runs; and whether it's a checkpoint request. */
 const Stored = Schema.fromJsonString(
   Schema.Struct({
     skills: Schema.optionalKey(Schema.Array(Schema.NonEmptyString)),
     command: Schema.optionalKey(RunCommand),
+    checkpoint: Schema.optionalKey(Schema.Boolean),
   }),
 );
 
 const decodeStored = Schema.decodeUnknownSync(Stored);
 const encodeStored = Schema.encodeSync(Stored);
 
-/** A wake as the server sends one: a coordinator's may carry request files, which only the server can add. */
-type Sent = Wake & { readonly files?: ReadonlyArray<string> | undefined };
+/** A wake as the server sends one: a coordinator's may carry request files, or be a checkpoint request, which only the server can say. */
+type Sent = Wake & {
+  readonly files?: ReadonlyArray<string> | undefined;
+  readonly checkpoint?: boolean | undefined;
+};
 
 const FileIds = Schema.fromJsonString(Schema.Array(Schema.String));
 const decodeFileIds = Schema.decodeUnknownSync(FileIds);
@@ -2164,12 +2168,18 @@ export const layerSql = Layer.effectContext(
         Effect.map((wakes) => wakes.filter((wake) => !inFlight.has(wake.id))),
       );
 
-    /** Moves those to another session, where they need new OpenCode ids. The caller holds `state`. */
+    /**
+     * Moves those to another session, where they need new OpenCode ids. A
+     * checkpoint request is only for the session it was sent to, so it's
+     * dropped instead. The caller holds `state`.
+     */
     const moveWakes = Effect.fnUntraced(function* (from: string, to: string) {
       for (const wake of yield* unsentOn(from))
-        yield* sql`UPDATE session_wakes SET session = ${to}, opencode = '' WHERE id = ${wake.id}`.pipe(
-          Effect.orDie,
-        );
+        yield* (
+          wake.sent !== null && decodeStored(wake.sent).checkpoint === true
+            ? sql`DELETE FROM session_wakes WHERE id = ${wake.id}`
+            : sql`UPDATE session_wakes SET session = ${to}, opencode = '' WHERE id = ${wake.id}`
+        ).pipe(Effect.orDie);
     });
 
     /** Passes on what an ended session was being sent, now that has failed: to its live successor, or as any ending session's. */
@@ -2284,7 +2294,7 @@ export const layerSql = Layer.effectContext(
 
           if (latest.state !== "ended") yield* markEnded(latest);
 
-          return yield* wakeEnded(latest, input);
+          return yield* wakeEnded(latest, input, true);
         },
       );
 
@@ -2297,7 +2307,13 @@ export const layerSql = Layer.effectContext(
               if (current === undefined || current.state === "ended")
                 return "ended" as const;
 
-              const news = yield* storeWake(key, row.id, input);
+              const news = yield* storeWake(
+                key,
+                row.id,
+                input,
+                input.checkpoint === true ? { checkpoint: true } : undefined,
+              );
+
               const client = yield* channel.worker(MachineId.make(row.machine));
 
               const turn =
@@ -2342,10 +2358,16 @@ export const layerSql = Layer.effectContext(
       if (outcome.news) yield* publish(row.id);
     });
 
-    /** An ended session's wake goes to its newest successor, or for a coordinator's to the session it has now; else it fails `SessionEnded`. */
+    /**
+     * An ended session's wake goes to its newest successor, or for a
+     * coordinator's to the session it has now; else it fails `SessionEnded`.
+     * A checkpoint request isn't passed on once `tried` with the ended one,
+     * nor before that unless the coordinator still has a checkpoint pending.
+     */
     const wakeEnded = Effect.fnUntraced(function* (
       row: Row,
       input: Sent,
+      tried = false,
     ): Effect.fn.Return<void, SessionEnded | NoRunner> {
       const successor =
         (yield* liveSuccessor(row)) ??
@@ -2356,11 +2378,22 @@ export const layerSql = Layer.effectContext(
       if (successor === undefined)
         return yield* new SessionEnded({ session: decodeSessionId(row.id) });
 
+      if (input.checkpoint === true) {
+        const coordinator = yield* coordinators
+          .get({ coordinator: decodeCoordinatorId(row.owner_coordinator) })
+          .pipe(Effect.option);
+
+        const pending = Option.getOrUndefined(coordinator)?.checkpoint?.pending;
+
+        if (tried || pending === undefined) return;
+      }
+
       return yield* wakeLive(successor, {
         session: decodeSessionId(successor.id),
         reason: input.reason,
         message: input.message,
         files: input.files,
+        checkpoint: input.checkpoint,
       });
     });
 
@@ -2431,6 +2464,7 @@ export const layerSql = Layer.effectContext(
       message: string,
       files?: ReadonlyArray<string>,
       startsFresh?: boolean,
+      checkpoint?: boolean,
     ) {
       const session = yield* currentSessionOf(coordinator);
 
@@ -2443,7 +2477,13 @@ export const layerSql = Layer.effectContext(
         return false;
       }
 
-      return yield* wake({ session, reason, message, files }).pipe(
+      return yield* wake({
+        session,
+        reason,
+        message,
+        files,
+        checkpoint,
+      }).pipe(
         Effect.as(true),
         Effect.tapError((error) =>
           warn(`Couldn't wake ${coordinator}: ${error._tag}`, coordinator),
@@ -8676,6 +8716,7 @@ export const layerSql = Layer.effectContext(
           input.message,
           input.files,
           input.startsFresh,
+          input.checkpoint,
         ).pipe(
           Effect.catchCause((cause) =>
             Effect.logError(

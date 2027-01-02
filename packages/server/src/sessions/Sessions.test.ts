@@ -3942,6 +3942,83 @@ test("a send that hangs holds up nothing but its own session", async () => {
   expect(result.left).toEqual([]);
 });
 
+test("a fresh start drops the old session's checkpoint request, on its way or still waiting, and passes the rest on", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const sessions = yield* Service;
+      const coordinators = yield* Coordinators.Service;
+      const own = yield* coordinatorOf(upkeep);
+
+      const ask = coordinators.checkpoint({
+        coordinator: upkeep,
+        reason: "by-hand",
+      });
+
+      const fresh = coordinators.freshSession({
+        coordinator: upkeep,
+        reason: "by-hand",
+      });
+
+      // The request is on its way, with a plain check waiting behind it
+      yield* Ref.set(fixture.hang, "lost");
+      const sending = yield* Effect.forkChild(ask);
+      yield* settle;
+      yield* sessions.wake({
+        session: own.id,
+        reason: "check",
+        message: "still running",
+      });
+      const second = yield* fresh;
+      yield* TestClock.adjust("90 seconds");
+      yield* Fiber.join(sending);
+      yield* sessions.observe({ session: second.id, state: "idle" });
+      yield* settle;
+
+      // Both waiting behind another message
+      yield* Ref.set(fixture.hang, "lost");
+
+      const hung = yield* Effect.forkChild(
+        sessions.wake({ session: second.id, reason: "ask", message: "hung" }),
+      );
+
+      yield* settle;
+      yield* ask;
+      yield* sessions.wake({
+        session: second.id,
+        reason: "check",
+        message: "carry on",
+      });
+      const third = yield* fresh;
+      yield* TestClock.adjust("90 seconds");
+      yield* Fiber.join(hung);
+      yield* settle;
+
+      const delivered = yield* fixture.delivered;
+
+      return {
+        checkpoints: delivered.filter((each) =>
+          each.message.includes("wiki.saveState"),
+        ),
+        plain: delivered
+          .filter((each) =>
+            ["still running", "carry on"].includes(each.message),
+          )
+          .map((each) => [each.session, each.message]),
+        expected: [
+          [second.id, "still running"],
+          [third.id, "carry on"],
+        ],
+        left: yield* wakeRows,
+      };
+    }),
+  );
+
+  expect(result.checkpoints).toEqual([]);
+  expect(result.plain).toEqual(result.expected);
+  expect(result.left).toEqual([]);
+});
+
 const permission = (session: SessionId, title: string) =>
   Held.Service.use((held) =>
     held.hold({

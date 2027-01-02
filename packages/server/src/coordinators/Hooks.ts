@@ -37,6 +37,8 @@ export interface Wake {
   readonly files?: ReadonlyArray<string> | undefined;
   /** The sender starts a fresh session if this can't be woken. */
   readonly startsFresh?: boolean;
+  /** A checkpoint request, which is only for the session it's sent to. */
+  readonly checkpoint?: boolean;
 }
 
 export interface StartFresh {

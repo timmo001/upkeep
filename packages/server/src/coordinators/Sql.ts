@@ -1131,6 +1131,7 @@ export const layerSql = Layer.effect(
         coordinator: input.coordinator,
         reason: "check",
         message: closurePrompt(input.coordinator, input.reason),
+        checkpoint: true,
       });
 
       if (!woken) {
