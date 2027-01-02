@@ -326,10 +326,14 @@ export const healthRetrying = async () => {
   }
 };
 
+/** What a call fails with when the server was down, or went down before it answered. */
+const cutOff = /Transport error|empty HTTP response/;
+
 /**
  * One operation through an `upkeep` binary, as the JSON it prints. The server
  * restarts now and then (a package upgrade, a swap), so a call that couldn't
- * reach it is tried again for about a minute before it fails.
+ * reach it, or that it stopped before answering, is tried again for about a
+ * minute before it fails.
  */
 export const op = async (
   binary: string,
@@ -350,7 +354,7 @@ export const op = async (
 
     if (ran.code === 0) return JSON.parse(ran.stdout);
 
-    if (attempt >= 12 || !ran.stdout.includes("Transport error"))
+    if (attempt >= 12 || !cutOff.test(ran.stdout))
       return fail(
         `${argv.join(" ")} exited ${ran.code}: ${(ran.stderr || ran.stdout).trim().split("\n").slice(-5).join("\n")}`,
       );
