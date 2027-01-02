@@ -1660,6 +1660,45 @@ test("a wake accepted mid-turn that its session never read goes to the session t
   ).toEqual(["unread"]);
 });
 
+test("work handed to another coordinator takes its running sessions, and one the old coordinator started answers to the new one", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      yield* ready;
+      const sessions = yield* Service;
+      const coordinators = yield* Coordinators.Service;
+      const chief = yield* coordinatorOf(upkeep);
+      const heir = yield* coordinatorOf(kestrel);
+      const work = yield* newWork(upkeep);
+      const worker = yield* begin({ work: work.id, parent: chief.id });
+
+      yield* settle;
+
+      const handover = yield* coordinators.send({
+        kind: "handover",
+        from: upkeep,
+        to: kestrel,
+        work: work.id,
+        body: "Yours now",
+      });
+
+      yield* coordinators.accept({ message: handover.id });
+      yield* settle;
+
+      return {
+        heir,
+        moved: yield* sessions.get({ session: worker.id }),
+        stayed: yield* sessions.get({ session: chief.id }),
+      };
+    }),
+  );
+
+  expect(result.moved.owner).toMatchObject({
+    coordinator: kestrel,
+    parent: result.heir.id,
+  });
+  expect(result.stayed.owner).toEqual({ coordinator: upkeep });
+});
+
 test("a wake is delivered once, retried under one key when the link drops, and stored for a machine that's away until it's back", async () => {
   const result = await run(
     Effect.gen(function* () {

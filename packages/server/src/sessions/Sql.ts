@@ -8802,6 +8802,51 @@ export const layerSql = Layer.effectContext(
       Effect.forkScoped,
     );
 
+    /**
+     * The live sessions on a work that moved go with it, and one that a
+     * session of the old coordinator started answers to the new one's.
+     */
+    const followWork = Effect.fnUntraced(function* (
+      work: WorkId,
+      coordinator: CoordinatorId,
+    ) {
+      const rows =
+        yield* sql<Row>`SELECT * FROM sessions WHERE owner_work = ${work} AND owner_coordinator != ${coordinator}
+        AND role != 'coordinator' AND state != 'ended' AND queued IS NOT 1 ORDER BY started_at, id`.pipe(
+          Effect.orDie,
+        );
+
+      for (const row of rows) {
+        const { parent } = toOwner(row);
+        const above =
+          parent === undefined ? undefined : yield* rowOf(parent);
+
+        if (
+          above?.role === "coordinator" &&
+          above.owner_coordinator === row.owner_coordinator
+        ) {
+          const under = (yield* coordinators
+            .get({ coordinator })
+            .pipe(Effect.orDie)).session;
+
+          yield* sql`UPDATE sessions SET parent = ${under ?? null},
+            owner = ${under === undefined ? sql`json_remove(owner, '$.parent')` : sql`json_set(owner, '$.parent', ${under})`}
+            WHERE id = ${row.id}`.pipe(Effect.orDie);
+        }
+
+        yield* moveOwner(decodeSessionId(row.id), coordinator);
+      }
+    });
+
+    yield* works.changes().pipe(
+      Stream.runForEach((item) =>
+        followWork(item.id, item.coordinator).pipe(
+          logged("moving a work's sessions with it"),
+        ),
+      ),
+      Effect.forkScoped,
+    );
+
     // A retired coordinator's waiting starts move on at once
     yield* coordinators.changes().pipe(
       Stream.filter(
