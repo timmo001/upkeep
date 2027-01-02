@@ -128,6 +128,25 @@ export interface CatalogRequest extends Schema.Schema.Type<
 
 export const WorkerSessionRef = Schema.Struct({ session: SessionId });
 
+/** A command an ended agent left, by the name its group goes by on this machine. */
+export const WorkerStopLeft = Schema.Struct({ group: Schema.String });
+
+export interface WorkerStopLeft extends Schema.Schema.Type<
+  typeof WorkerStopLeft
+> {}
+
+export const WorkerStoppedLeft = Schema.Struct({
+  /** Why it wasn't stopped; left out once it's gone. */
+  refused: Schema.optionalKey(Schema.String),
+  command: Schema.optionalKey(Schema.String),
+  session: Schema.optionalKey(SessionId),
+  forced: Schema.optionalKey(Schema.Boolean),
+});
+
+export interface WorkerStoppedLeft extends Schema.Schema.Type<
+  typeof WorkerStoppedLeft
+> {}
+
 export const WorkerStopSession = Schema.Struct({
   session: SessionId,
   /** Asks for the commands it leaves running. A worker from before it ignores this and answers empty. */
@@ -351,6 +370,11 @@ export class WorkerRpcs extends RpcGroup.make(
     // Empty unless asked, as a server from before it takes nothing else
     success: Schema.UndefinedOr(Schema.Array(LeftRunning)),
     error: NotRunningHere,
+  }),
+  /** Stops a command an ended agent left running. A worker from before doesn't have it. */
+  Rpc.make("worker.stopLeft", {
+    payload: WorkerStopLeft,
+    success: WorkerStoppedLeft,
   }),
   /** Stops the turn that's running, leaving the session and its pane open (release-17: 2b). */
   Rpc.make("worker.interruptSession", {

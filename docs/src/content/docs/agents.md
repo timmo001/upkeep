@@ -26,7 +26,7 @@ dropped. By hand, `--json` also takes the input as its argument.
 | `coordinators` | `route`, `send`, `reply`, `accept`, `decline`, `markRead`, `messages`, `brief`, `freshSession`                                                |
 | `work`         | `get`, `list`, `create`, `update`, `advance`, `link`, `workOn`, `release`, `ownerOf`                                                          |
 | `held`         | `hold`, `answer`, `withdraw`                                                                                                                  |
-| `sessions`     | `start`, `list`, `link`, `ownerOf`, `transcript`, `wake`, `end`                                                                               |
+| `sessions`     | `start`, `list`, `link`, `ownerOf`, `transcript`, `wake`, `end`, `stopLeft`                                                                   |
 | `live`         | `snapshot`, `explain`                                                                                                                         |
 | `log`          | `read`                                                                                                                                        |
 | `wiki`         | `search`, `page`, `brief`, `propose`                                                                                                          |
@@ -205,29 +205,44 @@ reached, that has been idle for an hour).
 Ending a session stops its turn, not what it started in the background. Each
 minute the worker looks at those commands, and only at those of sessions Upkeep
 started: one it only linked is yours, and nothing of it is read or touched. A
-command is an ended agent's only once both its own session and the one at the
-top have ended, neither was replaced or moved, and nothing has happened in
-either since.
+command is an ended agent's only once its own session and every one above it
+have ended, none was replaced or moved, and nothing has happened in any since.
 
-**Nothing is stopped unless it's known to do nothing by itself.** One is stopped
-only when all of these hold:
+**The only thing Upkeep stops by itself is a headless browser nobody uses or
+drives**, and only when all of these hold:
 
-- It's a headless browser, or a server listening on a TCP port (a debugger's
-  port doesn't count), with nothing beside the server in its group.
-- It has been idle for 30 minutes, and its agent ended an hour ago.
+- Every main browser process in its group is headless, and none has a fixed
+  DevTools port (`--remote-debugging-port` other than 0), which is there for
+  others to connect to.
+- It has been idle for 30 minutes, and its agents ended an hour ago.
 - It holds no file open for writing but its own output file. Files under `/tmp`
-  count, apart from a headless browser's own throwaway profile there.
-- Nobody is connected to it and it's connected to nothing else, Unix sockets
-  included. A headless browser's own connections, to its page or its maker,
-  don't count; someone connected to it still does.
-- What started a headless browser is gone: its parent is init or your service
-  manager, and nothing holds the other end of its debugging pipe.
+  count, apart from its own throwaway profile there.
+- Nobody is connected to it. Its own connections, to its page or its maker,
+  don't count.
+- What started it is gone: its parent is init or your service manager, and
+  nothing holds the other end of its debugging pipe.
 - It wasn't started to go on after its agent.
 
-Anything that couldn't be read means it isn't stopped. Any other idle command is
-listed once in the Log with its memory. One still working goes to the lowest
-processor and disk priority, and its coordinator is asked about it once. Nothing
-is paused, as a paused command can hold a lock others wait on.
+It's sent SIGTERM, and SIGKILL a minute later if all of that still holds. All of
+it is read again right before each signal, and anything that couldn't be read
+means it isn't stopped.
+
+**Its coordinator is asked about, and nothing is done to:**
+
+- A command that has been working for ten minutes or more.
+- A server on a TCP port, or a headless browser with a fixed DevTools port, that
+  has been idle, an hour after its agents ended.
+
+The coordinator gets one message for all of them found at once, once each.
+Without an answer they stay as they are. A command started to go on after its
+agent is never asked about, and with no live coordinator session it's only in
+the Log. Any other idle command is listed once in the Log with its memory.
+
+To stop one, an agent calls `sessions.stopLeft` with the machine, the group's
+name and why, as the message or `sessions.end` gives them. The worker only does
+it for a group it watches whose agents have all ended, never for a new one under
+an old name. It gets SIGTERM, then SIGKILL after 60 seconds, and the Log says who
+stopped it and why.
 
 A command of a working agent that has used an hour of processor is asked about
 once. Without an answer nothing happens.

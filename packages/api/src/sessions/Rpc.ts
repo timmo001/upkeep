@@ -21,7 +21,10 @@ import {
   EndAnswer,
   EndSession,
   LeftAnswer,
+  LeftNotStopped,
   LeftOvers,
+  StopLeft,
+  StoppedLeft,
   Failed,
   NudgeFailed,
   ScriptStuck,
@@ -114,6 +117,11 @@ export class Rpcs extends RpcGroup.make(
     payload: EndSession,
     success: EndAnswer,
     error: Schema.Union([SessionNotFound, UserUnanswered]),
+  }),
+  Rpc.make("sessions.stopLeft", {
+    payload: StopLeft,
+    success: StoppedLeft,
+    error: LeftNotStopped,
   }),
   /** Stops the turn that's running and leaves the session open (release-17: 2b). */
   Rpc.make("sessions.interrupt", {
@@ -278,6 +286,7 @@ export const layerRemote = Layer.effect(
       compact: (input) => call(client["sessions.compact"](input)),
       fresh: (input) => call(client["sessions.fresh"](input)),
       end: (input) => call(client["sessions.end"](input)),
+      stopLeft: (input) => call(client["sessions.stopLeft"](input)),
       interrupt: (input) => call(client["sessions.interrupt"](input)),
       rename: (input) => call(client["sessions.rename"](input)),
       focus: (input) => call(client["sessions.focus"](input)),

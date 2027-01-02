@@ -1,9 +1,9 @@
 /**
- * What's read of a group an ended agent left, and what's done with it. Nothing
- * is stopped unless it's known to do nothing by itself: a headless browser, or
- * a server listening on a port nobody uses. There's no list of the ways a
- * command can wait, which could never be complete. Nothing is paused either, as
- * a paused command can hold a lock others wait on.
+ * What's read of a group an ended agent left, and what's done with it. The only
+ * thing stopped without being asked for is a headless browser nobody uses or
+ * drives: there's no list of the ways a command can wait, which could never be
+ * complete. A command still working, and an idle server, are the coordinator's
+ * to look at, and nothing is done to them.
  */
 import type { LeftLimits } from "@upkeep/api/sessions/Schema";
 import { Effect, FileSystem, type PlatformError } from "effect";
@@ -23,6 +23,11 @@ export interface Process {
 const flag = (name: string) => new RegExp(`(^|[\\0 ])--${name}([=\\0 ]|$)`);
 
 const headlessFlag = flag("headless");
+
+// Any port but 0, which is one it picks for whoever started it
+const fixedPortFlag =
+  /(^|[\0 ])--remote-debugging-port(?![\w-])(?!=0([\0 ]|$))/;
+
 const debugFlag = flag("(inspect|debug)(-brk|-wait)?");
 const browserName = /^(chrome|chromium|headless_shell)/;
 const debuggerName = /^(gdb|lldb|dlv)/;
@@ -35,16 +40,24 @@ const debugged = (each: Process) =>
   debugFlag.test(each.args) ||
   each.args.includes("debugpy");
 
+/** A browser's own processes, not what it starts to draw or report crashes with. */
+const mainProcesses = (processes: ReadonlyArray<Process>) =>
+  processes.filter(
+    (each) =>
+      !each.args.includes("--type=") &&
+      !each.name.startsWith("chrome_crashpad"),
+  );
+
 const isHeadless = (processes: ReadonlyArray<Process>) =>
-  processes.length > 0 &&
+  mainProcesses(processes).length > 0 &&
   processes.every((each) => browserName.test(each.name)) &&
-  processes.some(
+  mainProcesses(processes).every(
     (each) =>
       /^(chrome-headless|headless_shell)/.test(each.name) ||
       headlessFlag.test(each.args),
   );
 
-/** `browser` is a headless one, `server` listens on a port; only those can be stopped. */
+/** `browser` is a headless one of its starter's alone, `server` is there for others to connect to. */
 export type Kind = "browser" | "server" | "other";
 
 export const kindOf = (
@@ -54,7 +67,11 @@ export const kindOf = (
 ): Kind => {
   if (processes.some(debugged)) return "other";
 
-  if (isHeadless(processes)) return "browser";
+  // A port of its own choosing is meant for others to connect to
+  if (isHeadless(processes))
+    return processes.some((each) => fixedPortFlag.test(each.args))
+      ? "server"
+      : "browser";
 
   if (listeners.size === 0) return "other";
 
@@ -93,7 +110,6 @@ export interface Facts {
   readonly peak: number | undefined;
   /** Paused by someone. */
   readonly frozen: boolean | undefined;
-  readonly weight: number | undefined;
   readonly kind: Kind | undefined;
   /** A file open for writing that may be someone's work. */
   readonly writing: boolean | undefined;
@@ -330,14 +346,15 @@ const held = (pids: ReadonlyArray<number>, output: string | undefined) =>
       : undefined;
 
     const mine = new Map<string, number>();
-    const networks = new Map<string, number>();
+    const networks = new Map<string, Array<number>>();
     let writing = false;
 
     for (const { pid } of processes) {
       const proc = `/proc/${pid}`;
       const network = yield* unlessGone(fs.readLink(`${proc}/ns/net`), "");
 
-      if (network !== "") networks.set(network, pid);
+      if (network !== "")
+        networks.set(network, [...(networks.get(network) ?? []), pid]);
 
       for (const fd of yield* unlessGone(fs.readDirectory(`${proc}/fd`), [])) {
         const target = yield* unlessGone(fs.readLink(`${proc}/fd/${fd}`), "");
@@ -365,18 +382,18 @@ const held = (pids: ReadonlyArray<number>, output: string | undefined) =>
     }
 
     const sockets: Array<Socket> = [];
+    // Sockets held on a network that can't be told are unread too
+    let unread = mine.size > 0 && networks.size === 0;
+    const own = yield* unlessGone(fs.readLink("/proc/self/ns/net"), "");
 
-    for (const pid of networks.values())
-      for (const table of ["tcp", "tcp6", "udp", "udp6"])
-        sockets.push(
-          ...socketsIn(
-            yield* unlessGone(
-              fs.readFileString(`/proc/${pid}/net/${table}`),
-              "",
-            ),
-            table.startsWith("udp"),
-          ),
-        );
+    for (const [network, members] of networks) {
+      const read = yield* socketsOf(
+        network === own ? [...members, process.pid] : members,
+      );
+
+      if (read === undefined) unread = true;
+      else sockets.push(...read);
+    }
 
     const inodes = new Set(mine.keys());
     const network = connections(sockets, inodes);
@@ -386,19 +403,46 @@ const held = (pids: ReadonlyArray<number>, output: string | undefined) =>
       [...network.served].flatMap((inode) => mine.get(inode) ?? []),
     );
 
-    const kind = kindOf(processes, listeners);
-    const browser = kind === "browser";
+    // A headless one is known by its command line; a server only by its sockets
+    const kind = unread && !headless ? undefined : kindOf(processes, listeners);
 
     // A browser's own connections to its page or its maker keep nobody waiting
-    const tcp = browser ? network.incoming : network.connected;
+    const tcp = headless ? network.incoming : network.connected;
 
     return {
       writing,
       kind,
-      connected:
-        tcp || (unix === undefined ? undefined : unixConnected(unix, inodes)),
-      driven: browser ? yield* drivenOf(processes) : false,
+      connected: unread
+        ? undefined
+        : tcp || (unix === undefined ? undefined : unixConnected(unix, inodes)),
+      driven: kind === "browser" ? yield* drivenOf(processes) : false,
     };
+  });
+
+/**
+ * A network's sockets, read through the first of its processes that's still
+ * there once they're read: one that has just ended reads as empty. Undefined
+ * when none is.
+ */
+export const socketsOf = (members: ReadonlyArray<number>) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+
+    for (const pid of members) {
+      const table = (name: string) =>
+        unlessGone(fs.readFileString(`/proc/${pid}/net/${name}`), "");
+
+      const read: Array<Socket> = [];
+
+      // IPv6 may be off altogether, so only IPv4's say the process was there
+      for (const name of ["tcp", "tcp6", "udp", "udp6"])
+        read.push(...socketsIn(yield* table(name), name.startsWith("udp")));
+
+      // A table always has its heading, so none at all means it ended
+      if ((yield* table("tcp")) !== "") return read;
+    }
+
+    return undefined;
   });
 
 /** Init and the user's service manager, which only adopt what's left behind. */
@@ -477,12 +521,7 @@ export const drivenOf = (processes: ReadonlyArray<Process>) =>
     const fs = yield* FileSystem.FileSystem;
     const inside = new Set(processes.map((each) => each.pid));
 
-    // The browser itself, not what it starts to draw or report crashes with
-    const browsers = processes.filter(
-      (each) =>
-        !each.args.includes("--type=") &&
-        !each.name.startsWith("chrome_crashpad"),
-    );
+    const browsers = mainProcesses(processes);
 
     if (browsers.length === 0) return undefined;
 
@@ -584,7 +623,6 @@ export const factsOf = (
       processor: yield* processorOf(group),
       peak: number(yield* value("memory.peak")) ?? group.memory,
       frozen: frozen === undefined ? undefined : frozen === "1",
-      weight: number(yield* value("cpu.weight")),
       supervises: yield* supervisesIn(group.pids).pipe(
         Effect.orElseSucceed(() => undefined),
       ),
@@ -613,7 +651,7 @@ export const shareOver = (
   );
 };
 
-/** A command's own session, or the one at the top of those it's a subagent of. */
+/** A command's own session, or one it's a subagent of. */
 export interface Side {
   /** When the server says its agent ended; undefined while it hasn't. */
   readonly endedAt: number | undefined;
@@ -628,21 +666,19 @@ export interface Side {
 /** How long after it ends OpenCode may still be writing what ending it did. */
 const settling = 60_000;
 
-/** When the agent a command is of ended; undefined unless both have, and neither has changed since. */
-export const endedOf = (own: Side, root: Side) => {
-  const over = ({ endedAt, changedAt }: Side) =>
+/** When the agent a command is of ended; undefined unless its session and all above it have, and none has changed since. */
+export const endedOf = (sides: ReadonlyArray<Side>) => {
+  const over = sides.flatMap(({ endedAt, changedAt }) =>
     endedAt !== undefined &&
     changedAt !== undefined &&
     changedAt <= endedAt + settling
-      ? endedAt
-      : undefined;
+      ? [endedAt]
+      : [],
+  );
 
-  const mine = over(own);
-  const top = over(root);
-
-  return mine === undefined || top === undefined
+  return over.length === 0 || over.length < sides.length
     ? undefined
-    : Math.max(mine, top);
+    : Math.max(...over);
 };
 
 export interface Seen {
@@ -655,36 +691,31 @@ export interface Seen {
   readonly samples: ReadonlyArray<Sample>;
   /** When it was last seen with something to lose, or that couldn't be told. */
   readonly heldAt: number | undefined;
-  /** Put at the lowest priority, here. */
-  readonly lowered: boolean;
-  /** Someone undid what was done here, so nothing more is. */
-  readonly letBe: boolean;
   /** When it was asked to stop. */
   readonly termedAt: number | undefined;
 }
 
 export type Verdict =
-  | { readonly do: "nothing" | "stop" | "kill" | "slow" }
-  /** Give it back its priority. */
-  | { readonly do: "restore" }
+  /** `ask` is its coordinator's to look at: nothing is done to it. */
+  | { readonly do: "nothing" | "stop" | "kill" }
+  | { readonly do: "ask"; readonly why: "busy" | "server" }
   /** It's idle and stays, which is said once. */
   | { readonly do: "leave"; readonly why: string };
 
 const leave = (why: string): Verdict => ({ do: "leave", why });
 
-/** Why one that's idle isn't stopped; undefined when all that's known allows it. */
+const wentOn = "It was started to go on after its agent.";
+
+/** Why an idle one isn't stopped; undefined when all that's known allows it. */
 const keeps = ({ facts, persistent }: Seen) => {
   if (facts.kind === "other")
-    return "Upkeep only stops a headless browser or a server nobody uses, and it isn't known to be either.";
+    return "Upkeep only stops a headless browser nobody uses, and it isn't known to be one.";
 
-  if (persistent === true) return "It was started to go on after its agent.";
+  if (persistent === true) return wentOn;
 
   if (facts.writing === true) return "It has a file open for writing.";
 
-  if (facts.connected === true)
-    return facts.kind === "browser"
-      ? "Something is connected to it."
-      : "Something is connected to it, or it's connected to something else.";
+  if (facts.connected === true) return "Something is connected to it.";
 
   if (facts.driven === true) return "What started it is still running.";
 
@@ -698,34 +729,16 @@ const keeps = ({ facts, persistent }: Seen) => {
 };
 
 /** What to do with a group. Nothing is stopped on a reading that failed. */
-export const judge = (
-  seen: Seen,
-  limits: LeftLimits,
-  full: boolean,
-): Verdict => {
-  const { facts, now, lowered } = seen;
+export const judge = (seen: Seen, limits: LeftLimits): Verdict => {
+  const { facts, now, persistent } = seen;
 
   // Replaced, moved or carried on: it's a working agent's again
-  if (seen.endedAt === undefined)
-    return { do: lowered ? "restore" : "nothing" };
+  if (seen.endedAt === undefined) return { do: "nothing" };
 
   if (facts.supervises !== false)
     return facts.supervises === true
       ? leave("It runs a dev server's or a terminal's supervisor.")
       : { do: "nothing" };
-
-  if (seen.letBe) return leave("Someone let it go on.");
-
-  if (seen.termedAt !== undefined)
-    return {
-      do:
-        now - seen.termedAt >= limits.killSeconds * 1000 &&
-        facts.writing === false &&
-        facts.connected === false &&
-        facts.driven === false
-          ? "kill"
-          : "nothing",
-    };
 
   // Someone paused it, or that can't be told
   if (facts.frozen !== false) return { do: "nothing" };
@@ -734,26 +747,32 @@ export const judge = (
   const lately = shareOver(seen.samples, now, limits.busyMinutes);
 
   if (lately !== undefined && lately >= limits.idlePercent)
-    return { do: lowered ? "nothing" : "slow" };
+    return persistent === true ? { do: "nothing" } : { do: "ask", why: "busy" };
 
-  if (over === undefined || lately === undefined || over >= limits.idlePercent)
+  if (
+    over === undefined ||
+    lately === undefined ||
+    over >= limits.idlePercent ||
+    now - seen.endedAt < limits.endedMinutes * 60_000
+  )
     return { do: "nothing" };
 
-  // It may only be quiet for being last in line, so it's counted again at its own priority
-  if (lowered) return { do: full ? "nothing" : "restore" };
-
-  if (now - seen.endedAt < limits.endedMinutes * 60_000)
-    return { do: "nothing" };
+  if (facts.kind === "server")
+    return persistent === true ? leave(wentOn) : { do: "ask", why: "server" };
 
   const why = keeps(seen);
 
   if (why !== undefined) return leave(why);
 
+  if (
+    seen.heldAt !== undefined &&
+    now - seen.heldAt < limits.idleMinutes * 60_000
+  )
+    return { do: "nothing" };
+
+  if (seen.termedAt === undefined) return { do: "stop" };
+
   return {
-    do:
-      seen.heldAt === undefined ||
-      now - seen.heldAt >= limits.idleMinutes * 60_000
-        ? "stop"
-        : "nothing",
+    do: now - seen.termedAt >= limits.killSeconds * 1000 ? "kill" : "nothing",
   };
 };

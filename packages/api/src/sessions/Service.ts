@@ -23,7 +23,10 @@ import type {
   EndAnswer,
   EndSession,
   LeftAnswer,
+  LeftNotStopped,
   LeftOvers,
+  StopLeft,
+  StoppedLeft,
   Failed,
   NudgeFailed,
   ScriptStuck,
@@ -111,6 +114,11 @@ export interface Interface {
     input: Pick<EndSession, "session" | "leftRunning">,
     ended?: Ended,
   ) => Effect.Effect<EndAnswer, SessionNotFound | UserUnanswered>;
+  /** Stops a command an ended agent left running, on `who`'s word, and answers once it's gone. */
+  readonly stopLeft: (
+    input: Omit<StopLeft, "by">,
+    who: Ended,
+  ) => Effect.Effect<StoppedLeft, LeftNotStopped>;
   /** Stops the turn that's running and leaves the session open and idle. */
   readonly interrupt: (
     input: SessionRef,

@@ -20,6 +20,7 @@ import {
 } from "@upkeep/api/channel";
 import type { SessionId } from "@upkeep/api/ids";
 import type { Commanded, Runner, Session } from "@upkeep/api/sessions/Schema";
+import * as Sessions from "@upkeep/api/sessions/Service";
 import {
   OpenCode,
   type PromptFile,
@@ -43,7 +44,7 @@ import {
   Semaphore,
 } from "effect";
 import { ChildProcessSpawner } from "effect/process";
-import { leftBy } from "../../cutoff/leftRunning.ts";
+import { leftBy, stopLeft } from "../../cutoff/leftRunning.ts";
 import { SessionId as SessionIdSchema } from "@upkeep/api/ids";
 import { Identity } from "../../runtime/Hello.ts";
 import { WorkerConfig } from "../../runtime/Config.ts";
@@ -134,6 +135,7 @@ export const layer = Layer.effect(
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+    const sessions = yield* Sessions.Service;
     const attachments = yield* Attachments;
     const started = new Map<string, Session>();
     const sent = new Map<string, true>();
@@ -642,6 +644,22 @@ export const layer = Layer.effect(
         Effect.andThen(
           guard.settled,
           oc.compact(session).pipe(onSession(session)),
+        ),
+      stopLeft: ({ group }) =>
+        stopLeft(oc, group).pipe(
+          Effect.provideService(FileSystem.FileSystem, fs),
+          Effect.provideService(Path.Path, path),
+          Effect.provideService(
+            ChildProcessSpawner.ChildProcessSpawner,
+            spawner,
+          ),
+          Effect.provideService(Identity, identity),
+          Effect.provideService(Sessions.Service, sessions),
+          Effect.catchCause((cause) =>
+            Effect.logError("Couldn't stop a left command", cause).pipe(
+              Effect.as({ refused: "The worker couldn't do it: see its log." }),
+            ),
+          ),
         ),
       stop: ({ session, leftRunning }) =>
         Effect.gen(function* () {

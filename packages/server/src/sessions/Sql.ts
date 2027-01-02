@@ -129,6 +129,8 @@ import {
   type LeftAnswer,
   type LeftOvers,
   type LeftReport,
+  LeftNotStopped,
+  StopLeft,
   type LeftRunning,
   UserUnanswered,
   type TranscriptMessage,
@@ -664,6 +666,9 @@ const usedTime = (seconds: number) =>
     : seconds >= 60
       ? `${Math.round(seconds / 60)} min`
       : `${Math.round(seconds)} s`;
+
+/** The input to stop a left command, as a coordinator pastes it. */
+const encodeStop = Schema.encodeSync(Schema.fromJsonString(StopLeft));
 
 const wordsOf = (text: string) =>
   text
@@ -4452,7 +4457,14 @@ export const layerSql = Layer.effectContext(
         }),
       ).pipe(Effect.orElseSucceed(() => undefined));
 
-      for (const command of named ?? []) left?.set(command.group, command);
+      if ((named?.length ?? 0) > 0) {
+        const machine =
+          (yield* machines.list()).find((each) => each.id === row.machine)
+            ?.name ?? row.machine;
+
+        for (const command of named ?? [])
+          left?.set(command.group, { ...command, machine });
+      }
 
       yield* markEnded(row, ended);
       yield* note(
@@ -4540,9 +4552,13 @@ export const layerSql = Layer.effectContext(
       slowed: "Slowed to the lowest priority",
       resumed: "Resumed",
       left: "Left alone",
+      asked: "To look at",
     } as const;
 
-    /** One Log row for each thing done with a left-over, and its coordinator asked about one still working. */
+    /**
+     * One Log row for each thing said of a left-over. One to look at also
+     * answers with its coordinator's session and what to tell it.
+     */
     const reportLeft = Effect.fnUntraced(function* (
       machine: MachineId,
       name: string,
@@ -4552,20 +4568,25 @@ export const layerSql = Layer.effectContext(
       const row =
         report.session === undefined ? undefined : yield* rowOf(report.session);
 
-      if (report.session !== undefined && row === undefined) return;
+      if (report.session !== undefined && row === undefined) return undefined;
+
+      const size = (bytes: number) =>
+        bytes >= 1024 ** 3
+          ? `${(bytes / 1024 ** 3).toFixed(1)} GB`
+          : `${Math.round(bytes / 1024 ** 2)} MB`;
 
       const used = [
         report.processor === undefined
           ? undefined
-          : `${usedTime(report.processor)} of processor`,
+          : `used ${usedTime(report.processor)} of processor`,
         report.memory === undefined
           ? undefined
-          : `at most ${(report.memory / 1024 ** 3).toFixed(1)} GB of memory`,
+          : `${report.outcome === "asked" ? "holds" : "held at most"} ${size(report.memory)} of memory`,
       ].filter((part) => part !== undefined);
 
       const facts = [
         report.why,
-        used.length === 0 ? undefined : `It used ${used.join(" and ")}.`,
+        used.length === 0 ? undefined : `It ${used.join(" and ")}.`,
         report.output === undefined
           ? undefined
           : `Its output is in ${report.output}.`,
@@ -4605,25 +4626,22 @@ export const layerSql = Layer.effectContext(
         },
       });
 
-      if (report.outcome !== "slowed") return;
+      if (report.outcome !== "asked") return undefined;
 
-      if (row === undefined || coordinator === undefined) return;
+      if (row === undefined || coordinator === undefined) return undefined;
 
       const asked = yield* liveSessionOf(coordinator);
 
-      if (asked === undefined) return;
+      if (asked === undefined) return undefined;
 
-      yield* wake({
-        session: decodeSessionId(asked.id),
-        reason: "check",
-        message: [
-          `A command left running by ${row.title}, which has ended, is still working, so it's at the lowest priority: ${report.command}`,
-          `On ${name}. ${facts}`,
-          `To let it go on, run there: systemctl --user set-property --runtime ${report.group} CPUWeight= IOWeight=`,
-          `To stop it: systemctl --user stop ${report.group}`,
-          "Without an answer it stays as it is.",
+      return {
+        session: asked.id,
+        words: [
+          `- ${row.title} left this on ${name}: ${report.command}`,
+          `  ${facts}`,
+          `  To stop it: upkeep_sessions_stopLeft ${encodeStop({ machine: name, group: report.group, reason: "<why>" })}`,
         ].join("\n"),
-      }).pipe(logged("asking about a command left running"));
+      };
     });
 
     const leftOvers = Effect.fn("Sessions.leftOvers")(function* (
@@ -4671,6 +4689,29 @@ export const layerSql = Layer.effectContext(
       for (const report of input.reports)
         yield* reportLeft(input.machine, name, report);
 
+      // One message to a coordinator for all of its commands found together
+      const toAsk = new Map<string, Array<string>>();
+
+      for (const report of input.asks ?? []) {
+        const ask = yield* reportLeft(input.machine, name, report);
+
+        if (ask !== undefined)
+          toAsk.set(ask.session, [
+            ...(toAsk.get(ask.session) ?? []),
+            ask.words,
+          ]);
+      }
+
+      for (const [session, words] of toAsk)
+        yield* wake({
+          session: decodeSessionId(session),
+          reason: "check",
+          message: [
+            "Your ended agents left these running. Nothing has been done to them, and with no answer nothing will be. Look at each, and stop what isn't needed any more.",
+            ...words,
+          ].join("\n\n"),
+        }).pipe(logged("asking about commands left running"));
+
       for (const each of input.long ?? []) {
         const asked = yield* rowOf(each.session);
 
@@ -4708,11 +4749,78 @@ export const layerSql = Layer.effectContext(
         limits:
           (yield* infra.settings()).loadLimits?.leftRunning ??
           defaultLeftLimits,
-        full:
-          machine?.load?.state === "full" ||
-          machine?.load?.state === "stressed",
+        // A worker from before it reads it
+        full: false,
+        asks: true,
         agents,
       };
+    });
+
+    const stopLeft = Effect.fn("Sessions.stopLeft")(function* (
+      input: Omit<StopLeft, "by">,
+      who: Ended,
+    ) {
+      const refused = (message: string) => new LeftNotStopped({ message });
+
+      const machine = (yield* machines.list()).find(
+        (each) => each.id === input.machine || each.name === input.machine,
+      );
+
+      if (machine === undefined)
+        return yield* refused(`No machine goes by ${input.machine}.`);
+
+      const name = machine.name ?? machine.id;
+
+      const done = yield* viaNewerWorker(
+        machine.id,
+        "stop a left command",
+        (worker) => worker["worker.stopLeft"]({ group: input.group }),
+      ).pipe(
+        Effect.catchTags({
+          WorkerOutdated: () =>
+            refused(
+              `${name}'s worker is an older version that can't do this yet. It updates itself within a few minutes: ask again then.`,
+            ),
+          MachineGone: () => refused(`${name} isn't connected.`),
+          RpcClientError: () =>
+            refused(
+              `The link to ${name} dropped before it answered. Ask again to see whether it's gone.`,
+            ),
+        }),
+      );
+
+      if (done.refused !== undefined) return yield* refused(done.refused);
+
+      const row =
+        done.session === undefined ? undefined : yield* rowOf(done.session);
+
+      const command = done.command ?? input.group;
+      const forced = done.forced === true;
+      const by = who.by === "user" ? "you" : (who.name ?? "an agent");
+
+      yield* log.append({
+        kind: "session",
+        text: `Stopped by ${by}: a command left by ${row?.title ?? "an ended agent"} on ${name}: ${command}. Why: ${input.reason}${forced ? ". It didn't end when asked, so it was forced." : ""}`,
+        notable: false,
+        level: "info",
+        ...(row !== undefined && {
+          coordinator: decodeCoordinatorId(row.owner_coordinator),
+          session: decodeSessionId(row.id),
+        }),
+        data: {
+          leftRunning: {
+            machine: machine.id,
+            group: input.group,
+            outcome: "stopped",
+            command,
+            session: done.session ?? null,
+            by: who.by === "agent" ? (who.session ?? null) : null,
+            reason: input.reason,
+          },
+        },
+      });
+
+      return { command, forced };
     });
 
     // Stops the turn through the worker's `interruptSession` and leaves the
@@ -8748,6 +8856,7 @@ export const layerSql = Layer.effectContext(
         failed,
         scriptStuck,
         leftOvers,
+        stopLeft,
         nudgeFailed,
         recordMedia,
         transcript,

@@ -1731,6 +1731,7 @@ export class Server {
         scriptStuck: unused,
         nudgeFailed: unused,
         leftOvers: unused,
+        stopLeft: unused,
         recordMedia: unused,
         transcript: unused,
         message: unused,

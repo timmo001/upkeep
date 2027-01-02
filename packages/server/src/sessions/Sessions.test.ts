@@ -1866,6 +1866,98 @@ test("what a replaced agent left running is never taken as ended, as it may be i
   expect(result).toEqual({ carried: [false, false], after: [false, true] });
 });
 
+test("a coordinator is asked once about all its ended agents left, and nothing else is done", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const sessions = yield* Service;
+      const coordinator = yield* coordinatorOf(kestrel);
+      const work = yield* newWork(kestrel);
+      const first = yield* begin({ title: "Builder", work: work.id });
+      const second = yield* begin({ title: "Reviewer", work: work.id });
+
+      yield* sessions.end({ session: first.id });
+      yield* sessions.end({ session: second.id });
+      yield* settle;
+
+      const before = (yield* fixture.delivered).length;
+
+      const answer = yield* sessions.leftOvers({
+        machine: first.machine,
+        sessions: [],
+        reports: [],
+        asks: [first, second].map((session, at) => ({
+          session: session.id,
+          group: `agent-command-${at}.scope`,
+          outcome: "asked",
+          command: `bun run ${at}`,
+          why: "It's listening for others to connect, and has been idle.",
+          memory: 2 * 1024 ** 3,
+        })),
+      });
+
+      yield* settle;
+
+      return {
+        answer,
+        coordinator: coordinator.id,
+        asked: (yield* fixture.delivered).slice(before),
+      };
+    }),
+  );
+
+  expect(result.answer.asks).toBe(true);
+  expect(result.asked).toHaveLength(1);
+  expect(result.asked[0]?.session).toBe(result.coordinator);
+
+  const message = result.asked[0]?.message;
+
+  expect(message).toContain("Builder left this on alpha: bun run 0");
+  expect(message).toContain("Reviewer left this on alpha: bun run 1");
+  expect(message).toContain("It holds 2.0 GB of memory.");
+  expect(message).toContain(
+    'upkeep_sessions_stopLeft {"machine":"alpha","group":"agent-command-1.scope","reason":"<why>"}',
+  );
+});
+
+test("stopping a left command says what stopped, or plainly why not", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const sessions = yield* Service;
+
+      const stop = (machine: string, group: string) =>
+        sessions
+          .stopLeft(
+            { machine, group, reason: "Nothing uses it" },
+            { by: "agent", name: "General" },
+          )
+          .pipe(
+            Effect.catchTag("LeftNotStopped", ({ message }) =>
+              Effect.succeed(message),
+            ),
+          );
+
+      const answers = [
+        yield* stop("alpha", "mine.scope"),
+        yield* stop("alpha", "theirs.scope"),
+        yield* stop("nowhere", "mine.scope"),
+      ];
+
+      yield* fixture.connect("alpha", { outdated: true });
+
+      return [...answers, yield* stop("alpha", "mine.scope")];
+    }),
+  );
+
+  expect(result).toEqual([
+    { command: "bun run dev", forced: false },
+    "It has already ended.",
+    "No machine goes by nowhere.",
+    "alpha's worker is an older version that can't do this yet. It updates itself within a few minutes: ask again then.",
+  ]);
+});
+
 test("only what Upkeep started is said to be, and asked about its long command", async () => {
   const result = await run(
     Effect.gen(function* () {

@@ -165,6 +165,17 @@ export const layer = Layer.unwrap(
             ),
           ),
       ),
+      ServerRpcs.toLayerHandler("sessions.stopLeft", ({ by, ...input }) =>
+        requireScope("dashboard", "cli", "plugin").pipe(
+          Effect.flatMap((caller) =>
+            ender(sessions, caller, {
+              ...(by !== undefined && { by }),
+              reason: input.reason,
+            }),
+          ),
+          Effect.flatMap((who) => sessions.stopLeft(input, who)),
+        ),
+      ),
       ServerRpcs.toLayerHandler("sessions.interrupt", (input) =>
         requireScope(...editors).pipe(
           Effect.andThen(sessions.interrupt(input)),

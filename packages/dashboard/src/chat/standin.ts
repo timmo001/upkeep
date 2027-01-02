@@ -363,6 +363,7 @@ export const connect = Effect.fnUntraced(function* (
     "worker.catalog": unused,
     "worker.command": unused,
     "worker.stopSession": () => Effect.succeed(undefined),
+    "worker.stopLeft": () => Effect.succeed({}),
     "worker.interruptSession": ({ session }) =>
       known(session).pipe(
         Effect.andThen(Ref.update(interrupted, (all) => [...all, session])),

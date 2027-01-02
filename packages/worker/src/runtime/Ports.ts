@@ -20,6 +20,8 @@ import {
   type SessionModel,
   type WorkerCommand,
   type WorkerSessionRef,
+  type WorkerStopLeft,
+  type WorkerStoppedLeft,
   type WorkerStopSession,
   type StopScript,
 } from "@upkeep/api/channel";
@@ -95,6 +97,10 @@ export class SessionRunner extends Context.Service<
     readonly interrupt: (
       input: WorkerSessionRef,
     ) => Effect.Effect<void, NotRunningHere | RunnerFailed>;
+    /** Stops a command an ended agent left running, or says why it wouldn't. */
+    readonly stopLeft: (
+      input: WorkerStopLeft,
+    ) => Effect.Effect<WorkerStoppedLeft>;
     /** Stops a stuck script and tells the session why, unless it has ended. */
     readonly stopScript: (
       input: StopScript,
@@ -139,6 +145,8 @@ export class SessionRunner extends Context.Service<
         Effect.fail(new NotRunningHere({ session })),
       follow: ({ session }) => Stream.fail(new NotRunningHere({ session })),
       compact: ({ session }) => Effect.fail(new NotRunningHere({ session })),
+      stopLeft: () =>
+        Effect.succeed({ refused: "No session runner on this worker" }),
       stop: ({ session }) => Effect.fail(new NotRunningHere({ session })),
       interrupt: ({ session }) => Effect.fail(new NotRunningHere({ session })),
       stopScript: ({ session }) => Effect.fail(new NotRunningHere({ session })),

@@ -15,6 +15,7 @@ import {
   factsOf,
   judge,
   kindOf,
+  socketsOf,
   unixConnected,
   unixIn,
   type Facts,
@@ -38,8 +39,7 @@ const facts: Facts = {
   processor: 1,
   peak: 1,
   frozen: false,
-  weight: 100,
-  kind: "server",
+  kind: "browser",
   writing: false,
   connected: false,
   driven: false,
@@ -53,22 +53,18 @@ const idle: Seen = {
   facts,
   samples: used(0),
   heldAt: undefined,
-  lowered: false,
-  letBe: false,
   termedAt: undefined,
 };
 
-const verdict = (over: Partial<Seen>, full = false) =>
-  judge(Object.assign({}, idle, over), limits, full).do;
+const verdict = (over: Partial<Seen>) =>
+  judge(Object.assign({}, idle, over), limits).do;
 
 const read = (over: Partial<Facts>) => ({
   facts: Object.assign({}, facts, over),
 });
 
-test("only what's idle, long after its agent ended, is stopped", () => {
-  for (const kind of ["server", "browser"] as const)
-    expect(verdict(read({ kind }))).toBe("stop");
-
+test("only an idle headless browser, long after its agents ended, is stopped", () => {
+  expect(verdict({})).toBe("stop");
   expect(verdict({ endedAt: now - 30 * minute })).toBe("nothing");
   expect(verdict({ samples: used(0, 20) })).toBe("nothing");
   // A new unit under an old name starts with nothing known of it
@@ -77,7 +73,7 @@ test("only what's idle, long after its agent ended, is stopped", () => {
   expect(verdict({ heldAt: now - 5 * minute })).toBe("nothing");
 });
 
-test("with anything to lose, or a fact that couldn't be read, it's only listed", () => {
+test("with anything to lose, or a fact that couldn't be read, a browser is only listed", () => {
   for (const over of [
     read({ kind: "other" }),
     read({ kind: undefined }),
@@ -85,6 +81,8 @@ test("with anything to lose, or a fact that couldn't be read, it's only listed",
     read({ writing: undefined }),
     read({ connected: true }),
     read({ connected: undefined }),
+    read({ driven: true }),
+    read({ driven: undefined }),
     { persistent: true },
     { persistent: undefined },
   ])
@@ -93,17 +91,38 @@ test("with anything to lose, or a fact that couldn't be read, it's only listed",
   expect(verdict(read({ frozen: undefined }))).toBe("nothing");
   expect(verdict(read({ supervises: undefined }))).toBe("nothing");
   expect(verdict(read({ supervises: true }))).toBe("leave");
-  expect(verdict({ letBe: true })).toBe("leave");
+});
+
+test("an idle server is asked about, never stopped", () => {
+  const server = read({ kind: "server" });
+
+  expect(verdict(server)).toBe("ask");
+  expect(verdict({ ...server, endedAt: now - 30 * minute })).toBe("nothing");
+  expect(verdict({ ...server, samples: used(0, 20) })).toBe("nothing");
+  expect(verdict({ ...server, persistent: undefined })).toBe("ask");
+  expect(verdict({ ...server, persistent: true })).toBe("leave");
+  expect(verdict({ ...server, termedAt: now - 2 * minute })).toBe("ask");
+});
+
+test("one working for ten minutes is asked about, and never touched", () => {
+  const busy = { samples: used(50, 10), endedAt: now - 10 * minute };
+
+  expect(verdict(busy)).toBe("ask");
+  expect(verdict({ ...busy, samples: used(50, 9) })).toBe("nothing");
+  expect(verdict({ ...busy, persistent: true })).toBe("nothing");
+  expect(verdict({ samples: used(50), termedAt: now - 2 * minute })).toBe(
+    "ask",
+  );
 });
 
 test("an agent that's at work, replaced, moved or carried on keeps its commands", () => {
   expect(verdict({ endedAt: undefined })).toBe("nothing");
-  expect(verdict({ endedAt: undefined, lowered: true })).toBe("restore");
 
   const ended = now - 90 * minute;
   const done = { endedAt: ended, changedAt: ended };
 
-  expect(endedOf(done, done)).toBe(ended);
+  expect(endedOf([done, done, done])).toBe(ended);
+  expect(endedOf([])).toBeUndefined();
 
   for (const other of [
     // A chat carried on after it was archived, and one in a turn
@@ -114,25 +133,50 @@ test("an agent that's at work, replaced, moved or carried on keeps its commands"
     // A subagent's parent still at work
     { endedAt: undefined, changedAt: undefined },
   ]) {
-    expect(endedOf(done, other)).toBeUndefined();
-    expect(endedOf(other, done)).toBeUndefined();
+    // Its own session, the one at the top, and one in the middle
+    expect(endedOf([other, done, done])).toBeUndefined();
+    expect(endedOf([done, done, other])).toBeUndefined();
+    expect(endedOf([done, other, done])).toBeUndefined();
   }
 });
 
-test("one still working goes to the lowest weight, which never turns into a stop", () => {
-  expect(verdict({ samples: used(50) })).toBe("slow");
-  expect(verdict({ samples: used(50) }, true)).toBe("slow");
-  expect(verdict({ samples: used(50), lowered: true })).toBe("nothing");
-  expect(verdict({ lowered: true })).toBe("restore");
-  expect(verdict({ lowered: true }, true)).toBe("nothing");
-});
-
-test("asked to stop, it isn't killed while it writes or serves someone", () => {
+test("asked to stop, a browser is only killed while all of it still holds", () => {
   const termedAt = now - 2 * minute;
 
   expect(verdict({ termedAt })).toBe("kill");
-  expect(verdict({ termedAt, ...read({ writing: true }) })).toBe("nothing");
-  expect(verdict({ termedAt, ...read({ connected: true }) })).toBe("nothing");
+  expect(verdict({ termedAt: now - 30_000 })).toBe("nothing");
+
+  for (const over of [
+    read({ writing: true }),
+    read({ writing: undefined }),
+    read({ connected: true }),
+    read({ driven: true }),
+    read({ frozen: true }),
+    { persistent: true },
+    { endedAt: undefined },
+    { heldAt: now - minute },
+  ])
+    expect(verdict({ termedAt, ...over })).not.toBe("kill");
+});
+
+test("limits set out of reach switch everything off", () => {
+  const off = {
+    idlePercent: 1_000_000_000,
+    idleMinutes: 30,
+    endedMinutes: 1_000_000_000,
+    busyMinutes: 10,
+    killSeconds: 1_000_000_000,
+    tellSeconds: 1_000_000_000_000,
+  };
+
+  for (const over of [
+    {},
+    { samples: used(100) },
+    { termedAt: now - 2 * minute },
+    read({ kind: "server" }),
+    read({ kind: "other" }),
+  ])
+    expect(judge(Object.assign({}, idle, over), off).do).toBe("nothing");
 });
 
 const chain = (
@@ -176,6 +220,14 @@ test.each([
     [],
   ],
   ["a browser with a window", chain(["chromium", "chromium"]), []],
+  [
+    "a headless browser beside one with a window",
+    chain(
+      ["chromium", "chromium --headless"],
+      ["chromium", "chromium", "S", 0],
+    ),
+    [],
+  ],
 ] as const)("%s is never stopped", (_, processes, listeners) => {
   const kind = kindOf(processes, new Set(listeners));
 
@@ -183,7 +235,24 @@ test.each([
   expect(verdict(read({ kind }))).toBe("leave");
 });
 
-test("a headless browser, and a server with its shells and helpers, can be stopped", () => {
+test.each([
+  ["--remote-debugging-port=9222", "server"],
+  ["--remote-debugging-port=41234", "server"],
+  ["--remote-debugging-port=0", "browser"],
+  ["--remote-debugging-pipe", "browser"],
+])("a headless browser with %s is a %s", (port, kind) => {
+  expect(
+    kindOf(
+      chain(
+        ["chromium", `chromium --headless ${port}`],
+        ["chromium", "chromium --type=renderer", "S", 1],
+      ),
+      new Set(),
+    ),
+  ).toBe(kind === "server" ? "server" : "browser");
+});
+
+test("a headless browser, and a server with its shells and helpers, are told apart", () => {
   expect(
     kindOf(
       chain(
@@ -216,20 +285,6 @@ const socket = (
   remote,
   state,
   inode,
-});
-
-test("a headless browser is kept while someone is connected to it or drives it", () => {
-  const browser = (over: Partial<Facts>) =>
-    verdict(read({ kind: "browser", ...over }));
-
-  expect(browser({})).toBe("stop");
-  // A client on its DevTools port or a Unix socket
-  expect(browser({ connected: true })).toBe("leave");
-  expect(browser({ driven: true })).toBe("leave");
-  expect(browser({ driven: undefined })).toBe("leave");
-  expect(
-    verdict({ termedAt: now - 2 * minute, ...read({ driven: true }) }),
-  ).toBe("nothing");
 });
 
 test("a browser's connections to elsewhere aren't someone connected to it", () => {
@@ -300,6 +355,16 @@ test("a browser is driven while its starter lives, or something holds its pipe",
     await shell.exited;
   }
 }, 60_000);
+
+test("sockets of a process that has ended are read from another, or not at all", async () => {
+  const gone = 2 ** 22 + 1;
+
+  const sockets = (pids: ReadonlyArray<number>) =>
+    Effect.runPromise(socketsOf(pids).pipe(Effect.provide(BunServices.layer)));
+
+  expect(await sockets([gone])).toBeUndefined();
+  expect(await sockets([gone, process.pid])).toEqual(expect.any(Array));
+});
 
 test("a server's own processes aren't someone connected to it, and anything else is", () => {
   const server = socket("0100007F:1F90", "00000000:0000", "0A", "1");

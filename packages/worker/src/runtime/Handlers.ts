@@ -282,6 +282,7 @@ export const layer = WorkerRpcs.toLayer(
       "worker.followSession": (input) => runner.follow(input),
       "worker.compact": (input) => runner.compact(input),
       "worker.stopSession": (input) => runner.stop(input),
+      "worker.stopLeft": (input) => runner.stopLeft(input),
       "worker.interruptSession": (input) => runner.interrupt(input),
       "worker.stopScript": (input) => runner.stopScript(input),
       "worker.renameSession": (input) => runner.rename(input),

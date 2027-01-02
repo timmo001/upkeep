@@ -516,6 +516,12 @@ export const standIns = Layer.effectContext(
             Effect.andThen(Ref.get(stopGate).pipe(Effect.flatten)),
             Effect.as(undefined),
           ),
+        "worker.stopLeft": ({ group }) =>
+          Effect.succeed(
+            group === "mine.scope"
+              ? { command: "bun run dev" }
+              : { refused: "It has already ended." },
+          ),
         "worker.interruptSession": ({ session }) =>
           hereOrGone(machine, session).pipe(
             Effect.andThen(Ref.update(interrupts, (all) => [...all, session])),
@@ -787,6 +793,8 @@ export const standIns = Layer.effectContext(
             Effect.die("Unknown request tag: worker.models"),
           "worker.setSessionModel": () =>
             Effect.die("Unknown request tag: worker.setSessionModel"),
+          "worker.stopLeft": () =>
+            Effect.die("Unknown request tag: worker.stopLeft"),
           "worker.transcriptMessage": () =>
             Effect.die("Unknown request tag: worker.transcriptMessage"),
         }),

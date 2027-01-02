@@ -283,6 +283,8 @@ export interface EndSession extends Schema.Schema.Type<typeof EndSession> {}
 export const LeftRunning = Schema.Struct({
   /** The group it runs in, such as `agent-command-<pid>-<time>.scope`. */
   group: Schema.String,
+  /** The machine's name, which the server adds. */
+  machine: Schema.optionalKey(Schema.String),
   command: Schema.String,
   since: Schema.optionalKey(Instant),
   /** In bytes. */
@@ -290,6 +292,32 @@ export const LeftRunning = Schema.Struct({
 });
 
 export interface LeftRunning extends Schema.Schema.Type<typeof LeftRunning> {}
+
+/** Stops a command an ended agent left running. */
+export const StopLeft = Schema.Struct({
+  /** The machine's name or id. */
+  machine: Schema.NonEmptyString,
+  group: Schema.NonEmptyString,
+  /** Why, in a few words. */
+  reason: Schema.NonEmptyString.check(Schema.isMaxLength(200)),
+  /** The session an agent stops it from, which the plugin and the CLI stamp. */
+  by: Schema.optionalKey(SessionId),
+});
+
+export interface StopLeft extends Schema.Schema.Type<typeof StopLeft> {}
+
+export const StoppedLeft = Schema.Struct({
+  command: Schema.String,
+  /** It didn't end when asked, and was forced after a minute. */
+  forced: Schema.Boolean,
+});
+
+export interface StoppedLeft extends Schema.Schema.Type<typeof StoppedLeft> {}
+
+export class LeftNotStopped extends Schema.TaggedError<LeftNotStopped>()(
+  "LeftNotStopped",
+  { message: Schema.String },
+) {}
 
 /** What `end` answers with: nothing, unless asked and something was left. */
 export const EndAnswer = Schema.UndefinedOr(
@@ -315,12 +343,13 @@ export const LeftLimits = Schema.Struct({
 
 export interface LeftLimits extends Schema.Schema.Type<typeof LeftLimits> {}
 
-/** What a worker did with a command an ended agent left running. `resumed` is one a version before had paused. */
+/** What an ended agent's command is still there to be done about; `resumed` is one a version before had paused, `slowed` only comes from its worker. */
 export const LeftOutcome = Schema.Literals([
   "stopped",
   "slowed",
   "resumed",
   "left",
+  "asked",
 ]);
 
 export type LeftOutcome = typeof LeftOutcome.Type;
@@ -351,6 +380,8 @@ export const LeftOvers = Schema.Struct({
   /** The sessions the groups belong to, and those they're subagents of. */
   sessions: Schema.Array(SessionId),
   reports: Schema.Array(LeftReport),
+  /** Ended agents' commands for their coordinators to look at, all of one look together. */
+  asks: Schema.optionalKey(Schema.Array(LeftReport)),
   /** Working agents' own commands that have used a lot of processor, each sent once. */
   long: Schema.optionalKey(
     Schema.Array(
@@ -370,8 +401,10 @@ export interface LeftOvers extends Schema.Schema.Type<typeof LeftOvers> {}
 
 export const LeftAnswer = Schema.Struct({
   limits: LeftLimits,
-  /** The machine takes no new work: it's full or short of memory. */
+  /** Only a worker from before reads it, and needs it there. */
   full: Schema.Boolean,
+  /** Says `asks` are taken, which a server from before doesn't. */
+  asks: Schema.optionalKey(Schema.Boolean),
   /** Those of the sessions asked about that the server knows, with `endedAt` only once the agent has ended and nothing carries it on. */
   agents: Schema.Array(
     Schema.Struct({

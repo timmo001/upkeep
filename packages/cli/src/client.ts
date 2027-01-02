@@ -95,6 +95,7 @@ const slow: ReadonlySet<string> = new Set<Tag>([
   "sessions.say",
   "sessions.setModel",
   "sessions.start",
+  "sessions.stopLeft",
   "sessions.transcript",
   "sessions.wake",
   "wiki.approve",
