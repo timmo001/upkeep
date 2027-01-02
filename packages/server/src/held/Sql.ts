@@ -259,7 +259,7 @@ const inboxBody = (held: Held, reviewNotes?: string, heldBecause?: string) => {
 
   const offered = choices.map(
     (choice) =>
-      `${choice.label}${choice.detail === undefined || choice.detail === "" ? "" : separator + choice.detail}`,
+      `${choice.label}${choice.detail === undefined || choice.detail === "" ? "" : separator + choice.detail.replaceAll("\n", " ")}`,
   );
 
   const recommended =
@@ -540,7 +540,7 @@ export const layerSql = Layer.effectContext(
                 // What the card says when an answer it might have isn't there
                 const lacking =
                   before.length + after.length === 0
-                    ? `No "Always allow" or "Allow for" here: ${request?.lasting?.why ?? "Upkeep can't tell exactly what's asked"}.`
+                    ? `No "Always allow" or "Allow for" here: ${request?.lasting?.why ?? "Upkeep has no record of this request to check. Allow it once if you're happy with it, or deny it"}.`
                     : request?.lasting?.whyLimited === undefined
                       ? undefined
                       : `No "Allow for" here: ${request.lasting.whyLimited}.`;

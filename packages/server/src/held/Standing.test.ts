@@ -30,8 +30,9 @@ const app = repoSlug("timmo001/app");
 const lib = repoSlug("timmo001/lib");
 
 /** An answer for a while's detail, and what every one of them covers too. */
+// The first line sits under the button; a card folds the rest
 const forAWhile =
-  "Any files, but not to force, delete, write over one or run something else. What's always yours still asks.";
+  "Any files, but not to force, delete, write over one or run something else.\nWhat's always yours still asks.";
 
 const asksToo =
   "Like every answer that ends, it also covers `which`, `command -v` and asking a program on Upkeep's list for `--help` or `--version`.";
@@ -460,7 +461,7 @@ test("limit 5: the record says each time a saved answer let something through", 
   );
 });
 
-test("a saved answer says what its label leaves out, in the card's words, and a command of several lines shows its breaks", async () => {
+test("a saved answer says what its label leaves out, in the card's words, and a command of several lines how much more there is", async () => {
   const result = await run(
     Effect.gen(function* () {
       return {
@@ -477,7 +478,7 @@ test("a saved answer says what its label leaves out, in the card's words, and a 
     "Only these exact words, from the same folder.",
   );
   expect(result.lines?.label).toBe(
-    'Always allow only `echo "a" \u21b5 echo "b"` in timmo001/app',
+    'Always allow only `echo "a"` (and 2 more lines) in timmo001/app',
   );
   expect(result.lines?.shown).toBe('echo "a"\n\necho "b"');
 });
@@ -1394,7 +1395,7 @@ test("a card with no lasting answer says why, and one with an answer doesn't", a
   );
 
   expect(result.without.permission?.noLasting).toBe(
-    `No "Always allow" or "Allow for" here: a file's name doesn't say what gets written to it.`,
+    `No "Always allow" or "Allow for" here: the answer would name the file, not what gets written in it.`,
   );
   expect(result.offered.permission?.noLasting).toBeUndefined();
 });

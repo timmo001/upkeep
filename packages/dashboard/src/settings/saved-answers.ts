@@ -176,9 +176,12 @@ export class SavedAnswers extends Sheet {
   }
 
   private row(answer: StandingAnswer) {
-    // An exact answer's label cuts a long one and marks its line breaks
+    // An exact answer's label says only a long one's start
     const cut =
-      answer.shown !== undefined && !answer.label.includes(answer.shown);
+      answer.shown !== undefined &&
+      !answer.label
+        .replaceAll("`", "")
+        .includes(answer.shown.replaceAll("`", ""));
 
     return html`<li data-standing=${answer.id}>
       <div class="what">

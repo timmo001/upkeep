@@ -85,7 +85,38 @@ const shownLength = 80;
 
 const exactOnly = "Only these exact words, from the same folder.";
 
+/** What the exact answer covers, for an action the resources don't say it all of. */
+const exactly = (action: string) =>
+  plain.get(action) ??
+  (call.test(action)
+    ? "Only this exact input, from the same folder."
+    : exactOnly);
+
 const unique = (names: ReadonlyArray<string>) => [...new Set(names)];
+
+/** A tool's input in words, as a label says it, with its secrets hidden. */
+const worded = (value: Schema.Json, key = ""): string => {
+  if (Predicate.isString(value))
+    return secretName.test(key) ? "[redacted]" : `“${redactSecrets(value)}”`;
+
+  if (Array.isArray(value))
+    return value.length === 0
+      ? "none"
+      : list(value.map((each) => worded(each, key)));
+
+  if (value === null) return "none";
+
+  if (Predicate.isBoolean(value)) return value ? "yes" : "no";
+
+  if (!isFields(value)) return String(value);
+
+  const fields = Object.entries(value).map(
+    ([name, each]) =>
+      `${name} ${isFields(each) ? `(${worded(each, name)})` : worded(each, name)}`,
+  );
+
+  return fields.join(", ") || "nothing";
+};
 
 /**
  * Stands for the checkout's folder in what's hashed. It has NULs, and a request
@@ -184,18 +215,11 @@ const exactOf = Effect.fnUntraced(function* (input: RecordedPermission) {
     ]),
   ).pipe(Effect.orDie);
 
-  const hidden = () =>
-    JSON.stringify(
-      mapped(given, (value, key) =>
-        secretName.test(key) ? "[redacted]" : redactSecrets(value),
-      ),
-    );
-
   const shown = shell
     ? (command ?? "")
     : name === undefined
       ? `${action} ${resources.join(" ")}`
-      : `${name} ${hidden()}`;
+      : `${name} with ${worded(given)}`;
 
   return {
     hash,
@@ -260,8 +284,21 @@ const list = (items: ReadonlyArray<string>) =>
 const code = (text: string) =>
   text.includes("`") ? `"${text}"` : `\`${text}\``;
 
+/** Folder kinds as a label says them. */
+const reaching = (kinds: ReadonlyArray<string>) =>
+  `reaching ${list(
+    unique(
+      kinds.map((kind) =>
+        code(kind.replace(/^external_directory |\/\*$/g, "")),
+      ),
+    ),
+  )}`;
+
 /** The kinds a label names, and those it leaves out: `cd` and `echo` beside others. */
 const named = (kinds: ReadonlyArray<string>) => {
+  if (kinds[0]?.startsWith("external_directory "))
+    return { label: reaching(kinds), also: undefined };
+
   const names = unique(
     kinds.map((kind) => kind.replace(/^shell /, "").replaceAll(" @", "")),
   );
@@ -279,21 +316,49 @@ const named = (kinds: ReadonlyArray<string>) => {
   };
 };
 
+/** Something long as its first line, and how much more there is. */
 const shortened = (text: string) => {
-  // A line break ends a command, so it shows rather than running two together
-  const line = text
-    .trim()
-    .replace(/\s*\n\s*/g, " \u21b5 ")
-    .replace(/\s+/g, " ");
+  const [first = "", ...rest] = text.trim().split("\n");
+  const line = first.trim().replace(/\s+/g, " ");
+  // At a word's end, unless that would leave little of it
+  const space = line.lastIndexOf(" ", shownLength);
 
-  return line.length <= shownLength
-    ? line
-    : `${line.slice(0, shownLength - 1)}\u2026`;
+  const kept =
+    line.length <= shownLength
+      ? line.length
+      : space > shownLength / 2
+        ? space
+        : shownLength;
+
+  const cut = line.length - kept;
+
+  const more =
+    rest.length > 0
+      ? ` (and ${rest.length} more line${rest.length === 1 ? "" : "s"})`
+      : cut > 0
+        ? ` (and ${cut} more character${cut === 1 ? "" : "s"})`
+        : "";
+
+  return {
+    head: cut > 0 ? `${line.slice(0, kept)}\u2026` : line,
+    more,
+  };
+};
+
+/** What an exact answer's label says is asked: a command, or a tool and its input. */
+const asWritten = (action: string, shown: string) => {
+  const { head, more } = shortened(shown);
+  const tool = call.test(action) ? head.indexOf(" with ") : -1;
+
+  // Its input is words, so only the tool's name is code
+  return tool < 0 || head.includes("`")
+    ? `${code(head)}${more}`
+    : `${code(head.slice(0, tool))}${head.slice(tool)}${more}`;
 };
 
 /** What an answer covers beyond its label, on the card and in Settings alike. */
 const detailOf = (match: string, action: string, also: string | undefined) => {
-  if (match === "exact") return plain.get(action) ?? exactOnly;
+  if (match === "exact") return exactly(action);
 
   // For a folder the exact answer and its kind are the same thing
   return action === "external_directory"
@@ -303,7 +368,7 @@ const detailOf = (match: string, action: string, also: string | undefined) => {
 
 /** An answer for one folder says which, as its label says only "this folder". */
 const folderDetail = (action: string, folder: string, machine: string) =>
-  `${(plain.get(action) ?? exactOnly).replace(
+  `${exactly(action).replace(
     "the same folder",
     () => `${code(folder)} on ${machine}`,
   )}`;
@@ -320,7 +385,8 @@ const narrowed = new Map([
 
 /**
  * An answer for a program, a tool or a folder whatever is done with it: what
- * its label says after who gives it, and what it leaves out.
+ * its label says after who gives it, and what it leaves out. The detail's first
+ * line is short enough to sit under its button; a card folds the rest away.
  */
 const limitedWords = (kinds: ReadonlyArray<string>) => {
   const theirs = "What's always yours still asks.";
@@ -328,12 +394,8 @@ const limitedWords = (kinds: ReadonlyArray<string>) => {
 
   if (first.startsWith("external_directory "))
     return {
-      what: `reaching ${list(
-        kinds.map((kind) =>
-          code(kind.replace(/^external_directory |\/\*$/g, "")),
-        ),
-      )}`,
-      detail: `Access to that folder and all in it, whatever is run there. ${asksToo} ${theirs}`,
+      what: reaching(kinds),
+      detail: `Access to that folder and all in it, whatever is run there.\n${asksToo} ${theirs}`,
     };
 
   const main = kinds.filter((kind) => !kind.startsWith("help "));
@@ -353,7 +415,7 @@ const limitedWords = (kinds: ReadonlyArray<string>) => {
           : []),
         ...lookups.map(code),
       ]),
-      detail: `${asksToo} ${theirs}`,
+      detail: `${theirs}\n${asksToo}`,
     };
   }
 
@@ -365,7 +427,7 @@ const limitedWords = (kinds: ReadonlyArray<string>) => {
 
     return {
       what: `every ${code(name)}${narrowed.get(name) ?? ""}`,
-      detail: `Any input but one that forces, deletes, amends or pushes. ${asksToo} ${theirs}`,
+      detail: `Any input but one that forces, deletes, amends or pushes.\n${asksToo} ${theirs}`,
     };
   }
 
@@ -389,7 +451,7 @@ const limitedWords = (kinds: ReadonlyArray<string>) => {
 
   return {
     what: `every ${label}`,
-    detail: `Any files, but not to force, delete, write over one or run something else. ${theirs}${also === undefined ? "" : ` ${also}`}${pushing}${renders} ${asksToo}`,
+    detail: `Any files, but not to force, delete, write over one or run something else.\n${theirs}${also === undefined ? "" : ` ${also}`}${pushing}${renders} ${asksToo}`,
   };
 };
 
@@ -434,7 +496,7 @@ export const choicesFor = (lasting: Lasting | undefined) => {
     offer(
       before,
       "allow-exact",
-      `Always allow only ${code(shortened(exact.shown))} in ${repository}`,
+      `Always allow only ${asWritten(lasting.action, exact.shown)} in ${repository}`,
       detailOf("exact", lasting.action, names?.also),
     );
 
@@ -449,7 +511,7 @@ export const choicesFor = (lasting: Lasting | undefined) => {
       "allow-folder",
       lasting.action === "external_directory"
         ? `Always allow only reaching ${list(exact.resources.map(code))} from this folder`
-        : `Always allow only ${code(shortened(exact.shown))} in this folder`,
+        : `Always allow only ${asWritten(lasting.action, exact.shown)} in this folder`,
       folderDetail(lasting.action, exact.folder, lasting.machine),
     );
 
@@ -551,7 +613,9 @@ const toStanding = (row: Row): StandingAnswer => {
     match: row.match,
     action: row.action,
     kinds,
-    ...(row.shown !== null && { shown: row.shown }),
+    // A folder's label already says it whole
+    ...(row.shown !== null &&
+      row.action !== "external_directory" && { shown: row.shown }),
     ...(row.resources !== null && { resources: JSON.parse(row.resources) }),
     ...(row.folder !== null && { folder: row.folder }),
     // A literal older dashboards don't know would lose them the whole list
@@ -561,7 +625,11 @@ const toStanding = (row: Row): StandingAnswer => {
     ...(row.work !== null && { work: row.work }),
     ...(row.repos !== null && { repos: JSON.parse(row.repos) }),
     ...(row.owner !== null && { owner: row.owner }),
-    label: row.label,
+    // One saved before folders were said in words
+    label: row.label.replace(
+      /`external_directory ([^`]+?)(?:\/\*)?`/g,
+      "reaching `$1`",
+    ),
     ...(detail !== undefined && { detail }),
     from: row.source,
     ...(row.held !== null && { held: row.held }),

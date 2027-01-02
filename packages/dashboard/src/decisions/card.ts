@@ -388,6 +388,7 @@ export class HeldCard extends LitElement {
     }
 
     .answers gw-divider,
+    .answers gw-expansion,
     .answers .scope {
       flex-basis: 100%;
     }
@@ -664,7 +665,7 @@ export class HeldCard extends LitElement {
         item.permission?.noLasting === undefined
           ? nothing
           : html`<p class="scope" data-no-lasting>
-              ${item.permission.noLasting}
+              ${spans(item.permission.noLasting)}
             </p>`
       }
       ${

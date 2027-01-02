@@ -512,7 +512,7 @@ test("a card can say why a tool has none", () => {
 
   expect(why("gh.write pr_merge 5")).toStartWith("it isn't on the short list");
   expect(why("gh.write repo_create a public")).toStartWith(
-    "only creating a private repository",
+    "it only covers creating private repositories",
   );
   expect(why("git.write fetch", { force: true })).toStartWith(
     "this call forces",
@@ -520,6 +520,6 @@ test("a card can say why a tool has none", () => {
   expect(why("git.write fetch", { prune: true })).toStartWith(
     "this call deletes",
   );
-  expect(why("git.write add")).toStartWith("it works in a folder");
-  expect(why("gh.write run_cancel a/b")).toStartWith("only a run");
+  expect(why("git.write add")).toStartWith("it works outside");
+  expect(why("gh.write run_cancel a/b")).toStartWith("it only stops runs");
 });

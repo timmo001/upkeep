@@ -2228,6 +2228,10 @@ export const mayLast = (request: KindRequest) => {
   return reloadLine(request) || !mayBringDown(request);
 };
 
+/** Said when there's too little of a request to check a lasting answer on. */
+export const unread =
+  "Upkeep didn't get enough of this request to check what it would do. Allow it once if you're happy with it, or deny it";
+
 /**
  * Why a request that isn't the user's alone has no lasting answer, as a card
  * finishes "there's no …:".
@@ -2242,15 +2246,15 @@ export const whyNoLasting = (request: KindRequest) => {
 
   if (action === "external_directory")
     return mayLast(request)
-      ? "Upkeep can't tell exactly what's asked"
-      : "that folder holds sign-ins or too much of the machine";
+      ? unread
+      : "that folder holds sign-ins, or takes in too much of the computer";
 
   if (!mayLast(request))
-    return "it isn't plain enough to be sure it's harmless to Home Assistant or your list";
+    return "Upkeep can't rule out that it stops Home Assistant, or does something that always needs you";
 
   return action === "edit" || action === "write" || action === "patch"
-    ? "a file's name doesn't say what gets written to it"
-    : "Upkeep can't tell exactly what's asked";
+    ? "the answer would name the file, not what gets written in it"
+    : unread;
 };
 
 // Lasting answers

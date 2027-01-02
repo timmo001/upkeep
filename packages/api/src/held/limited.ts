@@ -15,6 +15,7 @@ import {
   mcpScriptTool,
   placeOf,
   plainCommands,
+  unread,
 } from "./kinds.ts";
 import { commandsOf, unwrap } from "./shell.ts";
 
@@ -553,7 +554,7 @@ const tooFar = (tool: string, request: KindRequest) => {
   const fields = fieldsOf(request.input);
 
   // With no input to read there's no telling what it does
-  if (fields === undefined) return unclear;
+  if (fields === undefined) return unread;
 
   if (
     action.split(" ").some((word) => forcing.test(word)) ||
@@ -570,15 +571,15 @@ const tooFar = (tool: string, request: KindRequest) => {
     needsTrust.has(tool) &&
     (request.workdir === undefined || !inTrustedFolder(request))
   )
-    return "it works in a folder that's neither the agent's own nor a repository Upkeep tracks";
+    return "it works outside the agent's own folder and the repositories Upkeep tracks";
 
   if (tool === "gh.run_cancel" && request.repoOwn !== true)
-    return "only a run in a repository of your own can be stopped for a while";
+    return "it only stops runs in your own repositories";
 
   return tool === "gh.repo_create" &&
     (!action.endsWith(" private") ||
       (fields["visibility"] ?? "private") !== "private")
-    ? "only creating a private repository can be allowed for a while"
+    ? "it only covers creating private repositories"
     : undefined;
 };
 
@@ -643,15 +644,13 @@ const scripting =
 const runsScript = (name: string) =>
   scripting.test(name) || scriptName.test(name) || name.includes("/");
 
-const unclear = "Upkeep can't tell exactly what's asked";
-
 const aScript = "this line runs a script, which could do anything";
 
 const whyNotLine = (request: KindRequest) => {
   const commands = commandsIn(request);
 
   if (commands === undefined) {
-    if (request.command === undefined) return unclear;
+    if (request.command === undefined) return unread;
 
     // Read loosely, only to say which it is
     return commandsOf(request.command).some((each) =>
@@ -666,34 +665,34 @@ const whyNotLine = (request: KindRequest) => {
   const [name = "", ...args] = inside(refused ?? []) ?? refused ?? [];
   const [sub] = args;
 
-  if (refused === undefined) return unclear;
+  if (refused === undefined) return unread;
 
   if (runsScript(name) && !name.includes("=")) return aScript;
 
   // Only a plain name is said back: anything else may hold a secret
   if (!plainName.test(name))
-    return "this line sets a variable or runs something that isn't a plain command";
+    return "this line sets a variable, or names a program in a way Upkeep can't check";
 
   if (publishes(name, args) && !line.mayPush)
-    return "a push publishes, and this repository isn't your own, tracked by Upkeep or named by the work";
+    return "a push publishes, and Upkeep can't tell that this one goes to a repository of yours or one it tracks";
 
   if (vetted.has(name) && line.place === undefined)
-    return `\`${name}\` runs here from a folder that's no project, such as your home folder`;
+    return `\`${name}\` would run outside any project, such as in your home folder`;
 
   if (vetted.has(name) || readers.has(name)) {
     const said = /^[a-z][a-z-]*$/.test(sub ?? "") ? `${name} ${sub}` : name;
 
     if (vetted.has(name) && !line.trusted)
-      return `\`${said}\` ${runsFolder.has(name) ? "runs what that folder holds" : "can run what that folder's settings say"}, and it's neither the agent's own nor a repository Upkeep tracks`;
+      return `\`${said}\` ${runsFolder.has(name) ? "runs what that folder holds" : "can run what that folder's settings say"}, and it isn't the agent's own folder or a repository Upkeep tracks`;
 
     return vetted.has(name)
-      ? `\`${said}\` as written here isn't one of the everyday commands an answer can name`
-      : `\`${said}\` as written here does more than read or render`;
+      ? `\`${said}\` as written here isn't one of the everyday commands it covers`
+      : `\`${said}\` as written here does more than read`;
   }
 
   return programs.has(name)
     ? `Upkeep can't tell that \`${name}\` only reads here`
-    : `\`${name}\` isn't on the short list of programs that an answer for a while covers`;
+    : `\`${name}\` isn't on the short list of programs it covers`;
 };
 
 /** Why a request has no answer for a while, as its card finishes the line. */
@@ -703,10 +702,10 @@ export const whyNoLimited = (request: KindRequest) => {
   if (isShell(action)) return whyNotLine(request);
 
   if (action === "external_directory")
-    return "that folder holds sign-ins or too much of the machine";
+    return "that folder holds sign-ins, or takes in too much of the computer";
 
   if (action === "edit" || action === "write" || action === "patch")
-    return "a file's name doesn't say what gets written to it";
+    return "the answer would name the file, not what gets written in it";
 
   const tool = toolName(action);
 
@@ -714,9 +713,9 @@ export const whyNoLimited = (request: KindRequest) => {
   if (tool === undefined)
     return action.includes("_")
       ? "Upkeep can't tell what else that tool would do"
-      : "only a command, a tool or a folder can be allowed for a while";
+      : "it only covers commands, tools and folders";
 
-  if (fieldsOf(request.input) === undefined) return unclear;
+  if (fieldsOf(request.input) === undefined) return unread;
 
   if (postsWords.test(tool)) return "it posts words as you";
 
@@ -724,6 +723,6 @@ export const whyNoLimited = (request: KindRequest) => {
 
   return (
     (placed.has(tool) ? tooFar(tool, request) : undefined) ??
-    "it isn't on the short list of tools that an answer for a while covers"
+    "it isn't on the short list of tools it covers"
   );
 };
