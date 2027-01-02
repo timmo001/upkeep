@@ -6,7 +6,15 @@
  * sent only once its prompt has landed, however calls with it overlap.
  */
 /* oxlint-disable timmo-effect/prefer-platform-services -- the fixtures need synchronous real files, outside the service under test */
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { RunSession } from "@upkeep/api/channel";
@@ -24,6 +32,7 @@ import {
 import { TestClock } from "effect/testing";
 import { SessionRunner } from "../../runtime/Ports.ts";
 import { Attachments } from "./Attachments.ts";
+import { scratchPath } from "./Headless.ts";
 import { layer as runnersLayer } from "./Runners.ts";
 import { layer, newRecording } from "./testing.ts";
 import { markingOf } from "./meta.ts";
@@ -141,6 +150,42 @@ test("a run's session is made with no GitHub writes, and fails where its shell s
     effect: "deny",
   });
   expect(rules).not.toContainEqual(shellLock);
+
+  await runtime.dispose();
+});
+
+test("a chat's new scratch folder starts as an empty repository with snapshots off, not a run's or one that was there", async () => {
+  const runtime = open();
+
+  const started = (input: RunSession) =>
+    runtime.runPromise(
+      Effect.flatMap(SessionRunner, (runner) => runner.start(input)),
+    );
+
+  const had = await runtime.runPromise(scratchPath("had"));
+
+  mkdirSync(had, { recursive: true });
+  writeFileSync(`${had}/notes.md`, "kept\n");
+
+  const chat = await started(run("new"));
+  const input = run("run");
+
+  const ofRun = await started({
+    ...input,
+    spec: { ...input.spec, run: decodeRunId("r1") },
+  });
+
+  const there = await started(run("had"));
+
+  expect(readdirSync(chat.directory).sort()).toEqual([".git", "opencode.json"]);
+  expect(
+    JSON.parse(readFileSync(`${chat.directory}/opencode.json`, "utf8")),
+  ).toEqual({ snapshots: false });
+  // What git's own template, or the user's, would have put there
+  expect(existsSync(`${chat.directory}/.git/hooks`)).toBe(false);
+  expect(readdirSync(ofRun.directory)).toEqual([]);
+  expect(there.directory).toBe(had);
+  expect(readdirSync(had)).toEqual(["notes.md"]);
 
   await runtime.dispose();
 });

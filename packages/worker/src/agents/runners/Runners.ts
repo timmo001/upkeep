@@ -59,6 +59,7 @@ import {
   streamOnSession,
 } from "./errors.ts";
 import { agentEntered } from "../../checkouts/block.ts";
+import * as ScratchRepo from "../../checkouts/scratchRepo.ts";
 import * as LoadedFolders from "../LoadedFolders.ts";
 import * as Headless from "./Headless.ts";
 import { isCoverLock, isShellLock } from "./posting.ts";
@@ -175,8 +176,14 @@ export const layer = Layer.effect(
       }
     };
 
-    const scratch = (key: string) =>
-      Headless.scratchDirectory(key).pipe(
+    const scratchRepo = yield* ScratchRepo.make;
+
+    /** A scratch folder, which `repo` starts as a git repository when it's new. */
+    const scratch = (key: string, repo = false) =>
+      (repo
+        ? Headless.scratchPath(key).pipe(Effect.tap(scratchRepo))
+        : Headless.scratchDirectory(key)
+      ).pipe(
         Effect.provideService(FileSystem.FileSystem, fs),
         Effect.provideService(Path.Path, path),
         Effect.mapError(
@@ -413,7 +420,10 @@ export const layer = Layer.effect(
         return session;
       }
 
-      const directory = input.spec.directory ?? (yield* scratch(input.key));
+      // A run's folder may hold no `opencode.json` but Upkeep's own cover
+      const directory =
+        input.spec.directory ??
+        (yield* scratch(input.key, input.spec.run === undefined));
 
       // For good: nothing there runs outside the block again
       agentEntered(directory);

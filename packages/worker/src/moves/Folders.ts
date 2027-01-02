@@ -42,6 +42,7 @@ import {
 } from "../checkouts/Config.ts";
 import * as Git from "../checkouts/Git.ts";
 import * as Paths from "../checkouts/paths.ts";
+import * as ScratchRepo from "../checkouts/scratchRepo.ts";
 import type { Landing } from "./handoff.ts";
 import { looksSecret, submoduleRefusal } from "./limits.ts";
 import { repoOfRemote } from "./remote.ts";
@@ -103,6 +104,7 @@ export const make = (config: CheckoutsConfig) =>
     const path = yield* Path.Path;
     const checkouts = yield* Checkouts;
     const git = yield* Git.make;
+    const scratchRepo = yield* ScratchRepo.make;
     const cfg = yield* resolve(config).pipe(Effect.orDie);
     const home = yield* Config.String("HOME").pipe(Config.withDefault("/"));
     const scratches = yield* scratchRoot.pipe(Effect.orDie);
@@ -129,7 +131,7 @@ export const make = (config: CheckoutsConfig) =>
 
       if (linked) return undefined;
 
-      yield* fs.makeDirectory(folder, { recursive: true });
+      yield* scratchRepo(folder);
 
       return folder;
     });

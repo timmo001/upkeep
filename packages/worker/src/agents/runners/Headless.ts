@@ -42,10 +42,9 @@ export const sha16 = (text: string) =>
     ),
   );
 
-/** The folder a session with no directory of its own works in, made if it isn't there. */
-export const scratchDirectory = (key: string) =>
+/** Where a session with no directory of its own works. */
+export const scratchPath = (key: string) =>
   Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const home = yield* Config.String("HOME").pipe(Config.withDefault(""));
 
@@ -53,7 +52,14 @@ export const scratchDirectory = (key: string) =>
       Config.withDefault(path.join(home, ".cache")),
     );
 
-    const directory = path.join(cache, "upkeep", "scratch", yield* sha16(key));
+    return path.join(cache, "upkeep", "scratch", yield* sha16(key));
+  });
+
+/** {@link scratchPath}, made if it isn't there. */
+export const scratchDirectory = (key: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const directory = yield* scratchPath(key);
 
     yield* fs.makeDirectory(directory, { recursive: true });
 

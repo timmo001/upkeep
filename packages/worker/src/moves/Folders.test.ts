@@ -222,7 +222,10 @@ test("a session in one of Upkeep's scratch folders carries on in the same folder
   const landed = await program((folders) => folders.land(move("mv_one"), pack));
 
   expect(landed.directory).toBe(`${scratchOf(`${root}/home`)}/abc`);
-  expect(readdirSync(landed.directory)).toEqual([]);
+  expect(readdirSync(landed.directory).sort()).toEqual([
+    ".git",
+    "opencode.json",
+  ]);
   expect(landed.note).toContain("didn't come");
 });
 
