@@ -21,8 +21,8 @@
  * catalogue sets them. Each trial runs every scenario once, in an order the
  * seed picks:
  *
- * - `definitions`: all 41 definitions loaded, and each validates through the
- *   real Automations service.
+ * - `definitions`: every definition in `spec/automations.md` loaded, and each
+ *   validates through the real Automations service.
  * - `tryIt`: `releases` on a quiet repository and on one with a fresh release,
  *   and `bump` to a tag of `acme/workflows` its consumers are behind, each in
  *   Try it: they settle with every output held, and no origin, cursor or run
@@ -1372,15 +1372,19 @@ const system = host<App, Act, Reply, Snap>({
 /** The latest scenario's reply, judged once, at the check after it. */
 const judge = (reply: Reply) => {
   switch (reply.op) {
-    case "definitions":
-      expect(reply.loaded, "every-definition-loads").toEqual(41);
+    case "definitions": {
+      const every = definitions.length;
+
+      expect(reply.loaded, "every-definition-loads").toEqual(every);
       expect(reply.invalid, "no-definition-invalid").toEqual([]);
-      expect(reply.listed, "every-definition-listed").toEqual(41);
+      expect(reply.listed, "every-definition-listed").toEqual(every);
       expect(reply.refused, "every-definition-validates").toEqual([]);
-      expect(reply.count, "validated-41").toEqual(41);
-      expect(reply.unique, "ids-unique").toEqual(41);
+      expect(reply.count, "validated-every").toEqual(every);
+      expect(reply.unique, "ids-unique").toEqual(every);
 
       return;
+    }
+
     case "tryIt":
       expect(reply.decisions, "try-it-queues").toEqual([
         "Queued",
