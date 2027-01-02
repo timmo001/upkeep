@@ -22,7 +22,7 @@
     "@plannotator/sem-jiff": "0.2.6",
     "@timmo001/effect-gh": "1.1.0",
     "@timmo001/effect-triage": "0.30.0",
-    "@timmo001/groundwork-pwa": "0.128.0",
+    "@timmo001/groundwork-pwa": "0.134.0",
     "@upkeep/api": "workspace:*",
     "@upkeep/dashboard": "workspace:*",
     "@upkeep/report-page": "workspace:*",
