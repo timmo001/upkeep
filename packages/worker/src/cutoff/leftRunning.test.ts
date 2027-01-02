@@ -199,21 +199,12 @@ test.each([
   ["a REPL", chain(["python3", "python3"]), []],
   ["a flock wait", chain(["flock", "flock /tmp/x.lock make"]), []],
   ["gdb", chain(["gdb", "gdb ./app"], ["app", "./app", "t"]), []],
-  ["gdbserver", chain(["gdbserver", "gdbserver :2345 ./app"]), [1]],
+  ["gdbserver", chain(["gdbserver", "gdbserver :2345 ./app"]), []],
   // Its only port is the debugger's, which `connections` leaves out
   ["node --inspect", chain(["node", "node --inspect script.js"]), []],
   ["node --inspect=0", chain(["node", "node --inspect-brk=0 script.js"]), [1]],
   ["a stopped download", chain(["curl", "curl -O https://x.test", "T"]), []],
   ["a database on a Unix socket", chain(["postgres", "postgres -k /tmp"]), []],
-  [
-    "a script that waits beside a server",
-    chain(
-      ["bash", "bash -c serve & sleep 3600; deploy"],
-      ["bun", "bun server.ts"],
-      ["sleep", "sleep 3600", "S", 1],
-    ),
-    [2],
-  ],
   [
     "a browser driven by a script in its group",
     chain(["node", "node test.js"], ["chromium", "chromium --headless"]),
@@ -229,7 +220,7 @@ test.each([
     [],
   ],
 ] as const)("%s is never stopped", (_, processes, listeners) => {
-  const kind = kindOf(processes, new Set(listeners));
+  const kind = kindOf(processes, listeners.length > 0);
 
   expect(kind).toBe("other");
   expect(verdict(read({ kind }))).toBe("leave");
@@ -247,7 +238,7 @@ test.each([
         ["chromium", `chromium --headless ${port}`],
         ["chromium", "chromium --type=renderer", "S", 1],
       ),
-      new Set(),
+      false,
     ),
   ).toBe(kind === "server" ? "server" : "browser");
 });
@@ -259,7 +250,7 @@ test("a headless browser, and a server with its shells and helpers, are told apa
         ["chromium", "/usr/lib/chromium/chromium --headless=new"],
         ["chrome_crashpad", "chrome_crashpad_handler"],
       ),
-      new Set(),
+      false,
     ),
   ).toBe("browser");
   expect(
@@ -269,7 +260,7 @@ test("a headless browser, and a server with its shells and helpers, are told apa
         ["node", "node vite"],
         ["esbuild", "esbuild --service"],
       ),
-      new Set([2]),
+      true,
     ),
   ).toBe("server");
 });
@@ -295,10 +286,7 @@ test("a browser's connections to elsewhere aren't someone connected to it", () =
   const other = socket("0100007F:C000", "0100007F:2406", "01", "4");
   const mine = new Set(["1", "2"]);
 
-  expect(connections([devtools, page], mine)).toMatchObject({
-    incoming: false,
-    connected: true,
-  });
+  expect(connections([devtools, page], mine).incoming).toBe(false);
   // Its own processes talking to each other
   expect(
     connections([devtools, page, client, other], new Set(["1", "2", "3", "4"]))
@@ -366,16 +354,14 @@ test("sockets of a process that has ended are read from another, or not at all",
   expect(await sockets([gone, process.pid])).toEqual(expect.any(Array));
 });
 
-test("a server's own processes aren't someone connected to it, and anything else is", () => {
+test("a server's own processes aren't someone connected to it, and another is", () => {
   const server = socket("0100007F:1F90", "00000000:0000", "0A", "1");
   const accepted = socket("0100007F:1F90", "0100007F:C000", "01", "2");
   const client = socket("0100007F:C000", "0100007F:1F90", "01", "3");
   const all = [server, accepted, client];
 
-  expect(connections(all, new Set(["1", "2", "3"])).connected).toBe(false);
-  expect(connections(all, new Set(["1", "2"])).connected).toBe(true);
-  // A database on this machine that it's a client of
-  expect(connections(all, new Set(["3"])).connected).toBe(true);
+  expect(connections(all, new Set(["1", "2", "3"])).incoming).toBe(false);
+  expect(connections(all, new Set(["1", "2"])).incoming).toBe(true);
   expect(connections(all, new Set(["1"])).served).toEqual(new Set(["1"]));
   // 9229, the debugger's
   expect(

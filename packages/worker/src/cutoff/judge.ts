@@ -62,8 +62,8 @@ export type Kind = "browser" | "server" | "other";
 
 export const kindOf = (
   processes: ReadonlyArray<Process>,
-  /** Those that listen on a TCP port that isn't a debugger's. */
-  listeners: ReadonlySet<number>,
+  /** Whether it listens on a TCP port that isn't a debugger's. */
+  listens: boolean,
 ): Kind => {
   if (processes.some(debugged)) return "other";
 
@@ -73,33 +73,7 @@ export const kindOf = (
       ? "server"
       : "browser";
 
-  if (listeners.size === 0) return "other";
-
-  const parents = new Map(processes.map((each) => [each.pid, each.parent]));
-
-  const line = (pid: number) => {
-    const found = new Set<number>();
-
-    for (
-      let at: number | undefined = pid;
-      at !== undefined && !found.has(at);
-      at = parents.get(at)
-    )
-      found.add(at);
-
-    return found;
-  };
-
-  const above = new Set([...listeners].flatMap((pid) => [...line(pid)]));
-
-  // Anything beside the server, such as a script that waits, is work of its own
-  return processes.every(
-    (each) =>
-      above.has(each.pid) ||
-      [...line(each.pid)].some((pid) => listeners.has(pid)),
-  )
-    ? "server"
-    : "other";
+  return listens ? "server" : "other";
 };
 
 /** What's read of a group before anything is done to it; undefined is "couldn't tell". */
@@ -113,7 +87,7 @@ export interface Facts {
   readonly kind: Kind | undefined;
   /** A file open for writing that may be someone's work. */
   readonly writing: boolean | undefined;
-  /** Someone outside it is connected to it, or, unless it's a browser, it's connected to something outside it. */
+  /** Someone outside it is connected to it. */
   readonly connected: boolean | undefined;
   /** What started a headless browser may still be driving it. */
   readonly driven: boolean | undefined;
@@ -164,7 +138,7 @@ const debugPorts = new Set([
   9239, 9240,
 ]);
 
-/** From a network's sockets and those a group holds: whether it's connected beyond itself, and what it serves on. */
+/** From a network's sockets and those a group holds: whether someone is connected to it, and what it serves on. */
 export const connections = (
   sockets: ReadonlyArray<Socket>,
   mine: ReadonlySet<string>,
@@ -197,11 +171,6 @@ export const connections = (
 
   return {
     incoming,
-    connected:
-      incoming ||
-      held.some(
-        (each) => (each.state === "01" || each.state === "02") && outside(each),
-      ),
     served: new Set(
       listening.flatMap((each) =>
         debugPorts.has(parseInt(addressOf(each.local).port, 16))
@@ -345,7 +314,7 @@ const held = (pids: ReadonlyArray<number>, output: string | undefined) =>
           .find((match) => match !== null)?.[1]
       : undefined;
 
-    const mine = new Map<string, number>();
+    const mine = new Set<string>();
     const networks = new Map<string, Array<number>>();
     let writing = false;
 
@@ -360,7 +329,7 @@ const held = (pids: ReadonlyArray<number>, output: string | undefined) =>
         const target = yield* unlessGone(fs.readLink(`${proc}/fd/${fd}`), "");
         const inode = /^socket:\[(\d+)\]$/.exec(target)?.[1];
 
-        if (inode !== undefined) mine.set(inode, pid);
+        if (inode !== undefined) mine.add(inode);
 
         if (
           writing ||
@@ -395,26 +364,22 @@ const held = (pids: ReadonlyArray<number>, output: string | undefined) =>
       else sockets.push(...read);
     }
 
-    const inodes = new Set(mine.keys());
-    const network = connections(sockets, inodes);
+    const network = connections(sockets, mine);
     const unix = yield* unixSockets;
 
-    const listeners = new Set(
-      [...network.served].flatMap((inode) => mine.get(inode) ?? []),
-    );
-
     // A headless one is known by its command line; a server only by its sockets
-    const kind = unread && !headless ? undefined : kindOf(processes, listeners);
-
-    // A browser's own connections to its page or its maker keep nobody waiting
-    const tcp = headless ? network.incoming : network.connected;
+    const kind =
+      unread && !headless
+        ? undefined
+        : kindOf(processes, network.served.size > 0);
 
     return {
       writing,
       kind,
       connected: unread
         ? undefined
-        : tcp || (unix === undefined ? undefined : unixConnected(unix, inodes)),
+        : network.incoming ||
+          (unix === undefined ? undefined : unixConnected(unix, mine)),
       driven: kind === "browser" ? yield* drivenOf(processes) : false,
     };
   });

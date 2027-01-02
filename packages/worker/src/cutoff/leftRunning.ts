@@ -599,59 +599,6 @@ export const look = (at: Slices) =>
       tracked.delete(unit);
     };
 
-    // What a version before paused or slowed is put back, once, on the same
-    // unit and never another under its name
-    for (const [unit, before] of tracked) {
-      let kept = before;
-
-      if (
-        kept.invocation !== undefined &&
-        kept.paused !== true &&
-        kept.lowered !== true
-      )
-        continue;
-
-      if (
-        (kept.paused === true || kept.lowered === true) &&
-        (yield* fs.exists(kept.directory))
-      ) {
-        const now =
-          kept.invocation === undefined ? undefined : yield* invocationOf(unit);
-
-        // Asked again next time
-        if (kept.invocation !== undefined && now === undefined) continue;
-
-        if (now === kept.invocation) {
-          if (kept.paused === true) {
-            if (!(yield* systemctl("thaw", unit))) continue;
-
-            kept = report(
-              unit,
-              kept,
-              "resumed",
-              "Upkeep no longer pauses commands.",
-            );
-          }
-
-          if (
-            kept.lowered === true &&
-            !(yield* systemctl(
-              "set-property",
-              "--runtime",
-              unit,
-              "CPUWeight=",
-              "IOWeight=",
-            ))
-          )
-            continue;
-        }
-      }
-
-      // Without its InvocationID nothing else of it is carried over
-      if (kept.invocation === undefined) tracked.delete(unit);
-      else tracked.set(unit, { ...kept, paused: false, lowered: false });
-    }
-
     const replaced = new Set<string>();
 
     for (const [unit, kept] of tracked) {
@@ -666,6 +613,40 @@ export const look = (at: Slices) =>
         replaced.add(unit);
         ended(unit, kept);
       }
+    }
+
+    // What a version before paused or slowed is put back, once
+    for (const [unit, before] of tracked) {
+      const there = yield* fs.exists(before.directory);
+      let kept = before;
+
+      if (there && kept.paused === true) {
+        if (!(yield* systemctl("thaw", unit))) continue;
+
+        kept = report(
+          unit,
+          kept,
+          "resumed",
+          "Upkeep no longer pauses commands.",
+        );
+      }
+
+      if (
+        there &&
+        kept.lowered === true &&
+        !(yield* systemctl(
+          "set-property",
+          "--runtime",
+          unit,
+          "CPUWeight=",
+          "IOWeight=",
+        ))
+      )
+        continue;
+
+      // Without its InvocationID nothing else of it is carried over
+      if (kept.invocation === undefined) tracked.delete(unit);
+      else tracked.set(unit, Struct.omit(kept, ["paused", "lowered"]));
     }
 
     yield* watch(oc, found, tracked, replaced);
@@ -852,15 +833,9 @@ export const look = (at: Slices) =>
               unit,
               kept,
               "asked",
-              [
-                verdict.why === "busy"
-                  ? `It has been working for ${limits.busyMinutes} minutes or more.`
-                  : "It's listening for others to connect, and has been idle.",
-                facts.connected === true ? "Something is connected to it." : "",
-                facts.writing === true ? "It has a file open for writing." : "",
-              ]
-                .filter(Boolean)
-                .join(" "),
+              verdict.why === "busy"
+                ? `It has been working for ${limits.busyMinutes} minutes or more.`
+                : "It's listening for others to connect, and has been idle.",
               group.memory,
             ),
           });
