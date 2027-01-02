@@ -6,14 +6,15 @@
  * recommendation, "Recommended: <choice>" with a small Do it beside it (a
  * wiki change is approved only in its Review, so its card has Review alone). Open
  * (one at a time) it is the question: the whole summary, then the choices as a
- * radio list with the recommended one marked and selected to start, and one
- * Answer button that sends the selected one. It only draws and reports what
+ * `gw-choice-group` with the recommended one marked and selected to start, and
+ * one Answer button that sends the selected one. It only draws and reports what
  * was pressed; whoever holds the item answers it (`HeldAnswers`).
  *
- * A permission is a different kind of answer, so it is always open and keeps
- * its buttons (Allow once, Allow always, Allow for… a menu of its scopes, Deny
- * set apart): it is pinned over the chat to be answered at once, and folding
- * it would hide the command it asks about. An item with no choices has a
+ * A permission is a different kind of answer, so it is always open: it is
+ * pinned over the chat to be answered at once, and folding it would hide the
+ * command it asks about. Where there is more to allow than once, every answer
+ * that allows is a `gw-choice-group` starting at Allow once, with a button
+ * that sends the picked one, and Deny set apart. An item with no choices has a
  * field to answer in only when it asks a question, else Open for where its
  * data points and Dismiss. Send to Inbox is in the overflow menu once it is
  * open, and shows what it would send before it sends. An item with something
@@ -23,11 +24,13 @@
 import "@timmo001/groundwork-ui/define/gw-alert.ts";
 import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-chip.ts";
+import "@timmo001/groundwork-ui/define/gw-choice-group.ts";
 import "@timmo001/groundwork-ui/define/gw-context-menu.ts";
 import "@timmo001/groundwork-ui/define/gw-input.ts";
 import "@timmo001/groundwork-ui/define/layout.ts";
 import "../permission/details.ts";
 import { spans } from "../permission/details.ts";
+import { GwChoiceGroup } from "@timmo001/groundwork-ui/gw-choice-group.ts";
 import { GwContextMenu } from "@timmo001/groundwork-ui/gw-context-menu.ts";
 import { animateHeight } from "@timmo001/groundwork-ui/motion.ts";
 import {
@@ -40,6 +43,7 @@ import {
   type TheirReason,
 } from "@upkeep/api/held/Schema";
 import { css, html, LitElement, nothing } from "lit";
+import { guard } from "lit/directives/guard.js";
 import { ContextConsumer } from "@lit/context";
 import { generalCoordinator } from "@upkeep/api/coordinators/Schema";
 import type { CoordinatorId } from "@upkeep/api/ids";
@@ -50,11 +54,13 @@ import { markFor, marksContext } from "../shell/marks.ts";
 import { askerOf } from "../needs/groups.ts";
 import { phDotsThreeVertical } from "../icons.ts";
 import {
+  afterwards,
+  allowanceOptions,
+  allowances,
   barredFrom,
   hasLasting,
-  lastingAnswers,
   permissionAnswers,
-  scriptAnswer,
+  pickedAnswers,
 } from "./actions.ts";
 import type { Sending } from "./answers.ts";
 import { type HeldAction, heldActions } from "./menu.ts";
@@ -95,14 +101,10 @@ export const commandOf = (item: Held) =>
 
 /** Where a press goes on its own, not to the card's open and close. */
 const controls =
-  "gw-button, gw-menu-button, gw-input, input, label, a[href], button, [role=radiogroup]";
+  "gw-button, gw-menu-button, gw-input, gw-choice-group, input, label, a[href], button";
 
-/** What takes the focus when a card is entered: the selected choice or the answer field. A card with only buttons (a permission, a dismiss) keeps it on its row, so a second Enter never answers one. */
-const answerFirst = [
-  "input[type=radio]:checked",
-  "input[type=radio]",
-  "gw-input",
-];
+/** What takes the focus when a card is entered: the selected choice or the answer field. A card with only buttons (a permission, a dismiss) keeps it on its row, so a second Enter never answers one, and so does a permission's list. */
+const answerFirst = ["gw-choice-group[data-choices]", "gw-input"];
 
 /** Why a permission is the user's alone, as its card finishes the sentence. */
 const reasons: Record<TheirReason, string> = {
@@ -295,66 +297,7 @@ export class HeldCard extends LitElement {
       overflow-wrap: anywhere;
     }
 
-    .choices {
-      display: flex;
-      flex-direction: column;
-      gap: var(--gw-space-1, 0.25rem);
-      margin-block-start: var(--gw-space-3, 0.75rem);
-    }
-
-    .choice {
-      display: flex;
-      align-items: flex-start;
-      gap: var(--gw-space-2, 0.5rem);
-      box-sizing: border-box;
-      min-block-size: var(--gw-target-min, 2.5rem);
-      padding: var(--gw-space-2, 0.5rem) var(--gw-space-3, 0.75rem);
-      border: 1px solid var(--gw-color-border-quiet);
-      border-radius: var(--gw-radius-control, 0.375rem);
-      color: var(--gw-color-text-primary);
-      line-height: 1.35;
-      cursor: pointer;
-    }
-
-    .choice:hover {
-      background: var(--gw-color-fill-neutral-hovered);
-    }
-
-    .choice[data-selected] {
-      border-color: var(--gw-color-border-accent);
-      background: var(--gw-color-fill-accent-quiet);
-    }
-
-    .choice:has(input:focus-visible) {
-      outline: var(--gw-focus-width, 2px) solid var(--gw-color-focus);
-      outline-offset: 1px;
-    }
-
-    .choice input {
-      flex: none;
-      inline-size: 1rem;
-      block-size: 1rem;
-      margin: 0.125rem 0 0;
-      accent-color: var(--gw-color-accent);
-    }
-
-    .choice .words {
-      display: flex;
-      flex: 1 1 auto;
-      flex-direction: column;
-      min-width: 0;
-      overflow-wrap: anywhere;
-    }
-
-    .choice .detail {
-      color: var(--gw-color-text-secondary);
-      font-size: var(--gw-font-size-xs, 0.75rem);
-    }
-
-    .choice gw-chip {
-      flex: none;
-    }
-
+    .choose,
     .answers {
       margin-block-start: var(--gw-space-3, 0.75rem);
     }
@@ -371,14 +314,18 @@ export class HeldCard extends LitElement {
       display: contents;
     }
 
+    .answering gw-alert {
+      margin-block-start: var(--gw-space-3, 0.75rem);
+    }
+
     .answers {
       -webkit-user-select: none;
       user-select: none;
       -webkit-touch-callout: none;
     }
 
-    /* Allow once and Deny stay in reach when their row would be out of view.
-       Only they: the script's answer and the lasting ones scroll with the card. */
+    /* The answers and Deny stay in reach when their row would be out of view.
+       Only they: the list of what to allow scrolls with the card. */
     :host([data-permission]) .answers.foot {
       position: sticky;
       inset-block-end: var(--upkeep-held-sticky-end, 0px);
@@ -389,24 +336,13 @@ export class HeldCard extends LitElement {
       background: var(--gw-color-surface-raised);
     }
 
-    /* A long choice wraps inside the card, never past its edge */
-    .answers gw-button {
-      min-width: 0;
-      max-width: 100%;
-    }
-
-    .answers gw-divider,
-    .answers .scope {
-      flex-basis: 100%;
-    }
-
-    /* gw-button gives the theme's monospace to code put straight inside it, not
-       to code within a description's markup */
-    .answers [slot="description"] code {
-      font-family: var(--gw-font-mono, monospace);
+    /* The focus scrolls a choice clear of that row, its description too */
+    :host([data-permission]) gw-choice-group::part(control) {
+      scroll-margin-block-end: 10rem;
     }
 
     .scope {
+      margin: var(--gw-space-2, 0.5rem) 0 0;
       color: var(--gw-color-text-secondary);
       font-size: var(--gw-font-size-xs, 0.75rem);
       font-weight: var(--gw-font-weight-normal, 400);
@@ -495,8 +431,10 @@ export class HeldCard extends LitElement {
   declare draft: string;
   declare sending: Sending | undefined;
   declare sent: Held["sent"] | undefined;
-  /** The choice he selected; unset, the recommended one is. */
+  /** The choice he selected; unset, a permission's Allow once or a decision's recommended one is. */
   declare private picked: string | undefined;
+  /** The permission request and choices `picked` is for. */
+  private pickedFor: string | undefined;
   /** The answer last pressed here, which shows it's working while `busy`. */
   private pressed: string | undefined;
 
@@ -515,10 +453,19 @@ export class HeldCard extends LitElement {
   }
 
   override willUpdate(changed: Map<string, unknown>) {
-    this.toggleAttribute(
-      "data-permission",
-      this.entry !== undefined && heldOf(this.entry)?.kind === "permission",
-    );
+    const held = this.entry === undefined ? undefined : heldOf(this.entry);
+
+    this.toggleAttribute("data-permission", held?.kind === "permission");
+
+    // A permission's pick is for one request and its choices: any other starts at Allow once
+    const pickedFor =
+      held?.kind === "permission"
+        ? JSON.stringify([held.id, held.choices])
+        : undefined;
+
+    if (pickedFor !== this.pickedFor) this.picked = undefined;
+
+    this.pickedFor = pickedFor;
 
     if (changed.has("expanded")) this.heightWas = this.offsetHeight;
   }
@@ -629,7 +576,21 @@ export class HeldCard extends LitElement {
     const me = this.held.value?.signIn;
     const listed = item.permission?.required === true;
     const widening = hasLasting(item);
-    const scripted = item.choices.some((choice) => choice.id === scriptChoice);
+    const offered = allowances(item, me);
+
+    // Only Allow once beside Deny needs no list
+    const many = offered.length > 1;
+
+    const picked =
+      offered.find((each) => each.value === this.picked && !each.disabled) ??
+      offered[0];
+
+    const noLasting =
+      item.permission?.noLasting === undefined
+        ? nothing
+        : html`<p class="scope" data-no-lasting>
+            ${spans(item.permission.noLasting)}
+          </p>`;
 
     const host = {
       busy: this.busy,
@@ -666,53 +627,66 @@ export class HeldCard extends LitElement {
 
     // One group to a screen reader, and no box, so the row can stick
     return html`<div class="answering" role="group" aria-label="Answer this">
-      ${listed ? warning : nothing}
-      <gw-row class="answers foot">
-        ${permissionAnswers(item, host)} ${this.overflow()}
-      </gw-row>
-      ${listed ? nothing : warning}
+      ${warning}
       ${
-        item.permission?.noLasting === undefined
-          ? nothing
-          : html`<p class="scope" data-no-lasting>
-              ${spans(item.permission.noLasting)}
-            </p>`
-      }
-      ${
-        widening || scripted
-          ? html`<gw-row class="answers">
-              ${scriptAnswer(item, host)}
+        many
+          ? html`<div class="answers">
+                <gw-choice-group
+                  data-allowances
+                  label="What to allow"
+                  label-hidden
+                  .options=${guard([JSON.stringify(offered)], () =>
+                    allowanceOptions(offered),
+                  )}
+                  .value=${picked?.value ?? ""}
+                  @change=${(event: Event) => this.pick(event, picked?.value)}
+                ></gw-choice-group>
+              </div>
+              ${noLasting} ${afterwards(item)}
               ${
-                widening
-                  ? html`${lastingAnswers(item, host)}
-                    ${
-                      item.choices.some((choice) =>
-                        coversEveryMachine(choice.id),
-                      )
-                        ? html`<p class="scope">
-                            ${before}<a href="/?sheet=settings&section=answers"
-                              >Settings</a
-                            >${after}
-                          </p>`
-                        : nothing
-                    }`
+                item.choices.some((choice) => coversEveryMachine(choice.id))
+                  ? html`<p class="scope">
+                      ${before}<a href="/?sheet=settings&section=answers"
+                        >Settings</a
+                      >${after}
+                    </p>`
                   : nothing
-              }
-            </gw-row>`
+              }`
           : nothing
       }
+      <gw-row class="answers foot">
+        ${
+          many && picked !== undefined
+            ? pickedAnswers(item, picked, host)
+            : permissionAnswers(item, host)
+        }
+        ${this.overflow()}
+      </gw-row>
+      ${many ? nothing : noLasting}
     </div>`;
   }
 
-  /** The choices as a radio list: arrows move, Space selects, the recommended one is marked and selected to start. */
-  private radios(item: Held) {
-    const selected = this.selection(item);
+  /** A press on a choice while an answer is on its way leaves the one shown picked. */
+  private pick(event: Event, shown: string | undefined) {
+    const list = event.currentTarget;
+
+    if (!(list instanceof GwChoiceGroup)) return;
+
+    if (this.busy) list.value = shown ?? "";
+    else this.picked = list.value;
+  }
+
+  /** The choices as a radio list: arrows move, Enter sends, the recommended one is marked and selected to start. */
+  private choiceList(item: Held) {
+    const options = choicesOf(item).map((choice) => ({
+      value: choice.id,
+      label: choice.label,
+      ...(choice.detail !== undefined && { description: choice.detail }),
+      recommended: item.recommendation === choice.id,
+    }));
 
     return html`<div
-      class="choices"
-      role="radiogroup"
-      aria-label="Choices"
-      data-choices
+      class="choose"
       @keydown=${(event: KeyboardEvent) => {
         if (event.key !== "Enter") return;
 
@@ -720,35 +694,14 @@ export class HeldCard extends LitElement {
         this.submit(item);
       }}
     >
-      ${choicesOf(item).map(
-        (choice) =>
-          html`<label class="choice" ?data-selected=${selected === choice.id}>
-            <input
-              type="radio"
-              name=${`choice-${item.id}`}
-              value=${choice.id}
-              data-choice=${choice.id}
-              .checked=${selected === choice.id}
-              @change=${() => {
-                if (!this.busy) this.picked = choice.id;
-              }}
-            />
-            <span class="words"
-              >${choice.label}${
-                choice.detail === undefined || choice.detail === ""
-                  ? nothing
-                  : html`<span class="detail">${choice.detail}</span>`
-              }</span
-            >
-            ${
-              item.recommendation === choice.id
-                ? html`<gw-chip size="xs" tone="accent" data-recommended
-                    >Recommended</gw-chip
-                  >`
-                : nothing
-            }
-          </label>`,
-      )}
+      <gw-choice-group
+        data-choices
+        label="Choices"
+        label-hidden
+        .options=${guard([JSON.stringify(options)], () => options)}
+        .value=${this.selection(item) ?? ""}
+        @change=${(event: Event) => this.pick(event, this.selection(item))}
+      ></gw-choice-group>
     </div>`;
   }
 
@@ -975,7 +928,7 @@ export class HeldCard extends LitElement {
   /** Open: the question, and the way to answer it. */
   private openActions(item: Held) {
     if (item.choices.length > 0)
-      return html`${this.radios(item)}
+      return html`${this.choiceList(item)}
         <gw-row class="answers">
           ${this.review(item)}
           <gw-button

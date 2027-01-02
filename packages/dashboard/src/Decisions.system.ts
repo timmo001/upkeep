@@ -16,7 +16,9 @@
  * its row focused, that a permission offers the server's answers in its
  * order with Deny set apart, that a sign-in that isn't the user's can't press
  * a lasting answer, one on a card an older server left included (looked at
- * first in every run), and that its card says why, that a
+ * first in every run), and that its card says why, that picking a lasting
+ * answer sends nothing until its button is pressed and another request on the
+ * card starts at Allow once again, that a
  * coordinator's request shows in its session's own view on a phone and isn't
  * marked Urgent until it's passed on,
  * that a chip says what an item is, that the
@@ -47,6 +49,7 @@ import {
   isLasting,
   type NewHeld,
   replyFor,
+  scriptChoice,
 } from "@upkeep/api/held/Schema";
 import {
   CoordinatorId,
@@ -421,7 +424,7 @@ const CardSchema = Schema.Struct({
   id: Schema.String,
   title: Schema.String,
   chip: Schema.String,
-  /** A permission's answer buttons; every other answer goes through the radios. */
+  /** A permission's answers, in its list and as buttons; every other answer goes through the radios. */
   answers: Schema.Array(Schema.String),
   /** The choice ids as radios, the one selected, the one marked Recommended, and the Answer button. */
   radios: Schema.Array(Schema.String),
@@ -585,7 +588,6 @@ const ViewSchema = Schema.Struct({
         id: Schema.String,
         answers: Schema.Array(Schema.String),
         pressable: Schema.Array(Schema.String),
-        scopeMenu: Schema.Boolean,
         command: Schema.String,
       }),
     ),
@@ -597,13 +599,23 @@ const ViewSchema = Schema.Struct({
   visited: Schema.Boolean,
   /** The chat's line for the permissions a coordinator is answering, empty when there's none. */
   line: Schema.String,
+  /** What a permission's list did when the probe used it. */
+  probe: Schema.NullOr(
+    Schema.Struct({
+      first: Schema.String,
+      picked: Schema.String,
+      quiet: Schema.Number,
+      pressed: Schema.NullOr(Schema.String),
+      next: Schema.String,
+      changed: Schema.String,
+    }),
+  ),
   /** The permission prompts pinned over the chat, the same component as the column's. */
   pinned: Schema.Array(
     Schema.Struct({
       id: Schema.String,
       answers: Schema.Array(Schema.String),
       pressable: Schema.Array(Schema.String),
-      scopeMenu: Schema.Boolean,
       command: Schema.String,
     }),
   ),
@@ -616,11 +628,7 @@ type DriveAct =
   | { readonly kind: "review-trip" }
   | { readonly kind: "pinned"; readonly held: string; readonly answer: string }
   | { readonly kind: "needs"; readonly held: string; readonly answer: string }
-  | {
-      readonly kind: "needs-scope";
-      readonly held: string;
-      readonly scope: string;
-    }
+  | { readonly kind: "probe"; readonly held: string }
   | { readonly kind: "split"; readonly to: typeof Split.Type }
   | { readonly kind: "row"; readonly held: string }
   | {
@@ -634,7 +642,6 @@ type DriveAct =
   | { readonly kind: "jump"; readonly held: string }
   | { readonly kind: "pick"; readonly held: string; readonly choice: string }
   | { readonly kind: "answer"; readonly held: string; readonly answer: string }
-  | { readonly kind: "scope"; readonly held: string; readonly scope: string }
   | { readonly kind: "session"; readonly session: string }
   | { readonly kind: "text"; readonly held: string }
   | { readonly kind: "dismiss"; readonly held: string }
@@ -646,11 +653,48 @@ type DriveAct =
 
 type Step = ReturnType<typeof drive<DriveAct, Act>>;
 
-/** A card draws its one row, then the lasting answers, each in the server's order. */
+/** A card draws the answers that allow as one list (once, the script's, then the lasting ones in the server's order, an older card's "Allow for" once for each scope), then Deny. */
 const onCard = ({ choices }: typeof HeldSchema.Type) => {
   const ids = choices.map((choice) => choice.id);
 
-  return [...ids.filter((id) => !isLasting(id)), ...ids.filter(isLasting)];
+  const rest = ids.filter(
+    (id) => id !== "deny" && id !== scriptChoice && !isLasting(id),
+  );
+
+  return [
+    ...rest.slice(0, 1),
+    ...ids.filter((id) => id === scriptChoice),
+    ...rest
+      .slice(1)
+      .flatMap((id) =>
+        id === "allow-for"
+          ? ["these-repos", "all-repos", "globally"].map(
+              (scope) => `${id}:${scope}`,
+            )
+          : [id],
+      ),
+    ...ids.filter(isLasting),
+    ...ids.filter((id) => id === "deny"),
+  ];
+};
+
+/** The choice an answer in a card's list sends. */
+const sends = (value: string) => value.split(":")[0] ?? value;
+
+/** The shadow roots to a permission's card: on its page, over the chat, or in Needs you. */
+const cardOn = (where: "answer" | "pinned" | "needs", held: string) => {
+  const item = `[data-permissions] > li[data-held="${held}"] upkeep-held-card`;
+
+  if (where === "answer")
+    return [
+      "upkeep-app",
+      "upkeep-decisions",
+      `[data-detail] upkeep-held-card[data-held="${held}"]`,
+    ];
+
+  return where === "pinned"
+    ? ["upkeep-app", "upkeep-chat", "upkeep-permissions[pinned]", item]
+    : ["upkeep-app", "upkeep-needs", "upkeep-permissions", item];
 };
 
 /** A list row draws one menu for the lasting answers, before Deny. */
@@ -731,6 +775,24 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
         return card !== null && "busy" in card && card.busy === true;
       };
 
+      // A permission's answers: those in its list, then its buttons
+      const answersOn = (
+        card: ShadowRoot | null | undefined,
+        pressable: boolean,
+      ) => [
+        ...[
+          ...(card
+            ?.querySelector("gw-choice-group[data-allowances]")
+            ?.shadowRoot?.querySelectorAll("input") ?? []),
+        ].flatMap((each) => (pressable && each.disabled ? [] : [each.value])),
+        ...[...(card?.querySelectorAll("[data-answer]") ?? [])].flatMap(
+          (each) =>
+            pressable && each.hasAttribute("disabled")
+              ? []
+              : [each.getAttribute("data-answer") ?? ""],
+        ),
+      ];
+
       const rows = (list: Element | null | undefined) => {
         const open = [
           ...(list?.shadowRoot?.querySelectorAll(
@@ -743,16 +805,8 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
 
           return {
             id: li.getAttribute("data-held") ?? "",
-            answers: [...(card?.querySelectorAll("[data-answer]") ?? [])].map(
-              (each) => each.getAttribute("data-answer") ?? "",
-            ),
-            pressable: [
-              ...(card?.querySelectorAll("[data-answer]:not([disabled])") ??
-                []),
-            ].map((each) => each.getAttribute("data-answer") ?? ""),
-            scopeMenu:
-              card?.querySelector("gw-menu-button[data-answer=allow-for]") !=
-              null,
+            answers: answersOn(card, false),
+            pressable: answersOn(card, true),
             command: text(card?.querySelector("[data-command]")) ?? "",
           };
         });
@@ -819,32 +873,32 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
           new CustomEvent("open", { detail: { target: menu } }),
         );
 
-        const radios = [...card.querySelectorAll("input[data-choice]")];
+        const radios = [
+          ...(card
+            .querySelector("gw-choice-group[data-choices]")
+            ?.shadowRoot?.querySelectorAll("input") ?? []),
+        ];
 
         return {
           id: host.getAttribute("data-held") ?? "",
           title: text(card.querySelector("[data-title]")) ?? "",
           chip: text(card.querySelector(".kind")) ?? "",
-          answers: [...card.querySelectorAll("[data-answer]")].map(
-            (each) => each.getAttribute("data-answer") ?? "",
-          ),
+          answers: answersOn(card, false),
           doIt: card.querySelector("[data-do-it]") != null,
-          radios: radios.map((each) => each.getAttribute("data-choice") ?? ""),
-          selected:
-            radios
-              .find((each) => each instanceof HTMLInputElement && each.checked)
-              ?.getAttribute("data-choice") ?? null,
+          radios: radios.map((each) => each.value),
+          selected: radios.find((each) => each.checked)?.value ?? null,
           marked:
-            card
-              .querySelector("[data-recommended]")
-              ?.closest(".choice")
-              ?.querySelector("input")
-              ?.getAttribute("data-choice") ?? null,
+            radios.find(
+              (each) =>
+                each.closest(".choice")?.querySelector("[part=recommended]") !=
+                null,
+            )?.value ?? null,
           submit: card.querySelector("[data-answer-submit]") != null,
           review: card.querySelector('[data-open="review"]') != null,
-          scopes: menuValues(
-            card.querySelector("gw-menu-button[data-answer=allow-for]"),
-          ).toSorted(),
+          scopes: answersOn(card, false)
+            .filter((each) => each.startsWith("allow-for:"))
+            .map((each) => each.slice("allow-for:".length))
+            .toSorted(),
           denyApart:
             card
               .querySelector('[data-answer="deny"]')
@@ -854,9 +908,7 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
           urgent: host.hasAttribute("data-urgent"),
           busy: "busy" in host && host.busy === true,
           signInSaid: card.querySelector("[data-sign-in]") !== null,
-          pressable: [
-            ...card.querySelectorAll("[data-answer]:not([disabled])"),
-          ].map((each) => each.getAttribute("data-answer") ?? ""),
+          pressable: answersOn(card, true),
           openGitHub: card.querySelector('[data-open="github"]') != null,
           sendIdle: menuValues(menu).includes("send"),
           sendPanel: card.querySelector("[data-send-panel]") != null,
@@ -885,8 +937,14 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
 
           return [
             ...(detailHost?.shadowRoot?.querySelectorAll(
-              "[data-answer], [data-answer-submit], .choice",
+              "[data-answer], [data-allow], [data-answer-submit]",
             ) ?? []),
+            ...[
+              ...(detailHost?.shadowRoot?.querySelectorAll("gw-choice-group") ??
+                []),
+            ].flatMap((list) => [
+              ...(list.shadowRoot?.querySelectorAll(".choice") ?? []),
+            ]),
           ].filter(
             (each) =>
               (
@@ -1063,6 +1121,7 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
         away,
         session: new URL(location.href).searchParams.get("session"),
         visited: sessionStorage.getItem("tear.visited") !== null,
+        probe: JSON.parse(document.body.dataset["probe"] ?? "null"),
         pinned: rows(
           app?.shadowRoot
             ?.querySelector("upkeep-chat")
@@ -1130,6 +1189,31 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
           menu?.dispatchEvent(new CustomEvent("select", { detail: { value } }));
         },
         { selector, held, value },
+      );
+
+    // A card's answer is a button, or a choice in its list that its button then sends
+    const allowing = (answer: string) =>
+      `[data-answer="${answer}"], [data-allow="${answer}"]`;
+
+    const pickAllowance = (path: ReadonlyArray<string>, answer: string) =>
+      page.evaluate(
+        async ({ path, answer }) => {
+          let root: ShadowRoot | Document | null | undefined = document;
+
+          for (const step of path) root = root?.querySelector(step)?.shadowRoot;
+
+          const radio = [
+            ...(root
+              ?.querySelector("gw-choice-group[data-allowances]")
+              ?.shadowRoot?.querySelectorAll("input") ?? []),
+          ].find((each) => each.value === answer);
+
+          if (radio === undefined || radio.disabled) return;
+
+          radio.click();
+          await new Promise(requestAnimationFrame);
+        },
+        { path, answer },
       );
 
     // What the last press left to read applies to the next look only
@@ -1491,24 +1575,137 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
       case "pick":
         await page.evaluate(
           ({ held, choice }) => {
-            const radio = document
+            const radios = document
               .querySelector("upkeep-app")
               ?.shadowRoot?.querySelector("upkeep-decisions")
               ?.shadowRoot?.querySelector(
                 `[data-detail] upkeep-held-card[data-held="${held}"]`,
               )
-              ?.shadowRoot?.querySelector(`input[data-choice="${choice}"]`);
+              ?.shadowRoot?.querySelector("gw-choice-group[data-choices]")
+              ?.shadowRoot?.querySelectorAll("input");
 
-            if (radio instanceof HTMLElement) radio.click();
+            [...(radios ?? [])].find((each) => each.value === choice)?.click();
           },
           { held: action.held, choice: action.choice },
         );
 
         return press("[data-answer-submit]", action.held);
       case "answer":
-        return press(`[data-answer="${action.answer}"]`, action.held);
-      case "scope":
-        return choose('[data-answer="allow-for"]', action.held, action.scope);
+        await pickAllowance(cardOn("answer", action.held), action.answer);
+
+        return press(allowing(action.answer), action.held);
+      case "probe":
+        // The seeded sign-in can't give a lasting answer, so one that can is stood in, and each answer is stopped before it's sent
+        return page.evaluate(async (held) => {
+          const host = document
+            .querySelector("upkeep-app")
+            ?.shadowRoot?.querySelector("upkeep-decisions")
+            ?.shadowRoot?.querySelector("[data-detail]")
+            ?.querySelector("upkeep-held-card");
+
+          const card = host?.shadowRoot;
+          const entry = host?.entry;
+
+          if (
+            host?.getAttribute("data-held") !== held ||
+            card == null ||
+            entry?._tag !== "Held"
+          )
+            return;
+
+          const was = Object.getOwnPropertyDescriptor(host, "held")?.value;
+          const sent: Array<string> = [];
+
+          const listen = (event: Event) => {
+            event.stopPropagation();
+
+            if (event instanceof CustomEvent) sent.push(event.detail.choice);
+          };
+
+          const redraw = async () => {
+            await new Promise(requestAnimationFrame);
+            await new Promise(requestAnimationFrame);
+          };
+
+          const show = (id: string, denied: string) =>
+            Object.assign(host, {
+              entry: Object.assign({}, entry, {
+                item: Object.assign({}, entry.item, {
+                  id,
+                  choices: entry.item.choices.map((choice) =>
+                    choice.id === "deny"
+                      ? Object.assign({}, choice, { label: denied })
+                      : choice,
+                  ),
+                }),
+              }),
+            });
+
+          const button = () =>
+            card.querySelector("[data-allow]")?.getAttribute("data-allow") ??
+            "";
+
+          // The widest lasting answer is the last one
+          const lasting = () =>
+            [
+              ...(card
+                .querySelector("gw-choice-group")
+                ?.shadowRoot?.querySelectorAll("input") ?? []),
+            ].at(-1);
+
+          Object.assign(host, {
+            held: { value: { signIn: { name: "probe", approves: true } } },
+            entry: Object.assign({}, entry),
+          });
+          host.addEventListener("answer", listen);
+          await redraw();
+
+          const first = button();
+
+          lasting()?.click();
+          await redraw();
+          lasting()?.dispatchEvent(
+            new KeyboardEvent("keydown", {
+              key: "Enter",
+              bubbles: true,
+              composed: true,
+            }),
+          );
+
+          const quiet = sent.length;
+          const picked = button();
+          const send = card.querySelector("[data-allow]");
+
+          if (send instanceof HTMLElement) send.click();
+
+          const pressed = sent.at(-1) ?? null;
+
+          // Another request on the same card, then the same one with other choices
+          show(`${entry.item.id}_next`, "Deny");
+          await redraw();
+
+          const next = button();
+
+          lasting()?.click();
+          await redraw();
+          show(`${entry.item.id}_next`, "Refuse");
+          await redraw();
+
+          const changed = button();
+
+          host.removeEventListener("answer", listen);
+          Object.assign(host, { held: was, entry });
+          await redraw();
+
+          document.body.dataset["probe"] = JSON.stringify({
+            first,
+            picked,
+            quiet,
+            pressed,
+            next,
+            changed,
+          });
+        }, action.held);
       case "text":
         await page.evaluate((held) => {
           const field = document
@@ -1533,17 +1730,19 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
           ? choose("gw-context-menu", action.held, "send")
           : press(sendButtons[action.step], action.held);
       case "pinned":
-        return page.evaluate(
-          ({ held, answer }) => {
-            const card = document
-              .querySelector("upkeep-app")
-              ?.shadowRoot?.querySelector("upkeep-chat")
-              ?.shadowRoot?.querySelector("upkeep-permissions[pinned]")
-              ?.shadowRoot?.querySelector(
-                `[data-permissions] > li[data-held="${held}"] upkeep-held-card`,
-              )?.shadowRoot;
+      case "needs": {
+        const path = cardOn(action.kind, action.held);
 
-            const target = card?.querySelector(`[data-answer="${answer}"]`);
+        await pickAllowance(path, action.answer);
+
+        return page.evaluate(
+          ({ path, selector }) => {
+            let root: ShadowRoot | Document | null | undefined = document;
+
+            for (const step of path)
+              root = root?.querySelector(step)?.shadowRoot;
+
+            const target = root?.querySelector(selector);
 
             if (
               target instanceof HTMLElement &&
@@ -1551,49 +1750,9 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
             )
               target.click();
           },
-          { held: action.held, answer: action.answer },
+          { path, selector: allowing(action.answer) },
         );
-      case "needs":
-        return page.evaluate(
-          ({ held, answer }) => {
-            const card = document
-              .querySelector("upkeep-app")
-              ?.shadowRoot?.querySelector("upkeep-needs")
-              ?.shadowRoot?.querySelector("upkeep-permissions")
-              ?.shadowRoot?.querySelector(
-                `[data-permissions] > li[data-held="${held}"] upkeep-held-card`,
-              )?.shadowRoot;
-
-            const target = card?.querySelector(`[data-answer="${answer}"]`);
-
-            if (
-              target instanceof HTMLElement &&
-              !target.hasAttribute("disabled")
-            )
-              target.click();
-          },
-          { held: action.held, answer: action.answer },
-        );
-      case "needs-scope":
-        return page.evaluate(
-          ({ held, scope }) => {
-            const menu = document
-              .querySelector("upkeep-app")
-              ?.shadowRoot?.querySelector("upkeep-needs")
-              ?.shadowRoot?.querySelector("upkeep-permissions")
-              ?.shadowRoot?.querySelector(
-                `[data-permissions] > li[data-held="${held}"] upkeep-held-card`,
-              )
-              ?.shadowRoot?.querySelector(
-                "gw-menu-button[data-answer=allow-for]",
-              );
-
-            menu?.dispatchEvent(
-              new CustomEvent("select", { detail: { value: scope } }),
-            );
-          },
-          { held: action.held, scope: action.scope },
-        );
+      }
     }
   },
   choices: (w, _snap, view) => {
@@ -1661,6 +1820,21 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
               }),
             )
           : step(drive<DriveAct, Act>({ kind: "jump", held: wiki.id })),
+      ];
+
+    // And uses a permission's list of lasting answers, without sending any of them
+    const listed = server.held.find(
+      (held) =>
+        held.state === "open" &&
+        held.kind === "permission" &&
+        held.choices.some((choice) => isLasting(choice.id)),
+    );
+
+    if (view.probe === null && listed !== undefined)
+      return [
+        view.detail?.id === listed.id
+          ? step(drive<DriveAct, Act>({ kind: "probe", held: listed.id }))
+          : step(drive<DriveAct, Act>({ kind: "jump", held: listed.id })),
       ];
 
     // Once the page can be a phone, a run's next step presses a fold in the Needs-you drawer, which only a phone has
@@ -1733,33 +1907,16 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
 
     for (const card of view.needs.permissions)
       out.push(
-        ...card.answers
-          .filter((answer) => answer !== "allow-for")
-          .map((answer) =>
-            step(
-              drive<DriveAct, Act>({ kind: "needs", held: card.id, answer }),
-            ),
-          ),
-        ...(card.scopeMenu ? scopes : []).map((scope) =>
-          step(
-            drive<DriveAct, Act>({
-              kind: "needs-scope",
-              held: card.id,
-              scope,
-            }),
-          ),
+        ...card.answers.map((answer) =>
+          step(drive<DriveAct, Act>({ kind: "needs", held: card.id, answer })),
         ),
       );
 
     for (const card of view.pinned)
       out.push(
-        ...card.answers
-          .filter((answer) => answer !== "allow-for")
-          .map((answer) =>
-            step(
-              drive<DriveAct, Act>({ kind: "pinned", held: card.id, answer }),
-            ),
-          ),
+        ...card.answers.map((answer) =>
+          step(drive<DriveAct, Act>({ kind: "pinned", held: card.id, answer })),
+        ),
       );
 
     out.push(
@@ -1774,23 +1931,13 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
         kind: view.rows.find((each) => each.id === detail.id)?.kind ?? "",
       };
 
-      // A permission's buttons are always there; the rest answer through a picked choice
+      // A permission's answers are always there; the rest answer through a picked choice
       out.push(
-        ...row.answers
-          .filter((answer) => answer !== "allow-for")
-          .map((answer) =>
-            step(
-              drive<DriveAct, Act>({ kind: "answer", held: row.id, answer }),
-            ),
-          ),
+        ...row.answers.map((answer) =>
+          step(drive<DriveAct, Act>({ kind: "answer", held: row.id, answer })),
+        ),
         ...row.radios.map((choice) =>
           step(drive<DriveAct, Act>({ kind: "pick", held: row.id, choice })),
-        ),
-      );
-
-      out.push(
-        ...row.scopes.map((scope) =>
-          step(drive<DriveAct, Act>({ kind: "scope", held: row.id, scope })),
         ),
       );
 
@@ -1897,9 +2044,26 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
       expect(card.answers, "needs-offers-the-server's-answers").toEqual(
         onCard(found),
       );
-      expect(card.scopeMenu, "needs-allow-for-is-a-menu-of-scopes").toEqual(
-        card.answers.includes("allow-for"),
+    }
+
+    if (view.probe !== null) {
+      const probe = view.probe;
+
+      expect(probe.first, "a-permission's-list-starts-at-allow-once").toEqual(
+        "allow-once",
       );
+      expect(
+        probe.picked === "allow-once",
+        "a-lasting-answer-can-be-picked",
+      ).toEqual(false);
+      expect(probe.quiet, "picking-a-lasting-answer-sends-nothing").toEqual(0);
+      expect(probe.pressed, "its-button-sends-what's-picked").toEqual(
+        sends(probe.picked),
+      );
+      expect(
+        [probe.next, probe.changed],
+        "another-request-or-changed-choices-start-at-allow-once-again",
+      ).toEqual(["allow-once", "allow-once"]);
     }
 
     for (const row of view.rows)
@@ -1941,7 +2105,8 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
     }
 
     // The seeded sign-in isn't known to be the user's: it can't press a lasting answer, an older card's included, and can press the others
-    const lasting = (id: string) => isLasting(id) || replyFor(id) === "always";
+    const lasting = (id: string) =>
+      isLasting(id) || replyFor(sends(id)) === "always";
 
     const pressable = (answers: ReadonlyArray<string>) =>
       answers.filter((id) => !lasting(id));
