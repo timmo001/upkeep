@@ -306,7 +306,7 @@ test("the third request of a kind in a week is raised once, and neither the user
         const week = [
           yield* ask("per_1"),
           yield* ask("per_listed", { required: true }),
-          // A session Upkeep doesn't own, and a subagent's
+          // A session Upkeep doesn't own, which isn't counted, and a subagent's
           yield* ask("per_unowned", {}, null),
           yield* ask("per_child", { parent: SessionId.make("ses_parent") }),
           yield* ask("per_2"),
@@ -331,12 +331,12 @@ test("the third request of a kind in a week is raised once, and neither the user
     undefined,
     undefined,
     undefined,
-    undefined,
     3,
+    undefined,
     undefined,
     undefined,
     undefined,
     3,
   ]);
-  expect(result[5]?.kind).toBe("shell git push");
+  expect(result[4]?.kind).toBe("shell git push");
 });

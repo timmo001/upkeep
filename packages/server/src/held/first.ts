@@ -30,16 +30,18 @@ const found = (sessions: Sessions, session: SessionId) =>
 /**
  * The coordinator a permission is asked of before the user: the one its
  * session belongs to, or General for a coordinator's own. Nothing for
- * General's own, or for a session Upkeep doesn't know.
+ * General's own, or for a session Upkeep doesn't know. A subagent's counts as
+ * its `parent`'s own, which may be waiting for it and so can't answer.
  */
 export const firstAsked = Effect.fnUntraced(function* (
   sessions: Sessions,
   input: NewHeld,
+  parent?: SessionId,
 ) {
   if (input.kind !== "permission" || input.about.session === undefined)
     return undefined;
 
-  const session = yield* found(sessions, input.about.session);
+  const session = yield* found(sessions, parent ?? input.about.session);
 
   if (Option.isNone(session)) return undefined;
 
@@ -152,6 +154,12 @@ export const agentAnswer = Effect.fnUntraced(function* (
     });
 
   yield* coordinatorOf(sessions, coordinators, item, input.session);
+
+  if (input.session === (yield* asking.parentOf(yield* asking.keyOf(item.id))))
+    return yield* new Unauthorized({
+      message:
+        "This is your own subagent's request, so you can't answer it; pass it on with held.escalate",
+    });
 
   if (input.note === undefined)
     return yield* new InvalidAnswer({

@@ -676,6 +676,31 @@ export const make = Effect.gen(function* () {
     });
   });
 
+  /** The title of the agent a subagent works for, past any subagents between. */
+  const agentOver = Effect.fnUntraced(function* (parent: string) {
+    let id = parent;
+
+    for (let depth = 0; depth < 4; depth++) {
+      const found = yield* oc.get(id).pipe(
+        Effect.catchTags({
+          SessionGone: () => Effect.succeed(undefined),
+          OpenCodeRejected: () => Effect.succeed(undefined),
+        }),
+      );
+
+      if (found === undefined) return undefined;
+
+      if (found.parentID === undefined || found.parentID === null)
+        return (
+          Option.getOrUndefined(markingOfSession(found))?.title ?? found.title
+        );
+
+      id = found.parentID;
+    }
+
+    return undefined;
+  });
+
   /**
    * The server doesn't know this session. Just after one is made that's usual,
    * so a recently updated session is looked at again every pass, a live one
@@ -873,10 +898,7 @@ export const make = Effect.gen(function* () {
         .pipe(Effect.ignore);
 
     for (const permission of decision.hold) {
-      // A subagent's request is on record and gets no card, and one a lasting
-      // answer has allowed needs none
-      if (permissions.ofSubagent(permission.id)) continue;
-
+      // One a lasting answer has allowed needs no card
       if (permissions.allowed(permission.id)) continue;
 
       const owner = yield* sessions
@@ -885,7 +907,12 @@ export const make = Effect.gen(function* () {
 
       if (Option.isNone(owner)) permissions.cardless(permission.id);
 
-      const title = seen.wanted ?? (seen.title || "A session");
+      const parent = permissions.parentOf(permission.id);
+
+      const title =
+        parent === undefined
+          ? (seen.wanted ?? (seen.title || "A session"))
+          : `Subagent of ${(yield* agentOver(parent)) || "a session"}`;
 
       const asked =
         Option.isNone(owner) || permission.request === undefined

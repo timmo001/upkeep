@@ -253,9 +253,8 @@ export const make = (options: {
     if (entry !== undefined) entry.reply ??= reply;
   };
 
-  /** A subagent's request is recorded and gets no card. */
-  const ofSubagent = (request: string) =>
-    followed.get(request)?.parent !== undefined;
+  /** The session whose subagent asked, if one did. */
+  const parentOf = (request: string) => followed.get(request)?.parent;
 
   /** One a lasting answer has already allowed. */
   const allowed = (request: string) => followed.get(request)?.allowed === true;
@@ -382,7 +381,7 @@ export const make = (options: {
 
       for (const entry of entries) {
         if (
-          (entry.parent !== undefined || entry.cardless === true) &&
+          entry.cardless === true &&
           entry.allowed !== true &&
           read.pending.has(entry.request)
         )
@@ -445,7 +444,7 @@ export const make = (options: {
     see,
     resume,
     sent,
-    ofSubagent,
+    parentOf,
     allowed,
     cardless,
     repositoryFor,

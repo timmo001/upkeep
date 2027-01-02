@@ -1,7 +1,7 @@
 /**
  * The record of every permission request, for the audit: what was asked, by
- * whom, and how it ended. Kept apart from `held`, since a subagent's request
- * or one of a session Upkeep doesn't own gets no card.
+ * whom, and how it ended. Kept apart from `held`, since a request of a
+ * session Upkeep doesn't own gets no card.
  */
 import {
   type Answer,
@@ -457,16 +457,15 @@ export const make = (sql: SqlClient.SqlClient) => {
   /**
    * The third request of a kind in a week, taken once for that kind and week,
    * with every one of them. Requests on the user's list don't count, and nor
-   * do those on record for the audit only: a subagent's, and those of a
-   * session Upkeep doesn't own, which has no role here.
+   * do those of a session Upkeep doesn't own, which has no role here and is
+   * on record for the audit only.
    */
   const often = Effect.fnUntraced(function* (session: string, request: string) {
     const now = yield* DateTime.now;
     const week = DateTime.formatIso(DateTime.subtract(now, { days: 7 }));
 
     const counted = sql`required = 0 AND json_valid(asked)
-      AND json_extract(asked, '$.role') IS NOT NULL
-      AND json_extract(asked, '$.parent') IS NULL`;
+      AND json_extract(asked, '$.role') IS NOT NULL`;
 
     const [this_] = yield* sql<{ readonly kind: string }>`SELECT kind
       FROM permission_records WHERE session = ${session}

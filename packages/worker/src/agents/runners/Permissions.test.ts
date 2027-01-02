@@ -211,15 +211,26 @@ for (const [name, end, endedBy] of [
     await base.dispose();
   });
 
-test("a subagent's request is on record, with its parent, and gets no card", async () => {
-  const { base, ask, state } = await open("ses_parent");
+test("a subagent's request is on record with its parent, and its card names the agent it works for", async () => {
+  const parent = fake.seed({
+    title: "Fix the gate",
+    directory: "/d",
+    metadata: {},
+  });
+
+  const { base, ask, state } = await open(parent.id);
   const request = await ask();
 
   const { cards, records } = await state();
 
-  expect(cards).toEqual([]);
+  expect(cards).toMatchObject([
+    {
+      state: "open",
+      permission: { id: request, sessionTitle: "Subagent of Fix the gate" },
+    },
+  ]);
   expect(lines(records)).toMatchObject([
-    { event: "asked", request, parent: "ses_parent" },
+    { event: "asked", request, parent: parent.id },
   ]);
 
   await base.dispose();

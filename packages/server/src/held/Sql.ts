@@ -1732,6 +1732,9 @@ export const layerSql = Layer.effectContext(
         passOn,
         handOn,
         theirs,
+        keyOf,
+        parentOf: (key) =>
+          records.byKey(key).pipe(Effect.map(({ record }) => record?.parent)),
         asksFor: (key, pull) =>
           records.byKey(key).pipe(
             Effect.map(({ record }) => asksFor(record, pull)),

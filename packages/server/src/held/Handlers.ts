@@ -203,7 +203,12 @@ const hold = ServerRpcs.toLayerHandler(
 
       if (input.pull === undefined) {
         const item = yield* placed(input);
-        const first = yield* firstAsked(sessions, item);
+
+        const first = yield* firstAsked(
+          sessions,
+          item,
+          yield* asking.parentOf(item.key ?? ""),
+        );
 
         if (carried === undefined) return yield* asking.hold(item, first);
 

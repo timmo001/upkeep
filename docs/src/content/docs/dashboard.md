@@ -578,10 +578,13 @@ request answered in OpenCode's own terminal or app shows as answered there,
 with that answer. After a **Deny**, an answer that comes too late saves and
 allows nothing: the Inbox says it was already answered with Deny.
 
-Every permission request is also kept for 90 days, including a subagent's and
-one of a session Upkeep doesn't own, which get no card: what was asked, who
-asked, how it ended and who answered, with secrets hidden. `upkeep held records`
-reads them.
+Every permission request is also kept for 90 days, including one of a session
+Upkeep doesn't own, which gets no card: what was asked, who asked, how it ended
+and who answered, with secrets hidden. `upkeep held records` reads them.
+
+A subagent's request gets a card like any other, which says whose subagent
+asked. It's asked of the coordinator of the session the subagent works for, or
+of General's where that session is a coordinator, which waits for its subagent.
 
 An item's menu, on its row in the list or on its card (over the chat and in the
 right column too), has its answers, **Review**, its links, **Send to Inbox**
