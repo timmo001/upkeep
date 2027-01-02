@@ -616,6 +616,18 @@ test("a push's dependency run waits for an hour of quiet, which the next push st
     into: RunId.make("run_sweep"),
   });
 
+  // Steady pushes put it off no further than three hours after the first
+  expect(
+    gate({
+      ...pushed,
+      open: [Object.assign({}, waiting, { queuedAt: at(-150) })],
+    }),
+  ).toEqual({
+    _tag: "Merged",
+    into: RunId.make("run_open"),
+    until: at(30),
+  });
+
   // An hour from a daytime push isn't yet overnight
   expect(
     gate({

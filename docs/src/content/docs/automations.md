@@ -63,7 +63,8 @@ Scheduled runs still waiting that would do the same work always fold into one, w
 A push that fires an automation with a `deps` step is treated apart. One that
 changed no manifest, lock file or updater config fires nothing. Otherwise the
 repository's run waits until it has had no push for an hour, each push starting
-the hour again, and a scheduled sweep of every repository takes its place.
+the hour again, though never past three hours after the first push it waits for,
+and a scheduled sweep of every repository takes its place.
 
 ### Triggers
 

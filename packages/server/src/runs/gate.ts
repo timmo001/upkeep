@@ -183,15 +183,22 @@ export const takesTurns = (definition: Definition) =>
 /** How long a repository goes without a push before the run its pushes made starts. */
 export const pushQuiet = Duration.hours(1);
 
+/** The longest pushes put a run off, from the first that waits, so steady pushes can't for ever. */
+export const pushQuietCap = Duration.hours(3);
+
 /** A push to the default branch of a repository whose dependencies a run updates: several in an evening cost one run. */
 export const waitsForQuiet = (definition: Definition, fired: Fired) =>
   takesTurns(definition) &&
   Predicate.isTagged(fired, "GitHub") &&
   fired.event === "push";
 
-/** When that run may start, were this its repository's last push. */
-const afterQuiet = ({ automation, now, workTime }: GateInput) => {
-  const at = DateTime.addDuration(now, pushQuiet);
+/** When that run may start, were this its repository's last push; `first` is when the first one waiting for it came. */
+const afterQuiet = ({ automation, now, workTime }: GateInput, first = now) => {
+  const at = DateTime.min(
+    DateTime.addDuration(now, pushQuiet),
+    DateTime.addDuration(first, pushQuietCap),
+  );
+
   const { when } = automation.definition;
 
   return workTime.allows(when, at) ? at : workTime.next(when, at);
@@ -298,7 +305,7 @@ export const gate: Gate = (input) => {
       // Another push starts the quiet again
       ...(quiet &&
         waitsForQuiet(definition, mergeable.fired) && {
-          until: afterQuiet(input),
+          until: afterQuiet(input, mergeable.queuedAt),
         }),
     });
 
