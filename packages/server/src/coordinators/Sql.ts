@@ -1103,6 +1103,25 @@ export const layerSql = Layer.effect(
       }
     });
 
+    /**
+     * Clears the mark of a checkpoint request that was dropped, asked or stored
+     * `at`: a later request's mark is after that, and stays.
+     */
+    const dropCheckpoint = Effect.fnUntraced(function* (
+      coordinator: CoordinatorId,
+      at: string,
+    ) {
+      const cleared = yield* sql<CoordinatorRow>`UPDATE coordinators
+        SET checkpoint_pending_at = NULL, checkpoint_reason = NULL
+        WHERE id = ${coordinator} AND checkpoint_pending_at <= ${at} RETURNING *`;
+
+      for (const row of cleared) yield* publishCoordinator(coordinatorOf(row));
+    });
+
+    yield* hooks.registerCheckpoints((coordinator, at) =>
+      dropCheckpoint(coordinator, at).pipe(Effect.orDie),
+    );
+
     const checkpoint = Effect.fn("Coordinators.checkpoint")(function* (
       input: CheckpointRequest,
     ) {
@@ -1135,11 +1154,7 @@ export const layerSql = Layer.effect(
       });
 
       if (!woken) {
-        yield* sql`UPDATE coordinators SET checkpoint_pending_at = NULL, checkpoint_reason = NULL
-          WHERE id = ${row.id}`;
-        yield* publishCoordinator(
-          coordinatorOf(yield* requireCoordinator(input.coordinator)),
-        );
+        yield* dropCheckpoint(input.coordinator, at);
 
         return yield* new NoRunner({});
       }

@@ -3955,10 +3955,14 @@ test("a fresh start drops the old session's checkpoint request, on its way or st
         reason: "by-hand",
       });
 
-      const fresh = coordinators.freshSession({
-        coordinator: upkeep,
-        reason: "by-hand",
-      });
+      // Unlike the coordinator's own fresh start, this leaves the mark to the drop
+      const fresh = (session: SessionId) =>
+        sessions.fresh({ session, handover: "carry on from here" });
+
+      const pending = Effect.map(
+        coordinators.get({ coordinator: upkeep }),
+        (each) => each.checkpoint?.pending,
+      );
 
       // The request is on its way, with a plain check waiting behind it
       yield* Ref.set(fixture.hang, "lost");
@@ -3969,11 +3973,12 @@ test("a fresh start drops the old session's checkpoint request, on its way or st
         reason: "check",
         message: "still running",
       });
-      const second = yield* fresh;
+      const second = yield* fresh(own.id);
       yield* TestClock.adjust("90 seconds");
-      yield* Fiber.join(sending);
+      yield* Fiber.await(sending);
       yield* sessions.observe({ session: second.id, state: "idle" });
       yield* settle;
+      const marks = [yield* pending];
 
       // Both waiting behind another message
       yield* Ref.set(fixture.hang, "lost");
@@ -3989,17 +3994,30 @@ test("a fresh start drops the old session's checkpoint request, on its way or st
         reason: "check",
         message: "carry on",
       });
-      const third = yield* fresh;
+      const third = yield* fresh(second.id);
+      marks.push(yield* pending);
       yield* TestClock.adjust("90 seconds");
       yield* Fiber.join(hung);
+      yield* settle;
+
+      const asked = Effect.map(fixture.delivered, (all) =>
+        all.filter((each) => each.message.includes("wiki.saveState")),
+      );
+
+      const dropped = yield* asked;
+
+      yield* sessions.observe({ session: third.id, state: "idle" });
+      yield* settle;
+      yield* ask;
       yield* settle;
 
       const delivered = yield* fixture.delivered;
 
       return {
-        checkpoints: delivered.filter((each) =>
-          each.message.includes("wiki.saveState"),
-        ),
+        dropped,
+        marks,
+        again: (yield* asked).map((each) => each.session),
+        third: third.id,
         plain: delivered
           .filter((each) =>
             ["still running", "carry on"].includes(each.message),
@@ -4014,9 +4032,70 @@ test("a fresh start drops the old session's checkpoint request, on its way or st
     }),
   );
 
-  expect(result.checkpoints).toEqual([]);
+  expect(result.dropped).toEqual([]);
+  expect(result.marks).toEqual([undefined, undefined]);
+  expect(result.again).toEqual([result.third]);
   expect(result.plain).toEqual(result.expected);
   expect(result.left).toEqual([]);
+});
+
+test("a checkpoint asked for between a fresh start and its attach isn't passed on, and can be asked for again", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const coordinators = yield* Coordinators.Service;
+      const hooks = yield* CoordinatorHooks;
+      const own = yield* coordinatorOf(upkeep);
+
+      const ask = coordinators.checkpoint({
+        coordinator: upkeep,
+        reason: "by-hand",
+      });
+
+      const asked = Effect.map(fixture.delivered, (all) =>
+        all
+          .filter((each) => each.message.includes("wiki.saveState"))
+          .map((each) => each.session),
+      );
+
+      // The old session has ended and its replacement exists, not yet attached
+      const next = yield* hooks.startFresh({
+        coordinator: upkeep,
+        handover: "carry on from here",
+        reason: "by-hand",
+        replaces: own.id,
+        commit: Effect.succeed(true),
+      });
+
+      const refused = yield* Effect.flip(ask);
+      yield* settle;
+
+      const early = yield* asked;
+      const held = yield* Held.Service.use((held) =>
+        held.list({ kinds: ["failure"], states: ["open"] }),
+      );
+
+      yield* coordinators.attachSession({
+        coordinator: upkeep,
+        session: next.id,
+      });
+      yield* ask;
+      yield* settle;
+
+      return {
+        refused: refused._tag,
+        early,
+        held,
+        again: yield* asked,
+        next: next.id,
+      };
+    }),
+  );
+
+  expect(result.refused).toBe("NoRunner");
+  expect(result.early).toEqual([]);
+  expect(result.held).toEqual([]);
+  expect(result.again).toEqual([result.next]);
 });
 
 const permission = (session: SessionId, title: string) =>

@@ -116,6 +116,12 @@ type WikiState = (c: CoordinatorId) => Effect.Effect<string | undefined>;
 /** The coordinator that answers requests now, the user's own included. */
 type Home = Effect.Effect<CoordinatorId>;
 
+/** Clears the mark of a checkpoint request that was dropped, stored `at`. */
+type DropCheckpoint = (
+  coordinator: CoordinatorId,
+  at: string,
+) => Effect.Effect<void>;
+
 export class CoordinatorHooks extends Context.Service<
   CoordinatorHooks,
   {
@@ -126,6 +132,8 @@ export class CoordinatorHooks extends Context.Service<
     readonly machines: Machines;
     readonly registerHome: (home: Home) => Effect.Effect<void>;
     readonly home: Home;
+    readonly registerCheckpoints: (drop: DropCheckpoint) => Effect.Effect<void>;
+    readonly dropCheckpoint: DropCheckpoint;
     readonly registerSessions: (impl: SessionsImpl) => Effect.Effect<void>;
     readonly enrichBrief: EnrichBrief;
     readonly wikiState: (c: CoordinatorId) => Effect.Effect<string | undefined>;
@@ -150,6 +158,7 @@ export const layer = Layer.effect(
     const sessions = yield* Ref.make<SessionsImpl | undefined>(undefined);
     const known = yield* Ref.make<Machines | undefined>(undefined);
     const answering = yield* Ref.make<Home | undefined>(undefined);
+    const checkpoints = yield* Ref.make<DropCheckpoint | undefined>(undefined);
 
     const home = Effect.gen(function* () {
       const read = yield* Ref.get(answering);
@@ -187,6 +196,14 @@ export const layer = Layer.effect(
 
       return read ? yield* read(coordinator, marked) : [];
     });
+
+    const dropCheckpoint = Effect.fn("CoordinatorHooks.dropCheckpoint")(
+      function* (coordinator: CoordinatorId, at: string) {
+        const drop = yield* Ref.get(checkpoints);
+
+        if (drop) yield* drop(coordinator, at);
+      },
+    );
 
     const cooled = Effect.gen(function* () {
       const impl = yield* Ref.get(sessions);
@@ -245,6 +262,8 @@ export const layer = Layer.effect(
       machines,
       registerHome: (read) => Ref.set(answering, read),
       home,
+      registerCheckpoints: (drop) => Ref.set(checkpoints, drop),
+      dropCheckpoint,
       registerSessions: (impl) => Ref.set(sessions, impl),
       enrichBrief,
       wikiState,

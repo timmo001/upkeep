@@ -2168,18 +2168,34 @@ export const layerSql = Layer.effectContext(
         Effect.map((wakes) => wakes.filter((wake) => !inFlight.has(wake.id))),
       );
 
+    const isCheckpoint = (wake: WakeRow) =>
+      wake.sent !== null && decodeStored(wake.sent).checkpoint === true;
+
+    /** Deletes a stored wake; a checkpoint request's mark is cleared with it. */
+    const dropWake = Effect.fnUntraced(function* (row: Row, wake: WakeRow) {
+      yield* sql`DELETE FROM session_wakes WHERE id = ${wake.id}`.pipe(
+        Effect.orDie,
+      );
+
+      if (isCheckpoint(wake))
+        yield* hooks.dropCheckpoint(
+          decodeCoordinatorId(row.owner_coordinator),
+          wake.at,
+        );
+    });
+
     /**
      * Moves those to another session, where they need new OpenCode ids. A
      * checkpoint request is only for the session it was sent to, so it's
      * dropped instead. The caller holds `state`.
      */
-    const moveWakes = Effect.fnUntraced(function* (from: string, to: string) {
-      for (const wake of yield* unsentOn(from))
-        yield* (
-          wake.sent !== null && decodeStored(wake.sent).checkpoint === true
-            ? sql`DELETE FROM session_wakes WHERE id = ${wake.id}`
-            : sql`UPDATE session_wakes SET session = ${to}, opencode = '' WHERE id = ${wake.id}`
-        ).pipe(Effect.orDie);
+    const moveWakes = Effect.fnUntraced(function* (from: Row, to: string) {
+      for (const wake of yield* unsentOn(from.id))
+        if (isCheckpoint(wake)) yield* dropWake(from, wake);
+        else
+          yield* sql`UPDATE session_wakes SET session = ${to}, opencode = '' WHERE id = ${wake.id}`.pipe(
+            Effect.orDie,
+          );
     });
 
     /** Passes on what an ended session was being sent, now that has failed: to its live successor, or as any ending session's. */
@@ -2197,7 +2213,7 @@ export const layerSql = Layer.effectContext(
           Effect.gen(function* () {
             if ((yield* rowOf(found.id))?.state === "ended") return false;
 
-            yield* moveWakes(row.id, found.id);
+            yield* moveWakes(row, found.id);
 
             return true;
           }),
@@ -2238,10 +2254,7 @@ export const layerSql = Layer.effectContext(
           const wakes = yield* unsentOn(row.id);
 
           for (const wake of wakes)
-            if (wake.reason !== "reply")
-              yield* sql`DELETE FROM session_wakes WHERE id = ${wake.id}`.pipe(
-                Effect.orDie,
-              );
+            if (wake.reason !== "reply") yield* dropWake(row, wake);
 
           if (found === undefined) return undefined;
 
@@ -2294,7 +2307,7 @@ export const layerSql = Layer.effectContext(
 
           if (latest.state !== "ended") yield* markEnded(latest);
 
-          return yield* wakeEnded(latest, input, true);
+          return yield* wakeEnded(latest, input);
         },
       );
 
@@ -2361,13 +2374,12 @@ export const layerSql = Layer.effectContext(
     /**
      * An ended session's wake goes to its newest successor, or for a
      * coordinator's to the session it has now; else it fails `SessionEnded`.
-     * A checkpoint request isn't passed on once `tried` with the ended one,
-     * nor before that unless the coordinator still has a checkpoint pending.
+     * A checkpoint request is never passed on: it fails as undeliverable, and
+     * Coordinators clears its mark.
      */
     const wakeEnded = Effect.fnUntraced(function* (
       row: Row,
       input: Sent,
-      tried = false,
     ): Effect.fn.Return<void, SessionEnded | NoRunner> {
       const successor =
         (yield* liveSuccessor(row)) ??
@@ -2378,22 +2390,14 @@ export const layerSql = Layer.effectContext(
       if (successor === undefined)
         return yield* new SessionEnded({ session: decodeSessionId(row.id) });
 
-      if (input.checkpoint === true) {
-        const coordinator = yield* coordinators
-          .get({ coordinator: decodeCoordinatorId(row.owner_coordinator) })
-          .pipe(Effect.option);
-
-        const pending = Option.getOrUndefined(coordinator)?.checkpoint?.pending;
-
-        if (tried || pending === undefined) return;
-      }
+      // Not `SessionEnded`, which would say nothing reaches the coordinator
+      if (input.checkpoint === true) return yield* noRunner(successor);
 
       return yield* wakeLive(successor, {
         session: decodeSessionId(successor.id),
         reason: input.reason,
         message: input.message,
         files: input.files,
-        checkpoint: input.checkpoint,
       });
     });
 
@@ -3641,7 +3645,7 @@ export const layerSql = Layer.effectContext(
                 yield* writeSession(next);
                 yield* sql`DELETE FROM session_queued WHERE session = ${row.id}`;
                 yield* sql`UPDATE sessions SET state = 'ended', ended_at = ${at}, state_at = ${at}, queued = NULL WHERE id = ${row.id}`;
-                yield* moveWakes(row.id, started.id);
+                yield* moveWakes(row, started.id);
               }),
             )
             .pipe(Effect.orDie);
@@ -4117,7 +4121,7 @@ export const layerSql = Layer.effectContext(
                 old.role === "coordinator" ? startedFresh : itselfStartedFresh;
 
               yield* sql`UPDATE sessions SET state = 'ended', ended_at = ${at}, state_at = ${at}, ended = ${encodeJson(ended)} WHERE id = ${old.id} AND state != 'ended'`;
-              yield* moveWakes(old.id, successor.id);
+              yield* moveWakes(old, successor.id);
             }),
           )
           .pipe(Effect.orDie),
