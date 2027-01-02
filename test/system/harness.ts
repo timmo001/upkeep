@@ -27,7 +27,7 @@ import * as Host from "@upkeep/server/host/Host";
 import * as GitHubConfig from "@upkeep/server/github/config";
 import { DashboardFiles } from "@upkeep/server/host/DashboardFiles";
 import * as Services from "@upkeep/server/host/services";
-import { Repositories } from "@upkeep/server/repositories/Repositories";
+import { type Output, stub } from "@upkeep/server/repositories/testing";
 import { baseline, generation } from "@upkeep/server/store/baseline";
 import * as Config from "@upkeep/server/store/Config";
 import * as Secrets from "@upkeep/server/tokens/Secrets";
@@ -41,11 +41,13 @@ import {
   Layer,
   Predicate,
   Redacted,
+  Ref,
   Schema,
   type Scope,
   Stream,
 } from "effect";
 import { HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http";
+import { ChildProcessSpawner } from "effect/process";
 import { Socket } from "effect/socket";
 import type { SqlClient } from "effect/sql";
 
@@ -104,28 +106,45 @@ export type ServerServices =
   SqlClient.SqlClient | Layer.Success<typeof Services.layer>;
 
 /**
- * The repositories `dot` lists in a trial, invented: a stand-in for it where
- * the server would spawn `dot`, which Tear's clock refuses. One is named as
- * a coordinator is (`Upkeep`), one isn't (`[XX] Thing`); a suite seeds
- * sessions in these folders, or elsewhere for none.
+ * What `dot repo list --json` prints in a trial, invented: one repository is
+ * named as a coordinator is (`Upkeep`), one isn't (`[XX] Thing`); a suite
+ * seeds sessions in these folders, or elsewhere for none. Neither folder
+ * exists, so neither has a logo.
  */
-const repositories = Layer.succeed(
-  Repositories,
-  Repositories.of({
-    list: Effect.succeed([
-      {
-        name: "Upkeep",
-        path: "/work/upkeep",
-        slug: "acme/upkeep",
-        aliases: [],
-      },
-      {
-        name: "[XX] Thing",
-        path: "/work/xx/thing",
-        slug: "acme/thing",
-        aliases: ["xt"],
-      },
-    ]),
+const dotList = JSON.stringify([
+  { name: "Upkeep", path: "/work/upkeep", github: "acme/upkeep", aliases: [] },
+  {
+    name: "[XX] Thing",
+    path: "/work/xx/thing",
+    github: "acme/thing",
+    aliases: ["xt"],
+  },
+]);
+
+/**
+ * The stand-in for `dot` under the server's spawner, as Tear's clock refuses
+ * a real process. Anything else is still spawned, and so still refused.
+ */
+const dotStandIn = Layer.effect(
+  ChildProcessSpawner.ChildProcessSpawner,
+  Effect.gen(function* () {
+    const real = yield* ChildProcessSpawner.ChildProcessSpawner;
+
+    const dot = yield* ChildProcessSpawner.ChildProcessSpawner.pipe(
+      Effect.provide(
+        stub(
+          yield* Ref.make<Output>({ stdout: dotList, code: 0 }),
+          yield* Ref.make(0),
+        ),
+      ),
+    );
+
+    return ChildProcessSpawner.make((command) =>
+      Predicate.isTagged(command, "StandardCommand") &&
+      command.command === "dot"
+        ? dot.spawn(command)
+        : real.spawn(command),
+    );
   }),
 );
 
@@ -197,12 +216,12 @@ export const serverHost = <S = never>(options: ServerOptions<S> = {}) =>
         seeded,
       ).pipe(
         Layer.provide(streamingServer(tear.httpServer)),
-        Layer.provide(repositories),
         Layer.provideMerge(Services.layer),
         Layer.provide(GitHubConfig.layerTest()),
         Layer.provide(Secrets.layerRandom),
         Layer.provide(config),
         Layer.provideMerge(store),
+        Layer.provide(dotStandIn),
         Layer.provide(BunServices.layer),
         Layer.provideMerge(tear.runtime),
       );
