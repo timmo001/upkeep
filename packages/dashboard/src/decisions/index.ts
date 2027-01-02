@@ -228,6 +228,8 @@ export class Decisions extends Sheet implements AnswerHost {
       .item {
         position: relative;
         display: grid;
+        /* A long answer or title wraps in the row rather than widening it */
+        grid-template-columns: minmax(0, 1fr);
         gap: var(--gw-space-1);
         min-height: var(--gw-target-min, 2.25rem);
         padding: var(--gw-space-2) var(--gw-space-3);
@@ -364,6 +366,16 @@ export class Decisions extends Sheet implements AnswerHost {
       .quick gw-button {
         min-width: 0;
         max-width: 100%;
+      }
+
+      /* A short answer keeps its own width, where a wrapping button fills the row */
+      .quick gw-button[wrap] {
+        inline-size: auto;
+      }
+
+      /* Half of one line's height: a short answer stays a pill, and several lines aren't cut into */
+      .quick gw-button[wrap]::part(button) {
+        border-radius: 1.1rem;
       }
 
       .quick .apart {
@@ -1054,6 +1066,7 @@ export class Decisions extends Sheet implements AnswerHost {
           <span class="which">Recommended</span>
           <gw-button
             size="small"
+            wrap
             data-do-it
             label=${`Do it: ${recommended.label}`}
             ?loading=${busy}
