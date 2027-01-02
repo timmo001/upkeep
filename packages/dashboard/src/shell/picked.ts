@@ -89,11 +89,12 @@ export class Picked implements ReactiveController {
     return this.chosen === undefined ? "list" : "detail";
   }
 
-  /** The page to draw in the layout's detail. */
-  draw(detail: Drawn) {
+  /** The page to draw in the layout's detail, `of` naming whose it is where the sheet has more than one layout. */
+  draw(detail: Drawn, of?: string) {
     return this.leaving.draw(
       this.isNarrow && this.chosen === undefined,
       detail,
+      of,
     );
   }
 

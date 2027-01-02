@@ -54,11 +54,22 @@ export type Drawn = TemplateResult | typeof nothing;
  */
 export class Leaving {
   private shown: Drawn | undefined;
+  private of: string | undefined;
 
   constructor(private readonly host: ReactiveControllerHost) {}
 
-  /** The detail to draw, where `gone` is a sheet with nothing picked and the detail out of sight. */
-  draw(gone: boolean, detail: Drawn) {
+  /**
+   * The detail to draw, where `gone` is a sheet with nothing picked and the
+   * detail out of sight. A sheet with more than one layout says which one this
+   * is `of`: what another showed is forgotten, as a new layout opening on its
+   * list never says `toggle`.
+   */
+  draw(gone: boolean, detail: Drawn, of?: string) {
+    if (of !== this.of) {
+      this.of = of;
+      this.shown = undefined;
+    }
+
     if (gone) return this.shown ?? detail;
 
     this.shown = detail;

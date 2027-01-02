@@ -1841,6 +1841,8 @@ export class Review extends Sheet implements AnswerHost {
     return html`<gw-split-layout
       page=${this.picked.page}
       storage-key="upkeep.review.list.width"
+      list-label="Proposed changes"
+      detail-label="Proposed change"
       @back=${this.picked.onBack}
       @before-focus=${this.picked.onBeforeFocus}
       @toggle=${this.picked.leaving.onToggle}
@@ -1883,6 +1885,7 @@ export class Review extends Sheet implements AnswerHost {
               ? html`<p class="muted">Pick a change to read it.</p>`
               : this.pickedProposal()
           }`,
+          item.id,
         )}
       </div>
     </gw-split-layout>`;
@@ -1943,6 +1946,8 @@ export class Review extends Sheet implements AnswerHost {
     return html`<gw-split-layout
       page=${this.picked.page}
       storage-key="upkeep.review.list.width"
+      list-label="Changed files"
+      detail-label="Diff"
       @back=${this.picked.onBack}
       @before-focus=${this.picked.onBeforeFocus}
       @toggle=${this.picked.leaving.onToggle}
@@ -1979,6 +1984,7 @@ export class Review extends Sheet implements AnswerHost {
         ${this.picked.draw(
           html`${this.back("Back to the files")}
           ${this.picked.narrow ? nothing : summary} ${changeDiff(detail)}`,
+          item.id,
         )}
       </div>
     </gw-split-layout>`;
