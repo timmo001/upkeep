@@ -29,7 +29,7 @@ import { foldedText } from "@upkeep/api/runs/folded";
 import type { Run } from "@upkeep/api/runs/Schema";
 import { Fired, RunChange } from "@upkeep/api/runs/Schema";
 import * as Runs from "@upkeep/api/runs/Service";
-import type { Session } from "@upkeep/api/sessions/Schema";
+import { waitsForRoom, type Session } from "@upkeep/api/sessions/Schema";
 import * as Sessions from "@upkeep/api/sessions/Service";
 import {
   DateTime,
@@ -74,7 +74,7 @@ const sessionItem = (session: Session): LiveItem =>
   LiveItem.cases.Session.make({
     coordinator: session.owner.coordinator,
     ...(session.owner.work !== undefined && { work: session.owner.work }),
-    machine: session.machine,
+    ...(!waitsForRoom(session) && { machine: session.machine }),
     why: session.why,
     ...(session.until !== undefined && { until: session.until }),
     since: session.startedAt,

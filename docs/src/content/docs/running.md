@@ -406,7 +406,8 @@ stopping. Without systemd it runs in the worker's own group.
 
 A new worker's session that names no machine, with none able to take it, waits
 rather than fails: `sessions start` returns it at once as `waiting` with
-`queued`, and its `wait_` id. Waiting starts are given machines oldest first as
+`queued`, and its `wait_` id, and says what each machine it may go to lacks,
+such as `Station is full (processor)` or `Laptop is off`. Waiting starts are given machines oldest first as
 there's room, and each is then `starting` there until it becomes a new session
 that `replaces` the waiting one. A machine that's slow to make one holds up no
 other start. Wakes and

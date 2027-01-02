@@ -11,7 +11,7 @@
 import type { Coordinator } from "@upkeep/api/coordinators/Schema";
 import type { CoordinatorId, SessionId, WorkId } from "@upkeep/api/ids";
 import type { LiveChange } from "@upkeep/api/live/Schema";
-import type { Session } from "@upkeep/api/sessions/Schema";
+import { waitsForRoom, type Session } from "@upkeep/api/sessions/Schema";
 import type { State as WorkState, Work } from "@upkeep/api/work/Schema";
 import { DateTime, Predicate } from "effect";
 import { inOrder, type Home } from "../shell/order.ts";
@@ -97,7 +97,8 @@ export const rowOf = (session: Session): Row => ({
   parent: session.owner.parent,
   unowned: session.owner.flagged === "unowned",
   directory: session.directory,
-  machine: session.machine,
+  // A start waiting for a machine is on none, whatever the server holds its place with
+  ...(!waitsForRoom(session) && { machine: session.machine }),
   since: DateTime.toEpochMillis(session.startedAt),
   stateSince: DateTime.toEpochMillis(session.stateSince ?? session.startedAt),
   ...(session.activity !== undefined && { activity: session.activity }),

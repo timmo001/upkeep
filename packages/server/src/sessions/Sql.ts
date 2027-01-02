@@ -176,7 +176,7 @@ import { SqlClient } from "effect/sql";
 import { CoordinatorHooks } from "../coordinators/Hooks.ts";
 import { Channel, type WorkerClient } from "../machines/Channel.ts";
 import { canTakeWork } from "../machines/load.ts";
-import { fullFor, place } from "../machines/place.ts";
+import { mayTake, place } from "../machines/place.ts";
 import { placedAs, whyNot } from "./runAgent.ts";
 import * as SignedOut from "./signedOut.ts";
 import { userWords } from "./userWords.ts";
@@ -296,9 +296,6 @@ const limitWords = (machine: Machine, count: number) => {
   return `has ${count} ${count === 1 ? "agent" : "agents"} at work, ${count > limit ? `over its limit of ${limit}` : "its limit"}`;
 };
 
-const limitText = (machine: Machine, count: number) =>
-  `${machine.name ?? machine.id} ${limitWords(machine, count)}`;
-
 const heldBy: Record<MachineHold, string> = {
   battery: "on battery",
   fullscreen: "a full-screen app is up",
@@ -313,7 +310,7 @@ const against = (
   atWork: number,
   held: boolean,
 ) => {
-  if (!machine.connected) return "isn't connected";
+  if (!machine.connected) return "is off";
 
   if (
     !machine.placement.takesSessions ||
@@ -2880,7 +2877,7 @@ export const layerSql = Layer.effectContext(
         : { spec: unnamed, prefer: [named], held, wish: named, need };
     });
 
-    /** Why a waiting start waits: for the machine it needs, or for the limit on agents when only that holds it. */
+    /** Why a waiting start waits: for the machine it needs, or what each machine it may go to lacks. */
     const waitingOn = Effect.fnUntraced(function* (
       aim: Aim,
       asked: StartSpec,
@@ -2913,14 +2910,14 @@ export const layerSql = Layer.effectContext(
         return `Waiting for ${named.name ?? named.id}, which ${why}. ${need}${by}`;
       }
 
-      if (!aim.held) return waitingForRoom;
+      // What each machine it may go to lacks
+      const may = mayTake(yield* requestFor(aim, asked), known);
 
-      const at = fullFor(yield* requestFor(aim, asked), known, atWork);
+      if (may.length === 0) return waitingForRoom;
 
-      if (at.length === 0) return waitingForRoom;
-
-      const each = at.map((machine) =>
-        limitText(machine, atWork.get(machine.id) ?? 0),
+      const each = may.map(
+        (machine) =>
+          `${machine.name ?? machine.id} ${against(machine, aim.spec, atWork.get(machine.id) ?? 0, aim.held)}`,
       );
 
       return `Waiting: ${each.join("; ")}`;

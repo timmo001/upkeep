@@ -7756,7 +7756,8 @@ test("a start with every machine busy waits, counted on none of them, and launch
   expect(first).toMatchObject({
     state: "waiting",
     queued: true,
-    until: "Waiting for a machine with room",
+    until:
+      "Waiting: alpha takes no new work (a full-screen app is up); beta takes no new work (a full-screen app is up)",
   });
   expect(first.id).toStartWith("wait_");
   expect(result.onAlpha).toEqual([]);

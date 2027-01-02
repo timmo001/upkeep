@@ -154,18 +154,14 @@ const full = (
   machine.placement.agents !== undefined &&
   (atWork.get(machine.id) ?? 0) >= machine.placement.agents;
 
-/** The machines that would take it, when every one of them is at its limit on agents; otherwise none. */
-export const fullFor = (
+/** The machines it may go to, connected or not, however loaded. */
+export const mayTake = (
   request: PlaceRequest,
   machines: ReadonlyArray<Machine>,
-  atWork: ReadonlyMap<MachineId, number>,
-): ReadonlyArray<Machine> => {
-  const capable = machines.filter((machine) => accepts(request, machine));
-
-  return capable.every((machine) => full(request, machine, atWork))
-    ? capable
-    : [];
-};
+): ReadonlyArray<Machine> =>
+  machines.filter((machine) =>
+    accepts(request, Object.assign({}, machine, { connected: true })),
+  );
 
 export const placeWithReason = (
   request: PlaceRequest,

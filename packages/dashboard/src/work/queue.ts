@@ -125,7 +125,8 @@ export const reasonDetail = (reason: Reason): string | undefined =>
     PullRequest: (found) => pullName(found.repo, found.number),
     Worker: () => undefined,
     Run: (found) => found.step ?? found.automation,
-    Machine: (found) => found.machine,
+    // A waiting start names only a machine it's held a place with
+    Machine: (found) => (found.queued ? undefined : found.machine),
     Shepherd: (found) => pullName(found.repo, found.number),
     Blocked: (found) => found.title,
     Until: () => undefined,
