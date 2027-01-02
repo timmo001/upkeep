@@ -25,7 +25,9 @@
  * list them is warned about and asked again five minutes later. When OpenCode
  * restarts (its registration changes) or is lost and found again, a session that was running and isn't now was cut
  * off mid-turn: it's told once to carry on, and when that fails the server is
- * told, which says so to its coordinator or the user. A working session's
+ * told, which says so to its coordinator or the user. A new service also
+ * stopped every background command the old one ran, and no result comes for
+ * those, so each session still waiting on one is told. A working session's
  * running scripts are looked at too, and a stuck one (`script.ts`) is
  * reported, after a second look, for the server to stop. His answers arrive through `held.changes`: allow once
  * replies `once`, allow always and allow for reply `always` (the coordinator
@@ -91,6 +93,7 @@ import { failureOf } from "./failure.ts";
 import { look, type Scripts } from "./script.ts";
 import {
   activityOf,
+  backgroundFor,
   decide,
   empty,
   measuredStep,
@@ -98,6 +101,8 @@ import {
   type Pending,
   type Seen,
   shareOf,
+  shellsOut,
+  stoppedText,
   turnOver,
 } from "./watch.ts";
 
@@ -355,6 +360,9 @@ export const make = Effect.gen(function* () {
   let lost = false;
   // Sessions nudged after a restart and not seen running since
   const nudged = new Set<string>();
+
+  // Sessions not yet asked about background commands a restart stopped
+  const cut = new Set<string>();
   // What each session's running scripts were last seen doing
   const scripts = new Map<string, Scripts>();
   // The models OpenCode serves, for their windows, and when they were last asked for
@@ -694,6 +702,30 @@ export const make = Effect.gen(function* () {
     });
   });
 
+  /** The background commands of a session that stopped with the service that ran them. */
+  const stoppedIn = Effect.fnUntraced(function* (
+    session: string,
+    directory: string,
+    now: number,
+  ) {
+    const page = yield* oc
+      .messages(session, { order: "desc", limit: 100 })
+      .pipe(
+        Effect.catchTag("SessionGone", () => Effect.succeed({ messages: [] })),
+      );
+
+    const out = shellsOut(page.messages, now);
+
+    if (out.length === 0) return out;
+
+    // One the new service runs isn't stopped
+    const running = yield* oc
+      .shells(directory)
+      .pipe(Effect.orElseSucceed(() => []));
+
+    return out.filter((shell) => !running.some((each) => each.id === shell.id));
+  });
+
   /** The title of the agent a subagent works for, past any subagents between. */
   const agentOver = Effect.fnUntraced(function* (parent: string) {
     let id = parent;
@@ -828,7 +860,16 @@ export const make = Effect.gen(function* () {
 
     if (seen.active) nudged.delete(session);
 
-    if (decision.nudge && !nudged.has(session)) {
+    // A background command a restart stopped sends no result, so its session
+    // is told, or it waits for one
+    const stopped =
+      cut.has(session) && !seen.archived
+        ? yield* stoppedIn(session, seen.directory ?? "", now)
+        : [];
+
+    const nudging = decision.nudge && !nudged.has(session);
+
+    if (nudging || stopped.length > 0) {
       const whose = yield* whoseOf(sessions, identity.machine, session);
 
       // Another machine's now, or a move has it: it isn't carried on here
@@ -843,7 +884,17 @@ export const make = Effect.gen(function* () {
       if (whose === "leaving" || whose === "cant")
         return yield* guard.hold(session);
 
-      const failed = yield* oc.prompt(session, nudgeText).pipe(
+      const failed = yield* Effect.gen(function* () {
+        // The last one wakes it, unless the nudge does
+        for (const [index, shell] of stopped.entries())
+          yield* oc.notice(
+            session,
+            stoppedText(shell),
+            !nudging && index === stopped.length - 1,
+          );
+
+        if (nudging) yield* oc.prompt(session, nudgeText);
+      }).pipe(
         Effect.as(undefined),
         Effect.catch((error) =>
           Effect.succeed(
@@ -870,6 +921,8 @@ export const make = Effect.gen(function* () {
           );
       }
     }
+
+    cut.delete(session);
 
     if (observing !== undefined) {
       const observed = observing;
@@ -1170,6 +1223,17 @@ export const make = Effect.gen(function* () {
       // Every session OpenCode has here, not only the ones Upkeep marked: a
       // session linked from the plugin, or a subagent, has none
       const byId = new Map(listed.map((info) => [info.id, info] as const));
+
+      // A new service stopped every background command the old one ran. A
+      // subagent's went back to its parent, so it waits on none
+      if (renewed)
+        for (const info of listed)
+          if (
+            (info.parentID === undefined || info.parentID === null) &&
+            now - (info.time.updated ?? info.time.created) <
+              Duration.toMillis(backgroundFor)
+          )
+            cut.add(info.id);
 
       for (const id of unknown.keys()) if (!byId.has(id)) unknown.delete(id);
 

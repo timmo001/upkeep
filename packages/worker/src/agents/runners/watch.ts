@@ -9,11 +9,12 @@
  * one that is no longer pending, or whose session ended, is withdrawn once.
  * A session last seen running that isn't now, when OpenCode restarted since,
  * is to be nudged once. `turnOver` says whether an inactive session's
- * transcript backs up calling it idle.
+ * transcript backs up calling it idle, and `shellsOut` which background
+ * commands a restart would have stopped.
  */
 import type { SessionState } from "@upkeep/api/sessions/Schema";
 import type { PermissionRequest } from "@upkeep/opencode-client/Schema";
-import { Schema } from "effect";
+import { Duration, Option, Schema } from "effect";
 
 export interface Pending {
   readonly id: string;
@@ -137,6 +138,89 @@ export const shareOf = (
 
   return Math.min(100, Math.max(0, Math.round((prompt / window) * 100)));
 };
+
+/** How long after it starts a background command is still looked for. */
+export const backgroundFor = Duration.hours(2);
+
+/** A `shell` call that carries on in the background, as its message keeps it. */
+const decodeBackground = Schema.decodeUnknownOption(
+  Schema.Struct({
+    type: Schema.Literal("tool"),
+    name: Schema.Literal("shell"),
+    time: Schema.optionalKey(
+      Schema.Struct({ created: Schema.optionalKey(Schema.Finite) }),
+    ),
+    state: Schema.Struct({
+      metadata: Schema.Struct({
+        status: Schema.Literal("running"),
+        shellID: Schema.String,
+      }),
+      input: Schema.optionalKey(
+        Schema.Struct({
+          command: Schema.optionalKey(Schema.String),
+          persistent: Schema.optionalKey(Schema.Boolean),
+        }),
+      ),
+    }),
+  }),
+);
+
+const resultFor = /^<background-result kind="shell" id="([^"]+)"/;
+
+export interface BackgroundShell {
+  readonly id: string;
+  readonly command: string;
+}
+
+/**
+ * The background commands a transcript has no result for. A `persistent` one
+ * is left to run, so nothing waits on it.
+ */
+export const shellsOut = (
+  messages: ReadonlyArray<{
+    readonly type: string;
+    readonly time: { readonly created: number };
+    readonly text?: string | undefined;
+    readonly content?: ReadonlyArray<Schema.Json> | undefined;
+  }>,
+  now: number,
+): ReadonlyArray<BackgroundShell> => {
+  // A person's words that look like a result aren't one
+  const ended = new Set(
+    messages.flatMap((message) =>
+      message.type === "system" || message.type === "synthetic"
+        ? (resultFor.exec(message.text ?? "")?.slice(1) ?? [])
+        : [],
+    ),
+  );
+
+  return messages.flatMap((message) =>
+    (message.content ?? []).flatMap((part) => {
+      const found = Option.getOrUndefined(decodeBackground(part));
+
+      if (found === undefined || found.state.input?.persistent === true)
+        return [];
+
+      const id = found.state.metadata.shellID;
+      const at = found.time?.created ?? message.time.created;
+
+      return ended.has(id) || now - at >= Duration.toMillis(backgroundFor)
+        ? []
+        : [{ id, command: found.state.input?.command ?? "" }];
+    }),
+  );
+};
+
+/**
+ * What a session is told of one that a restart stopped: OpenCode's own shape
+ * for a result, so everything that reads the transcript sees it's over.
+ */
+export const stoppedText = ({ id, command }: BackgroundShell) =>
+  [
+    `<background-result kind="shell" id="${id}" state="error" command="${command.replace(/\s+/g, " ").replaceAll('"', "'").slice(0, 200)}">`,
+    "OpenCode restarted, which stopped this background command. No result is coming from it: check how far it got, and run it again if you still need it.",
+    "</background-result>",
+  ].join("\n");
 
 /**
  * Whether the transcript shows the turn of an inactive session is over, newest

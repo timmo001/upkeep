@@ -44,6 +44,7 @@ import {
   type FakeSession,
 } from "@upkeep/opencode-client/testing";
 import {
+  Clock,
   Duration,
   Effect,
   Layer,
@@ -72,6 +73,7 @@ import {
   make,
   nudgeText,
 } from "./Watcher.ts";
+import { stoppedText } from "./watch.ts";
 
 const replyRoute = "POST api/session/:id/permission/:id/reply";
 const permissionRoute = "GET api/session/:id/permission";
@@ -1208,6 +1210,44 @@ test("a service that restarted between two passes, under a new registration, nud
   await base.runPromise(pass);
 
   expect(nudges()).toBe(1);
+
+  await base.dispose();
+});
+
+test("a session waiting on a background command a restart stopped is told once", async () => {
+  const { base, pass, session } = await running();
+
+  fake.tool(session.id, "shell", "completed", {
+    status: "running",
+    shellID: "sh_lost",
+  });
+
+  // Both as just now, by the test's own clock
+  const now = await base.runPromise(Clock.currentTimeMillis);
+
+  Object.assign(session.messages.at(-1) ?? {}, { created: now });
+  Object.assign(session, { created: now });
+  session.busy = false;
+  await base.runPromise(pass);
+
+  writeFileSync(
+    `${root}/state/opencode/service.json`,
+    JSON.stringify({
+      url: "http://127.0.0.1:4096",
+      password: "secret",
+      id: "three",
+      pid: 3,
+    }),
+  );
+
+  await base.runPromise(pass);
+  await base.runPromise(pass);
+
+  expect(
+    fake.handoffs.filter((each) => each.session === session.id),
+  ).toMatchObject([
+    { resume: true, text: stoppedText({ id: "sh_lost", command: "" }) },
+  ]);
 
   await base.dispose();
 });
