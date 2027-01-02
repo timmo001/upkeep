@@ -250,6 +250,17 @@ export class PickedRow<Id extends string> implements ReactiveController {
 
     if (id === undefined) return;
 
+    this.returnTo = undefined;
+    this.cursor = id;
+    this.host.requestUpdate();
+
+    // Out of sight behind the detail, the list kept its own place
+    if (layout.paged) {
+      this.focusInPlace(id);
+
+      return;
+    }
+
     const list = this.found(".scroll");
 
     if (list !== undefined) {
@@ -257,11 +268,25 @@ export class PickedRow<Id extends string> implements ReactiveController {
       list.scrollLeft = this.listScroll.left;
     }
 
-    this.returnTo = undefined;
-    this.cursor = id;
-    this.host.requestUpdate();
     this.focusOpen(id);
   };
+
+  /** The focus on a row without the list moving. A virtualised list may no longer draw it: the first row on show takes it then. */
+  private focusInPlace(id: string) {
+    const scroller = this.found(".scroll");
+    const top = scroller?.getBoundingClientRect().top ?? 0;
+    const row =
+      this.found(`[data-open="${CSS.escape(id)}"]`) ??
+      [
+        ...this.host.renderRoot.querySelectorAll<HTMLElement>(
+          ".pane.list [data-open]",
+        ),
+      ].find((each) => each.getBoundingClientRect().top >= top);
+
+    // With no row here at all, such as a table's own, the host brings it
+    if (row === undefined) this.focusOpen(id);
+    else row.focus({ preventScroll: true });
+  }
 
   /** A row is picked: its detail shows, with an entry of its own to go back through on a narrow screen. */
   pick(id: Id) {
