@@ -328,6 +328,8 @@ export class LogPanel extends LitElement {
     sheet: undefined,
     param: "entry",
     widthKey: "upkeep.log.list.width",
+    listLabel: "Log entries",
+    detailLabel: "Log entry",
     transition: false,
     decode: (raw) => Option.getOrUndefined(decodeEntry(raw)),
     reveal: (id) => {

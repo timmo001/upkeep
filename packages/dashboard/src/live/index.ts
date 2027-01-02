@@ -303,6 +303,8 @@ export class LivePanel extends LitElement {
     sheet: undefined,
     param: "live",
     widthKey: "upkeep.live.list.width",
+    listLabel: "Runs and checks",
+    detailLabel: "Run or check",
     decode: (raw) => (raw === null || raw === "" ? undefined : raw),
   });
 

@@ -1504,6 +1504,8 @@ export class Decisions extends Sheet implements AnswerHost {
     return html`<gw-split-layout
       page=${this.picked.page}
       storage-key="upkeep.decisions.list.width"
+      list-label="Decisions"
+      detail-label="Decision"
       @back=${this.picked.onBack}
       @before-focus=${this.picked.onBeforeFocus}
       @toggle=${this.picked.leaving.onToggle}

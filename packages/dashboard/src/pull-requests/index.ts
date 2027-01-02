@@ -529,6 +529,8 @@ export class UpkeepPullRequests extends LitElement {
     sheet: "pull-requests",
     param: "item",
     widthKey: "upkeep.pull-requests.list.width",
+    listLabel: "Issues and pull requests",
+    detailLabel: "Issue or pull request",
     transition: false,
     // Each draw of the list sets the stops to the rows it has on show
     shown: (id) => {

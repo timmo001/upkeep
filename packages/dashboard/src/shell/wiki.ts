@@ -605,6 +605,8 @@ export class WikiSheet extends LitElement {
     return html`<gw-split-layout
       page=${this.picked.page}
       storage-key="upkeep.wiki.list.width"
+      list-label="Wiki pages"
+      detail-label="Wiki page"
       @back=${this.picked.onBack}
       @before-focus=${this.picked.onBeforeFocus}
       @toggle=${this.picked.leaving.onToggle}

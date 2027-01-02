@@ -196,6 +196,8 @@ export class CommitsSheet extends Sheet {
     sheet: "commits",
     param: "commit",
     widthKey: "upkeep.commits.list.width",
+    listLabel: "Commits",
+    detailLabel: "Commit",
     decode: (raw) =>
       raw === null || refOf(raw) === undefined ? undefined : raw,
   });

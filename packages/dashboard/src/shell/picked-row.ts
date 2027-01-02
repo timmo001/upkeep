@@ -57,6 +57,9 @@ export interface PickedRowOptions<Id extends string> {
   readonly param: string;
   /** The list's width is kept on this device under this key. */
   readonly widthKey: string;
+  /** What the list and the detail hold, which names their panes. */
+  readonly listLabel: string;
+  readonly detailLabel: string;
   readonly decode: (raw: string | null) => Id | undefined;
   /** Brings a row the list doesn't draw (a virtualised one) into view, so the keys and the focus can reach it. */
   readonly reveal?: (id: string) => void;
@@ -215,7 +218,9 @@ export class PickedRow<Id extends string> implements ReactiveController {
         };
       }
 
-      this.focusBack = this.narrow && id !== undefined;
+      // Coming from the list, the layout puts the focus on the page itself
+      this.focusBack =
+        this.narrow && id !== undefined && this.selected !== undefined;
     }
 
     this.selected = id;
@@ -461,6 +466,8 @@ export class PickedRow<Id extends string> implements ReactiveController {
           : `${this.listFallbackRem}rem`
       }
       storage-key=${this.options.widthKey}
+      list-label=${this.options.listLabel}
+      detail-label=${this.options.detailLabel}
       ?no-transition=${this.options.transition === false}
       @back=${this.onBack}
       @before-focus=${this.onBeforeFocus}

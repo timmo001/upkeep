@@ -2048,6 +2048,8 @@ export class AutomationsSheet extends LitElement {
         list-alone
         list-width="48rem"
         storage-key=${widthKey}
+        list-label="Automations"
+        detail-label="Automation"
         @back=${this.onBack}
         @before-focus=${this.onBeforeFocus}
         @toggle=${this.leaving.onToggle}

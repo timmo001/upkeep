@@ -395,6 +395,8 @@ export class WorkSheet extends Sheet {
     sheet: "work",
     param: "work",
     widthKey,
+    listLabel: "Work",
+    detailLabel: "Work item",
     decode: (raw) => Option.getOrUndefined(decodeWork(raw)),
     // The rows are in the table's own shadow root
     reveal: (id) => void this.tableRows.returnFocus(id, this.tableScroll),

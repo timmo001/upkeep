@@ -719,6 +719,8 @@ export class ReportSheet extends LitElement {
     return html`<gw-split-layout
       page=${this.picked.page}
       storage-key="upkeep.report.list.width"
+      list-label="Reports"
+      detail-label="Report"
       @back=${this.picked.onBack}
       @before-focus=${this.picked.onBeforeFocus}
       @toggle=${this.picked.leaving.onToggle}

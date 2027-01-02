@@ -4470,6 +4470,8 @@ export class SettingsSheet extends Sheet implements Guard {
     return html`<gw-split-layout
         page=${this.section === undefined ? "list" : "detail"}
         storage-key=${widthKey}
+        list-label="Settings sections"
+        detail-label="Section's settings"
         @back=${this.onBack}
         @before-focus=${this.onBeforeFocus}
         @toggle=${this.leaving.onToggle}
