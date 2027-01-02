@@ -104,6 +104,10 @@ interface App {
   refusing: boolean;
   /** Since when each machine has been away, and why it said it was going. */
   readonly down: Map<string, { since: number; reason: string | undefined }>;
+  /** How often each machine's link has gone. */
+  readonly drops: Map<string, number>;
+  /** Machines whose link is on its way back. */
+  readonly joining: Set<string>;
   readonly early: Array<string>;
   /** Moves the model asked for while their old machine was there. */
   readonly asked: Set<string>;
@@ -182,6 +186,8 @@ const movesHost = host<App, Act, typeof Reply.Type, Snap>({
       changed: [],
       refusing: false,
       down: new Map(),
+      drops: new Map(),
+      joining: new Set(),
       early: [],
       asked: new Set(),
     };
@@ -314,6 +320,8 @@ const call = async (app: App, a: Act) => {
     case "move":
     case "again": {
       const session = SessionId.make(app.ids[a.n] ?? "ses_unknown");
+      const away = new Set([...app.down.keys(), ...app.joining]);
+      const drops = new Map(app.drops);
 
       const exit = await on(
         app,
@@ -326,20 +334,18 @@ const call = async (app: App, a: Act) => {
 
       if (Result.isSuccess(exit.value)) {
         const { id, from } = exit.value.success;
+        // One that was away at any point of the call may not have been asked
+        const there =
+          !away.has(from) && app.drops.get(from) === drops.get(from);
 
         moveNumber(app, id);
 
-        if (!app.down.has(from)) app.asked.add(id);
-      }
+        if (there) app.asked.add(id);
 
-      // A machine that refuses at its check never lets a move start, though
-      // one that's away isn't asked
-      if (
-        app.refusing &&
-        Result.isSuccess(exit.value) &&
-        !app.down.has(exit.value.success.from)
-      )
-        return { op: a.op, outcome: "started-while-refused" };
+        // A machine that refuses at its check never lets a move start
+        if (app.refusing && there)
+          return { op: a.op, outcome: "started-while-refused" };
+      }
 
       return {
         op: a.op,
@@ -401,15 +407,21 @@ const call = async (app: App, a: Act) => {
 
           if (a.up) {
             app.down.delete(a.machine);
+            app.joining.add(a.machine);
+            yield* fixture.connect(a.machine, opencode);
+            app.joining.delete(a.machine);
 
-            return yield* fixture.connect(a.machine, opencode);
+            return;
           }
 
-          if (!app.down.has(a.machine))
-            app.down.set(a.machine, {
-              since: yield* Clock.currentTimeMillis,
-              reason: a.reason,
-            });
+          // A worker with no link can't say why it's going
+          if (app.down.has(a.machine)) return;
+
+          app.down.set(a.machine, {
+            since: yield* Clock.currentTimeMillis,
+            reason: a.reason,
+          });
+          app.drops.set(a.machine, (app.drops.get(a.machine) ?? 0) + 1);
 
           yield* fixture.disconnect(a.machine, undefined, a.reason);
         }),

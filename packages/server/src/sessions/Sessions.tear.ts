@@ -537,6 +537,9 @@ const call = async (app: App, a: Act): Promise<Reply> => {
     }
 
     case "finish": {
+      // Each coordinator has its own request, so another's isn't counted
+      const request = `wiki.saveState (coordinator "${a.coordinator}")`;
+
       // Two pieces of work finished back to back under an idle coordinator: the gate asks for at most one checkpoint
       const exit = await on(
         app,
@@ -548,7 +551,7 @@ const call = async (app: App, a: Act): Promise<Reply> => {
 
           const closures = Effect.gen(function* () {
             return (yield* sentOrKept).filter((each) =>
-              each.message.includes("wiki.saveState"),
+              each.message.includes(request),
             ).length;
           });
 
@@ -589,7 +592,7 @@ const call = async (app: App, a: Act): Promise<Reply> => {
         app,
         Effect.gen(function* () {
           return (yield* sentOrKept).filter((each) =>
-            each.message.includes("wiki.saveState"),
+            each.message.includes(request),
           ).length;
         }),
       );
