@@ -3294,7 +3294,10 @@ export class Chat extends LitElement {
 
     void enrich(this.renderRoot);
 
-    if (this.scrollStops === undefined && this.renderRoot instanceof ShadowRoot) {
+    if (
+      this.scrollStops === undefined &&
+      this.renderRoot instanceof ShadowRoot
+    ) {
       this.scrollStops = new ScrollStops(this.renderRoot);
       this.scrollStops.connect();
     }

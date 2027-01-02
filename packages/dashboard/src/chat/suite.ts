@@ -1814,39 +1814,52 @@ const doChat = async (page: Page, action: ChatAction) => {
 
   if (action.kind === "link-trip") {
     // Tear holds timers while a step runs, so give the page turns of the event loop until `want` holds
-    const read = (want?: (seen: { sheet: string | null; chat: string; length: number }) => boolean) =>
-      page.evaluate(async (expected) => {
-        const current = () => {
-          const chat = document
-            .querySelector("upkeep-app")
-            ?.shadowRoot?.querySelector("upkeep-chat");
+    const read = (
+      want?: (seen: {
+        sheet: string | null;
+        chat: string;
+        length: number;
+      }) => boolean,
+    ) =>
+      page.evaluate(
+        async (expected) => {
+          const current = () => {
+            const chat = document
+              .querySelector("upkeep-app")
+              ?.shadowRoot?.querySelector("upkeep-chat");
 
-          return {
-            sheet: new URL(location.href).searchParams.get("sheet"),
-            chat: `${chat?.getAttribute("data-coordinator") ?? ""}/${chat?.getAttribute("data-worker") ?? ""}`,
-            length: history.length,
+            return {
+              sheet: new URL(location.href).searchParams.get("sheet"),
+              chat: `${chat?.getAttribute("data-coordinator") ?? ""}/${chat?.getAttribute("data-worker") ?? ""}`,
+              length: history.length,
+            };
           };
-        };
 
-        for (let turn = 0; turn < 50; turn++) {
-          const seen = current();
+          for (let turn = 0; turn < 50; turn++) {
+            const seen = current();
 
-          if (
-            expected === null ||
-            (expected === "open" ? seen.sheet !== null : seen.sheet === null)
-          )
-            return seen;
+            if (
+              expected === null ||
+              (expected === "open" ? seen.sheet !== null : seen.sheet === null)
+            )
+              return seen;
 
-          await new Promise<void>((resolve) => {
-            const channel = new MessageChannel();
+            await new Promise<void>((resolve) => {
+              const channel = new MessageChannel();
 
-            channel.port1.onmessage = () => resolve();
-            channel.port2.postMessage(null);
-          });
-        }
+              channel.port1.onmessage = () => resolve();
+              channel.port2.postMessage(null);
+            });
+          }
 
-        return current();
-      }, want === undefined ? null : want({ sheet: "x", chat: "", length: 0 }) ? "open" : "closed");
+          return current();
+        },
+        want === undefined
+          ? null
+          : want({ sheet: "x", chat: "", length: 0 })
+            ? "open"
+            : "closed",
+      );
 
     const press = () =>
       page.evaluate(() => {
