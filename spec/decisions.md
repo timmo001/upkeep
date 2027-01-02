@@ -84,7 +84,7 @@ These choices were answered differently from the report's recommendation, or a D
 - Real-world tests (Tear) over mocked ones; the `testing` skill gets a slight update to say so. (interview)
 - A throwaway check becomes a permanent test only after asking him. (interview)
 - Big suites run occasionally from automations; test runs self-report to one place, so a recently run suite isn't run again. (interview)
-- A full suite counts as recently run for 24 hours at the same inputs, a fast one for the session, and a CI pass on the same commit counts. Failures are never skipped. (report)
+- A full suite counts as recently run for 24 hours at the same inputs, a fast one for the session, and a CI pass on the same commit counts for the checks its workflow is listed as running. Failures are never skipped. (report)
 
 ## One system: dashboard, Inbox, Decisions
 
