@@ -60,6 +60,7 @@ import { fileURLToPath } from "node:url";
 import { Connections } from "@upkeep/server/machines/Connections";
 import {
   io,
+  roomOn,
   type ServedOpenCode,
   type ServerLayer,
   serveOpenCode,
@@ -329,6 +330,8 @@ const open = async (ctx: { readonly seed: bigint }) => {
   const app: App = { ...partial, opencode };
 
   for (const machine of workers) await waitConnected(app, machine, true);
+
+  for (const machine of workers) await on(app, roomOn(machine));
 
   return app;
 };

@@ -6,6 +6,8 @@
  * process of its own over a real WebSocket.
  */
 import { BunHttpServer, BunServices } from "@effect/platform-bun";
+import type { MachineId } from "@upkeep/api/ids";
+import { Service as Machines } from "@upkeep/api/machines/Service";
 import * as GitHubConfig from "@upkeep/server/github/config";
 import { DashboardFiles } from "@upkeep/server/host/DashboardFiles";
 import * as Host from "@upkeep/server/host/Host";
@@ -187,6 +189,36 @@ export const io = <A, E>(
     FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner
   >,
 ) => Effect.runPromise(effect.pipe(Effect.provide(BunServices.layer)));
+
+/**
+ * Room on `machine` for every start a trial makes: a start counts against its
+ * machine for 30 seconds, and a named machine only takes one while it has room.
+ */
+export const roomOn = (machine: MachineId) =>
+  Effect.flatMap(Machines, (machines) =>
+    machines.setPlacement({
+      machine,
+      placement: {
+        lanes: 50,
+        takesRuns: true,
+        takesSessions: true,
+        herdrHome: false,
+      },
+    }),
+  );
+
+/**
+ * Removes a trial's folder, first making writable the read-only `.opencode` a
+ * run leaves in its worktree.
+ */
+export const removeTrial = (folder: string) =>
+  Effect.gen(function* () {
+    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+    const fs = yield* FileSystem.FileSystem;
+
+    yield* spawner.exitCode(ChildProcess.make("chmod", ["-R", "u+w", folder]));
+    yield* fs.remove(folder, { recursive: true });
+  });
 
 export const pause = (millis: number) =>
   new Promise<void>((resolve) => setTimeout(resolve, millis));

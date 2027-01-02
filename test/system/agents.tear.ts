@@ -43,6 +43,7 @@ import {
   CoordinatorId,
   type HeldId,
   MachineId,
+  RepoSlug,
   type SessionId,
   type WorkId,
 } from "@upkeep/api/ids";
@@ -81,6 +82,8 @@ import { RpcClient, RpcSerialization } from "effect/rpc";
 import { fileURLToPath } from "node:url";
 import {
   io,
+  removeTrial,
+  roomOn,
   type ServedOpenCode,
   type ServerLayer,
   serveOpenCode,
@@ -375,7 +378,11 @@ const startWorker = async (
         config,
         JSON.stringify({
           tools,
-          checkouts: { mirrors: `${dir}/git`, worktrees: `${dir}/worktrees` },
+          checkouts: {
+            mirrors: `${dir}/git`,
+            worktrees: `${dir}/worktrees`,
+            remote: `file://${app.folder}/origins/{repo}.git`,
+          },
         }),
       );
 
@@ -451,6 +458,14 @@ const open = async (ctx: { readonly seed: bigint }) => {
       yield* git(wiki, ["add", "-A"]);
       yield* git(wiki, ["commit", "--quiet", "-m", "Start"]);
       yield* git(wiki, ["push", "--quiet", "-u", "origin", "HEAD:main"]);
+      // The repository the failing automation is run for: any history will do
+      yield* git(undefined, [
+        "clone",
+        "--bare",
+        "--quiet",
+        remote,
+        `${made}/origins/timmo001/kestrel.git`,
+      ]);
 
       return made;
     }),
@@ -520,6 +535,8 @@ const open = async (ctx: { readonly seed: bigint }) => {
       ? true
       : undefined;
   });
+
+  for (const machine of workers) await on(app, roomOn(machine));
 
   await waitFor("worker-a's Inbox door", async () => {
     const doors = await on(
@@ -799,7 +816,10 @@ const agentStep = async (app: App): Promise<Reply> => {
     Effect.flatMap(Runs, (runs) =>
       runs.queue({
         automation: AutomationId.make("failing"),
-        fired: Fired.cases.ByHand.make({ by: "cli" }),
+        fired: Fired.cases.ByHand.make({
+          by: "cli",
+          repo: RepoSlug.make("timmo001/kestrel"),
+        }),
       }),
     ),
   );
@@ -839,11 +859,7 @@ const close = async (app: App) => {
 
   for (const { server } of app.opencode.values()) await server.stop(true);
 
-  await io(
-    Effect.flatMap(FileSystem.FileSystem, (fs) =>
-      fs.remove(app.folder, { recursive: true }),
-    ),
-  );
+  await io(removeTrial(app.folder));
 };
 
 const observe = async (app: App): Promise<Snap> => {
