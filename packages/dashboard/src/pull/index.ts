@@ -44,6 +44,8 @@ import { explainedFiles } from "../review/code.ts";
 import { unified, wholePage } from "../review/diff.ts";
 import { checkedOf, Sheet, valueOf } from "../search/sheet.ts";
 import { movingContext } from "../shell/moves.ts";
+import { named, namedStyles } from "../shell/mark-element.ts";
+import { markFor, marksContext } from "../shell/marks.ts";
 import type { Remote } from "../shell/remote.ts";
 import { pullStyles } from "./styles.ts";
 import {
@@ -125,7 +127,7 @@ export class Pull extends Sheet {
     failure: { state: true },
   };
 
-  static override readonly styles = pullStyles;
+  static override readonly styles = [pullStyles, namedStyles];
 
   declare held: HeldId;
   declare private read: Read | "loading" | "failed";
@@ -143,6 +145,10 @@ export class Pull extends Sheet {
   private pressed: string | undefined;
   declare private failure: string | undefined;
 
+  private readonly marks = new ContextConsumer(this, {
+    context: marksContext,
+    subscribe: true,
+  });
   private readonly moving = new ContextConsumer(this, {
     context: movingContext,
     subscribe: true,
@@ -456,7 +462,16 @@ export class Pull extends Sheet {
             ? nothing
             : html`<gw-chip size="xs" tone="warning">Asked again</gw-chip>`
         }
-        <span>${this.names.get(item.coordinator) ?? item.coordinator}</span>
+        <span
+          >${named(
+            markFor(
+              this.marks.value,
+              item.coordinator,
+              this.names.get(item.coordinator) ?? item.coordinator,
+            ),
+            this.names.get(item.coordinator) ?? item.coordinator,
+          )}</span
+        >
         ${machine === undefined ? nothing : html`<span>${machine}</span>`}
       </p>
       <h2 tabindex="-1" data-heading>${title}</h2>
@@ -464,9 +479,14 @@ export class Pull extends Sheet {
     </header>`;
   }
 
+  private repoNamed(repo: string) {
+    return named(markFor(this.marks.value, repo, repo), repo);
+  }
+
   private headFacts(card: PullCard) {
     return html`<span
-        ><strong>${card.repo}</strong> into <code>${card.base}</code></span
+        ><strong>${this.repoNamed(card.repo)}</strong> into
+        <code>${card.base}</code></span
       >${
         // An edit's head isn't known when GitHub couldn't be read
         card.branch === ""
@@ -1257,7 +1277,8 @@ export class Pull extends Sheet {
         card,
         card.title,
         html`<span
-          ><strong>${card.repo}</strong> into <code>${card.base}</code></span
+          ><strong>${this.repoNamed(card.repo)}</strong> into
+          <code>${card.base}</code></span
         >`,
       )}
       ${

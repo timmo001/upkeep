@@ -136,6 +136,8 @@ import {
 import "../diff/index.ts";
 import { type Choices, choicesFor, generalOnly, send } from "./ask.ts";
 import { homeContext } from "../shell/home.ts";
+import { named, namedStyles } from "../shell/mark-element.ts";
+import { markFor, marksContext } from "../shell/marks.ts";
 import { defaultAsk, messageOf } from "./brief.ts";
 import {
   commentOn,
@@ -408,6 +410,7 @@ export class UpkeepPullRequests extends LitElement {
     rowStyles,
     detailStyles,
     shepherdStyles,
+    namedStyles,
     css`
       :host {
         --gw-section-gap: 0;
@@ -537,6 +540,11 @@ export class UpkeepPullRequests extends LitElement {
       return row === null || row.closest("gw-section[collapsed]") === null;
     },
     decode: (raw) => (raw === null || raw === "" ? undefined : raw),
+  });
+
+  private readonly marks = new ContextConsumer(this, {
+    context: marksContext,
+    subscribe: true,
   });
 
   /** Read as Ask coordinator opens, for the order it offers them in. */
@@ -2021,7 +2029,13 @@ export class UpkeepPullRequests extends LitElement {
 
     return html`<span
       >${kindName[item.kind]} ·
-      <strong title=${item.repo} aria-hidden="true">${short}</strong
+      <strong title=${item.repo} aria-hidden="true"
+        >${
+          // Filtered to one repository, every row would have the same mark
+          this.repo === undefined
+            ? named(markFor(this.marks.value, item.repo, short), short)
+            : short
+        }</strong
       ><span class="visually-hidden">${item.repo}</span> ${number}</span
     >`;
   }
