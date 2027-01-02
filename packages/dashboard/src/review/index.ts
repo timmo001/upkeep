@@ -74,6 +74,8 @@ import { movingContext } from "../shell/moves.ts";
 import { storedToken, tokenKey } from "../shell/token.ts";
 import { Picked, within } from "../shell/picked.ts";
 import type { Remote } from "../shell/remote.ts";
+import { withMark } from "../shell/mark-element.ts";
+import { markFor, marksContext } from "../shell/marks.ts";
 import "../shell/split.ts";
 import "../pull/index.ts";
 import { memoised } from "../live/support.ts";
@@ -631,6 +633,10 @@ export class Review extends Sheet implements AnswerHost {
     });
   }
 
+  private readonly marks = new ContextConsumer(this, {
+    context: marksContext,
+    subscribe: true,
+  });
   private readonly moving = new ContextConsumer(this, {
     context: movingContext,
     subscribe: true,
@@ -1068,7 +1074,7 @@ export class Review extends Sheet implements AnswerHost {
         <dd>${proposal.why}</dd>
         <dt>By</dt>
         <dd>
-          ${this.nameOf(proposal.by.coordinator)} · ${proposal.kind}
+          ${this.marked(proposal.by.coordinator)} · ${proposal.kind}
           ${
             value === undefined
               ? nothing
@@ -1108,6 +1114,13 @@ export class Review extends Sheet implements AnswerHost {
     if (read?.kind === "found") return "Replaces the whole page";
 
     return read?.kind === "missing" ? "New page" : "A whole page";
+  }
+
+  private marked(id: CoordinatorId) {
+    return withMark(
+      markFor(this.marks.value, id, this.nameOf(id)),
+      this.nameOf(id),
+    );
   }
 
   private nameOf(id: CoordinatorId) {
@@ -1682,7 +1695,7 @@ export class Review extends Sheet implements AnswerHost {
     return html`<div class="top" data-top>
       <div class="heading">
         <span class="who"
-          >${this.nameOf(item.coordinator)} · ${labelOf(item)} ·
+          >${this.marked(item.coordinator)} · ${labelOf(item)} ·
           ${ageText(Date.now(), DateTime.toEpochMillis(item.createdAt))}</span
         >
         <h3 data-title tabindex="-1">
@@ -1904,7 +1917,13 @@ export class Review extends Sheet implements AnswerHost {
       ${changeSummary(
         item,
         detail,
-        this.nameOf(item.coordinator),
+        {
+          coordinator: this.marked(item.coordinator),
+          repo: withMark(
+            markFor(this.marks.value, detail.repo, detail.repo),
+            detail.repo,
+          ),
+        },
         (link) =>
           followLink(
             link,

@@ -4107,6 +4107,7 @@ export class UpkeepPullRequests extends LitElement {
               (each) => ({
                 value: each.id,
                 label: each.name,
+                mark: markFor(this.marks.value, each.id, each.name),
                 ...(each.id === this.asking?.choices?.suggested && {
                   description: "Suggested",
                 }),

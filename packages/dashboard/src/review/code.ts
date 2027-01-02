@@ -133,17 +133,23 @@ const rebaseFacts = (
     }`;
 };
 
+/** The coordinator and repository as the sheet draws them, with their marks. */
+interface Who {
+  readonly coordinator: unknown;
+  readonly repo: unknown;
+}
+
 /** Who made the change and where it lands, for the facts at the top. */
 const facts = (
   item: Held,
   detail: ReviewDetail,
-  coordinator: string,
+  who: Who,
   follow: (link: Link) => void,
   names: Names,
 ) =>
   html`<gw-facts data-facts>
     <dt>Repository</dt>
-    <dd>${detail.repo}</dd>
+    <dd>${who.repo}</dd>
     <dt>Lands on</dt>
     <dd>
       <code>${detail.branch}</code>,
@@ -187,7 +193,7 @@ const facts = (
     </dd>
     <dt>From</dt>
     <dd>
-      ${coordinator}${
+      ${who.coordinator}${
         detail.machine === undefined
           ? nothing
           : html` · kept on ${names.get(detail.machine) ?? detail.machine}`
@@ -309,7 +315,7 @@ const notes = (detail: ReviewDetail) =>
 export const changeSummary = (
   item: Held,
   detail: ReviewDetail,
-  coordinator: string,
+  who: Who,
   follow: (link: Link) => void,
   names: Names,
 ) =>
@@ -328,7 +334,7 @@ export const changeSummary = (
           >`
     }
     ${detail.heldBecause === undefined ? nothing : notes(detail)}
-    ${facts(item, detail, coordinator, follow, names)}
+    ${facts(item, detail, who, follow, names)}
     <gw-markdown .content=${detail.agentSummary ?? item.summary}></gw-markdown>
     ${detail.heldBecause === undefined ? notes(detail) : nothing}
     ${

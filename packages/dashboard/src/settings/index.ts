@@ -146,6 +146,7 @@ import type { Remote } from "../shell/remote.ts";
 import { ContextConsumer } from "@lit/context";
 import { inOrder } from "../shell/order.ts";
 import { homeContext } from "../shell/home.ts";
+import { markFor, marksContext } from "../shell/marks.ts";
 import { splitNarrowQuery } from "../shell/split.ts";
 import { serverVersion } from "../shell/version.ts";
 import "../sessions/rename.ts";
@@ -973,6 +974,10 @@ export class SettingsSheet extends Sheet implements Guard {
   private marking: ReturnType<typeof setTimeout> | undefined;
 
   /** `coordinators` is kept in the page's order, which everything here lists them in. */
+  private readonly marks = new ContextConsumer(this, {
+    context: marksContext,
+    subscribe: true,
+  });
   private readonly homeCoordinator = new ContextConsumer(this, {
     context: homeContext,
     subscribe: true,
@@ -1514,7 +1519,11 @@ export class SettingsSheet extends Sheet implements Guard {
       .value=${picked}
       .options=${[
         { value: "", label: "General" },
-        ...others.map((found) => ({ value: found.id, label: found.name })),
+        ...others.map((found) => ({
+          value: found.id,
+          label: found.name,
+          mark: markFor(this.marks.value, found.id, found.name),
+        })),
         // A retired one stays listed, so it can be seen and changed
         ...(picked === "" || others.some((found) => found.id === picked)
           ? []
@@ -2441,7 +2450,11 @@ export class SettingsSheet extends Sheet implements Guard {
             .value=${this.repoToAdd}
             .options=${[
               { value: "", label: "Choose a repository" },
-              ...addable.map((slug) => ({ value: slug, label: slug })),
+              ...addable.map((slug) => ({
+                value: slug,
+                label: slug,
+                mark: markFor(this.marks.value, slug, slug),
+              })),
             ]}
             @change=${(event: Event) => {
               this.repoToAdd = valueOf(event);
@@ -2896,6 +2909,7 @@ export class SettingsSheet extends Sheet implements Guard {
             label: this.coordinatorChanged(found)
               ? `${found.name} (unsaved)`
               : found.name,
+            mark: markFor(this.marks.value, found.id, found.name),
           }))}
           @change=${(event: Event) => {
             this.coordinator = this.coordinators.find(

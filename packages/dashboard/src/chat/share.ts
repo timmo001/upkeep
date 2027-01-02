@@ -7,6 +7,7 @@
 import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-dialog.ts";
 import "@timmo001/groundwork-ui/define/gw-option-list.ts";
+import { ContextConsumer } from "@lit/context";
 import { GwDialog } from "@timmo001/groundwork-ui/gw-dialog.ts";
 import type {
   GwOptionList,
@@ -16,6 +17,7 @@ import type { SharedFile } from "@timmo001/groundwork-mobile/bridge";
 import type { Coordinator } from "@upkeep/api/coordinators/Schema";
 import { css, html, LitElement, nothing } from "lit";
 import { createRef, ref } from "lit/directives/ref.js";
+import { markFor, marksContext } from "../shell/marks.ts";
 import { sizeLabel } from "./attachments.ts";
 
 interface Asking {
@@ -69,6 +71,10 @@ export class ShareDialog extends LitElement {
 
   declare private asking: Asking | undefined;
 
+  private readonly marks = new ContextConsumer(this, {
+    context: marksContext,
+    subscribe: true,
+  });
   private readonly dialog = createRef<GwDialog>();
   private readonly list = createRef<GwOptionList>();
   private answer: ((picked: Coordinator | undefined) => void) | undefined;
@@ -148,7 +154,10 @@ export class ShareDialog extends LitElement {
         label="Coordinators"
         search
         .value=${coordinators[0]?.id}
-        .options=${coordinators.map(optionOf)}
+        .options=${coordinators.map((each) => ({
+          ...optionOf(each),
+          mark: markFor(this.marks.value, each.id, each.name),
+        }))}
         ${ref(this.list)}
         @pick=${this.onPick}
       ></gw-option-list>
