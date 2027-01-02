@@ -334,6 +334,7 @@ const call = async (app: App, a: Act) => {
 
       if (Result.isSuccess(exit.value)) {
         const { id, from } = exit.value.success;
+
         // One that was away at any point of the call may not have been asked
         const there =
           !away.has(from) && app.drops.get(from) === drops.get(from);
