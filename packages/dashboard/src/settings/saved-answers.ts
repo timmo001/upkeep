@@ -3,6 +3,7 @@
  * requests the user has given, each with Remove. It reads for itself, so it's
  * right after one is saved, used or removed anywhere.
  */
+import { ContextConsumer } from "@lit/context";
 import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-expansion.ts";
 import "@timmo001/groundwork-ui/define/gw-skeleton.ts";
@@ -14,6 +15,8 @@ import { css, html, nothing, type PropertyValues } from "lit";
 import { repeat } from "lit/directives/repeat.js";
 import { spans } from "../permission/details.ts";
 import { Sheet } from "../search/sheet.ts";
+import { withMark } from "../shell/mark-element.ts";
+import { markFor, marksContext } from "../shell/marks.ts";
 import type { Remote } from "../shell/remote.ts";
 
 /** What the page asks before doing it, in the dialog Revoke uses. */
@@ -136,6 +139,11 @@ export class SavedAnswers extends Sheet {
   declare private failed: boolean | undefined;
   private slide: (() => void) | undefined;
 
+  private readonly marks = new ContextConsumer(this, {
+    context: marksContext,
+    subscribe: true,
+  });
+
   protected override opened(remote: Remote) {
     this.calls.run(
       remote,
@@ -235,6 +243,15 @@ export class SavedAnswers extends Sheet {
     this.slide = undefined;
   }
 
+  /** A group's heading, with a mark only when it names exactly one repository. */
+  private headed(heading: string, answers: ReadonlyArray<StandingAnswer>) {
+    const repos = answers[0]?.repos;
+
+    return repos?.length === 1 && repos[0] === heading
+      ? withMark(markFor(this.marks.value, heading, heading), heading)
+      : heading;
+  }
+
   override render() {
     if (this.answers === undefined)
       return html`<gw-skeleton-lines
@@ -259,7 +276,9 @@ export class SavedAnswers extends Sheet {
             // One group needs no heading: its labels say what it covers
             html`${
               groups.length > 1
-                ? html`<li role="presentation"><h3>${heading}</h3></li>`
+                ? html`<li role="presentation">
+                    <h3>${this.headed(heading, answers)}</h3>
+                  </li>`
                 : nothing
             }
             ${repeat(

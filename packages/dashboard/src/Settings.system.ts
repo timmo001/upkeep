@@ -1224,7 +1224,8 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
 
           return {
             headings: [...list.querySelectorAll("h3")].map(
-              (each) => each.textContent?.trim() ?? "",
+              // A mark beside a name is joined to it by a word joiner
+              (each) => each.textContent?.replaceAll("\u2060", "").trim() ?? "",
             ),
             rows: rows.map((each) => each.getAttribute("data-standing") ?? ""),
             failed:
