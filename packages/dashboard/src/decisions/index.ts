@@ -524,7 +524,6 @@ export class Decisions extends Sheet implements AnswerHost {
     mark: "upkeepDecisionFromList",
     widthKey: "upkeep.decisions.list.width",
     row: (id) => this.rowOf(id),
-    list: () => within(this, ".items"),
     enter: () => this.answerFor(),
     changed: (id) => {
       if (id !== this.closed?.id) this.closed = undefined;

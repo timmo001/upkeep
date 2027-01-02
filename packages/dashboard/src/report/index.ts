@@ -267,7 +267,6 @@ export class ReportSheet extends LitElement {
     mark: "upkeepReportFromList",
     widthKey: "upkeep.report.list.width",
     row: (id) => this.rowOf(id),
-    list: () => within(this, ".rows"),
     enter: () => within(this, "[data-action=back]"),
   });
 

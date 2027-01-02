@@ -479,7 +479,6 @@ export class AutomationsSheet extends LitElement {
 
   /** The row to put the focus back on once its detail closes, and the list's scroll to restore. */
   private returnTo: string | undefined;
-  private listScroll = 0;
   private focusBack = false;
   /** The automation whose editor a row's menu asked for, to bring into view once it's drawn. */
   private reveal: AutomationId | undefined;
@@ -833,11 +832,7 @@ export class AutomationsSheet extends LitElement {
   /** What picking or leaving an automation shows: on a narrow screen the list and its detail swap as pages. */
   private show(id: AutomationId | undefined) {
     if (this.narrow) {
-      if (id === undefined) {
-        this.returnTo = this.selected;
-      } else {
-        this.listScroll = this.scroller()?.scrollTop ?? this.listScroll;
-      }
+      if (id === undefined) this.returnTo = this.selected;
 
       // Coming from the list, the layout says when the page can take the focus
       this.focusBack = id !== undefined && this.selected !== undefined;
@@ -855,7 +850,7 @@ export class AutomationsSheet extends LitElement {
     this.back();
   };
 
-  /** The layout is about to move the focus: the chevron on the way in, the row on the way back. */
+  /** The layout is about to move the focus: on the way back it goes to the row. */
   private readonly onBeforeFocus = (
     event: CustomEvent<{ readonly page: "list" | "detail" }>,
   ) => {
@@ -868,11 +863,7 @@ export class AutomationsSheet extends LitElement {
       if (!layout.paged) event.preventDefault();
 
       // After the layout has put the page in view, at its top
-      queueMicrotask(() => {
-        if (layout.paged) this.found("[data-back]")?.focus();
-
-        this.revealEditor();
-      });
+      queueMicrotask(() => this.revealEditor());
 
       return;
     }
@@ -883,7 +874,7 @@ export class AutomationsSheet extends LitElement {
 
     event.preventDefault();
     this.returnTo = undefined;
-    void this.returnFocus(id, layout.paged ? this.listScroll : undefined);
+    void this.tableRowsOf.returnFocus(id, undefined);
   };
 
   private revealEditor() {
@@ -1575,6 +1566,7 @@ export class AutomationsSheet extends LitElement {
                 title="Back to the automations"
                 icon=${phCaretLeft}
                 data-back
+                autofocus
                 @click=${() => this.back()}
                 >Back to the automations</gw-button
               >`
@@ -1829,15 +1821,6 @@ export class AutomationsSheet extends LitElement {
 
   private history(id: AutomationId) {
     this.open.value?.open({ area: "log", params: { automation: id } });
-  }
-
-  /** The focus back on a row once the table has drawn, at the scroll the list had. */
-  private returnFocus(id: string, scroll: number | undefined) {
-    return this.tableRowsOf.returnFocus(id, scroll);
-  }
-
-  private scroller() {
-    return this.tableRowsOf.scroller();
   }
 
   private filter(patch: Partial<Filters>) {

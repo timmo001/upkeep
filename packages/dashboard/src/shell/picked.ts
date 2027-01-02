@@ -31,8 +31,6 @@ export interface PickedOptions {
   readonly widthKey: string;
   /** A row of the list, for the focus to return to. */
   readonly row: (id: string) => HTMLElement | null | undefined;
-  /** What scrolls in the list, to put it back where it was. */
-  readonly list: () => HTMLElement | null | undefined;
   /** Where the focus goes as a page opens on a narrow screen: the page's own answer, else its Back chevron. */
   readonly enter: () =>
     HTMLElement | null | undefined | Promise<HTMLElement | null | undefined>;
@@ -53,7 +51,6 @@ export class Picked implements ReactiveController {
   private chosen: string | undefined;
   private isNarrow: boolean;
   private returnTo: string | undefined;
-  private listScroll = 0;
   private entering = false;
   /** Whether the one picked was picked for the page (`select`), not by the user. */
   private automatic = false;
@@ -157,11 +154,6 @@ export class Picked implements ReactiveController {
 
     event.preventDefault();
 
-    const scroller = this.options.list();
-
-    if (scroller !== null && scroller !== undefined)
-      scroller.scrollTop = this.listScroll;
-
     this.options.row(id)?.focus({ preventScroll: true });
     this.returnTo = undefined;
   };
@@ -207,7 +199,6 @@ export class Picked implements ReactiveController {
 
     if (this.isNarrow) {
       if (id === undefined) this.returnTo = this.chosen;
-      else this.listScroll = this.options.list()?.scrollTop ?? this.listScroll;
 
       // Coming from the list, the layout says when the page can take the focus
       this.entering = id !== undefined && this.chosen !== undefined;

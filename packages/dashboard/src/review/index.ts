@@ -604,7 +604,6 @@ export class Review extends Sheet implements AnswerHost {
     mark: "upkeepReviewFromList",
     widthKey: "upkeep.review.list.width",
     row: (id) => this.proposalRow(id),
-    list: () => within(this, "[data-list]"),
     enter: () => within(this, "[data-back]"),
   });
 

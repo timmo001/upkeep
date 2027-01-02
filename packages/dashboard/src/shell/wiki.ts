@@ -229,7 +229,6 @@ export class WikiSheet extends LitElement {
     mark: "upkeepWikiFromList",
     widthKey: "upkeep.wiki.list.width",
     row: (path) => this.rowOf(path),
-    list: () => within(this, ".rows"),
     enter: () => within(this, "[data-back]"),
   });
 

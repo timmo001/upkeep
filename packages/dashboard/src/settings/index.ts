@@ -965,9 +965,8 @@ export class SettingsSheet extends Sheet implements Guard {
   private readonly renamer = createRef<RenameDialog>();
   private readonly recommender = createRef<GwDialog>();
 
-  /** The row to put the focus back on once the list is shown again, and the list's scroll to restore. */
+  /** The row to put the focus back on once the list is shown again. */
   private returnTo: string | undefined;
-  private listScroll = 0;
   private focusBack = false;
   /** The target of the jump that was last read, so a jump is read once. */
   private seenTarget: unknown;
@@ -4027,7 +4026,6 @@ export class SettingsSheet extends Sheet implements Guard {
 
     if (this.narrow) {
       if (id === undefined) this.returnTo = this.section;
-      else this.listScroll = this.found(".rows")?.scrollTop ?? this.listScroll;
 
       // Coming from the list, the layout says when the page can take the focus
       this.focusBack = id !== undefined && this.section !== undefined;
@@ -4078,10 +4076,6 @@ export class SettingsSheet extends Sheet implements Guard {
     if (id === undefined) return;
 
     event.preventDefault();
-
-    const rows = this.found(".rows");
-
-    if (rows !== undefined) rows.scrollTop = this.listScroll;
 
     this.cursor = id;
     this.found(`.rows > [data-key="${id}"]`)?.focus();
