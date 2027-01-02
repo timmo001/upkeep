@@ -16,9 +16,9 @@
  * its row focused, that a permission offers the server's answers in its
  * order with Deny set apart, that a sign-in that isn't the user's can't press
  * a lasting answer, one on a card an older server left included (looked at
- * first in every run), and that its card says why, that picking a lasting
- * answer sends nothing until its button is pressed and another request on the
- * card starts at Allow once again, that a
+ * first in every run), and that its card says why, that a permission's list
+ * sends what's pressed and nothing while arrows move through it, with nothing
+ * picked on another request, that a
  * coordinator's request shows in its session's own view on a phone and isn't
  * marked Urgent until it's passed on,
  * that a chip says what an item is, that the
@@ -603,9 +603,9 @@ const ViewSchema = Schema.Struct({
   probe: Schema.NullOr(
     Schema.Struct({
       first: Schema.String,
+      arrowed: Schema.Number,
       picked: Schema.String,
-      quiet: Schema.Number,
-      pressed: Schema.NullOr(Schema.String),
+      pressed: Schema.Array(Schema.String),
       next: Schema.String,
       changed: Schema.String,
     }),
@@ -937,7 +937,7 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
 
           return [
             ...(detailHost?.shadowRoot?.querySelectorAll(
-              "[data-answer], [data-allow], [data-answer-submit]",
+              "[data-answer], [data-answer-submit]",
             ) ?? []),
             ...[
               ...(detailHost?.shadowRoot?.querySelectorAll("gw-choice-group") ??
@@ -1191,29 +1191,52 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
         { selector, held, value },
       );
 
-    // A card's answer is a button, or a choice in its list that its button then sends
-    const allowing = (answer: string) =>
-      `[data-answer="${answer}"], [data-allow="${answer}"]`;
-
-    const pickAllowance = (path: ReadonlyArray<string>, answer: string) =>
+    // A card's answer is a button, or a choice in its list, which sends as it's pressed. On its page, the press is noted as answering the item
+    const pressAnswer = (
+      path: ReadonlyArray<string>,
+      answer: string,
+      answered: string | null = null,
+    ) =>
       page.evaluate(
-        async ({ path, answer }) => {
+        ({ path, answer, answered }) => {
           let root: ShadowRoot | Document | null | undefined = document;
 
           for (const step of path) root = root?.querySelector(step)?.shadowRoot;
 
-          const radio = [
-            ...(root
-              ?.querySelector("gw-choice-group[data-allowances]")
-              ?.shadowRoot?.querySelectorAll("input") ?? []),
-          ].find((each) => each.value === answer);
+          const target =
+            root?.querySelector(`[data-answer="${answer}"]`) ??
+            [
+              ...(root
+                ?.querySelector("gw-choice-group[data-allowances]")
+                ?.shadowRoot?.querySelectorAll("input") ?? []),
+            ].find((each) => each.value === answer);
 
-          if (radio === undefined || radio.disabled) return;
+          if (
+            !(target instanceof HTMLElement) ||
+            target.hasAttribute("disabled")
+          )
+            return;
 
-          radio.click();
-          await new Promise(requestAnimationFrame);
+          if (answered !== null) {
+            // A person's press leaves the focus on what was pressed
+            target.focus();
+
+            const within = target.getRootNode();
+
+            if (
+              within instanceof ShadowRoot &&
+              within.activeElement === target &&
+              document.body.dataset["pending"] === undefined
+            )
+              document.body.dataset["pending"] = JSON.stringify({
+                kind: "answered",
+                id: answered,
+              });
+          }
+
+          target.click();
         },
-        { path, answer },
+        { path, answer, answered },
       );
 
     // What the last press left to read applies to the next look only
@@ -1591,9 +1614,11 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
 
         return press("[data-answer-submit]", action.held);
       case "answer":
-        await pickAllowance(cardOn("answer", action.held), action.answer);
-
-        return press(allowing(action.answer), action.held);
+        return pressAnswer(
+          cardOn("answer", action.held),
+          action.answer,
+          action.held,
+        );
       case "probe":
         // The seeded sign-in can't give a lasting answer, so one that can is stood in, and each answer is stopped before it's sent
         return page.evaluate(async (held) => {
@@ -1647,17 +1672,26 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
               }),
             });
 
-          const button = () =>
-            card.querySelector("[data-allow]")?.getAttribute("data-allow") ??
-            "";
+          const radios = () => [
+            ...(card
+              .querySelector("gw-choice-group")
+              ?.shadowRoot?.querySelectorAll("input") ?? []),
+          ];
+
+          const checked = () =>
+            radios().find((each) => each.checked)?.value ?? "";
 
           // The widest lasting answer is the last one
-          const lasting = () =>
-            [
-              ...(card
-                .querySelector("gw-choice-group")
-                ?.shadowRoot?.querySelectorAll("input") ?? []),
-            ].at(-1);
+          const lasting = () => radios().at(-1);
+
+          const key = (type: "keydown" | "keyup", name: string) =>
+            lasting()?.dispatchEvent(
+              new KeyboardEvent(type, {
+                key: name,
+                bubbles: true,
+                composed: true,
+              }),
+            );
 
           Object.assign(host, {
             held: { value: { signIn: { name: "probe", approves: true } } },
@@ -1666,38 +1700,36 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
           host.addEventListener("answer", listen, true);
           await redraw();
 
-          const first = button();
+          const first = checked();
 
+          // A browser clicks the radio an arrow moves to, between the key's two events
+          key("keydown", "ArrowUp");
+          lasting()?.click();
+          key("keyup", "ArrowUp");
+          await redraw();
+
+          const arrowed = sent.length;
+          const picked = checked();
+
+          // Enter sends what the arrows reached, and a press sends at once
+          key("keydown", "Enter");
           lasting()?.click();
           await redraw();
-          lasting()?.dispatchEvent(
-            new KeyboardEvent("keydown", {
-              key: "Enter",
-              bubbles: true,
-              composed: true,
-            }),
-          );
 
-          const quiet = sent.length;
-          const picked = button();
-          const send = card.querySelector("[data-allow]");
-
-          if (send instanceof HTMLElement) send.click();
-
-          const pressed = sent.at(-1) ?? null;
+          const pressed = [...sent];
 
           // Another request on the same card, then the same one with other choices
           show(`${entry.item.id}_next`, "Deny");
           await redraw();
 
-          const next = button();
+          const next = checked();
 
           lasting()?.click();
           await redraw();
           show(`${entry.item.id}_next`, "Refuse");
           await redraw();
 
-          const changed = button();
+          const changed = checked();
 
           host.removeEventListener("answer", listen, true);
           Object.assign(host, { held: was, entry });
@@ -1705,8 +1737,8 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
 
           document.body.dataset["probe"] = JSON.stringify({
             first,
+            arrowed,
             picked,
-            quiet,
             pressed,
             next,
             changed,
@@ -1736,29 +1768,8 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
           ? choose("gw-context-menu", action.held, "send")
           : press(sendButtons[action.step], action.held);
       case "pinned":
-      case "needs": {
-        const path = cardOn(action.kind, action.held);
-
-        await pickAllowance(path, action.answer);
-
-        return page.evaluate(
-          ({ path, selector }) => {
-            let root: ShadowRoot | Document | null | undefined = document;
-
-            for (const step of path)
-              root = root?.querySelector(step)?.shadowRoot;
-
-            const target = root?.querySelector(selector);
-
-            if (
-              target instanceof HTMLElement &&
-              !target.hasAttribute("disabled")
-            )
-              target.click();
-          },
-          { path, selector: allowing(action.answer) },
-        );
-      }
+      case "needs":
+        return pressAnswer(cardOn(action.kind, action.held), action.answer);
     }
   },
   choices: (w, _snap, view) => {
@@ -2055,21 +2066,22 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
     if (view.probe !== null) {
       const probe = view.probe;
 
-      expect(probe.first, "a-permission's-list-starts-at-allow-once").toEqual(
-        "allow-once",
-      );
       expect(
-        probe.picked === "allow-once",
-        "a-lasting-answer-can-be-picked",
-      ).toEqual(false);
-      expect(probe.quiet, "picking-a-lasting-answer-sends-nothing").toEqual(0);
-      expect(probe.pressed, "its-button-sends-what's-picked").toEqual(
-        sends(probe.picked),
+        probe.first,
+        "a-permission's-list-starts-with-nothing-picked",
+      ).toEqual("");
+      expect(probe.arrowed, "arrows-through-the-list-send-nothing").toEqual(0);
+      expect(probe.picked === "", "arrows-move-through-the-list").toEqual(
+        false,
       );
+      expect(probe.pressed, "enter-and-a-press-each-send-at-once").toEqual([
+        sends(probe.picked),
+        sends(probe.picked),
+      ]);
       expect(
         [probe.next, probe.changed],
-        "another-request-or-changed-choices-start-at-allow-once-again",
-      ).toEqual(["allow-once", "allow-once"]);
+        "another-request-or-changed-choices-have-nothing-picked",
+      ).toEqual(["", ""]);
     }
 
     for (const row of view.rows)

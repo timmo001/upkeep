@@ -13,8 +13,8 @@
  * A permission is a different kind of answer, so it is always open: it is
  * pinned over the chat to be answered at once, and folding it would hide the
  * command it asks about. Where there is more to allow than once, every answer
- * that allows is a `gw-choice-group` starting at Allow once, with a button
- * that sends the picked one, and Deny set apart. An item with no choices has a
+ * that allows is a `gw-choice-group` with nothing picked, where pressing one
+ * sends it, and Deny set apart. An item with no choices has a
  * field to answer in only when it asks a question, else Open for where its
  * data points and Dismiss. Send to Inbox is in the overflow menu once it is
  * open, and shows what it would send before it sends. An item with something
@@ -44,6 +44,7 @@ import {
 } from "@upkeep/api/held/Schema";
 import { css, html, LitElement, nothing } from "lit";
 import { guard } from "lit/directives/guard.js";
+import { live } from "lit/directives/live.js";
 import { ContextConsumer } from "@lit/context";
 import { generalCoordinator } from "@upkeep/api/coordinators/Schema";
 import type { CoordinatorId } from "@upkeep/api/ids";
@@ -58,8 +59,9 @@ import {
   allowances,
   barredFrom,
   hasLasting,
+  denyAnswer,
   permissionAnswers,
-  pickedAnswers,
+  type Allowance,
 } from "./actions.ts";
 import type { Sending } from "./answers.ts";
 import { type HeldAction, heldActions } from "./menu.ts";
@@ -323,8 +325,8 @@ export class HeldCard extends LitElement {
       -webkit-touch-callout: none;
     }
 
-    /* The answers and Deny stay in reach when their row would be out of view.
-       Only they: the list of what to allow scrolls with the card. */
+    /* The buttons, Deny among them, stay in reach when their row would be out
+       of view. Only they: the list of what to allow scrolls with the card. */
     :host([data-permission]) .answers.foot {
       position: sticky;
       inset-block-end: var(--upkeep-held-sticky-end, 0px);
@@ -430,10 +432,12 @@ export class HeldCard extends LitElement {
   declare draft: string;
   declare sending: Sending | undefined;
   declare sent: Held["sent"] | undefined;
-  /** The choice he selected; unset, a permission's Allow once or a decision's recommended one is. */
+  /** The choice he selected; unset, a decision's recommended one is, and nothing in a permission's list. */
   declare private picked: string | undefined;
   /** The permission request and choices `picked` is for. */
   private pickedFor: string | undefined;
+  /** An arrow key is down in a permission's list: it checks the choices it moves through, which mustn't send one. */
+  private arrowing = false;
   /** The answer last pressed here, which shows it's working while `busy`. */
   private pressed: string | undefined;
 
@@ -456,7 +460,7 @@ export class HeldCard extends LitElement {
 
     this.toggleAttribute("data-permission", held?.kind === "permission");
 
-    // A permission's pick is for one request and its choices: any other starts at Allow once
+    // A permission's pick is for one request and its choices: any other starts with none
     const pickedFor =
       held?.kind === "permission"
         ? JSON.stringify([held.id, held.choices])
@@ -465,6 +469,10 @@ export class HeldCard extends LitElement {
     if (pickedFor !== this.pickedFor) this.picked = undefined;
 
     this.pickedFor = pickedFor;
+
+    // An answer that didn't go leaves nothing looking answered
+    if (pickedFor !== undefined && changed.has("busy") && !this.busy)
+      this.picked = undefined;
 
     if (changed.has("expanded")) this.heightWas = this.offsetHeight;
   }
@@ -580,10 +588,6 @@ export class HeldCard extends LitElement {
     // Only Allow once beside Deny needs no list
     const many = offered.length > 1;
 
-    const picked =
-      offered.find((each) => each.value === this.picked && !each.disabled) ??
-      offered[0];
-
     const noLasting =
       item.permission?.noLasting === undefined
         ? nothing
@@ -629,37 +633,71 @@ export class HeldCard extends LitElement {
       ${warning}
       ${
         many
-          ? html`<div class="answers">
-                <gw-choice-group
-                  data-allowances
-                  label="What to allow"
-                  label-hidden
-                  .options=${guard([JSON.stringify(offered)], () => offered)}
-                  .value=${picked?.value ?? ""}
-                  @change=${(event: Event) => this.pick(event, picked?.value)}
-                ></gw-choice-group>
-              </div>
-              ${noLasting} ${afterwards(item)}
-              ${
-                item.choices.some((choice) => coversEveryMachine(choice.id))
-                  ? html`<p class="scope">
-                      ${before}<a href="/?sheet=settings&section=answers"
-                        >Settings</a
-                      >${after}
-                    </p>`
-                  : nothing
-              }`
+          ? html`${this.allowList(offered)} ${noLasting} ${afterwards(item)}
+            ${
+              item.choices.some((choice) => coversEveryMachine(choice.id))
+                ? html`<p class="scope">
+                    ${before}<a href="/?sheet=settings&section=answers"
+                      >Settings</a
+                    >${after}
+                  </p>`
+                : nothing
+            }`
           : nothing
       }
       <gw-row class="answers foot">
-        ${
-          many && picked !== undefined
-            ? pickedAnswers(item, picked, host)
-            : permissionAnswers(item, host)
-        }
+        ${many ? denyAnswer(item, host) : permissionAnswers(item, host)}
         ${this.overflow()}
       </gw-row>
       ${many ? nothing : noLasting}
+    </div>`;
+  }
+
+  /**
+   * Every answer that allows, each sent as it's pressed: a click or tap, or
+   * Space or Enter on it. Arrows only move through them.
+   */
+  private allowList(offered: ReadonlyArray<Allowance>) {
+    return html`<div
+      class="answers"
+      @keydown=${(event: KeyboardEvent) => {
+        this.arrowing = event.key.startsWith("Arrow");
+
+        const modified =
+          event.altKey || event.ctrlKey || event.metaKey || event.shiftKey;
+
+        if (event.key !== "Enter" || event.repeat || modified) return;
+
+        // The list sends a checked choice on Enter; one only focused is clicked here
+        const on = event.composedPath()[0];
+
+        if (on instanceof HTMLInputElement && !on.checked) on.click();
+      }}
+      @keyup=${() => {
+        this.arrowing = false;
+      }}
+      @pointerdown=${() => {
+        this.arrowing = false;
+      }}
+    >
+      <gw-choice-group
+        data-allowances
+        label="What to allow: pressing one sends it"
+        label-hidden
+        .options=${guard([JSON.stringify(offered)], () => offered)}
+        .value=${live(this.picked ?? "")}
+        @change=${(event: Event) => this.pick(event, this.picked)}
+        @pick=${(event: CustomEvent<{ value: string }>) => {
+          const one = offered.find((each) => each.value === event.detail.value);
+
+          // A browser clicks the radio an arrow moves to, which the list reports as a pick
+          if (this.arrowing || one === undefined || one.disabled || this.busy)
+            return;
+
+          this.picked = one.value;
+          this.answer(one.answer);
+        }}
+      ></gw-choice-group>
     </div>`;
   }
 

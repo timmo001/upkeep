@@ -1,8 +1,8 @@
 /**
  * A permission's answers, on its card and on its row in the Decisions list.
  * The card offers every choice the server made, with its words: those that
- * allow as one list, with a button that sends the one picked, and Deny beside
- * it. Only a press answers, and nothing here picks a lasting answer.
+ * allow as one list, each sent as it's pressed, and Deny apart. Only a press
+ * answers, and nothing here picks one.
  */
 import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-choice-group.ts";
@@ -204,11 +204,9 @@ export const rowAnswers = (item: Held, host: PermissionHost) =>
       : nothing,
   );
 
-/** One answer that allows, as the card's list shows it and its button sends it. */
+/** One answer that allows, as the card's list shows it and sends it. */
 export interface Allowance extends ChoiceItem {
   readonly answer: CardAnswer;
-  /** The button's words while this is picked: the kind of answer. */
-  readonly kind: string;
 }
 
 const parts = (text: string): ChoiceText => {
@@ -229,17 +227,6 @@ const parts = (text: string): ChoiceText => {
     }),
     text.slice(read),
   ];
-};
-
-const kindOf = (choice: string) => {
-  if (choice === "allow-once") return "Allow once";
-
-  if (choice === "allow-agent" || choice === scriptChoice)
-    return "Allow until it ends";
-
-  if (choice === "allow-until-done") return "Allow until done";
-
-  return "Always allow";
 };
 
 /** An older card's "Allow for", which the list holds once for each scope. */
@@ -282,7 +269,6 @@ export const allowances = (
       ...(barred && { disabled: true }),
       ...(choice === wide[0] && { separator: true }),
       answer: { choice: choice.id },
-      kind: kindOf(choice.id),
     };
 
     return choice.id === "allow-for"
@@ -309,25 +295,8 @@ export const afterwards = (item: Held) =>
     ),
   ].map((line) => html`<p class="scope">${spans(line)}</p>`);
 
-/** The button that sends the answer picked in the list, and Deny beside it. */
-export const pickedAnswers = (
-  item: Held,
-  picked: Allowance,
-  host: PermissionHost,
-) => {
-  const sending = host.busy && host.pressed === picked.answer.choice;
-
-  return html`<gw-button
-      size="small"
-      appearance="filled"
-      variant="neutral"
-      data-allow=${picked.value}
-      ?loading=${sending}
-      ?disabled=${picked.disabled === true || (host.busy && !sending)}
-      @click=${() => host.answer(picked.answer)}
-      >${picked.kind}</gw-button
-    >
-    ${item.choices
-      .filter((choice) => choice.id === "deny")
-      .map((choice) => deny(item, choice, host))}`;
-};
+/** Deny, beside a card's list of what to allow. */
+export const denyAnswer = (item: Held, host: PermissionHost) =>
+  item.choices
+    .filter((choice) => choice.id === "deny")
+    .map((choice) => deny(item, choice, host));
