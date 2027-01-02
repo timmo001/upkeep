@@ -183,12 +183,9 @@ export class WikiSheet extends LitElement {
       font-size: var(--gw-font-size-s);
     }
 
+    /* The layout's pane scrolls the page, and starts each one at its top */
     .detail {
-      block-size: 100%;
-      min-height: 0;
-      overflow: hidden auto;
-      overscroll-behavior: contain;
-      padding-block: var(--gw-space-3) var(--gw-space-4);
+      padding-block: var(--gw-space-3) 0;
     }
 
     .back {
