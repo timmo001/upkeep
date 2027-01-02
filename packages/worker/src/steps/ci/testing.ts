@@ -67,6 +67,8 @@ export interface Notification {
 export interface Fake {
   /** The default branch's head. */
   head: string;
+  /** Who made the head commit, as GitHub says. */
+  commit: { message: string; author: { login: string; type: string } };
   /** The runs on each commit. */
   readonly runs: Map<string, FakeRun>;
   /** Other workflows' runs on each commit, by workflow. */
@@ -128,6 +130,10 @@ export const newFake = (): Fake => {
 
   const fake: Fake = {
     head: shaOf(0),
+    commit: {
+      message: "Change the widgets",
+      author: { login: "ann", type: "User" },
+    },
     runs,
     others,
     threads,
@@ -140,7 +146,14 @@ export const newFake = (): Fake => {
         return json(request, 200, { default_branch: "main", archived: false });
 
       if (path === `/repos/${repo}/commits/main`)
-        return json(request, 200, { sha: fake.head });
+        return json(request, 200, {
+          sha: fake.head,
+          commit: {
+            message: fake.commit.message,
+            author: { name: fake.commit.author.login },
+          },
+          author: fake.commit.author,
+        });
 
       if (path === `/repos/${repo}/actions/runs`) {
         const sha = url.searchParams.get("head_sha") ?? "";

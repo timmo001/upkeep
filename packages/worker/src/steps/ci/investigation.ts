@@ -158,6 +158,17 @@ export type Claim = Data.TaggedEnum<{
 
 export const Claim = Data.taggedEnum<Claim>();
 
+/** Whether the commit has already gone to an investigator. */
+export const investigated = Effect.fn("ci.investigated")(function* (
+  repo: RepoSlug,
+  sha: string,
+) {
+  const state = yield* StepState;
+  const found = yield* state.get(keyOf(repo), Investigation);
+
+  return Option.isSome(found) && found.value.sha === sha;
+});
+
 /** Joins the commit's open investigation, or claims it for this run. */
 export const claim = Effect.fn("ci.claim")(function* (
   repo: RepoSlug,

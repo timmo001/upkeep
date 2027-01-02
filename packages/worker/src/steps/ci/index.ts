@@ -5,16 +5,20 @@
  * workflow rerun after the event or while nothing has failed yet, a transient
  * failure when it only ran out of GitHub's rate limit, a green finding when a
  * failure was open, and a red finding per failed workflow with the tail of its
- * log, whatever else still runs. `act` clears what went green, or joins the
- * commit's open investigation (`investigation.ts`), or runs the repository's
- * checks at the commit so the agent after it can tell a real failure from one
- * only CI sees, and records the open failure.
+ * log, whatever else still runs. `act` clears what went green, or wakes
+ * whoever made the commit (`wake.ts`), or else, for a run's or a bot's commit
+ * or with nobody to tell, joins the commit's open investigation
+ * (`investigation.ts`) or runs the repository's checks at the commit so the
+ * agent after it can tell a real failure from one only CI sees. A red commit
+ * is recorded as an open failure either way.
  */
 import { GitHub, Api, type GitHubError } from "@timmo001/effect-gh";
+import type { Service as Checks } from "@upkeep/api/checks/Service";
 import { Service as Coordinators } from "@upkeep/api/coordinators/Service";
 import { Service as Held } from "@upkeep/api/held/Service";
 import type { RepoSlug } from "@upkeep/api/ids";
 import { Service as Log } from "@upkeep/api/log/Service";
+import type { Service as Machines } from "@upkeep/api/machines/Service";
 import { Service as Runs } from "@upkeep/api/runs/Service";
 import { Service as Sessions } from "@upkeep/api/sessions/Service";
 import {
@@ -26,7 +30,7 @@ import {
   type StepInput,
   type StepOutcome,
 } from "@upkeep/api/steps";
-import { Effect, Option, Schema } from "effect";
+import { Effect, Option, Schema, Struct } from "effect";
 import { CheckRunner } from "../../agents/run/Checks.ts";
 import { Checkouts } from "../../checkouts/Checkouts.ts";
 import { WorkerConfig } from "../../runtime/Config.ts";
@@ -40,11 +44,14 @@ import {
   Decision,
   decide,
   failureOf,
+  latest,
+  logLines,
   logTail,
   Red,
   redOrLimited,
   type RunInfo,
 } from "./red.ts";
+import { automated, Commit, ForWake, wake } from "./wake.ts";
 
 const failure = (error: GitHubError) => githubFailure("ci", error);
 
@@ -55,8 +62,6 @@ const Repository = Schema.Struct({
   default_branch: Schema.String,
   archived: Schema.Boolean,
 });
-
-const Head = Schema.Struct({ sha: Schema.String });
 
 const ApiRuns = Schema.Struct({
   workflow_runs: Schema.Array(
@@ -119,6 +124,7 @@ const Data = Schema.Struct({
       tail: Schema.String,
     }),
   ),
+  wake: Schema.optionalKey(ForWake),
 });
 
 type Data = typeof Data.Type;
@@ -178,7 +184,7 @@ export const check = Effect.fn("ci.check")(function* (
         endpoint: `repos/${repo}/commits/${encodeURIComponent(info.default_branch)}`,
         method: "GET",
       },
-      Head,
+      Commit,
     ),
   );
 
@@ -287,7 +293,17 @@ export const check = Effect.fn("ci.check")(function* (
       true,
     );
 
+  const running = [
+    ...latest(
+      runs.workflow_runs
+        .map(runOf)
+        .filter((run) => run.branch === info.default_branch),
+    ).pending,
+  ].toSorted();
+
   return reads.map(({ run, jobs, logs }): Finding => {
+    const lines = Math.max(20, Math.floor(logLines / logs.length));
+
     const data: Data = {
       workflow: run.workflow,
       url: run.url,
@@ -295,6 +311,14 @@ export const check = Effect.fn("ci.check")(function* (
       jobs,
       logTail: logTail(logs.join("\n")),
       ref: info.default_branch,
+      wake: {
+        // A red commit is the head, as a superseded one is nothing
+        automated: automated(head),
+        running,
+        logs: logs.map((log) =>
+          logTail(log).split("\n").slice(-lines).join("\n"),
+        ),
+      },
     };
 
     return {
@@ -454,12 +478,51 @@ export const act = Effect.fn("ci.act")(function* (
     { discard: true },
   );
 
-  const claimed = yield* claim(
+  const woke = yield* wake(
     repo,
     sha,
-    red.map(({ finding }) => finding),
+    red.map(({ data }) => data),
     context,
   );
+
+  if (Option.isSome(woke)) {
+    yield* recordOpen;
+
+    const { who, later } = woke.value;
+    const names = red.map(({ data }) => data.workflow).join(", ");
+
+    const summary = later
+      ? `${names} also failed on ${repo}@${sha.slice(0, 7)}, which already woke ${who}; no second wake`
+      : `Woke ${who} about ${names} failing on ${repo}@${sha.slice(0, 7)}`;
+
+    yield* log.append({
+      key: `${context.run}:ci:${repo}:woke`,
+      kind: "run",
+      text: summary,
+      notable: true,
+      level: "warn",
+      coordinator: context.coordinator,
+      run: context.run,
+      automation: context.automation,
+    });
+    yield* runLog.info(summary);
+
+    return {
+      outcome: "done",
+      summary,
+      findings: [],
+      outputs: [],
+      agent: false,
+    } satisfies StepOutcome;
+  }
+
+  const forAgent = red.map(({ finding, data }) =>
+    Object.assign({}, finding, {
+      data: encodeData(Struct.omit(data, ["wake"])),
+    }),
+  );
+
+  const claimed = yield* claim(repo, sha, forAgent, context);
 
   if (Claim.$is("Joined")(claimed)) {
     yield* recordOpen;
@@ -537,20 +600,17 @@ export const act = Effect.fn("ci.act")(function* (
     ),
   );
 
-  const found = (yield* handOver(
-    repo,
-    sha,
-    red.map(({ finding }) => finding),
-    context,
-  )).map((finding): Finding => {
-    const data = decodeData(finding.data);
+  const found = (yield* handOver(repo, sha, forAgent, context)).map(
+    (finding): Finding => {
+      const data = decodeData(finding.data);
 
-    return Option.isSome(data)
-      ? Object.assign({}, finding, {
-          data: encodeData({ ...data.value, local }),
-        })
-      : finding;
-  });
+      return Option.isSome(data)
+        ? Object.assign({}, finding, {
+            data: encodeData({ ...data.value, local }),
+          })
+        : finding;
+    },
+  );
 
   yield* recordOpen;
 
@@ -571,11 +631,13 @@ export const step = defineStep<
   "ci",
   | CheckRunner
   | Checkouts
+  | Checks
   | Coordinators
   | CurrentRun
   | GitHubAccess
   | Held
   | Log
+  | Machines
   | RunLog
   | Runs
   | Sessions
