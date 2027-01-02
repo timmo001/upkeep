@@ -1,19 +1,21 @@
 /**
  * The newest messages of the last chats shown, kept on this device so a reload
  * or a new visit starts with them. Nothing else of a chat is kept, and a
- * browser without IndexedDB, or one that refuses it, works as before.
+ * browser without IndexedDB, or one that refuses it, works as before. They
+ * belong to the token that kept them: another one finds none.
  */
 import type { SessionId } from "@upkeep/api/ids";
 import { TranscriptMessage } from "@upkeep/api/sessions/Schema";
-import { Effect, Option, Schema } from "effect";
+import { Effect, Hash, Option, Schema } from "effect";
 import { chatsDatabase } from "../shell/kept-chats.ts";
 import { scopeKey, storedToken, tokenKey } from "../shell/token.ts";
 import type { Transcript } from "./transcript.ts";
 
 const store = "chats";
+const owners = "owner";
 
 /** Raised when what's kept changes shape, which throws away what's there. */
-const form = 1;
+const form = 2;
 
 const keptChats = 20;
 const keptMessages = 40;
@@ -28,18 +30,41 @@ const Kept = Schema.Struct({
 const encodeKept = Schema.encodeOption(Kept);
 const decodeKept = Schema.decodeUnknownOption(Kept);
 
-/** Runs `use` in one transaction and answers what it left, or nothing when this browser can't. */
-const within = <A>(
-  mode: IDBTransactionMode,
-  use: (chats: IDBObjectStore) => () => A,
-) =>
+// The token this page connected with, whose chats are what it holds
+const pageToken = storedToken(localStorage.getItem(tokenKey));
+
+/** Who the chats belong to: a hash of the token, or nobody once another or none is signed in. */
+const signedIn = () => {
+  const token = storedToken(localStorage.getItem(tokenKey));
+
+  return token === undefined || token !== pageToken
+    ? undefined
+    : Hash.string(token);
+};
+
+/**
+ * Runs `use` in one transaction, after throwing away what another owner kept,
+ * and answers what it left, or nothing when this browser can't.
+ */
+const within = <A>(use: (chats: IDBObjectStore) => () => A) =>
   Effect.callback<A | undefined>((resume) => {
-    const failed = () => resume(Effect.succeed(undefined));
+    let gaveUp = false;
+
+    const failed = () => {
+      gaveUp = true;
+      resume(Effect.succeed(undefined));
+    };
+
+    const owner = signedIn();
+
+    if (owner === undefined) return failed();
 
     try {
       const opening = indexedDB.open(chatsDatabase, form);
 
       opening.onerror = failed;
+      // Another tab holds an older one open: go without rather than wait on it
+      opening.onblocked = failed;
 
       opening.onupgradeneeded = () => {
         const database = opening.result;
@@ -50,6 +75,7 @@ const within = <A>(
         database
           .createObjectStore(store, { keyPath: "id" })
           .createIndex("at", "at");
+        database.createObjectStore(owners);
       };
 
       opening.onsuccess = () => {
@@ -58,10 +84,23 @@ const within = <A>(
         // So signing out, in this tab or another, isn't held up by it
         database.onversionchange = () => database.close();
 
-        const transaction = database.transaction(store, mode);
-        const answer = use(transaction.objectStore(store));
+        if (gaveUp) return database.close();
 
-        transaction.oncomplete = () => resume(Effect.succeed(answer()));
+        const transaction = database.transaction([store, owners], "readwrite");
+        const chats = transaction.objectStore(store);
+        const held = transaction.objectStore(owners).get("owner");
+        let answer: (() => A) | undefined;
+
+        held.onsuccess = () => {
+          if (held.result !== owner) {
+            chats.clear();
+            transaction.objectStore(owners).put(owner, "owner");
+          }
+
+          answer = use(chats);
+        };
+
+        transaction.oncomplete = () => resume(Effect.succeed(answer?.()));
         transaction.onabort = failed;
         database.close();
       };
@@ -71,26 +110,25 @@ const within = <A>(
   });
 
 export const readChat = (id: SessionId) =>
-  within("readonly", (chats) => {
+  within((chats) => {
     const request = chats.get(id);
 
     return () =>
       Option.getOrUndefined(
         Option.map(
           decodeKept(request.result),
-          ({ messages, older }): Transcript => ({ messages, older }),
+          ({ messages, older }): Transcript => ({
+            messages,
+            older,
+          }),
         ),
       );
   });
 
 /** Keeps a chat's newest messages, and drops the chats left longest ago. */
 export const keepChat = (id: SessionId, { messages, older }: Transcript) => {
-  // Signed out, or a light user's device, which keeps nothing
-  if (
-    messages.length === 0 ||
-    storedToken(localStorage.getItem(tokenKey)) === undefined ||
-    localStorage.getItem(scopeKey) === "light"
-  )
+  // A light user's device keeps nothing, and signed out, `within` does neither
+  if (messages.length === 0 || localStorage.getItem(scopeKey) === "light")
     return Effect.void;
 
   const newest = messages.slice(-keptMessages);
@@ -105,7 +143,7 @@ export const keepChat = (id: SessionId, { messages, older }: Transcript) => {
 
   if (Option.isNone(kept)) return Effect.void;
 
-  return within("readwrite", (chats) => {
+  return within((chats) => {
     chats.put(kept.value);
 
     const oldestFirst = chats.index("at").getAllKeys();
