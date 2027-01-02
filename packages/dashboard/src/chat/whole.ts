@@ -6,8 +6,7 @@
 import type { SessionId } from "@upkeep/api/ids";
 import type { TranscriptMessage } from "@upkeep/api/sessions/Schema";
 import * as SessionsService from "@upkeep/api/sessions/Service";
-import { Effect, Match } from "effect";
-import type { Remote } from "../shell/remote.ts";
+import { Cause, Effect, type ManagedRuntime, Match, Option } from "effect";
 
 interface Entry {
   readonly sign: string;
@@ -18,7 +17,11 @@ interface Entry {
 }
 
 export interface Wanted {
-  readonly remote: Remote;
+  /** The page's connection, of which only the sessions are read. */
+  readonly remote: Pick<
+    ManagedRuntime.ManagedRuntime<SessionsService.Service, never>,
+    "runFork"
+  >;
   readonly session: SessionId;
   readonly message: string;
   /** What this is read for, such as a tool's id. */
@@ -29,8 +32,8 @@ export interface Wanted {
 
 const tooOld = "This machine's Upkeep is too old to open this.";
 
-const why = (error: { readonly _tag: string }) =>
-  Match.value(error._tag).pipe(
+const why = (error: { readonly _tag: string } | undefined) =>
+  Match.value(error?._tag).pipe(
     Match.when("MessageNotFound", () => "This is no longer in the session."),
     Match.when("WorkerOutdated", () => tooOld),
     Match.orElse(() => "Couldn't read this."),
@@ -80,8 +83,12 @@ export class Wholes {
           ),
         );
       }).pipe(
-        Effect.match({
-          onFailure: (error) => settle({ failed: why(error) }),
+        // A dropped socket or a worker that dies is a defect, said as well
+        Effect.matchCause({
+          onFailure: (cause) =>
+            settle({
+              failed: why(Option.getOrUndefined(Cause.findErrorOption(cause))),
+            }),
           onSuccess: (found) => settle({ message: found }),
         }),
       ),
