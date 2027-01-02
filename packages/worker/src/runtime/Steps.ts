@@ -38,6 +38,17 @@ export class CurrentRun extends Context.Service<
 
 export type Current = CurrentRun["Service"];
 
+/**
+ * Holds a step's write back until every step of the run has gone well, so a
+ * run that fails or is cut off reads the same again. Without an executor, as in
+ * a step's own tests, it's made at once.
+ */
+export const OnSuccess = Context.Reference<
+  (write: Effect.Effect<void>) => Effect.Effect<void>
+>("@upkeep/worker/runtime/Steps/OnSuccess", {
+  defaultValue: () => (write) => write,
+});
+
 /** A registered step: the same `check` and `act`, taking any bound call and the run it's in, and needing nothing else. */
 export interface Registered {
   readonly id: StepId;

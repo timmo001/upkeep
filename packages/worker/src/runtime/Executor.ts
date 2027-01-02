@@ -62,7 +62,7 @@ import { Identity } from "./Hello.ts";
 import { agentOf, resultOf, type Stopped, summaryOf } from "./outcome.ts";
 import { RunLog } from "./RunLog.ts";
 import { ServerClient } from "./Server.ts";
-import { type Current, StepRegistry } from "./Steps.ts";
+import { type Current, OnSuccess, StepRegistry } from "./Steps.ts";
 
 /** How long a stopping worker waits for its runs to be handed back, inside the unit's stop timeout. */
 export const handBackWithin = Duration.seconds(6);
@@ -216,6 +216,7 @@ export const layer = Layer.effect(
     const execute = Effect.fnUntraced(function* (run: Run, entry: Entry) {
       const { stop } = entry;
       const done: Array<Done> = [];
+      const onSuccess: Array<Effect.Effect<void>> = [];
       const lost = yield* Deferred.make<void>();
       const leaseLost = yield* Ref.make(false);
       const attemptNumber = run.lease?.attempt ?? 1;
@@ -400,6 +401,11 @@ export const layer = Layer.effect(
           );
         }).pipe(
           Effect.provideService(HandBack, handBackState),
+          Effect.provideService(OnSuccess, (write) =>
+            Effect.sync(() => {
+              onSuccess.push(write);
+            }),
+          ),
           Effect.catchTag("StepFailed", (error) => fail(error.message)),
         );
 
@@ -430,6 +436,8 @@ export const layer = Layer.effect(
 
           previous = outcome.findings;
         }
+
+        yield* Effect.all(onSuccess, { discard: true });
       });
 
       const first = run.lease

@@ -9,7 +9,7 @@ import { defineStep, StepCall, StepFailed } from "@upkeep/api/steps";
 import { expect, test } from "bun:test";
 import { Effect } from "effect";
 import { offering, startHarness, queueRun } from "./harness.ts";
-import { registerSteps } from "./Steps.ts";
+import { OnSuccess, registerSteps } from "./Steps.ts";
 import { HandBack } from "./HandBack.ts";
 
 const failedStepReports = async (call: StepCall) => {
@@ -241,4 +241,66 @@ test("a dropped call in review-settle's act fails the run rather than acting twi
     acts: 2,
     finishes: ["done"],
   });
+});
+
+test("what a step leaves for a run that goes well is written only when every step after it did", async () => {
+  const ran = async (later: "done" | "failed") => {
+    const written: Array<string> = [];
+
+    const harness = await startHarness(
+      registerSteps([
+        defineStep({
+          id: "noop",
+          check: () =>
+            Effect.succeed([{ key: "one", kind: "one", summary: "one" }]),
+          act: () =>
+            Effect.flatMap(OnSuccess, (onSuccess) =>
+              onSuccess(
+                Effect.sync(() => {
+                  written.push("cursor");
+                }),
+              ),
+            ).pipe(
+              Effect.as({
+                outcome: "done" as const,
+                summary: "done",
+                findings: [],
+                outputs: [],
+                agent: false,
+              }),
+            ),
+        }),
+        defineStep({
+          id: "review-settle",
+          check: () =>
+            later === "done"
+              ? Effect.succeed([])
+              : Effect.fail(
+                  new StepFailed({
+                    step: "review-settle",
+                    message: "no",
+                    transient: false,
+                  }),
+                ),
+          act: () => Effect.never,
+        }),
+      ]),
+    );
+
+    try {
+      queueRun(harness.sim, "run_1", [
+        StepCall.cases.noop.make({}),
+        StepCall.cases["review-settle"].make({}),
+      ]);
+
+      await harness.settle();
+
+      return written;
+    } finally {
+      await harness.close();
+    }
+  };
+
+  expect(await ran("done")).toEqual(["cursor"]);
+  expect(await ran("failed")).toEqual([]);
 });

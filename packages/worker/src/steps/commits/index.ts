@@ -5,7 +5,7 @@
  * `check` reads the default branch's commits from its cursor to its head in
  * the worker's bare mirror, and finds one finding per repository with any
  * left after `keep` (`keep.ts`). The first run only seeds the cursor. `act`
- * moves each cursor to the head it read.
+ * moves each cursor to the head it read, once the whole run has gone well.
  */
 import type { RepoSlug } from "@upkeep/api/ids";
 import {
@@ -22,7 +22,7 @@ import { Checkouts } from "../../checkouts/Checkouts.ts";
 import * as Git from "../../checkouts/Git.ts";
 import { RunLog } from "../../runtime/RunLog.ts";
 import { StepState } from "../../runtime/StepState.ts";
-import { CurrentRun } from "../../runtime/Steps.ts";
+import { CurrentRun, OnSuccess } from "../../runtime/Steps.ts";
 import { Tracked } from "../../runtime/Tracked.ts";
 import { type Commit, keep, loginOf, newest, Plan, plan } from "./keep.ts";
 
@@ -216,6 +216,8 @@ export const act = Effect.fn("commits-since.act")(function* (
   context: StepContext,
 ) {
   const state = yield* StepState;
+  const current = yield* CurrentRun;
+  const onSuccess = yield* OnSuccess;
   const moved: Array<RepoSlug> = [];
 
   for (const finding of findings) {
@@ -224,10 +226,13 @@ export const act = Effect.fn("commits-since.act")(function* (
     if (Option.isNone(data) || finding.repo === undefined)
       return yield* failed("The commits check left a finding it can't read");
 
+    // The agent after this step still has to read these
     if (!context.hold)
-      yield* state.set(cursorKey(finding.repo), Cursor, {
-        sha: data.value.to,
-      });
+      yield* onSuccess(
+        state
+          .set(cursorKey(finding.repo), Cursor, { sha: data.value.to })
+          .pipe(Effect.provideService(CurrentRun, current)),
+      );
 
     moved.push(finding.repo);
   }
