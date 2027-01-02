@@ -7854,6 +7854,7 @@ export const layerSql = Layer.effectContext(
     const askText = (
       item: HeldItem,
       until: NonNullable<HeldItem["withCoordinator"]>["until"],
+      barred: boolean,
     ) => {
       const asked = item.permission;
 
@@ -7865,13 +7866,17 @@ export const layerSql = Layer.effectContext(
               `Session ${item.about.session ?? "unknown"}${item.about.work === undefined ? "" : `, ${item.about.work}`}${asked.repository === undefined ? "" : `, ${asked.repository}`} on ${asked.machine}. ${asked.sentence}.`,
               fenced(asked.code, asked.language),
             ]),
-        `Yours to answer until ${DateTime.formatIso(until)}, then the user's. Allow it once or deny it with upkeep_held_answer (choice allow-once or deny, with note { verdict, rule?, why }), or pass it on with upkeep_held_escalate and a reason. You can't give a lasting answer.`,
+        `Yours to answer until ${DateTime.formatIso(until)}, then the user's, with upkeep_held_answer and note { verdict, rule?, why }. Allow it once (choice allow-once) only if it's correct and safe. Otherwise deny it (choice deny) and say in text what to do instead: a denial is better than asking the user. You can't give a lasting answer.`,
+        barred
+          ? "You can't allow this one: it could bring Home Assistant down, restart or power off a machine, or post in the user's name. Deny it, or pass it on with upkeep_held_escalate and a reason only if the user asked for that very thing."
+          : "This one isn't passed on: allow it or deny it.",
       ].join("\n");
     };
 
     /**
      * A permission's one wake, with its id: the coordinator that has it, else
-     * General, else it's the user's at once.
+     * General unless it's General's own. One nobody could be woken for waits,
+     * and is tried again on its next write.
      */
     const askCoordinator = Effect.fnUntraced(function* (item: HeldItem) {
       if (item.withCoordinator === undefined) return;
@@ -7886,10 +7891,20 @@ export const layerSql = Layer.effectContext(
 
       const { coordinator, until } = item.withCoordinator;
 
+      const asker =
+        (yield* asking.parentOf(yield* asking.keyOf(item.id))) ??
+        item.about.session;
+
+      const generals = (yield* liveSessionOf(general))?.id;
+      const text = askText(item, until, yield* asking.barred(item.id));
+
       for (const to of new Set([coordinator, general])) {
+        if (to === general && asker !== undefined && asker === generals)
+          continue;
+
         if (!(yield* hasLiveSession(to))) continue;
 
-        if (yield* tryWakeCoordinator(to, "held", askText(item, until))) {
+        if (yield* tryWakeCoordinator(to, "held", text)) {
           yield* markTold(item);
 
           if (to !== coordinator) yield* asking.handOn(item.id, to);
@@ -7897,12 +7912,6 @@ export const layerSql = Layer.effectContext(
           return;
         }
       }
-
-      yield* markTold(item);
-      yield* asking.passOn(
-        item.id,
-        "No coordinator could be woken to answer it.",
-      );
     });
 
     /**

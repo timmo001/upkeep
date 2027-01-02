@@ -15,6 +15,7 @@ import {
   RecordedPermission,
   replyFor,
   type SettledPermission,
+  type TheirReason,
 } from "@upkeep/api/held/Schema";
 import { alwaysTheirs, countedKind, whyTheirs } from "@upkeep/api/held/kinds";
 import { redactSecrets } from "@upkeep/api/held/redact";
@@ -101,9 +102,21 @@ const lastingIn = (text: string | null) => {
   return isLasting(value) ? value : undefined;
 };
 
+/** Whether a card asks what a request's record does. */
+const sameAsk = (
+  record: RecordedPermission,
+  card: PermissionContext | undefined,
+) =>
+  (card?.action === undefined || masked(card.action) === record.action) &&
+  (card?.resources === undefined ||
+    (card.resources.length === record.resources.length &&
+      card.resources.every(
+        (each, index) => masked(each) === record.resources[index],
+      )));
+
 /**
- * Whether a request's record bears its card out, so someone besides the user
- * may answer it: on record, off their list, and asking what the card shows.
+ * Whether a request's record bears its card out, so it's off the user's list:
+ * on record, off their list, and asking what the card shows.
  */
 export const vouches = (
   record: RecordedPermission | undefined,
@@ -112,12 +125,34 @@ export const vouches = (
   record !== undefined &&
   record.required !== true &&
   card?.required !== true &&
-  (card?.action === undefined || masked(card.action) === record.action) &&
-  (card?.resources === undefined ||
-    (card.resources.length === record.resources.length &&
-      card.resources.every(
-        (each, index) => masked(each) === record.resources[index],
-      )));
+  sameAsk(record, card);
+
+/** What no coordinator may allow: bringing Home Assistant down, a machine's power and a post in the user's name, a pull request's words among them. */
+const neverAllowed: ReadonlySet<TheirReason> = new Set([
+  "home-assistant",
+  "machine",
+  "comment",
+  "pull-request",
+]);
+
+/**
+ * Whether no coordinator may allow a request, judged from its record: it's one
+ * of those, or its card disagrees with the record, so could be. One with no
+ * record is a coordinator's to judge like any other.
+ */
+export const barred = (
+  record: RecordedPermission | undefined,
+  card: PermissionContext | undefined,
+) => {
+  if (record === undefined) return false;
+
+  if (!sameAsk(record, card)) return true;
+
+  if (record.required !== true) return card?.required === true;
+
+  // Marked before reasons were kept: it can't be told apart, so it counts
+  return record.reason === undefined || neverAllowed.has(record.reason);
+};
 
 /** Whether a request's record asks for what a pull request card would send. */
 export const asksFor = (
@@ -299,7 +334,13 @@ export const make = (sql: SqlClient.SqlClient) => {
 
     const lasting = lastingIn(row?.lasting ?? null);
 
-    return { record, lasting, standing: row?.standing ?? undefined };
+    return {
+      record,
+      lasting,
+      standing: row?.standing ?? undefined,
+      // On record, in a way that says nothing
+      unreadable: row !== undefined && record === undefined,
+    };
   }, Effect.orDie);
 
   /**

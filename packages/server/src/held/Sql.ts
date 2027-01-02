@@ -51,7 +51,11 @@ import { pullFace } from "./pull-face.ts";
 import { type Card, fillsFor, known } from "./blanks.ts";
 import { seenOf } from "@upkeep/api/held/pull";
 import { ServerConfig } from "../store/Config.ts";
-import { workCoordinator } from "@upkeep/api/coordinators/Schema";
+import {
+  generalCoordinator,
+  machinesCoordinator,
+  workCoordinator,
+} from "@upkeep/api/coordinators/Schema";
 import type { NewEntry } from "@upkeep/api/log/Schema";
 import { heldOrder } from "@upkeep/api/held/order";
 import { capPatch } from "@upkeep/api/held/patch";
@@ -68,6 +72,7 @@ import { Asking, coordinatorTime, retryAfter } from "./Asking.ts";
 import { inboxChoices, isStanding } from "./permission.ts";
 import {
   asksFor,
+  barred,
   cardKey,
   type Ending,
   endingOf,
@@ -366,6 +371,16 @@ export const layerSql = Layer.effectContext(
       return !vouches(record, item.permission);
     });
 
+    const isBarred = Effect.fn("Held.barred")(function* (id: HeldId) {
+      const item = yield* find(id).pipe(Effect.orDie);
+
+      if (item?.kind !== "permission") return false;
+
+      const { record, unreadable } = yield* records.byKey(yield* keyOf(id));
+
+      return unreadable || barred(record, item.permission);
+    });
+
     const note = (
       held: Held,
       text: string,
@@ -519,7 +534,17 @@ export const layerSql = Layer.effectContext(
                       ...after,
                     ];
 
-                const asked = vouched ? first : undefined;
+                // A pull request's own card is the user's review of its words.
+                // Anything else goes to a coordinator first: General's, when
+                // there's no record of it, unless it's General's own
+                const asked =
+                  !permission || prompt?.pull === true
+                    ? undefined
+                    : request?.record === undefined &&
+                        first !== undefined &&
+                        first !== machinesCoordinator
+                      ? generalCoordinator
+                      : first;
 
                 // An older worker's prompt is the command as it came, so a
                 // permission's secrets are hidden here too
@@ -1606,7 +1631,7 @@ export const layerSql = Layer.effectContext(
     // An older server's open requests are judged before anyone can answer them
     yield* records.rejudge;
 
-    /** Their cards, brought into line: the user's own are passed to them. */
+    /** Their cards, brought into line: the user's own are marked so. */
     const bringIntoLine = Effect.gen(function* () {
       const rows = yield* sql<
         Row & { readonly theirs: number }
@@ -1635,28 +1660,17 @@ export const layerSql = Layer.effectContext(
         )
           continue;
 
-        const passed = JSON.stringify({
-          reason: "Only you can answer this one.",
-          at: DateTime.formatIso(yield* DateTime.now),
-        });
-
         const permission =
-          held.permission === undefined
-            ? null
-            : JSON.stringify(
+          theirs && held.permission !== undefined
+            ? JSON.stringify(
                 encodeContext({ ...held.permission, required: true }),
-              );
+              )
+            : row.permission;
 
         yield* moved(
-          theirs
-            ? sql<Row>`UPDATE held SET choices = ${JSON.stringify(choices)},
-                permission = ${permission},
-                passed_on = CASE WHEN with_coordinator IS NULL THEN passed_on
-                  ELSE ${passed} END,
-                with_coordinator = NULL, ask_user_at = NULL
-                WHERE id = ${row.id} AND state = 'open' RETURNING *`
-            : sql<Row>`UPDATE held SET choices = ${JSON.stringify(choices)}
-                WHERE id = ${row.id} AND state = 'open' RETURNING *`,
+          sql<Row>`UPDATE held SET choices = ${JSON.stringify(choices)},
+            permission = ${permission}
+            WHERE id = ${row.id} AND state = 'open' RETURNING *`,
         );
       }
     }).pipe(
@@ -1732,6 +1746,7 @@ export const layerSql = Layer.effectContext(
         passOn,
         handOn,
         theirs,
+        barred: isBarred,
         keyOf,
         parentOf: (key) =>
           records.byKey(key).pipe(Effect.map(({ record }) => record?.parent)),

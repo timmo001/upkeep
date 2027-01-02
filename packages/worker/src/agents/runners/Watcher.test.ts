@@ -1022,6 +1022,45 @@ test("a worker newer than its server still cards each request and relays its ans
   await base.dispose();
 });
 
+test("a denial always reaches the agent with words, as OpenCode ends the turn on one without", async () => {
+  const { base, relay, session } = open(0);
+  const { pass } = await base.runPromise(relay);
+
+  fake.ask(session.id, "Run ls");
+  fake.ask(session.id, "Run pwd");
+
+  await base.runPromise(pass);
+
+  const items = await base.runPromise(held);
+
+  await base.runPromise(
+    Effect.flatMap(HeldService, (service) =>
+      Effect.forEach(items, (item, index) =>
+        service.answer({
+          held: item.id,
+          choice: "deny",
+          from: "dashboard",
+          ...(index === 0 && { text: "Use the read tool" }),
+        }),
+      ),
+    ),
+  );
+
+  await base.runPromise(pass);
+
+  const said = fake.replies.map((reply) => reply.message);
+
+  expect(said).toHaveLength(2);
+  expect(said).toEqual(
+    expect.arrayContaining([
+      "The user denied this.\nLeave that step out and carry on with the rest of your task.",
+      "The user denied this: Use the read tool\nLeave that step out and carry on with the rest of your task.",
+    ]),
+  );
+
+  await base.dispose();
+});
+
 test("an answer two passes see at once is replied to OpenCode once", async () => {
   const { base, relay, session } = open(0);
   const { pass } = await base.runPromise(relay);

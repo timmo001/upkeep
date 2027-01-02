@@ -97,19 +97,19 @@ test("a permission a coordinator has goes to the user after 5 minutes, counted a
   expect(result.again).toBeUndefined();
 });
 
-test("a request on the user's list is theirs at once and offers only once and deny", async () => {
+test("a request on the user's list goes to a coordinator, General with no record of it, and offers only once and deny", async () => {
   const item = await run(
     server(Asking.use((asking) => asking.hold(permission(true), upkeep))),
   );
 
-  expect(item.withCoordinator).toBeUndefined();
+  expect(item.withCoordinator?.coordinator).toBe(CoordinatorId.make("general"));
   expect(item.choices.map((choice) => choice.id)).toEqual([
     "allow-once",
     "deny",
   ]);
 });
 
-test("a restart asked through a tool is the user's at once, and one an older server wrote down becomes so", async () => {
+test("a restart asked through a tool is a coordinator's that none may allow, and one an older server wrote down becomes so", async () => {
   const restart = (request: string) =>
     Service.use((held) =>
       held.asked({
@@ -171,12 +171,19 @@ test("a restart asked through a tool is the user's at once, and one an older ser
       const after = yield* server(
         Effect.gen(function* () {
           const service = yield* Service;
-          const theirs = yield* (yield* Asking).theirs(held.old.id);
+          const asking = yield* Asking;
+          const theirs = yield* asking.theirs(held.old.id);
+
+          const barred = yield* Effect.forEach(
+            [held.fresh, held.old, held.once],
+            (item) => asking.barred(item.id),
+          );
 
           yield* TestClock.adjust("1 minute");
 
           return {
             theirs,
+            barred,
             old: yield* service.get({ held: held.old.id }),
             once: yield* service.get({ held: held.once.id }),
           };
@@ -195,8 +202,10 @@ test("a restart asked through a tool is the user's at once, and one an older ser
   expect(result.old.permission?.required).toBe(true);
   expect(result.theirs).toBe(true);
 
+  expect(result.barred).toEqual([true, true, false]);
+
   for (const item of [result.fresh, result.old]) {
-    expect(item.withCoordinator).toBeUndefined();
+    expect(item.withCoordinator?.coordinator).toBe(upkeep);
     expect(item.permission?.required).toBe(true);
     expect(item.choices.map((choice) => choice.id)).toEqual([
       "allow-once",
@@ -205,7 +214,7 @@ test("a restart asked through a tool is the user's at once, and one an older ser
   }
 });
 
-test("a record that can't be read never stops the server, and its request is the user's alone", async () => {
+test("a record that can't be read never stops the server, and no coordinator may allow its request", async () => {
   const damaged = [
     JSON.stringify({ resources: [] }),
     JSON.stringify({ action: "shell" }),
@@ -256,6 +265,7 @@ test("a record that can't be read never stops the server, and its request is the
           return yield* Effect.forEach(cards, (card) =>
             Effect.all({
               theirs: asking.theirs(card.id),
+              barred: asking.barred(card.id),
               item: service.get({ held: card.id }),
             }),
           );
@@ -264,9 +274,10 @@ test("a record that can't be read never stops the server, and its request is the
     }),
   );
 
-  for (const { theirs, item } of result) {
+  for (const { theirs, barred, item } of result) {
     expect(theirs).toBe(true);
-    expect(item.withCoordinator).toBeUndefined();
+    expect(barred).toBe(true);
+    expect(item.withCoordinator?.coordinator).toBe(upkeep);
     expect(item.permission?.required).toBe(true);
     expect(item.choices.map((choice) => choice.id)).toEqual([
       "allow-once",

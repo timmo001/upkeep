@@ -4439,7 +4439,7 @@ test("a permission wakes the coordinator that has it at once, one wake each with
 
   expect(result.woken).toHaveLength(2);
   expect(result.woken[0]).toContain(result.first.id);
-  expect(result.woken[0]).toContain("upkeep_held_escalate");
+  expect(result.woken[0]).toContain("upkeep_held_answer");
   expect(result.woken[1]).toContain(result.second.id);
 });
 
@@ -4492,7 +4492,7 @@ test("after a coordinator starts fresh only its new session speaks for it, and a
   );
 });
 
-test("a permission no coordinator can be woken for is the user's at once, saying so", async () => {
+test("a permission no coordinator can be woken for waits with its coordinator, not the user", async () => {
   const result = await run(
     Effect.gen(function* () {
       yield* ready;
@@ -4506,10 +4506,8 @@ test("a permission no coordinator can be woken for is the user's at once, saying
     }),
   );
 
-  expect(result.withCoordinator).toBeUndefined();
-  expect(result.passedOn?.reason).toBe(
-    "No coordinator could be woken to answer it.",
-  );
+  expect(result.withCoordinator?.coordinator).toBe(upkeep);
+  expect(result.passedOn).toBeUndefined();
 });
 
 test("an item for a coordinator with no live session goes to General", async () => {

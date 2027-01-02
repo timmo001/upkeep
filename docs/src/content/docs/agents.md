@@ -49,9 +49,12 @@ a permission or a wiki change the answer is the agent's own, shown everywhere as
 `Answered by the agent <session>`; on anything else it records an answer you gave
 in chat, shown as `Answered in chat, recorded by <session>`. Neither ever shows
 as yours. A permission takes `allow-once` or `deny`, from the coordinator that
-has it, with a `note` on a lasting rule; `upkeep_held_escalate` passes it to you
-with a reason. One on your always-ask list is only yours. Only the current
-session of that coordinator, or of General, speaks for one, and only with those
+has it, with a `note` on a lasting rule, and a `deny` says in `text` what to do
+instead. No coordinator can allow what plainly restarts, stops, updates or
+restores Home Assistant, reboots or powers off a machine, or posts in your name;
+only those can be passed to you, with `upkeep_held_escalate` and a reason. Only
+the current session of that coordinator, or of General, speaks for one, and
+only with those
 tools: a `cli` or `worker` token takes no permission at all, as a shell can name
 any session. A session's shell has the plugin's token too, so the plugin marks
 the calls its tools make and a call without the mark is refused the same way.

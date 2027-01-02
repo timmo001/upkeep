@@ -28,27 +28,30 @@ const found = (sessions: Sessions, session: SessionId) =>
   sessions.get({ session }).pipe(Effect.option);
 
 /**
- * The coordinator a permission is asked of before the user: the one its
- * session belongs to, or General for a coordinator's own. Nothing for
- * General's own, or for a session Upkeep doesn't know. A subagent's counts as
- * its `parent`'s own, which may be waiting for it and so can't answer.
+ * The coordinator a permission is asked of first: the one its session belongs
+ * to, General for a coordinator's own, Machines for General's own, and General
+ * for a session Upkeep doesn't know. A subagent's counts as its `parent`'s
+ * own, which may be waiting for it and so can't answer.
  */
 export const firstAsked = Effect.fnUntraced(function* (
   sessions: Sessions,
   input: NewHeld,
   parent?: SessionId,
 ) {
-  if (input.kind !== "permission" || input.about.session === undefined)
-    return undefined;
+  if (input.kind !== "permission") return undefined;
 
-  const session = yield* found(sessions, parent ?? input.about.session);
+  const asking = parent ?? input.about.session;
 
-  if (Option.isNone(session)) return undefined;
+  if (asking === undefined) return generalCoordinator;
+
+  const session = yield* found(sessions, asking);
+
+  if (Option.isNone(session)) return generalCoordinator;
 
   if (session.value.role !== "coordinator") return input.coordinator;
 
   return session.value.owner.coordinator === generalCoordinator
-    ? undefined
+    ? machinesCoordinator
     : generalCoordinator;
 });
 
@@ -120,7 +123,7 @@ export const coordinatorOf = Effect.fnUntraced(function* (
   return by;
 });
 
-/** What a shell or an agent may answer a permission with: once or not at all, only from the session that answers, and never one that's the user's alone. */
+/** What a shell or an agent may answer a permission with: once or not at all, only from the session that answers, and never an allow that's barred to coordinators. */
 export const agentAnswer = Effect.fnUntraced(function* (
   sessions: Sessions,
   coordinators: Coordinators,
@@ -131,7 +134,8 @@ export const agentAnswer = Effect.fnUntraced(function* (
 ) {
   const asking = yield* Asking;
 
-  if (yield* asking.theirs(item.id))
+  // One the user already has that only they may answer stays theirs
+  if (item.withCoordinator === undefined && (yield* asking.theirs(item.id)))
     return yield* new Unauthorized({
       message:
         "This one is the user's alone, or its record can't vouch for its card, so only they answer it, on the dashboard or in the Inbox",
@@ -150,15 +154,26 @@ export const agentAnswer = Effect.fnUntraced(function* (
     return yield* new InvalidAnswer({
       held: item.id,
       message:
-        "An agent answers a permission once at a time: allow-once or deny, or pass it on with held.escalate",
+        "An agent answers a permission once at a time: allow-once or deny",
     });
 
   yield* coordinatorOf(sessions, coordinators, item, input.session);
 
   if (input.session === (yield* asking.parentOf(yield* asking.keyOf(item.id))))
     return yield* new Unauthorized({
+      message: "This is your own subagent's request, so you can't answer it",
+    });
+
+  if (input.choice === "allow-once" && (yield* asking.barred(item.id)))
+    return yield* new Unauthorized({
       message:
-        "This is your own subagent's request, so you can't answer it; pass it on with held.escalate",
+        "No coordinator can allow this one: it could bring Home Assistant down, restart or power off a machine, or post in the user's name. Deny it, saying in text what to do instead, or pass it on with held.escalate if the user asked for that very thing",
+    });
+
+  if (input.choice === "deny" && (input.text ?? "").trim() === "")
+    return yield* new InvalidAnswer({
+      held: item.id,
+      message: "Say in text what the agent should do instead",
     });
 
   if (input.note === undefined)

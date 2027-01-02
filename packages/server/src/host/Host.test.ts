@@ -2999,7 +2999,7 @@ test("a card from before the update takes allow-always and allow-for only from a
   expect(result.claimed).toEqual({ always: "ok", forRepos: "ok" });
 });
 
-test("only a machine's own worker holds a permission, and only the user answers one its record can't vouch for", async () => {
+test("only a machine's own worker holds a permission, and one its record can't vouch for still goes to a coordinator, the user's to answer with their own sign-in", async () => {
   const result = await run(
     Effect.gen(function* () {
       const scoped = yield* tokens;
@@ -3088,16 +3088,18 @@ test("only a machine's own worker holds a permission, and only the user answers 
             }),
           ),
           token,
+          "http",
+          fromTool,
         );
 
       const doubted = [unrecorded, unmarked, differs];
 
-      const coordinator = yield* Effect.forEach(doubted, (item) =>
-        answer(item.id, "session", scoped.plugin),
-      );
-
       const uncounted = yield* Effect.forEach(doubted, (item) =>
         answer(item.id, "dashboard", scoped.dashboard),
+      );
+
+      const coordinator = yield* Effect.forEach(doubted, (item) =>
+        answer(item.id, "session", scoped.plugin),
       );
 
       yield* Effect.flatMap(InfraService, (infra) =>
@@ -3176,23 +3178,32 @@ test("only a machine's own worker holds a permission, and only the user answers 
       expect.stringContaining("Unauthorized"),
     ]);
 
+  // Every one is a coordinator's first: General's with no record of it
+  expect(
+    result.doubted.map((item) => item.withCoordinator?.coordinator),
+  ).toEqual(
+    ["general", "upkeep", "upkeep"].map((id) => CoordinatorId.make(id)),
+  );
+
   for (const item of result.doubted) {
-    expect(item.withCoordinator).toBeUndefined();
     expect(item.choices.map((choice) => choice.id)).toEqual([
       "allow-once",
       "deny",
     ]);
   }
 
-  // The card says it's the user's alone, so it's barred before a press
+  // The card says the record can't vouch for it, so a sign-in is checked first
   expect(result.doubted.map((item) => item.permission?.required)).toEqual(
     result.doubted.map(() => true),
   );
   expect(result.agrees.permission?.required).toBeUndefined();
   expect(result.agrees.withCoordinator).toBeDefined();
-  expect(result.coordinator).toEqual(
-    result.doubted.map(() => expect.stringContaining("only they answer it")),
-  );
+  // One on their list is a coordinator's to allow; a card its record disagrees with isn't
+  expect(result.coordinator).toEqual([
+    expect.stringContaining("Only general's coordinator"),
+    "ok",
+    expect.stringContaining("No coordinator can allow"),
+  ]);
   expect(result.uncounted).toEqual(
     result.doubted.map(() =>
       expect.stringContaining("can't answer a request that's yours alone"),
@@ -3204,7 +3215,7 @@ test("only a machine's own worker holds a permission, and only the user answers 
   expect(result.kept.state).toBe("open");
 });
 
-test("an older worker's request is the user's alone: it puts nothing on record, so no coordinator is asked and no agent answers it", async () => {
+test("an older worker's request puts nothing on record, so General's coordinator is asked and an unclaimed sign-in can't answer it", async () => {
   const result = await run(
     Effect.gen(function* () {
       const scoped = yield* tokens;
@@ -3245,6 +3256,8 @@ test("an older worker's request is the user's alone: it puts nothing on record, 
               }),
             ),
             scoped.plugin,
+            "http",
+            fromTool,
           ),
           unclaimed: outcome(
             Effect.flatMap(HeldService, (service) =>
@@ -3266,7 +3279,9 @@ test("an older worker's request is the user's alone: it puts nothing on record, 
   expect(result.held).toHaveLength(2);
 
   for (const item of result.held) {
-    expect(item.withCoordinator).toBeUndefined();
+    expect(item.withCoordinator?.coordinator).toBe(
+      CoordinatorId.make("general"),
+    );
     expect(item.choices.map((choice) => choice.id)).toEqual([
       "allow-once",
       "deny",
@@ -3275,14 +3290,14 @@ test("an older worker's request is the user's alone: it puts nothing on record, 
 
   for (const said of result.answers)
     expect(said).toEqual({
-      coordinator: expect.stringContaining("only they answer it"),
+      coordinator: expect.stringContaining("Only general's coordinator"),
       unclaimed: expect.stringContaining(
         "can't answer a request that's yours alone",
       ),
     });
 });
 
-test("what's the user's alone however it's asked takes no coordinator's answer: a restart, a comment or a pull request through any tool", async () => {
+test("no coordinator can allow a restart, a reboot, a comment or a pull request, through any tool", async () => {
   const note = { verdict: "none" as const, why: "Just this once" };
 
   // As each tool asks, under its real action name and with its input
@@ -3309,6 +3324,14 @@ test("what's the user's alone however it's asked takes no coordinator's answer: 
       resources: ["gh_pr_create someone/else"],
       save: ["gh_pr_create someone/else"],
       input: { repo: "someone/else", title: "Fix" },
+    },
+    reboot: {
+      action: "shell",
+      resources: ["sudo reboot"],
+    },
+    stops: {
+      action: "shell",
+      resources: ["cd /config && docker compose down"],
     },
     discard: {
       action: "git.write discard",
@@ -3394,14 +3417,14 @@ test("what's the user's alone however it's asked takes no coordinator's answer: 
   );
 
   const theirs = {
-    coordinator: undefined,
+    coordinator: CoordinatorId.make("upkeep"),
     choices: ["allow-once", "deny"],
-    answered: expect.stringContaining("only they answer it"),
+    answered: expect.stringContaining("No coordinator can allow"),
   };
 
   const coordinators = {
     coordinator: CoordinatorId.make("upkeep"),
-    answered: expect.not.stringContaining("only they answer it"),
+    answered: "ok",
   };
 
   expect(Object.fromEntries(result)).toEqual({
@@ -3409,12 +3432,14 @@ test("what's the user's alone however it's asked takes no coordinator's answer: 
     serverRestart: theirs,
     comment: theirs,
     pull: theirs,
+    reboot: theirs,
+    stops: { ...coordinators, choices: ["allow-once", "deny"] },
     discard: { ...coordinators, choices: ["allow-once", "deny"] },
     push: { ...coordinators, choices: ["allow-once", "deny"] },
   });
 });
 
-test("a request on the user's list takes no agent's answer by any route; a coordinator answers the rest once, with a note, or passes it on", async () => {
+test("a coordinator allows or denies any request, but never allows nor passes on what only the user may", async () => {
   const result = await run(
     Effect.gen(function* () {
       const scoped = yield* tokens;
@@ -3424,21 +3449,31 @@ test("a request on the user's list takes no agent's answer by any route; a coord
       yield* team(scoped, lead, worker);
 
       // As a worker does: on record first, then held
-      const hold = (required: boolean) =>
-        recorded(scoped.worker, worker, `per_${required}`, required).pipe(
+      const hold = (request: string, required: boolean) =>
+        recorded(scoped.worker, worker, request, required).pipe(
           Effect.andThen(
             outcomeValue(
               Effect.flatMap(HeldService, (held) =>
-                held.hold(card(worker, `per_${required}`, { required })),
+                held.hold(card(worker, request, { required })),
               ),
               scoped.worker,
             ),
           ),
         );
 
-      const listed = yield* hold(true);
-      const other = yield* hold(false);
+      const listed = yield* hold("per_listed", true);
+      const other = yield* hold("per_other", false);
       const note = { verdict: "none" as const, why: "Just this once" };
+
+      // A card that asks something else than its record does
+      yield* recorded(scoped.worker, worker, "per_differs");
+
+      const differs = yield* outcomeValue(
+        Effect.flatMap(HeldService, (held) =>
+          held.hold(card(worker, "per_differs", { resources: ["git status"] })),
+        ),
+        scoped.worker,
+      );
 
       const answer = (
         held: HeldId,
@@ -3447,6 +3482,7 @@ test("a request on the user's list takes no agent's answer by any route; a coord
           choice?: string;
           session?: SessionId;
           note?: typeof note;
+          text?: string;
         },
         token: string,
       ) =>
@@ -3459,27 +3495,9 @@ test("a request on the user's list takes no agent's answer by any route; a coord
           fromTool,
         );
 
-      const agents = {
-        coordinator: yield* answer(
-          listed.id,
-          { from: "session", session: lead, note },
-          scoped.plugin,
-        ),
-        cli: yield* answer(listed.id, { from: "cli" }, scoped.cli),
-        cliDeny: yield* answer(
-          listed.id,
-          { from: "cli", choice: "deny" },
-          scoped.cli,
-        ),
-        worker: yield* answer(listed.id, { from: "cli" }, scoped.worker),
-        dashboard: yield* answer(
-          listed.id,
-          { from: "dashboard" },
-          scoped.dashboard,
-        ),
-      };
+      const own = { from: "session" as const, session: lead, note };
 
-      // Off the list too, so nothing an agent's shell does shows as the user's
+      // Nothing an agent's shell does shows as the user's
       const shells = {
         cli: yield* answer(other.id, { from: "cli" }, scoped.cli),
         cliDeny: yield* answer(
@@ -3494,7 +3512,7 @@ test("a request on the user's list takes no agent's answer by any route; a coord
       const rest = {
         lasting: yield* answer(
           other.id,
-          { from: "session", session: lead, note, choice: "allow-always" },
+          { ...own, choice: "allow-always" },
           scoped.plugin,
         ),
         unnoted: yield* answer(
@@ -3504,45 +3522,40 @@ test("a request on the user's list takes no agent's answer by any route; a coord
         ),
         own: yield* answer(
           other.id,
-          { from: "session", session: worker, note },
+          { ...own, session: worker },
+          scoped.plugin,
+        ),
+        wordless: yield* answer(
+          other.id,
+          { ...own, choice: "deny" },
           scoped.plugin,
         ),
         escalateOwn: yield* escalate(other.id, worker, scoped.plugin),
-        escalate: yield* escalate(other.id, lead, scoped.plugin),
+        escalateOther: yield* escalate(other.id, lead, scoped.plugin),
+        denied: yield* answer(
+          other.id,
+          { ...own, choice: "deny", text: "Push it to your own branch" },
+          scoped.plugin,
+        ),
+        allowListed: yield* answer(listed.id, own, scoped.plugin),
+        allowDiffers: yield* answer(differs.id, own, scoped.plugin),
+        escalateDiffers: yield* escalate(differs.id, lead, scoped.plugin),
+        agentAfter: yield* answer(differs.id, own, scoped.plugin),
+        dashboard: yield* answer(
+          differs.id,
+          { from: "dashboard" },
+          scoped.dashboard,
+        ),
       };
 
       const passed = yield* outcomeValue(
-        Effect.flatMap(HeldService, (held) => held.get({ held: other.id })),
+        Effect.flatMap(HeldService, (held) => held.get({ held: differs.id })),
         scoped.plugin,
       );
 
-      yield* Effect.flatMap(InfraService, (infra) =>
-        Effect.flatMap(infra.tokens(), (all) =>
-          Effect.forEach(
-            all.filter((token) => token.name === "dashboard"),
-            (token) =>
-              outcome(
-                Effect.flatMap(InfraService, (remote) =>
-                  remote.claimTokens({ ids: [token.id] }),
-                ),
-                scoped.dashboard,
-              ),
-          ),
-        ),
-      );
-
-      const claimed = yield* answer(
-        listed.id,
-        { from: "dashboard" },
-        scoped.dashboard,
-      );
-
-      return { listed, other, agents, shells, rest, passed, claimed };
+      return { other, shells, rest, passed };
     }),
   );
-
-  const theirs = expect.stringContaining("only they answer it");
-  const elsewhere = expect.stringContaining("in the Inbox or in OpenCode");
 
   const tool = expect.stringContaining("upkeep_held_answer tool");
 
@@ -3550,32 +3563,30 @@ test("a request on the user's list takes no agent's answer by any route; a coord
     cli: tool,
     cliDeny: tool,
     worker: tool,
-    plugin: elsewhere,
+    plugin: expect.stringContaining("in the Inbox or in OpenCode"),
   });
-  expect(result.listed.withCoordinator).toBeUndefined();
   expect(result.other.withCoordinator?.coordinator).toBe(
     CoordinatorId.make("upkeep"),
   );
-  expect(result.agents).toEqual({
-    coordinator: theirs,
-    cli: theirs,
-    cliDeny: theirs,
-    worker: theirs,
-    dashboard: expect.stringContaining(
-      "can't answer a request that's yours alone",
-    ),
-  });
   expect(result.rest).toEqual({
     lasting: expect.stringContaining("once at a time"),
     unnoted: expect.stringContaining("lasting rule"),
     own: expect.stringContaining("your own request"),
+    wordless: expect.stringContaining("what the agent should do instead"),
     escalateOwn: expect.stringContaining("your own request"),
-    escalate: "ok",
+    escalateOther: expect.stringContaining("deny it instead"),
+    denied: "ok",
+    allowListed: "ok",
+    allowDiffers: expect.stringContaining("No coordinator can allow"),
+    escalateDiffers: "ok",
+    agentAfter: expect.stringContaining("only they answer it"),
+    dashboard: expect.stringContaining(
+      "can't answer a request that's yours alone",
+    ),
   });
   expect(result.passed.withCoordinator).toBeUndefined();
   // Its own reason, not a failed wake's
   expect(result.passed.passedOn?.reason).toBe("Upkeep passed it on: Not sure");
-  expect(result.claimed).toBe("ok");
 });
 
 test("an agent speaks for a permission only with the plugin's token, and only from the coordinator's current session", async () => {

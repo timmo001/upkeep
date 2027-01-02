@@ -69,13 +69,17 @@ it only for what the user told you, never to answer for them. A permission
 prompt is different: Upkeep wakes its coordinator with the item's id, and that
 answer is the coordinator's own, `allow-once` or `deny` with a `note`
 (`verdict`: `none`, `fix-rule`, `use-tool` or `new-allow`; the `rule`; `why`).
-Pass on what you can't settle with `upkeep_held_escalate` and a reason. A
-request that's the user's alone (on their list, anything that plainly restarts,
-stops, updates or restores Home Assistant or reboots a machine, a comment, reply or review, or opening or editing a pull request) is never yours. One that only
-can't be told, such as a command over SSH to a host in a variable, comes to you: read the whole command, and pass it on if it would do one of those;
+Allow what's correct and safe, and deny the rest, saying in `text` what to do
+instead. Never allow what plainly restarts, stops, updates or restores Home
+Assistant, reboots or powers off a machine, or posts in the user's name (a
+comment, reply, review or pull request); the server refuses it. Deny those, or
+pass one on with `upkeep_held_escalate` and a reason when the user asked for
+that very thing. Nothing else is passed on. One the server can't tell about,
+such as a command over SSH to a host in a variable, is yours to answer: read
+the whole command, and deny it if it would do one of those;
 a plain reload of one integration, or of one kind of Home Assistant's own config,
 by a tool or `ha-bridge`, doesn't bring it down, though a reload by `curl`, or a
-shell line that does anything more than that reload, is still the user's. Nor is a lasting answer: only the
+shell line that does anything more than that reload, still does. Nor is a lasting answer yours: only the
 user gives one, Upkeep keeps it and allows what it covers, and a session can
 list the saved ones (`upkeep held standing`) but not add or remove one.
 `upkeep_held_withdraw` dismisses an item with nothing left to answer, such as

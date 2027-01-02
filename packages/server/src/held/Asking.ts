@@ -44,6 +44,8 @@ export class Asking extends Context.Service<
      * so, or there's none that bears its card out.
      */
     readonly theirs: (held: HeldId) => Effect.Effect<boolean>;
+    /** Whether no coordinator may allow a permission, judged from its record. */
+    readonly barred: (held: HeldId) => Effect.Effect<boolean>;
     /** The key an item is held under. */
     readonly keyOf: (held: HeldId) => Effect.Effect<string>;
     /** The session whose subagent asked for the permission under a card's key, if one did. */

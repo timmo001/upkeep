@@ -1011,9 +1011,10 @@ export class HeldCard extends LitElement {
       id === generalCoordinator ? "General" : this.name,
     );
 
+    // While a coordinator has it, it isn't only yours
     return html`${who === undefined ? nothing : html`<p class="who" data-who>${who}</p>`}
     ${
-      item.permission?.required === true
+      item.permission?.required === true && coordinatorHas(item) === undefined
         ? html`<p class="who" data-listed>
             ${
               isPullCall(item)

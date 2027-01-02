@@ -173,6 +173,14 @@ interface Hold {
   readonly permission: string;
 }
 
+/** What a denied agent is told, so it leaves that step out and finishes its turn. */
+const denied = (answer: Held["answer"]) => {
+  const who = answer?.decidedBy === undefined ? "The user" : "Your coordinator";
+  const words = answer?.text?.trim();
+
+  return `${who} denied this${words ? `: ${words}` : "."}\nLeave that step out and carry on with the rest of your task.`;
+};
+
 export const make = Effect.gen(function* () {
   const oc = yield* OpenCode;
   const guard = yield* Guard;
@@ -1028,16 +1036,17 @@ export const make = Effect.gen(function* () {
 
     if (decision === undefined) return;
 
-    yield* oc
-      .replyPermission(
-        hold.session,
-        hold.permission,
-        decision,
-        // A pull request sent back takes the user's words to the agent
-        decision === "reject" && item.permission?.pull === true
+    // A pull request sent back takes the user's words to the agent; any other
+    // denial takes words too, as OpenCode ends the turn on a rejection without
+    const words =
+      decision !== "reject"
+        ? undefined
+        : item.permission?.pull === true
           ? sentBack(item.answer)
-          : undefined,
-      )
+          : denied(item.answer);
+
+    yield* oc
+      .replyPermission(hold.session, hold.permission, decision, words)
       .pipe(
         Effect.tap(() =>
           Effect.sync(() => permissions.sent(hold.permission, decision)),

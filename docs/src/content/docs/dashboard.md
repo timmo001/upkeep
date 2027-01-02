@@ -423,44 +423,52 @@ stood. A newer item can supersede an older one, and a step that holds the same
 kind of item each run supersedes the last one it held about the same subject,
 so repeats don't pile up.
 
-A permission request is asked of the session's coordinator first: General for
-a coordinator's own, and General again when the owning coordinator can't be
-woken. It may allow it once, deny it or pass it on, saying why. Until then it
-isn't yours: there's no card in Decisions or a chat, no count, no "permission"
-label and no notification. The chat it belongs to has one line, "General is
-answering a permission", which shows the card, with who has it and until when,
-if you want to answer it now. After 5 minutes, when the coordinator passes it
-on, or at once when no coordinator can be woken, it comes to you, saying why.
-The server decides when, not the clock of the device you're looking at.
-General's own requests come straight to you.
+A permission request is asked of a coordinator first, whatever it asks: the
+session's own; General for a coordinator's own; Machines for General's own;
+and General for a session Upkeep doesn't know or a request it has no record
+of. General is also asked when the owning coordinator can't be woken. A
+coordinator allows it once when it's correct and safe, and denies it
+otherwise, saying what to do instead. The words reach the agent, which carries
+on with the rest of its turn. Until then it isn't yours: there's no card in
+Decisions or a chat, no count, no "permission" label and no notification. The
+chat it belongs to has one line, "General is answering a permission", which
+shows the card, with who has it and until when, if you want to answer it now.
+After 5 minutes it comes to you, saying why. The server decides when, not the
+clock of the device you're looking at.
 
-Some requests are yours alone, however they're asked: one on your always-ask
-list (one OpenCode marks as required), anything that plainly restarts, stops,
-updates or restores Home Assistant, whether by a command, a tool or an MCP
-server, a reboot or power off of a machine, a comment, reply or review posted as
-you or the bot, a close with a comment included, and opening or editing a pull
-request. Issues aren't comments. The server decides from the whole request. Where
-it only can't tell, such as a command sent over SSH to a host held in a variable,
-or a package or folder that just has Home Assistant's name in its own, a
-coordinator is asked first and can pass it on. No answer to one of those lasts. A
-call that plainly names something harmless, such as `light.turn_on`, goes to a
-coordinator too.
-So does a plain reload: one integration by its entry or entity, or one of
+Three kinds no coordinator can allow, however they're asked, and the server
+refuses it: anything that plainly restarts, stops, updates or restores Home
+Assistant, whether by a command, a tool or an MCP server; a reboot or power off
+of a machine; and a comment, reply or review posted as you or the bot, a close
+with a comment included, or opening or editing a pull request. Issues aren't
+comments. The coordinator denies one of these, or passes it on, saying why,
+when you asked for that very thing. Nothing else is passed on. The server
+judges it from its own record of the request, not from the card, and a card
+that disagrees with its record counts as one of the three. A pull request's
+own card, with its words and diff, is your review of them and comes straight to
+you.
+
+Everything else is the coordinator's to answer: a request on your always-ask
+list (one OpenCode marks as required), and one where the server only can't
+tell, such as a command sent over SSH to a host held in a variable, or a
+package or folder that just has Home Assistant's name in its own. No answer to
+one of those lasts. A call that plainly names something harmless, such as
+`light.turn_on`, is no different from any other.
+So is a plain reload: one integration by its entry or entity, or one of
 Home Assistant's own, such as `automation.reload`, asked by a tool or by the
 bridge's command. In a shell it counts only when the whole line is one
-`ha-bridge` reload, so a reload by `curl` stays yours. So do restarting,
-`reload_all`, the Supervisor, reloading by device, area, floor or label, and a
-line that does more than reload.
+`ha-bridge` reload, so a reload by `curl` is still one of the three. So do
+restarting, `reload_all`, the Supervisor, reloading by device, area, floor or
+label, and a line that does more than reload.
 
-A request that's yours alone comes
-straight to you and its card says why. It offers only **Allow once** and
-**Deny**, and no agent can
-answer it. From the dashboard it takes a sign-in you've said is yours, as
+A request that's yours to answer says why on its card. It offers only
+**Allow once** and **Deny**. From the dashboard, one of the three, one on your
+list and one with no matching record take a sign-in you've said is yours, as
 approving a pull request does. In the Inbox you answer it as usual. A push for
 it has those two buttons only on a device whose sign-in can answer it; on any
 other, tap it to open the card, which says why. A request Upkeep has no matching
-record of (an older worker records none) is treated the same way: it comes
-straight to you, with only **Allow once** and **Deny**, and only you answer it.
+record of (an older worker records none) is asked of General first, with only
+**Allow once** and **Deny**.
 Only a machine's worker holds a permission request, for a session on that
 machine.
 

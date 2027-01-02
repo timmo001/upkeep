@@ -745,6 +745,17 @@ const escalate = ServerRpcs.toLayerHandler(
         input.session,
       );
 
+      // Nothing changes for one that's answered, or the user already has
+      if (item.state !== "open" || item.withCoordinator === undefined)
+        return item;
+
+      if (!(yield* asking.barred(item.id)))
+        return yield* new InvalidAnswer({
+          held: item.id,
+          message:
+            "Only what no coordinator can allow is passed on, so deny it instead with held.answer, saying in text what to do",
+        });
+
       // Named as the card names a coordinator, not by its session's title
       const name = yield* sessions.get({ session: input.session }).pipe(
         Effect.flatMap((from) =>
@@ -754,7 +765,6 @@ const escalate = ServerRpcs.toLayerHandler(
         Effect.orElseSucceed(() => by.name),
       );
 
-      // Nothing changes for one that's answered, or the user already has
       return (
         (yield* asking.passOn(
           item.id,
