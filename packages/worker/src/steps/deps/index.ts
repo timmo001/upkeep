@@ -27,7 +27,11 @@ import type { FileSystem, Path } from "effect";
 import type { HttpClient } from "effect/http";
 import type { ChildProcessSpawner } from "effect/process";
 import type { CheckRunner } from "../../agents/run/Checks.ts";
-import { Checkouts, type Worktree } from "../../checkouts/Checkouts.ts";
+import {
+  Checkouts,
+  WouldPush,
+  type Worktree,
+} from "../../checkouts/Checkouts.ts";
 import { CurrentRun } from "../../runtime/Steps.ts";
 import {
   type Applied,
@@ -189,7 +193,8 @@ interface Result {
   readonly repo: RepoSlug;
   readonly outputs: ReadonlyArray<Output>;
   readonly pushed: boolean;
-  readonly held: boolean;
+  /** What a held run would have pushed, held once both attempts are in. */
+  readonly would?: WouldPush | undefined;
   readonly kept: ReadonlyArray<Finding>;
   /** Something was left unpushed for want of a check. */
   readonly unchecked: boolean;
@@ -331,7 +336,6 @@ const applyIn = Effect.fnUntraced(function* (
         }),
       ],
       pushed: false,
-      held: false,
       kept: [],
       unchecked: false,
     } satisfies Result;
@@ -346,38 +350,40 @@ const applyIn = Effect.fnUntraced(function* (
       repo,
       outputs: said,
       pushed: false,
-      held: false,
       kept: landed.kept,
       unchecked: landed.unchecked,
     } satisfies Result;
 
-  if (Predicate.isTagged(landed.result, "WouldPush")) {
-    const output = yield* holdPush({
-      step: id,
-      context,
-      repo,
-      would: landed.result,
-    });
-
+  if (Predicate.isTagged(landed.result, "WouldPush"))
     return {
       repo,
-      outputs: [output, ...said],
+      outputs: said,
       pushed: false,
-      held: true,
+      would: landed.result,
       kept: landed.kept,
       unchecked: landed.unchecked,
     } satisfies Result;
-  }
 
   return {
     repo,
     outputs: [Output.cases.Push.make(landed.result), ...said],
     pushed: true,
-    held: false,
     kept: landed.kept,
     unchecked: landed.unchecked,
   } satisfies Result;
 });
+
+/** Nothing of a held push lands, so a second attempt builds beside the first and both are to be pushed. */
+const together = (first?: WouldPush, second?: WouldPush) => {
+  if (first === undefined || second === undefined) return first ?? second;
+
+  const summary = `${first.summary}\n${second.summary}`;
+
+  return WouldPush.make({
+    title: first.title.replace(/\d+/, String(summary.split("\n").length)),
+    summary,
+  });
+};
 
 const listed = (repos: ReadonlyArray<string>) => repos.join(", ");
 
@@ -389,7 +395,10 @@ const summarise = (
   const outputs = done.flatMap((result) => result.outputs);
   const kept = done.flatMap((result) => result.kept);
   const pushed = done.flatMap((result) => (result.pushed ? [result.repo] : []));
-  const held = done.flatMap((result) => (result.held ? [result.repo] : []));
+
+  const held = done.flatMap((result) =>
+    result.would === undefined ? [] : [result.repo],
+  );
 
   const unchecked = done.flatMap((result) =>
     result.unchecked && !result.pushed ? [result.repo] : [],
@@ -508,7 +517,7 @@ export const act = Effect.fn("deps.act")(function* (
           repo: second.repo,
           outputs: [...first.outputs, ...second.outputs],
           pushed: first.pushed || second.pushed,
-          held: first.held || second.held,
+          would: together(first.would, second.would),
           kept: [
             ...first.kept.filter((finding) => !retried.has(finding.key)),
             ...second.kept,
@@ -529,7 +538,23 @@ export const act = Effect.fn("deps.act")(function* (
     },
   );
 
-  return summarise(done, failed, findings);
+  const results = yield* Effect.forEach(done, (result) =>
+    result.would === undefined
+      ? Effect.succeed(result)
+      : holdPush({
+          step: id,
+          context,
+          repo: result.repo,
+          would: result.would,
+        }).pipe(
+          Effect.map((output): Result => ({
+            ...result,
+            outputs: [output, ...result.outputs],
+          })),
+        ),
+  );
+
+  return summarise(results, failed, findings);
 });
 
 export const step = defineStep<

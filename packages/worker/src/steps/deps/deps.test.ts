@@ -597,6 +597,28 @@ test("a second attempt that fails gives its own reason, and what the first pushe
   }
 }, 60_000);
 
+test("a held push says what both attempts would push, on one card", async () => {
+  const world = open();
+
+  try {
+    betaStopsOnce(world);
+
+    const outcome = await world.act(await world.check(), true);
+    const cards = await world.held();
+
+    expect(outcome.outputs.map((output) => output._tag)).toEqual(["Held"]);
+    expect(cards).toHaveLength(1);
+    expect(cards[0]?.summary).toContain("Update alpha");
+    expect(cards[0]?.summary).toContain("Update beta");
+    expect(cards[0]?.title).toContain(
+      `Would push ${cards[0]?.summary.split("\n").length} commits`,
+    );
+    expect(world.pushes.landed).toBe(0);
+  } finally {
+    await world.close();
+  }
+}, 60_000);
+
 test("a submodule update that passes is pushed as a pointer change", async () => {
   const world = openWithSubmodule("new\n");
 
