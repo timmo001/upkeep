@@ -441,6 +441,12 @@ export class UpkeepPullRequests extends LitElement {
         --gw-card-shadow: none;
       }
 
+      /* Wide enough for the longest repository name with its mark and count:
+         the open list is only as wide as the control */
+      gw-filter-bar {
+        --gw-filter-bar-select-width: 17rem;
+      }
+
       .frame::part(body) {
         flex: 1 1 auto;
         min-height: 0;
