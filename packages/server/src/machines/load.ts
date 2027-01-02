@@ -1,11 +1,12 @@
 /**
- * Pure: what a machine's readings say about it. `full` as soon as memory or
- * swap passes its limit, or once something has waited for a processor that's
- * at least half used, or OpenCode has been slow to answer, past its limit for
- * 30 seconds; `stressed`
+ * Pure: what a machine's readings say about it. `full` once memory or swap has
+ * been over its limit, something has waited for a processor that's at least
+ * half used, or OpenCode has been slow to answer, past its limit for 30
+ * seconds, and at once when memory or swap is past the stressed limit too;
+ * `stressed`
  * once memory has been short for 60 seconds, which a busy processor alone
  * never is. A machine stays stressed until no stressed limit has been met for
- * 60 seconds, and full until it has been well under for 60 seconds. While
+ * 60 seconds, and full until it has been well under for 30 seconds. While
  * someone is at a machine that has limits of its own for that, those say when
  * it's full.
  * Apart from the state, a connected machine is held back on its battery, with
@@ -30,6 +31,10 @@ export interface Verdict {
   readonly cause?: LoadCause;
   /** Since when a reading has been over the stressed limits without a break. */
   readonly stressedFrom?: number;
+  /** Since when memory has been over its full limit without a break. */
+  readonly memoryFrom?: number;
+  /** Since when swap has been over its full limit without a break. */
+  readonly swapFrom?: number;
   /** Since when processor waiting has been at or over its limit without a break. */
   readonly waitingFrom?: number;
   /** Since when OpenCode's answer time has been at or over its limit without a break. */
@@ -40,10 +45,10 @@ export interface Verdict {
   readonly calmFrom?: number;
 }
 
-/** How long a reading has to hold to change what a machine is. */
+/** How long a stressed limit has to hold, or go unmet, to change what a machine is. */
 export const holdFor = 60_000;
 
-/** How long processor waiting or a slow OpenCode has to last before a machine is full. */
+/** How long anything has to last before a machine is full, and how long it has to be well under to clear. */
 export const fullAfter = 30_000;
 
 /** A reading older than this says nothing. */
@@ -99,24 +104,33 @@ const fullLimits = (reading: MachineLoad, limits: Resolved) => {
 
 type FullLimits = ReturnType<typeof fullLimits>;
 
-/** The first of memory and swap past its limit, then what has `lasted` long enough. */
+/**
+ * The first of what's past its limit and counts: memory or swap that has lasted,
+ * or is past the stressed limit too, processor waiting or a slow OpenCode that
+ * has lasted, and an older worker's load at once.
+ */
 const fullBy = (
   reading: MachineLoad,
   limits: FullLimits,
-  lasted: { readonly waiting: boolean; readonly slow: boolean },
+  counts: {
+    readonly memory: boolean;
+    readonly swap: boolean;
+    readonly waiting: boolean;
+    readonly slow: boolean;
+  },
 ): LoadCause | undefined => {
-  if (percent(reading.memory) > limits.memory) return "memory";
+  if (percent(reading.memory) > limits.memory && counts.memory) return "memory";
 
-  if (percent(reading.swap) > limits.swap) return "swap";
+  if (percent(reading.swap) > limits.swap && counts.swap) return "swap";
 
   if (
     reading.processorWaiting === undefined
       ? reading.loadAverage >= limits.loadMultiple * reading.threads
-      : lasted.waiting
+      : counts.waiting
   )
     return "processor";
 
-  if (lasted.slow) return "opencode";
+  if (counts.slow) return "opencode";
 
   return undefined;
 };
@@ -261,9 +275,17 @@ export const judge = (
     ...(stressed !== undefined && {
       stressedFrom: before?.stressedFrom ?? now,
     }),
+    ...(percent(reading.memory) > busy.memory && {
+      memoryFrom: before?.memoryFrom ?? now,
+    }),
+    ...(percent(reading.swap) > busy.swap && {
+      swapFrom: before?.swapFrom ?? now,
+    }),
     ...(waiting && { waitingFrom: before?.waitingFrom ?? now }),
     ...(slow && { slowFrom: before?.slowFrom ?? now }),
   };
+
+  const lasted = (from: number | undefined) => now - (from ?? now) >= fullAfter;
 
   const state = before?.state ?? "calm";
 
@@ -280,8 +302,11 @@ export const judge = (
     };
 
   const full = fullBy(reading, busy, {
-    waiting: now - (held.waitingFrom ?? now) >= fullAfter,
-    slow: now - (held.slowFrom ?? now) >= fullAfter,
+    memory:
+      lasted(held.memoryFrom) || percent(reading.memory) > own.stressed.memory,
+    swap: lasted(held.swapFrom) || percent(reading.swap) > own.stressed.swap,
+    waiting: lasted(held.waitingFrom),
+    slow: lasted(held.slowFrom),
   });
 
   // A busy limit of 100 is never passed, so a calm machine keeps count too
@@ -298,6 +323,8 @@ export const judge = (
   if (state === "stressed" && now - easedFrom < holdFor) {
     const {
       stressedFrom: _ended,
+      memoryFrom: _filled,
+      swapFrom: _swapped,
       waitingFrom: _waited,
       slowFrom: _slowed,
       calmFrom: _again,
@@ -307,7 +334,7 @@ export const judge = (
     return { ...last, easedFrom, ...held, ...calming };
   }
 
-  if (calmFrom !== undefined && now - calmFrom >= holdFor)
+  if (calmFrom !== undefined && now - calmFrom >= fullAfter)
     return { state: "calm", since: now, ...held };
 
   const eased = state === "stressed";

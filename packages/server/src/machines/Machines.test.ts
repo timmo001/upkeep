@@ -779,7 +779,7 @@ test("forget closes the connection, deletes the row and announces the drop", asy
 
 const reading = {
   at: DateTime.makeUnsafe(0),
-  memory: { used: 8, total: 10 },
+  memory: { used: 9, total: 10 },
   swap: { used: 0, total: 0 },
   loadAverage: 1,
   threads: 8,

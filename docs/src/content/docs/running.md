@@ -347,13 +347,14 @@ keeps the latest reading in memory, and after 60 seconds without one the load is
 unknown. `upkeep machines list` shows it, with how many agent sessions and runs
 each machine has, and says what state it's in:
 
-| State      | When                                                                                                                             |
-| ---------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| `full`     | Memory over 75% or swap over 55%, or for 30 seconds: something waiting for the processor 30% of the time, or OpenCode taking 1 s |
-| `stressed` | For 60 seconds: memory over 85% with swap over 75%, or memory at 92% or swap at 90%. A busy processor or OpenCode never counts   |
-| `calm`     | Otherwise. A full machine needs 60 seconds under 70% memory, 45% swap and half the processor waiting and OpenCode limits first   |
+| State      | When                                                                                                                           |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `full`     | For 30 seconds: memory over 75%, swap over 55%, something waiting for the processor 30% of the time, or OpenCode taking 1 s    |
+| `stressed` | For 60 seconds: memory over 85% with swap over 75%, or memory at 92% or swap at 90%. A busy processor or OpenCode never counts |
+| `calm`     | Otherwise. A full machine needs 30 seconds under 70% memory, 45% swap and half the processor waiting and OpenCode limits first |
 
-The state says since when, and whether memory, swap, the processor or OpenCode
+Memory or swap past its stressed limit, 85% or 75%, makes a machine `full` at
+once. The state says since when, and whether memory, swap, the processor or OpenCode
 caused it. A stressed machine stays so until it has met no stressed limit for 60
 seconds, then is full, or calm if it has been under the lower numbers that long.
 While someone is at a machine that has its own `inUse` limits, those say when
