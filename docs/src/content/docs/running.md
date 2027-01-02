@@ -111,6 +111,12 @@ reads only those. If `UPKEEP_WORK_TIME_COMMAND` is set, its answer counts too, s
 a day off stops work time. Its answer is cached for 10 minutes. With no command,
 or when it fails, only the hours count.
 
+### The server's log
+
+A request gets a line in the journal only when it fails (a status of 500 and up,
+or an error) or takes over a second. A WebSocket stays open as long as its link,
+so how long it took never counts against it.
+
 ## Tokens and pairing
 
 Every caller has a token with a scope:

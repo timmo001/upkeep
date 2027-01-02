@@ -35,6 +35,7 @@ import { serverId } from "../store/baseline.ts";
 import * as TokensHttp from "../tokens/Http.ts";
 import { DashboardFiles } from "./DashboardFiles.ts";
 import * as Guard from "./guard.ts";
+import { requestLog } from "./requestLog.ts";
 import * as RpcSocket from "./socket.ts";
 
 const health = Layer.unwrap(
@@ -101,5 +102,5 @@ export const layer = HttpRouter.serve(
     dashboard,
     Guard.layer,
   ),
-  { disableListenLog: true },
+  { disableListenLog: true, disableLogger: true, middleware: requestLog },
 );
