@@ -2012,6 +2012,8 @@ export class Chat extends LitElement {
 
       // The newest message there was once following began: holding it is being up to date
       let awaited: string | undefined;
+      // One on screen unfinished from before hasn't its text until the follow brings it
+      const brought = new Set<string>();
 
       /** The chat is up to date once it holds `newest`. */
       const upTo = (newest: string | undefined) => {
@@ -2019,7 +2021,11 @@ export class Chat extends LitElement {
 
         if (
           newest !== undefined &&
-          onScreen().every((each) => each.id !== newest)
+          !onScreen().some(
+            (each) =>
+              each.id === newest &&
+              (each.unfinished !== true || brought.has(newest)),
+          )
         )
           return;
 
@@ -2028,6 +2034,7 @@ export class Chat extends LitElement {
 
       const arrived = (message: TranscriptMessage) => {
         apply(message);
+        brought.add(message.id);
 
         if (message.id === awaited) catching(false);
       };

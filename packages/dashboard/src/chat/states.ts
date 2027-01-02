@@ -55,7 +55,7 @@ export const stateStyles = css`
     color: var(--gw-color-text-secondary, GrayText);
     font-size: var(--gw-font-size-s, 0.875rem);
     pointer-events: none;
-    animation: catching var(--gw-motion-fade, 200ms)
+    animation: catching var(--gw-motion-fade, 150ms)
       var(--gw-motion-delay, 500ms) both;
   }
 
@@ -82,8 +82,8 @@ export const olderView = () =>
 
 /** Stands where the older messages would be when they couldn't be read. */
 export const olderFailedView = (retry: () => void) =>
-  html`<p class="older-failed" role="status" data-older-failed>
-    Couldn't load the older messages.
+  html`<p class="older-failed" data-older-failed>
+    <span role="status">Couldn't load the older messages.</span>
     <gw-button
       size="small"
       appearance="outlined"

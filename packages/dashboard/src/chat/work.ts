@@ -221,8 +221,8 @@ const toolBody = (tool: Tool, view: WorkView) => {
     ? html`<div aria-busy="true" data-reading>
         <gw-skeleton-lines lines="3"></gw-skeleton-lines>
       </div>`
-    : html`<p class="unread" role="status" data-unread>
-        ${opened.failed}
+    : html`<p class="unread" data-unread>
+        <span role="status">${opened.failed}</span>
         <gw-button
           size="small"
           appearance="outlined"
