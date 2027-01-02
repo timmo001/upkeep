@@ -92,6 +92,7 @@ const stamped: ReadonlyMap<string, string> = new Map([
   ["work.update", "session"],
   // `session` is the one it ends
   ["sessions.end", "by"],
+  ["sessions.stopLeft", "by"],
 ]);
 
 /** What a tool call hands the binary: the agent's input over the tool's fixed fields, and for a message to a coordinator, an answer recorded for him, a pull-back of a held item or the end of a session the session it was called from, whatever the agent said, as that is what lets the server check and show which session spoke. */

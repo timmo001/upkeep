@@ -45,6 +45,7 @@ export const toolTags = [
   "sessions.transcript",
   "sessions.wake",
   "sessions.end",
+  "sessions.stopLeft",
   "live.snapshot",
   "live.explain",
   "log.read",
@@ -110,6 +111,8 @@ const notes: Readonly<Record<string, string>> = {
     "With pull it hands the user a pull request to approve, before you push anything: kind 'review', and Upkeep writes the title, summary and choices itself, reads the diff, commit and text from your folder and GitHub, and on Approve pushes that commit and opens it, or writes the edit, then tells you. To open one give repo, folder, base, branch, title, and body or bodyFile (commit everything first); to edit one give repo, number and what changes. Name the user's own checkboxes in boxes, left empty. Don't push or call gh.pr_create yourself, except for one with pictures or when Upkeep is down",
   "wiki.search":
     "text is what to look for, and is needed; limit is 10 unless set",
+  "sessions.stopLeft":
+    "Stops a command an ended agent left running. machine and group are the ones the message about it, or sessions.end, gives; reason is one line of why. Refused for a working agent's. It gets 60 seconds to end before it's forced, and this answers once it's gone",
   "sessions.start":
     "When every capable machine is full, or at its limit of agents, it returns at once with a waiting session (queued: true, state: 'waiting') and starts it once there's room, as a new session that replaces it. sessions.end cancels it, and wakes follow through once it starts. machine is a wish: with no room there it starts on another machine on the coordinator's list, and hint says where it started and why. Add needs only when it can run nowhere else, for hardware, a service or a checkout on that machine: it waits 20 minutes at most, then starts there anyway. A worktree, or a folder no other machine has had a session in, counts as a checkout need. files takes full paths on this machine: the session gets them on whichever machine it starts on and is told where, so pass the brief and the like there rather than naming a machine because of them. A path that doesn't exist, a folder or an .env file is refused before anything starts",
   "wiki.propose":

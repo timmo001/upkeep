@@ -53,6 +53,7 @@ const stamped: ReadonlyMap<string, string> = new Map([
   ["sessions.say", "by"],
   ["sessions.command", "by"],
   ["sessions.end", "by"],
+  ["sessions.stopLeft", "by"],
 ]);
 
 /** The input of an operation that says who it's from, with the session it comes from, `OPENCODE_SESSION_ID` when the shell has one and none was given: the server checks and shows which session spoke. */
@@ -62,8 +63,11 @@ export const withSession = Effect.fnUntraced(function* (
 ) {
   const field = stamped.get(op.tag);
 
-  // An agent ending one is who its shell says, whatever it wrote itself, and
-  // the CLI always asks what's left running: a server from before it ignores it
+  // An agent ending or stopping is who its shell says, whatever it wrote
+  // itself, and the CLI always asks what an end leaves running: a server from
+  // before it ignores it
+  const theirs = op.tag === "sessions.end" || op.tag === "sessions.stopLeft";
+
   const asked =
     op.tag === "sessions.end" && Predicate.isObject(json)
       ? { ...json, leftRunning: true }
@@ -72,7 +76,7 @@ export const withSession = Effect.fnUntraced(function* (
   if (
     field === undefined ||
     !Predicate.isObject(asked) ||
-    (field in asked && op.tag !== "sessions.end")
+    (field in asked && !theirs)
   )
     return asked;
 
