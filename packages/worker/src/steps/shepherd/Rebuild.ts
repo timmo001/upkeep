@@ -106,16 +106,19 @@ export const rebuild = Effect.fnUntraced(function* (input: {
     cwd: worktree.path,
   });
 
-  const applied = yield* git.attempt(["am", "--3way", "--quiet", file], {
-    cwd: worktree.path,
-    env:
-      name.exitCode === 0 && email.exitCode === 0
-        ? {}
-        : {
-            GIT_COMMITTER_NAME: "Upkeep",
-            GIT_COMMITTER_EMAIL: "upkeep@users.noreply.github.com",
-          },
-  });
+  const applied = yield* git.attempt(
+    ["am", "--3way", "--keep-cr", "--quiet", file],
+    {
+      cwd: worktree.path,
+      env:
+        name.exitCode === 0 && email.exitCode === 0
+          ? {}
+          : {
+              GIT_COMMITTER_NAME: "Upkeep",
+              GIT_COMMITTER_EMAIL: "upkeep@users.noreply.github.com",
+            },
+    },
+  );
 
   if (applied.exitCode !== 0) {
     yield* git.attempt(["am", "--abort"], { cwd: worktree.path });

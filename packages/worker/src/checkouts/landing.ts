@@ -8,9 +8,10 @@ const retries = 4;
 const backoff = "2 seconds";
 
 /**
- * Applies the patch to the tree's HEAD with `git am --3way`. A patch that
- * doesn't apply is aborted and told by the exit code; this fails only when git
- * can't run.
+ * Applies the patch to the tree's HEAD with `git am --3way`, its lines kept
+ * as they are: without `--keep-cr` git takes the carriage returns off, and
+ * lands a file other than the one approved. A patch that doesn't apply is
+ * aborted and told by the exit code; this fails only when git can't run.
  */
 export const applyPatch = Effect.fnUntraced(function* (
   git: Git.Git,
@@ -24,10 +25,10 @@ export const applyPatch = Effect.fnUntraced(function* (
   yield* fs.writeFileString(file, patch);
   agentEntered(tree.path);
 
-  const applied = yield* git.attempt(["am", "--3way", "--quiet", file], {
-    cwd: tree.path,
-    env: author,
-  });
+  const applied = yield* git.attempt(
+    ["am", "--3way", "--keep-cr", "--quiet", file],
+    { cwd: tree.path, env: author },
+  );
 
   if (applied.exitCode !== 0)
     yield* git.attempt(["am", "--abort"], { cwd: tree.path });

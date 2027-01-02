@@ -1,7 +1,8 @@
 /**
  * Who a landed commit names, over real git origins: an automatic bump credits
  * the App's bot, and an approved review names only the user, unless an agent
- * gave the answer itself.
+ * gave the answer itself. The file an approved review lands is the one
+ * approved, its Windows line endings included.
  */
 import { expect, test } from "bun:test";
 import { Service as Inbox } from "@upkeep/api/inbox/Service";
@@ -65,7 +66,7 @@ const settle = async (world: World, byAgent: boolean) => {
       const held = yield* Held;
       const fs = yield* FileSystem.FileSystem;
 
-      yield* fs.writeFileString(`${clone}/change.txt`, "change\n");
+      yield* fs.writeFileString(`${clone}/change.txt`, "change\r\n");
       sh(clone, ["add", "change.txt"]);
       // A date of its own, as the helpers give every other commit the same one
       sh(clone, [
@@ -144,7 +145,7 @@ test("an automatic bump names the bot", async () => {
   }
 }, 60_000);
 
-test("an approved change names only the user, though its commit already had the bot", async () => {
+test("an approved change lands as it was and names only the user, though its commit already had the bot", async () => {
   const world = open();
 
   try {
@@ -153,6 +154,9 @@ test("an approved change names only the user, though its commit already had the 
     expect(messagesOn(world.root, repo, "main")[0]).toBe(
       "Change\n\nCo-authored-by: Ann <ann@example.test>\nUpkeep-Run: run_1",
     );
+    expect(
+      sh(originOf(world.root, repo), ["rev-parse", "main:change.txt"]),
+    ).toBe(sh(`${world.root}/author`, ["rev-parse", "HEAD:change.txt"]));
   } finally {
     await world.close();
   }
