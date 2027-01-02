@@ -191,6 +191,15 @@ const runStep = (run: Run) =>
     return { outcome: outcome.outcome, findings: findings.length };
   }).pipe(Effect.provideService(CurrentRun, makeCurrent(run, "wiki-filing")));
 
+/**
+ * Moves the wiki's test clock on while the step runs: a fetch that fails once
+ * is tried again after a wait on that clock, which nothing else moves.
+ */
+const movingClock = TestClock.withLive(Effect.sleep("50 millis")).pipe(
+  Effect.andThen(TestClock.adjust(Duration.seconds(1))),
+  Effect.forever,
+);
+
 const performWork = async (app: App): Promise<Reply> => {
   const claimed = await app.runs.runPromise(
     Effect.flatMap(Runs, (runs) => runs.claim({ machine, lanes: 1 })),
@@ -224,6 +233,7 @@ const performWork = async (app: App): Promise<Reply> => {
     const exit = await app.wiki.runPromiseExit(
       Effect.result(runStep(run)).pipe(
         Random.withSeed(`${app.seed}:${app.calls.n++}`),
+        Effect.raceFirst(movingClock),
       ),
     );
 
