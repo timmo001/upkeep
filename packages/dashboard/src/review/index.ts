@@ -1558,7 +1558,6 @@ export class Review extends Sheet implements AnswerHost {
 
     if (this.hadFocus) this.keepFocus();
 
-
     if (this.opening) return;
 
     this.place();
