@@ -1,7 +1,8 @@
+import { MachineId } from "@upkeep/api/ids";
 import type { Ended } from "@upkeep/api/sessions/Schema";
 import { expect, test } from "bun:test";
 import { DateTime } from "effect";
-import { endedLine } from "./ended.ts";
+import { endedAs, endedLine, heldWhole } from "./ended.ts";
 
 const now = new Date(2026, 11, 31, 20, 0);
 
@@ -14,6 +15,30 @@ const line = (when: Date, ended?: Ended) =>
     },
     now,
   );
+
+test("an ended session read whole is asked for nothing until it's carried on or moved", () => {
+  const ended = {
+    state: "ended" as const,
+    endedAt: DateTime.fromDateUnsafe(now),
+    machine: MachineId.make("station"),
+  };
+
+  const read = endedAs(ended);
+
+  expect(heldWhole(read, ended)).toBe(true);
+  // Never read after it ended
+  expect(heldWhole(undefined, ended)).toBe(false);
+  expect(heldWhole(read, { ...ended, state: "idle" })).toBe(false);
+  expect(
+    heldWhole(read, {
+      ...ended,
+      endedAt: DateTime.add(ended.endedAt, { minutes: 1 }),
+    }),
+  ).toBe(false);
+  expect(heldWhole(read, { ...ended, machine: MachineId.make("laptop") })).toBe(
+    false,
+  );
+});
 
 test("says who and why where they're known, and closes the sentence once", () => {
   const today = new Date(2026, 11, 31, 18, 45);

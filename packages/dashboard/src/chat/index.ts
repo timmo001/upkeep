@@ -261,7 +261,7 @@ import {
   pending as pendingOf,
 } from "./outbox.ts";
 import { Catalogs, type Source } from "./catalogs.ts";
-import { endedLine } from "./ended.ts";
+import { endedAs, endedLine, heldWhole } from "./ended.ts";
 import { insteadNote, type NoWay, noWayTo } from "./recipient.ts";
 import { FromUpkeep } from "./from-upkeep.ts";
 import { withoutItems } from "./items.ts";
@@ -323,6 +323,8 @@ interface View {
   readonly olderFailed: boolean;
   /** What's shown was held from before, and nothing has said yet whether it's up to date. */
   readonly catchingUp: boolean;
+  /** What the session was when its newest messages were read after it ended, as `endedAs` says. */
+  readonly endedAs?: string | undefined;
   /** The session that took over from an ended one, when there is one. */
   readonly successor: Session | undefined;
   /** Every session of the same coordinator, by id, once read: the agents it started are found among them. */
@@ -1842,6 +1844,7 @@ export class Chat extends LitElement {
             transcript.messages[0]?.id === view.transcript.messages[0]?.id,
           catchingUp: false,
           transcript,
+          endedAs: endedAs(session),
           status: session.state === "ended" ? "ended" : "live",
         };
       });
@@ -1852,6 +1855,19 @@ export class Chat extends LitElement {
 
     const onScreen = () =>
       this.following === id ? this.view.transcript.messages : [];
+
+    /** Whether what's on screen was read after the session ended, as it still is. */
+    const whole = (session: Session) =>
+      this.following === id && heldWhole(this.view.endedAs, session);
+
+    /** An ended one held whole is shown as it is, with nothing read again. */
+    const settled = (session: Session) =>
+      this.revise(id, (view) => ({
+        ...view,
+        session,
+        status: "ended",
+        catchingUp: false,
+      }));
 
     /** What the chat held was too far behind to follow from, so a fresh page takes its place. */
     const replaced = (page: Page) =>
@@ -2138,6 +2154,13 @@ export class Chat extends LitElement {
 
         status("live");
         upTo(latest.messages[0]?.id);
+      } else if (newest === undefined && whole(session)) {
+        // Nothing has been written since it was read: only older ones may be missing
+        rest = unread();
+
+        settled(session);
+
+        if (rest !== undefined) filling();
       } else {
         const page = yield* failed(
           newest === undefined

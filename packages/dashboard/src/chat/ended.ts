@@ -1,8 +1,22 @@
-/** What the banner says of a session that has ended: who ended it, when and why. */
+/** What the chat makes of a session that has ended. */
 import { whoEnded } from "@upkeep/api/sessions/ended";
 import type { Session } from "@upkeep/api/sessions/Schema";
 import { DateTime } from "effect";
 import { capitalised } from "../sessions/title.ts";
+
+/** What an ended session was when its messages were read: carried on or moved since, it reads differently. */
+export const endedAs = (
+  session: Pick<Session, "state" | "endedAt" | "machine">,
+) =>
+  session.state === "ended" && session.endedAt !== undefined
+    ? `${session.machine} ${DateTime.formatIso(session.endedAt)}`
+    : undefined;
+
+/** Whether what's held, read when it was `read`, is still all the session wrote. */
+export const heldWhole = (
+  read: string | undefined,
+  session: Pick<Session, "state" | "endedAt" | "machine">,
+) => read !== undefined && read === endedAs(session);
 
 /** "at 18:45" today; another day's says the day too, and another year's the year. */
 const at = (when: Date, now: Date) => {
@@ -22,6 +36,7 @@ const at = (when: Date, now: Date) => {
   return `on ${day} at ${time}`;
 };
 
+/** What the banner says of who ended it, when and why. */
 export const endedLine = (
   session: Pick<Session, "role" | "endedAt" | "ended"> | undefined,
   now: Date,
