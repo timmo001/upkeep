@@ -535,6 +535,9 @@ const retryEvery = Duration.seconds(1);
 /** How long a worker has to answer a send; its own limit is 60 seconds, so this is for one that never does. */
 const sendLimit = Duration.seconds(90);
 
+/** How long a worker gets to say whether a session read a wake. */
+const readWithin = Duration.seconds(10);
+
 /** How long going back up a list may wait on its machine; a send goes on without it. */
 const goBackLimit = Duration.seconds(15);
 
@@ -1709,6 +1712,7 @@ export const layerSql = Layer.effectContext(
 
       yield* publish(row.id);
       yield* drainSoon;
+      yield* reclaim(after);
       yield* moveEndedWakes(after);
       yield* withdrawUnowned(after);
       yield* unstop(after);
@@ -1940,6 +1944,19 @@ export const layerSql = Layer.effectContext(
                 Effect.orDie,
               );
 
+            // Queued behind a turn, so OpenCode would drop it if the session were archived now
+            if (
+              delivered !== undefined &&
+              Result.isSuccess(delivered) &&
+              command === undefined &&
+              !isCheckpoint(wake) &&
+              current !== undefined &&
+              current.state !== "idle"
+            )
+              yield* sql`INSERT INTO session_accepted (id, session, reason, message, at, files, sent, opencode)
+                VALUES (${wake.id}, ${row.id}, ${wake.reason}, ${wake.message}, ${wake.at}, ${wake.files}, ${wake.sent}, ${claimed.opencode})
+                ON CONFLICT (id) DO NOTHING`.pipe(Effect.orDie);
+
             if (
               command !== undefined &&
               delivered?.success?.message !== undefined
@@ -1961,6 +1978,14 @@ export const layerSql = Layer.effectContext(
             return gone ? ("gone" as const) : ("unanswered" as const);
           }),
         );
+
+        // Replaced while this was on its way to it
+        if (next === "done" && delivered !== undefined) {
+          const latest = yield* rowOf(row.id);
+
+          if (latest?.state === "ended" && (yield* reclaim(latest)))
+            yield* passOn(latest);
+        }
 
         const waiting = turn.waiting.get(wake.id);
 
@@ -2196,6 +2221,62 @@ export const layerSql = Layer.effectContext(
           decodeCoordinatorId(row.owner_coordinator),
           wake.at,
         );
+    });
+
+    const acceptedBy = (id: string) =>
+      sql<WakeRow>`SELECT * FROM session_accepted WHERE session = ${id} ORDER BY at, rowid`.pipe(
+        Effect.orDie,
+      );
+
+    const forgetAccepted = (id: string) =>
+      sql`DELETE FROM session_accepted WHERE id = ${id}`.pipe(Effect.orDie);
+
+    /**
+     * The wakes OpenCode accepted for a session that its agent hasn't read, by
+     * its transcript; those it has are forgotten. One that can't be read
+     * counts as unread, as a wake sent twice is better than one lost.
+     */
+    const unread = Effect.fnUntraced(function* (row: Row) {
+      const left: Array<WakeRow> = [];
+
+      for (const wake of yield* acceptedBy(row.id)) {
+        const read = yield* viaWorker(row.machine, (worker) =>
+          worker["worker.transcriptMessage"]({
+            session: decodeSessionId(row.id),
+            message: wake.opencode ?? wake.id,
+          }),
+        ).pipe(Effect.timeoutOption(readWithin), Effect.exit);
+
+        if (Exit.isSuccess(read) && Option.isSome(read.value))
+          yield* forgetAccepted(wake.id);
+        else left.push(wake);
+      }
+
+      return left;
+    });
+
+    /** Puts what a session never read back with its stored wakes, to be moved as they are. The caller holds `state`, and has ended the session. */
+    const requeue = Effect.fnUntraced(function* (
+      row: Row,
+      wakes: ReadonlyArray<WakeRow>,
+    ) {
+      for (const wake of wakes) {
+        yield* sql`INSERT INTO session_wakes (id, session, reason, message, at, files, sent, opencode)
+          VALUES (${wake.id}, ${row.id}, ${wake.reason}, ${wake.message}, ${wake.at}, ${wake.files}, ${wake.sent}, '')
+          ON CONFLICT (id) DO NOTHING`.pipe(Effect.orDie);
+        yield* forgetAccepted(wake.id);
+      }
+    });
+
+    /** `unread` and `requeue` for a session already ended. True when there were any. */
+    const reclaim = Effect.fnUntraced(function* (row: Row) {
+      const left = yield* unread(row);
+
+      if (left.length === 0) return false;
+
+      yield* state.withPermits(1)(requeue(row, left));
+
+      return true;
     });
 
     /**
@@ -4154,6 +4235,8 @@ export const layerSql = Layer.effectContext(
       );
       yield* passedOver(successor.id, models, profile, position, refused);
 
+      const unheard = yield* unread(old);
+
       yield* state.withPermits(1)(
         sql
           .withTransaction(
@@ -4164,6 +4247,7 @@ export const layerSql = Layer.effectContext(
                 old.role === "coordinator" ? startedFresh : itselfStartedFresh;
 
               yield* sql`UPDATE sessions SET state = 'ended', ended_at = ${at}, state_at = ${at}, ended = ${encodeJson(ended)} WHERE id = ${old.id} AND state != 'ended'`;
+              yield* requeue(old, unheard);
               yield* moveWakes(old, successor.id);
             }),
           )
@@ -6870,6 +6954,10 @@ export const layerSql = Layer.effectContext(
 
       const after = yield* requireRow(input.session);
 
+      // A turn that ended has read what was queued behind it; what it hasn't stays
+      if (input.state === "idle" && before.state !== "idle")
+        yield* unread(after);
+
       yield* publish(after.id);
 
       if (before.state !== after.state || before.until !== after.until) {
@@ -6885,6 +6973,7 @@ export const layerSql = Layer.effectContext(
       }
 
       if (input.state === "ended" && before.state !== "ended") {
+        yield* reclaim(after);
         yield* moveEndedWakes(after);
         yield* withdrawUnowned(after);
         yield* unstop(after);

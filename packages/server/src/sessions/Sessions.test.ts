@@ -1625,6 +1625,41 @@ test("bring to front picks the Herdr home, then the session's own machine, then 
   });
 });
 
+test("a wake accepted mid-turn that its session never read goes to the session that replaces it, and one it read doesn't", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const sessions = yield* Service;
+      const worker = yield* begin();
+
+      const ask = (message: string) =>
+        sessions.wake({ session: worker.id, reason: "ask", message });
+
+      yield* ask("read");
+      yield* Ref.set(fixture.queued, true);
+      yield* ask("unread");
+      yield* Ref.set(fixture.queued, false);
+
+      const successor = yield* sessions.fresh({
+        session: worker.id,
+        handover: "Carry on",
+      });
+
+      yield* settle;
+      yield* sessions.observe({ session: successor.id, state: "idle" });
+      yield* settle;
+
+      return { successor, delivered: yield* fixture.delivered };
+    }),
+  );
+
+  expect(
+    result.delivered
+      .filter((delivery) => delivery.session === result.successor.id)
+      .map((delivery) => delivery.message),
+  ).toEqual(["unread"]);
+});
+
 test("a wake is delivered once, retried under one key when the link drops, and stored for a machine that's away until it's back", async () => {
   const result = await run(
     Effect.gen(function* () {

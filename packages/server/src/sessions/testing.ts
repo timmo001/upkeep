@@ -231,6 +231,8 @@ export class Fixture extends Context.Service<
     /** The worker no longer runs this session: calls for it fail `NotRunningHere`. */
     readonly forget: (session: string) => Effect.Effect<void>;
     readonly transcript: Ref.Ref<ReadonlyArray<TranscriptMessage>>;
+    /** While true, a message delivered waits in the session's inbox: its agent never reads it. */
+    readonly queued: Ref.Ref<boolean>;
     /** Every `worker.packSession` call, by the machine it reached. */
     readonly packs: Effect.Effect<
       ReadonlyArray<{ readonly machine: string } & PackRequest>
@@ -355,6 +357,9 @@ export const standIns = Layer.effectContext(
     const refusals = yield* Ref.make<ReadonlyMap<string, string>>(new Map());
 
     const transcript = yield* Ref.make<ReadonlyArray<TranscriptMessage>>([]);
+    const queued = yield* Ref.make(false);
+    /** The keys of the messages a session's agent has read. */
+    const read = new Set<string>();
 
     const packFails = yield* Ref.make<string | undefined>(undefined);
     const unpackFails = yield* Ref.make<string | undefined>(undefined);
@@ -459,6 +464,8 @@ export const standIns = Layer.effectContext(
 
             if (sent.some((delivery) => delivery.key === key)) return;
 
+            if (!(yield* Ref.get(queued))) read.add(key);
+
             yield* Ref.set(delivered, [
               ...sent,
               { machine, key, session, message, files, skills, steer },
@@ -473,7 +480,17 @@ export const standIns = Layer.effectContext(
           hereOrGone(machine, session).pipe(
             Effect.andThen(Ref.get(transcript)),
             Effect.flatMap((messages) => {
-              const found = messages.find((each) => each.id === message);
+              const found =
+                messages.find((each) => each.id === message) ??
+                (read.has(message)
+                  ? {
+                      id: message,
+                      role: "user" as const,
+                      text: "",
+                      parts: [],
+                      at: DateTime.makeUnsafe(0),
+                    }
+                  : undefined);
 
               return found === undefined
                 ? Effect.fail(new MessageNotFound({ session, message }))
@@ -1041,6 +1058,7 @@ export const standIns = Layer.effectContext(
           return next;
         }),
       transcript,
+      queued,
       packs: Ref.get(packsOf),
       unpacks: Ref.get(unpacksOf),
       checkRefuses,

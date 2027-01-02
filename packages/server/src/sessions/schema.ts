@@ -10,7 +10,9 @@
  * start's key as long as the session it made, `session_says` the keys of
  * his messages (and the dedupe keys of answers and daily checks) for 7 days,
  * and `session_wakes` the wakes waiting on a machine, each with the key its
- * delivery will carry. `session_commands` holds what was typed for each
+ * delivery will carry. `session_accepted` holds those OpenCode took mid-turn
+ * until the agent has read them, as it drops the rest with a session that's
+ * archived. `session_commands` holds what was typed for each
  * message a command made, as long as the session itself, which is never
  * removed: OpenCode keeps only what it expanded to. `session_media` holds what
  * became of each picture or video a reply points at, the file kept for one
@@ -85,6 +87,16 @@ export const statements: ReadonlyArray<string> = [
     at TEXT NOT NULL
   ) STRICT`,
   `CREATE INDEX IF NOT EXISTS session_wakes_by_session ON session_wakes (session, at)`,
+  `CREATE TABLE IF NOT EXISTS session_accepted (
+    id TEXT PRIMARY KEY,
+    session TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    message TEXT NOT NULL,
+    at TEXT NOT NULL,
+    files TEXT,
+    sent TEXT,
+    opencode TEXT NOT NULL
+  ) STRICT`,
   `CREATE TABLE IF NOT EXISTS session_commands (
     session TEXT NOT NULL,
     message TEXT NOT NULL,
