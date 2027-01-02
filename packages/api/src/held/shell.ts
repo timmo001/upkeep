@@ -44,6 +44,10 @@ export const commandsOf = (text: string): ReadonlyArray<Command> => {
   /** The next word is a redirect's target, not an argument. */
   let target = false;
   let at = 0;
+  /** How many of the words were read before each place the line may part. */
+  let splits: Array<number> = [];
+  /** The command is inside a `<(` or `>(`. */
+  let substitution = false;
 
   const add = (more: string) => {
     word = (word ?? "") + more;
@@ -65,6 +69,25 @@ export const commandsOf = (text: string): ReadonlyArray<Command> => {
 
   const endCommand = () => {
     endWord();
+
+    // `&>` redirects in bash, but ends a command in `sh`: read it both ways. A
+    // `case` in a `$(` may part one too
+    const parts = [0, ...splits].flatMap((from, part) => {
+      const words = command.words.slice(from, splits[part]);
+
+      return words.length > 0 ? [words] : [];
+    });
+
+    if (parts.length > 1)
+      commands.push(...parts.map((words) => ({ ...command, words })));
+
+    splits = [];
+
+    // Read without its first word too, which may pass for the redirect's target
+    if (substitution && command.words.length > 1)
+      commands.push({ ...command, words: command.words.slice(1) });
+
+    substitution = false;
 
     if (command.words.length > 0 || command.heredocs.length > 0)
       commands.push(command);
@@ -138,6 +161,8 @@ export const commandsOf = (text: string): ReadonlyArray<Command> => {
       at = stop;
     } else if (char === '"') {
       let depth = 0;
+      /** How deep a `$(case` still open is: its patterns' `)` close nothing. */
+      let cased = 0;
 
       add("");
 
@@ -156,11 +181,20 @@ export const commandsOf = (text: string): ReadonlyArray<Command> => {
 
         if (expansion.test(inner + after)) expands = true;
 
-        if (inner === "$" && after === "(") depth++;
-        else if (inner === ")" && depth > 0) depth--;
+        if (inner === "$" && after === "(") {
+          depth++;
+
+          if (/^\$\(\s*case\s/.test(text.slice(at, at + 12))) cased = depth;
+        } else if (inner === ")" && depth > 0 && depth !== cased) depth--;
+        else if (/^[\s;]esac(?![\w-])/.test(text.slice(at, at + 6))) cased = 0;
 
         add(inner);
       }
+
+      // Quoted, the whole `case` is in the word, so read what it runs there
+      const from = word?.search(/\$\(\s*case\s/) ?? -1;
+
+      if (from >= 0) commands.push(...commandsOf(word?.slice(from + 2) ?? ""));
     } else if (char === "$" && next === "'") {
       add("");
 
@@ -176,7 +210,16 @@ export const commandsOf = (text: string): ReadonlyArray<Command> => {
       }
     } else if (char === "$" && next === "(") {
       at++;
-      add(`$${parens()}`);
+
+      const inside = parens();
+
+      add(`$${inside}`);
+
+      // A `case` pattern's `)` isn't the end: what follows is a command too
+      if (/^\(\s*case\s/.test(inside)) {
+        endWord();
+        splits.push(command.words.length);
+      }
     } else if (char === "\\") {
       at++;
 
@@ -208,7 +251,15 @@ export const commandsOf = (text: string): ReadonlyArray<Command> => {
 
       while ("<>&|".includes(text.charAt(at + 1)) && at + 1 < text.length) at++;
 
-      target = true;
+      // `<(` and `>(` run what's inside, so its first word is no target
+      if (text.charAt(at + 1) === "(") {
+        at++;
+        endCommand();
+        substitution = true;
+      } else target = true;
+    } else if (char === "&" && next === ">") {
+      endWord();
+      splits.push(command.words.length);
     } else if (";&|()".includes(char)) endCommand();
     else add(char);
   }

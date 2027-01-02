@@ -1519,7 +1519,7 @@ const programAsks = (
 const substituted = /\$\(((?:[^()]|\((?:[^()]|\([^()]*\))*\))*)\)|`([^`]*)`/g;
 
 /** What runs the words after its own, so any of them may be the program run. */
-const runsItsWords = /^(?:flock|stdbuf|ionice|taskset|systemd-run)$/;
+const runsItsWords = /^(?:flock|stdbuf|ionice|taskset|systemd-run|coproc)$/;
 
 /** Whether one command is, or hands on to one that is. */
 const wordsAsk = (
