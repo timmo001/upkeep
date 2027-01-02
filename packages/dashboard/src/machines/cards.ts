@@ -10,6 +10,7 @@ import "@timmo001/groundwork-ui/define/gw-card.ts";
 import "@timmo001/groundwork-ui/define/gw-chip.ts";
 import "@timmo001/groundwork-ui/define/gw-dot.ts";
 import "@timmo001/groundwork-ui/define/gw-facts.ts";
+import "@timmo001/groundwork-ui/define/layout.ts";
 import { awayDoing } from "@upkeep/api/machines/away";
 import type { Machine } from "@upkeep/api/machines/Schema";
 import { wentElsewhereText } from "@upkeep/api/sessions/placed";
@@ -33,7 +34,6 @@ import {
   stateWord,
   toneOf,
   usageWords,
-  waitingShare,
   workWords,
 } from "./view.ts";
 
@@ -72,14 +72,6 @@ const facts = (machine: Machine) => {
           {
             label: "Load",
             value: `${reading.loadAverage.toFixed(1)} / ${reading.threads} threads`,
-          },
-        ]),
-    ...(reading?.processorWaiting === undefined
-      ? []
-      : [
-          {
-            label: "Processor",
-            value: `Programs wait for it ${waitingShare(reading.processorWaiting)}`,
           },
         ]),
     ...(reading?.opencodeAnswerMs === undefined
@@ -278,24 +270,24 @@ export class MachineCards extends LitElement {
           }
           <gw-facts .items=${facts(machine)}></gw-facts>
         </div>
-        <gw-button
-          slot="footer"
-          size="xs"
-          appearance="outlined"
-          variant="neutral"
-          data-rename-machine
-          @click=${() => this.rename(machine)}
-          >Rename</gw-button
-        >
-        <gw-button
-          slot="footer"
-          size="xs"
-          appearance="outlined"
-          variant="neutral"
-          data-machine-limits
-          @click=${() => this.limits(machine)}
-          >Limits</gw-button
-        >
+        <gw-row slot="footer">
+          <gw-button
+            size="xs"
+            appearance="outlined"
+            variant="neutral"
+            data-rename-machine
+            @click=${() => this.rename(machine)}
+            >Rename</gw-button
+          >
+          <gw-button
+            size="xs"
+            appearance="outlined"
+            variant="neutral"
+            data-machine-limits
+            @click=${() => this.limits(machine)}
+            >Limits</gw-button
+          >
+        </gw-row>
       </gw-card>
     </li>`;
   }

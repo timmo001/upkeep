@@ -18,6 +18,7 @@ import {
   standingOf,
   stateWord,
   toneOf,
+  waitingLimitWords,
 } from "./view.ts";
 
 const at = DateTime.makeUnsafe(0);
@@ -195,13 +196,30 @@ test("a processor all taken up is put down to agents and runs only while some ar
   );
 });
 
-test("a machine in use says so: a chip while calm, its lower limit while full", () => {
+test("a machine in use says so with a chip while calm, and waiting under half used reads as not counted", () => {
   expect(reason(machine("a", { state: "full", inUse: true }), 120_000)).toBe(
-    "Memory is filling up (lower limit while in use), for 2 minutes.",
+    "Memory is filling up, for 2 minutes.",
   );
   expect(inUseNow(machine("a", { state: "calm", inUse: true }))).toBe(true);
   expect(inUseNow(machine("a", { state: "full", inUse: true }))).toBe(false);
   expect(
     inUseNow(machine("a", { state: "calm", inUse: true, hold: "disk" })),
   ).toBe(false);
+
+  const said = (processorWaiting: number, processor: number) => {
+    const { load } = machine("a", { state: "calm" });
+
+    return (
+      load &&
+      waitingLimitWords({
+        ...load,
+        reading: { ...load.reading, processor, processorWaiting },
+        limits: { memory: 75, swap: 55, processorWaiting: 30 },
+      })
+    );
+  };
+
+  expect(said(12.4, 20)).toBe("Processor waiting 12%, busy over 30%");
+  expect(said(88, 20)).toBe("Processor waiting 88%, not counted under 50% CPU");
+  expect(said(88, 73)).toBe("Processor waiting 88%, busy over 30%");
 });

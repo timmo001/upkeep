@@ -16,13 +16,14 @@
  */
 import { type LoadLimits, resolveLoadLimits } from "@upkeep/api/infra/Schema";
 import type { MachineId } from "@upkeep/api/ids";
-import type {
-  LoadCause,
-  LoadState,
-  Machine,
-  MachineHold,
-  MachineLoad,
-  Usage,
+import {
+  type LoadCause,
+  type LoadState,
+  type Machine,
+  type MachineHold,
+  type MachineLoad,
+  type Usage,
+  waitingCountsFrom,
 } from "@upkeep/api/machines/Schema";
 
 export interface Verdict {
@@ -62,10 +63,6 @@ export const silentAfter = 35_000;
 const loadMultiple = 1.5;
 const inUseLoadMultiple = 0.8;
 
-// With less of the processor used than this, in percent, waiting says nothing
-// about the machine
-const halfUsed = 50;
-
 const percent = ({ used, total }: Usage) =>
   total === 0 ? 0 : (used * 100) / total;
 
@@ -77,7 +74,7 @@ const percent = ({ used, total }: Usage) =>
 const waitingIn = ({ processor, processorWaiting }: MachineLoad) =>
   processorWaiting !== undefined &&
   processor !== undefined &&
-  processor < halfUsed
+  processor < waitingCountsFrom
     ? 0
     : processorWaiting;
 
@@ -177,6 +174,20 @@ const keptBy = (
     return "opencode";
 
   return undefined;
+};
+
+/** What the machine is held to as `reading` finds it: over these it's full. */
+export const heldTo = (
+  reading: MachineLoad,
+  limits: LoadLimits,
+  machine?: MachineId,
+) => {
+  const { memory, swap, processorWaiting } = fullLimits(
+    reading,
+    resolveLoadLimits(limits, machine),
+  );
+
+  return { memory, swap, processorWaiting };
 };
 
 /** How much of the processor is free, in percent; without a reading of it, what the load leaves. */
@@ -364,6 +375,9 @@ export const shown = (machines: ReadonlyArray<Machine>) =>
         : [
             load.state,
             load.cause,
+            load.limits?.memory,
+            load.limits?.swap,
+            load.limits?.processorWaiting,
             load.since,
             tenth(load.reading.memory.used),
             tenth(load.reading.memory.total),

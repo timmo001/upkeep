@@ -4,11 +4,12 @@
  * whether it holds a machine back; this only orders them and puts words and
  * tones to it.
  */
-import type {
-  Load,
-  Machine,
-  MachineHold,
-  Usage,
+import {
+  type Load,
+  type Machine,
+  type MachineHold,
+  type Usage,
+  waitingCountsFrom,
 } from "@upkeep/api/machines/Schema";
 import { DateTime } from "effect";
 
@@ -203,13 +204,23 @@ const lead = ({ state, cause, reading }: Load, working: boolean) => {
     : "Memory is nearly full";
 };
 
-// Only the memory and processor limits are lower while someone is at the machine
-const lowered = ({ state, cause, reading }: Load) =>
-  state === "full" &&
-  (cause === "memory" || cause === "processor") &&
-  reading.inUse === true
-    ? " (lower limit while in use)"
-    : "";
+/** How much the processor is waited for against what it's held to; nothing for a worker that doesn't say. */
+export const waitingLimitWords = ({ reading, limits }: Load) => {
+  const { processor, processorWaiting } = reading;
+
+  if (processorWaiting === undefined || limits === undefined) return undefined;
+
+  const ignored =
+    processorWaiting >= limits.processorWaiting &&
+    processor !== undefined &&
+    processor < waitingCountsFrom;
+
+  return `Processor waiting ${Math.round(processorWaiting)}%, ${
+    ignored
+      ? `not counted under ${waitingCountsFrom}% CPU`
+      : `busy over ${limits.processorWaiting}%`
+  }`;
+};
 
 /** Why it's stressed, busy or held back, and for how long when it's its load, in one sentence; nothing while calm or off. */
 export const reason = (machine: Machine, now: number) => {
@@ -223,7 +234,7 @@ export const reason = (machine: Machine, now: number) => {
 
   const working = (machine.agents ?? 0) + (machine.runs ?? 0) > 0;
 
-  return `${lead(load, working)}${lowered(load)}, ${forHowLong(DateTime.toEpochMillis(load.since), now)}.`;
+  return `${lead(load, working)}, ${forHowLong(DateTime.toEpochMillis(load.since), now)}.`;
 };
 
 /** `3 agents waiting for a machine`, or nothing while none are. */

@@ -127,6 +127,9 @@ export const LoadCause = Schema.Literals([
 
 export type LoadCause = Schema.Schema.Type<typeof LoadCause>;
 
+/** With less of the processor used than this, in percent, waiting for it says nothing about a machine. */
+export const waitingCountsFrom = 50;
+
 /** A machine's latest reading and what the server makes of it. */
 export const Load = Schema.Struct({
   reading: MachineLoad,
@@ -135,6 +138,14 @@ export const Load = Schema.Struct({
   since: Instant,
   /** The reading that caused it; left out while calm. */
   cause: Schema.optionalKey(LoadCause),
+  /** What it's held to as the reading finds it: over these it's full. Left out by an older server. */
+  limits: Schema.optionalKey(
+    Schema.Struct({
+      memory: Schema.Finite,
+      swap: Schema.Finite,
+      processorWaiting: Schema.Finite,
+    }),
+  ),
 });
 
 export interface Load extends Schema.Schema.Type<typeof Load> {}

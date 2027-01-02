@@ -72,7 +72,7 @@ import { forCaller } from "../tokens/Authenticated.ts";
 import { version } from "../version.ts";
 import { Channel, type Served, type WorkerClient } from "./Channel.ts";
 import * as Live from "./Connections.ts";
-import { holdOf, shown } from "./load.ts";
+import { heldTo, holdOf, shown } from "./load.ts";
 import { Choice, placeWithReason } from "./place.ts";
 
 interface Row {
@@ -199,7 +199,11 @@ export const layerService = Layer.effect(
         return Object.assign({}, machine, {
           agents: agents.get(machine.id) ?? 0,
           runs: runs.get(machine.id) ?? 0,
-          ...(load !== undefined && { load: toLoad(load) }),
+          ...(load !== undefined && {
+            load: Object.assign(toLoad(load), {
+              limits: heldTo(load.reading, loadLimits, machine.id),
+            }),
+          }),
           ...(hold !== undefined && { hold }),
         });
       };
