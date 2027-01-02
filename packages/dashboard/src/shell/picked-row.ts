@@ -280,13 +280,14 @@ export class PickedRow<Id extends string> implements ReactiveController {
   private focusInPlace(id: string) {
     const scroller = this.found(".scroll");
     const top = scroller?.getBoundingClientRect().top ?? 0;
+
     const row =
       this.found(`[data-open="${CSS.escape(id)}"]`) ??
-      [
-        ...this.host.renderRoot.querySelectorAll<HTMLElement>(
-          ".pane.list [data-open]",
-        ),
-      ].find((each) => each.getBoundingClientRect().top >= top);
+      [...this.host.renderRoot.querySelectorAll(".pane.list [data-open]")].find(
+        (each): each is HTMLElement =>
+          each instanceof HTMLElement &&
+          each.getBoundingClientRect().top >= top,
+      );
 
     // With no row here at all, such as a table's own, the host brings it
     if (row === undefined) this.focusOpen(id);
