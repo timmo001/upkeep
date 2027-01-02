@@ -189,17 +189,29 @@ const ingest = (app: App, events: ReadonlyArray<Event>) =>
 
 /**
  * The machine that takes every queued run and finishes it with nothing done, as
- * a worker would. It's connected on a channel that answers every call with
- * nothing, since waiting scheduled runs only leave the queue on a machine that
- * is.
+ * a worker would. It's connected on a channel that only answers a nudge, since
+ * waiting scheduled runs only leave the queue on a machine that is.
  */
 const drainer = machineId("drainer");
 
-/** A worker's channel that answers every call with nothing. */
-const silent = (): WorkerClient =>
-  new Proxy(Object.create(null), { get: () => () => Effect.void });
+/**
+ * A worker's channel that answers a nudge and dies on any other call, by name.
+ * The names are kept too, as a caller may ignore the failure.
+ */
+const silent = (asked: Array<string>): WorkerClient =>
+  new Proxy(Object.create(null), {
+    get: (_, call) => () => {
+      if (call === "worker.nudge") return Effect.void;
 
-const register = (app: App) =>
+      asked.push(String(call));
+
+      return Effect.die(
+        new Error(`The drainer only answers worker.nudge, not ${String(call)}`),
+      );
+    },
+  });
+
+const register = (app: App, asked: Array<string>) =>
   on(
     app,
     Effect.gen(function* () {
@@ -210,7 +222,7 @@ const register = (app: App) =>
         {
           number: yield* connections.next,
           machine: drainer,
-          client: silent(),
+          client: silent(asked),
           close: Effect.void,
           isOpen: () => true,
         },
@@ -287,10 +299,11 @@ const replay = async (
   app: App,
   dayStart: number,
   events: ReadonlyArray<Timed>,
+  asked: Array<string>,
 ) => {
   let drained = 0;
 
-  await register(app);
+  await register(app, asked);
 
   const moveTo = (time: number) => {
     const by = time - app.clock.now();
@@ -395,6 +408,8 @@ interface Reply {
   /** Scheduled runs of work-time automations that weren't deferred when made. */
   readonly undeferred: number;
   readonly scheduled: number;
+  /** What the drainer was asked besides a nudge. */
+  readonly asked: ReadonlyArray<string>;
 }
 
 const firedBy = (run: Run) => run.fired;
@@ -441,7 +456,8 @@ const scenarioOf = async (
       ...(op === "storm" ? stormEvents(op, dayStart) : []),
     ];
 
-    const drained = await replay(app, dayStart, events);
+    const asked: Array<string> = [];
+    const drained = await replay(app, dayStart, events, asked);
 
     // The last scheduler look and the deferrals' release
     await Bun.sleep(300);
@@ -495,6 +511,7 @@ const scenarioOf = async (
       undeferred: scheduled.filter((run) => first.get(run.id) === "queued")
         .length,
       scheduled: scheduled.length,
+      asked,
     };
 
     process.stderr.write(
@@ -529,6 +546,7 @@ const judge = (reply: Reply) => {
     `${reply.op}-queues-under-${limit}-runs`,
     `${reply.total} runs made, ${reply.drained} drained: ${table(reply.counts)}`,
   );
+  expect(reply.asked, `${reply.op}-the-drainer-is-only-nudged`).toEqual([]);
   expect(reply.echoes, `${reply.op}-own-pushes-queue-nothing`).toEqual(0);
   assert(
     reply.ci <= reply.ciAllowed,
