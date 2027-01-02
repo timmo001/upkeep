@@ -2144,13 +2144,21 @@ const filePrograms =
 const homeAssistantPrograms =
   /^(?:ha|hass|hassio|haos|ha-bridge|homeassistant|supervisor)$/;
 
-/** A file or folder that only has Home Assistant's name in its own. */
-const onlyNamed = (word: string) =>
+/** Programs that run what follows them, so any of their words may be one. */
+const runsWhatFollows =
+  /^(?:ssh|mosh|sh|bash|zsh|dash|eval|source|\.|xargs|watch|flock|stdbuf|ionice|taskset|systemd-run|find|coproc|su|doas|runuser|parallel|chroot|nsenter|strace)$/;
+
+/**
+ * A file or folder that only has Home Assistant's name in its own. Where a
+ * program is run, one of Home Assistant's is more than a name.
+ */
+const onlyNamed = (word: string, runs: boolean, tested: boolean) =>
   word.includes("/") &&
   // An address, or a place on another machine, says where it reaches
   !/^(?!file:)[^/]*[@:]/.test(word) &&
-  !isHomeAssistantFolder(word) &&
-  !homeAssistantPrograms.test(basename(word));
+  // A test run only reads its folders, Home Assistant's included
+  (tested || !isHomeAssistantFolder(word)) &&
+  !(runs && homeAssistantPrograms.test(basename(word)));
 
 /**
  * A line without the names that can't be what goes down: a package's version,
@@ -2160,10 +2168,20 @@ const onlyNamed = (word: string) =>
 const withoutNames = (text: string) =>
   text.split(/[;&|()<>`\n]+/).map((segment) => {
     const words = segment.split(/\s+/).filter((word) => word !== "");
-    const program = programOf(unwrap(words)[0] ?? "") ?? "";
+    let run = unwrap(words);
+
+    // A program held in a variable may only wrap the next
+    while (run.length > 1 && /^(?:\$[={]?\w+\}?$|-)/.test(run[0] ?? ""))
+      run = unwrap(run.slice(1));
+
+    const first = words.indexOf(run[0] ?? "");
+    const program = programOf(run[0] ?? "") ?? "";
     const calm = !hasStopWord(wordsIn(segment));
 
     if (!calm && !filePrograms.test(program)) return segment;
+
+    const tested = runsChosenTests(program, run.slice(1));
+    const anywhere = first < 0 || runsWhatFollows.test(program);
 
     const script = words.findIndex(
       (word) => scriptFile.test(word) && !namesHomeAssistant(basename(word)),
@@ -2172,7 +2190,7 @@ const withoutNames = (text: string) =>
     return words
       .filter(
         (word, at) =>
-          !onlyNamed(word) &&
+          !onlyNamed(word, anywhere || at <= first, tested && at > first) &&
           !(calm && pinned.test(word)) &&
           !(
             calm &&
@@ -2192,7 +2210,14 @@ const withoutNames = (text: string) =>
 const plainlyDown = (request: KindRequest, reason: TheirReason) => {
   if (reason === "machine") return true;
 
-  if (!isShell(request.action)) return reason === "home-assistant";
+  if (!isShell(request.action)) {
+    const [, namespace, , tool = ""] = toolAction.exec(request.action) ?? [];
+
+    // `dot`'s are for a checkout's own dev servers, never the real one
+    if (namespace === "dot" && tool.startsWith("homeassistant_")) return false;
+
+    return reason === "home-assistant";
+  }
 
   const { command, resources, directory, workdir, repository } = request;
 

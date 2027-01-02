@@ -904,7 +904,6 @@ test("what could bring Home Assistant down is the user's alone, however it's ask
     shell("ha-bridge script bedtime"),
     shell("ssh root@ha reboot"),
     shell("curl -X POST http://box/api/services/script/turn_on"),
-    tool("dot.homeassistant_stop"),
     tool(
       "ha-bridge.call_action",
       "homeassistant.restart",
@@ -937,6 +936,8 @@ test("what could bring Home Assistant down is the user's alone, however it's ask
     tool("ha-bridge.call_action", "light.turn_on", called("light.turn_on")),
     shell("ha-bridge light turn_on light.kitchen"),
     shell("git status"),
+    // A checkout's own dev servers, which still get no lasting answer
+    tool("dot.homeassistant_stop"),
   ];
 
   expect(harmless.filter(alwaysTheirs)).toEqual([]);

@@ -248,7 +248,21 @@ test("a card says why it's the user's alone, whatever the worker says", async ()
         'nice "$B" --screenshot=/tmp/page.png "file://$HOME/notes/ha-home-notes/page/index.html"',
       ),
     ],
+    // A test run's folder, and dot's dev servers, aren't Home Assistant
+    [
+      undefined,
+      shell("nice $U bun test src/redact src/homeassistant packages/triage"),
+    ],
+    [
+      undefined,
+      Struct.assign(tool("dot.homeassistant_stop", "", {}), {
+        action: "dot.write homeassistant_stop",
+        resources: ["dot_homeassistant_stop"],
+      }),
+    ],
     // What plainly goes down stays yours, through SSH too
+    ["home-assistant", shell('nice $U /usr/bin/ha core "$VERB"')],
+    ["home-assistant", shell('ssh $H /usr/local/bin/ha core "$VERB"')],
     ["home-assistant", shell("ssh $=S $H 'ha core restart'")],
     ["home-assistant", shell("ssh $H 'docker restart homeassistant'")],
     ["stops", shell("cd /config && docker compose down")],
