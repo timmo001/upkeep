@@ -347,7 +347,8 @@ test("a server's own facts are read, with a file it writes under the temp folder
         "-e",
         `${more}; Bun.serve({ port: 0, fetch: () => new Response() }); console.log("up")`,
       ],
-      { stdout: "pipe", stderr: "inherit" },
+      // Not inherited: the tests' own may be a log file, which is one it writes
+      { stdout: "pipe", stderr: "ignore" },
     );
 
   const factsFor = async (more: string) => {
