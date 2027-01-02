@@ -1616,15 +1616,21 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
           const was = Object.getOwnPropertyDescriptor(host, "held")?.value;
           const sent: Array<string> = [];
 
+          // The page listens on the card too, so this goes first and keeps the answer from it
           const listen = (event: Event) => {
-            event.stopPropagation();
+            event.stopImmediatePropagation();
 
             if (event instanceof CustomEvent) sent.push(event.detail.choice);
           };
 
+          // Frames are held while an act runs, so this waits on the elements, not on one
           const redraw = async () => {
-            await new Promise(requestAnimationFrame);
-            await new Promise(requestAnimationFrame);
+            await host.updateComplete;
+
+            const list = card.querySelector("gw-choice-group");
+
+            if (list !== null && "updateComplete" in list)
+              await list.updateComplete;
           };
 
           const show = (id: string, denied: string) =>
@@ -1657,7 +1663,7 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
             held: { value: { signIn: { name: "probe", approves: true } } },
             entry: Object.assign({}, entry),
           });
-          host.addEventListener("answer", listen);
+          host.addEventListener("answer", listen, true);
           await redraw();
 
           const first = button();
@@ -1693,7 +1699,7 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
 
           const changed = button();
 
-          host.removeEventListener("answer", listen);
+          host.removeEventListener("answer", listen, true);
           Object.assign(host, { held: was, entry });
           await redraw();
 
@@ -1822,6 +1828,14 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
           : step(drive<DriveAct, Act>({ kind: "jump", held: wiki.id })),
       ];
 
+    // Once the page can be a phone, a run's next step presses a fold in the Needs-you drawer, which only a phone has
+    if (view.railPress === null)
+      return [
+        view.rightDrawer
+          ? step(drive<DriveAct, Act>({ kind: "rail-row" }))
+          : step({ page: { kind: "resize", to: "phone" } }),
+      ];
+
     // And uses a permission's list of lasting answers, without sending any of them
     const listed = server.held.find(
       (held) =>
@@ -1835,14 +1849,6 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
         view.detail?.id === listed.id
           ? step(drive<DriveAct, Act>({ kind: "probe", held: listed.id }))
           : step(drive<DriveAct, Act>({ kind: "jump", held: listed.id })),
-      ];
-
-    // Once the page can be a phone, a run's next step presses a fold in the Needs-you drawer, which only a phone has
-    if (view.railPress === null)
-      return [
-        view.rightDrawer
-          ? step(drive<DriveAct, Act>({ kind: "rail-row" }))
-          : step({ page: { kind: "resize", to: "phone" } }),
       ];
 
     const out: Array<ReturnType<typeof step<DriveAct, Act>>> = [
