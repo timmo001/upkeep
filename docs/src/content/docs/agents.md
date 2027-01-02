@@ -200,6 +200,35 @@ longer exists, of work that is done, and of a reviewer or researcher whose
 report went out more than ten minutes ago (or, when its machine can't be
 reached, that has been idle for an hour).
 
+## Commands an ended agent leaves running
+
+Ending a session stops its turn, not what it started in the background. Each
+minute the worker looks at those commands, and only at those of sessions Upkeep
+started: one it only linked is yours, and nothing of it is read or touched. A
+command is an ended agent's only once both its own session and the one at the
+top have ended, neither was replaced or moved, and nothing has happened in
+either since.
+
+**Nothing is stopped unless it's known to do nothing by itself.** One is stopped
+only when all of these hold:
+
+- It's a headless browser, or a server listening on a TCP port (a debugger's
+  port doesn't count), with nothing beside the server in its group.
+- It has been idle for 30 minutes, and its agent ended an hour ago.
+- It holds no file open for writing but its own output file. Files under `/tmp`
+  count, apart from a headless browser's own throwaway profile there.
+- Nobody is connected to it and it's connected to nothing else, Unix sockets
+  included.
+- It wasn't started to go on after its agent.
+
+Anything that couldn't be read means it isn't stopped. Any other idle command is
+listed once in the Log with its memory. One still working goes to the lowest
+processor and disk priority, and its coordinator is asked about it once. Nothing
+is paused, as a paused command can hold a lock others wait on.
+
+A command of a working agent that has used an hour of processor is asked about
+once. Without an answer nothing happens.
+
 ## The brief after a compaction
 
 A coordinator's brief is built by the server (see [Coordinators](/coordinators#the-brief)).

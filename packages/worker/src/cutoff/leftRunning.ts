@@ -1,13 +1,14 @@
 /**
  * The groups agents' commands run in, and what an ended agent leaves running in
- * them: ending it stops its turn, not what it started in the background. Always
- * a whole group, never one process, and never a process's environment, which
- * holds secrets. A machine without these groups has none, and nothing is said.
+ * them: ending it stops its turn, not what it started in the background. Only
+ * commands of sessions Upkeep started: a session it only linked is the user's
+ * own. Always a whole group, never one process, and never a process's
+ * environment, which holds secrets. A machine without these groups has none,
+ * and nothing is said. What's done with each is `judge`'s to say.
  */
 import { SessionId } from "@upkeep/api/ids";
 import {
-  type LeftLimits,
-  LeftOutcome,
+  type LeftOutcome,
   type LeftOvers,
   LeftReport,
   type LeftRunning,
@@ -20,8 +21,8 @@ import {
   Effect,
   FileSystem,
   Layer,
+  Option,
   Path,
-  type PlatformError,
   Schema,
 } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
@@ -29,12 +30,15 @@ import { Identity } from "../runtime/Hello.ts";
 import { unitOf } from "../runtime/Stopping.ts";
 import { type Command, running } from "./commands.ts";
 import { folder } from "./Guard.ts";
-import { rootsIn, treeOf } from "./whose.ts";
+import { endedOf, factsOf, judge, processorOf, type Sample } from "./judge.ts";
+import { treeOf } from "./whose.ts";
 
 const decodeSession = Schema.decodeUnknownSync(SessionId);
 
 export interface Group {
   readonly unit: string;
+  /** Systemd's InvocationID: a new unit under an old name has a new one. */
+  readonly invocation: string | undefined;
   /** Its control group's directory. */
   readonly directory: string;
   readonly description: string;
@@ -65,21 +69,43 @@ const commandOf = (unit: string, commands: ReadonlyArray<Command>) => {
   );
 };
 
-/** Whose a group is: the session its description names, or else, where it names none, the command of OpenCode's it started as. */
+/** A description as the command wrapper or Code Mode's jobs write it; any other mention of a session says nothing. */
+const described =
+  /^(?:OpenCode agent command|Code Mode job \S+) (ses_[0-9A-Za-z]+)$/;
+
+export interface Owner {
+  readonly session: string;
+  /** Started to outlive its agent; undefined where that can't be told. */
+  readonly persistent: boolean | undefined;
+  readonly command?: Command | undefined;
+}
+
+/**
+ * Whose a group is: the session of the command of OpenCode's it started as, or
+ * else the one its description names. Where the two differ it's nobody's.
+ */
 export const ownerOf = (
   group: Pick<Group, "unit" | "description">,
   commands: ReadonlyArray<Command>,
-):
-  | { readonly session: string; readonly command: Command | undefined }
-  | undefined => {
-  const named = group.description.match(/\bses_[0-9A-Za-z]+/g) ?? [];
+): Owner | undefined => {
   const command = commandOf(group.unit, commands);
+  const named = described.exec(group.description)?.[1];
 
-  if (named.length > 1) return undefined;
+  if (command !== undefined && named !== undefined && command.session !== named)
+    return undefined;
 
-  const session = named[0] ?? command?.session;
+  const session = command?.session ?? named;
 
-  return session === undefined ? undefined : { session, command };
+  if (session === undefined) return undefined;
+
+  // Only OpenCode's list says so of the wrapper's commands; no other can be
+  const unlisted = wrapped.test(group.unit) ? undefined : false;
+
+  return {
+    session,
+    command,
+    persistent: command === undefined ? unlisted : command.persistent === true,
+  };
 };
 
 /** Where this user's groups are: the agents' commands, and the browsers that move themselves out of them. */
@@ -118,7 +144,7 @@ const shown = (units: ReadonlyArray<string>) =>
         "--user",
         "show",
         "--timestamp=unix",
-        "--property=Id,Description,ActiveEnterTimestamp",
+        "--property=Id,Description,ActiveEnterTimestamp,InvocationID",
         ...units,
       ]),
     );
@@ -168,6 +194,7 @@ const groupAt = (
 
     return {
       unit,
+      invocation: fields.get("InvocationID") || undefined,
       directory,
       description: fields.get("Description") ?? "",
       since:
@@ -242,22 +269,22 @@ const mainOf = (group: Group) => {
 
 /**
  * Whose a browser is: Chromium moves out of its command's group as it starts,
- * so it's the session's whose group holds its main process's living parent.
+ * so it's the owner's whose group holds its main process's living parent.
  * With none there, it has no known owner.
  */
-export const parentOwner = (
+export const parentOwner = <A>(
   group: Group,
-  /** The session of each process in an agent's group. */
-  sessionOf: ReadonlyMap<number, string>,
+  /** The owner of each process in an agent's group. */
+  ownerOfProcess: ReadonlyMap<number, A>,
 ) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     let pid = mainOf(group);
 
     while (pid !== undefined && pid > 1) {
-      const session = sessionOf.get(pid);
+      const owner = ownerOfProcess.get(pid);
 
-      if (session !== undefined) return session;
+      if (owner !== undefined) return owner;
 
       const stat: string = yield* fs.readFileString(`/proc/${pid}/stat`);
 
@@ -268,397 +295,14 @@ export const parentOwner = (
     return undefined;
   }).pipe(Effect.orElseSucceed(() => undefined));
 
-/** What's read of a group before anything is done to it; undefined is "couldn't tell". */
-export interface Facts {
-  /** Seconds of processor used, its ended processes' too. */
-  readonly processor: number | undefined;
-  /** The most memory it has held, in bytes. */
-  readonly peak: number | undefined;
-  /** Paused. */
-  readonly frozen: boolean | undefined;
-  readonly weight: number | undefined;
-  /** A file open for writing outside the temp folders. */
-  readonly writing: boolean | undefined;
-  /** Someone outside it is connected to a port it listens on. */
-  readonly connected: boolean | undefined;
-  /** It has a connection to another machine. */
-  readonly away: boolean | undefined;
-  /** It waits to act later, or was started to outlive its agent. */
-  readonly waiting: boolean | undefined;
-  /** It holds what runs dev servers or terminals of the user's, or this worker. */
-  readonly supervises: boolean | undefined;
-}
-
-// A file under these is nobody's work, and neither is one with no name on disk
-const scratch = ["/tmp/", "/var/tmp/", "/dev/", "/proc/", "/sys/", "/run/"];
-
-const isWork = (target: string, output: string | undefined) =>
-  target.startsWith("/") &&
-  target !== output &&
-  !target.startsWith("/memfd:") &&
-  !scratch.some((folder) => target.startsWith(folder));
-
-/** An address as `/proc/net` writes it, with an IPv4 one inside IPv6 as itself. */
-const addressOf = (end: string) => {
-  const [address = "", port = ""] = end.split(":");
-
-  return {
-    address: address.startsWith("0000000000000000FFFF0000")
-      ? address.slice(24)
-      : address,
-    port,
-  };
-};
-
-const otherMachine = (local: string, remote: string) => {
-  const { address } = addressOf(remote);
-
-  return !(
-    /^0+$/.test(address) ||
-    (address.length === 8 && address.endsWith("7F")) ||
-    address === "00000000000000000000000001000000" ||
-    address === addressOf(local).address
-  );
-};
-
-export interface Socket {
-  readonly udp: boolean;
-  readonly local: string;
-  readonly remote: string;
-  readonly state: string;
-  readonly inode: string;
-}
-
-export const socketsIn = (table: string, udp: boolean): ReadonlyArray<Socket> =>
-  table
-    .split("\n")
-    .slice(1)
-    .flatMap((line) => {
-      const [, local, remote, state, , , , , , inode] = line
-        .trim()
-        .split(/\s+/);
-
-      return local === undefined ||
-        remote === undefined ||
-        state === undefined ||
-        inode === undefined
-        ? []
-        : [{ udp, local, remote, state, inode }];
-    });
-
-/** From a network's sockets and those a group holds: whether anyone else is connected to it, and whether it's connected to another machine. */
-export const connections = (
-  sockets: ReadonlyArray<Socket>,
-  mine: ReadonlySet<string>,
-) => {
-  const tcp = sockets.filter((each) => !each.udp);
-
-  const pair = (local: string, remote: string) => {
-    const a = addressOf(local);
-    const b = addressOf(remote);
-
-    return `${a.address}:${a.port} ${b.address}:${b.port}`;
-  };
-
-  const own = new Set(
-    tcp.flatMap((each) =>
-      mine.has(each.inode) ? [pair(each.local, each.remote)] : [],
-    ),
-  );
-
-  const listening = new Set(
-    tcp.flatMap((each) =>
-      each.state === "0A" && mine.has(each.inode)
-        ? [addressOf(each.local).port]
-        : [],
-    ),
-  );
-
-  return {
-    connected: tcp.some(
-      (each) =>
-        (each.state === "01" || each.state === "03") &&
-        listening.has(addressOf(each.local).port) &&
-        // Its own processes talking to each other aren't someone
-        !own.has(pair(each.remote, each.local)),
-    ),
-    away: sockets.some(
-      (each) =>
-        mine.has(each.inode) &&
-        (each.state === "01" || each.state === "02") &&
-        otherMachine(each.local, each.remote),
-    ),
-  };
-};
-
-/** `read`, or `gone` where the process or file it's about has ended. */
-const unlessGone = <A, R>(
-  read: Effect.Effect<A, PlatformError.PlatformError, R>,
-  gone: A,
-) =>
-  read.pipe(
-    Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(gone)),
-  );
-
-/** Whether a process is one that waits for a moment to act, which looks idle until then. */
-export const waits = (name: string, commandLine: string) =>
-  /^(sleep|inotifywait)\n?$/.test(name) ||
-  (/^tail\n?$/.test(name) && commandLine.includes("\0--pid"));
-
-const held = (pids: ReadonlyArray<number>, output: string | undefined) =>
-  Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem;
-    const mine = new Set<string>();
-    const networks = new Map<string, number>();
-    let writing = false;
-    let waiting = false;
-
-    for (const pid of pids) {
-      const proc = `/proc/${pid}`;
-      const network = yield* unlessGone(fs.readLink(`${proc}/ns/net`), "");
-
-      waiting ||= waits(
-        yield* unlessGone(fs.readFileString(`${proc}/comm`), ""),
-        yield* unlessGone(fs.readFileString(`${proc}/cmdline`), ""),
-      );
-
-      if (network !== "") networks.set(network, pid);
-
-      for (const fd of yield* unlessGone(fs.readDirectory(`${proc}/fd`), [])) {
-        const target = yield* unlessGone(fs.readLink(`${proc}/fd/${fd}`), "");
-        const inode = /^socket:\[(\d+)\]$/.exec(target)?.[1];
-
-        if (inode !== undefined) mine.add(inode);
-
-        if (writing || !isWork(target, output)) continue;
-
-        const info = yield* unlessGone(
-          fs.readFileString(`${proc}/fdinfo/${fd}`),
-          "",
-        );
-
-        const flags = /^flags:\s+(\d+)/m.exec(info)?.[1];
-
-        // The last two bits: read only is 0
-        writing = flags !== undefined && (parseInt(flags, 8) & 3) !== 0;
-      }
-    }
-
-    const sockets: Array<Socket> = [];
-
-    for (const pid of networks.values())
-      for (const table of ["tcp", "tcp6", "udp", "udp6"])
-        sockets.push(
-          ...socketsIn(
-            yield* unlessGone(
-              fs.readFileString(`/proc/${pid}/net/${table}`),
-              "",
-            ),
-            table.startsWith("udp"),
-          ),
-        );
-
-    return { writing, waiting, ...connections(sockets, mine) };
-  });
-
-const supervisesIn = (pids: ReadonlyArray<number>) =>
-  Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem;
-
-    for (const pid of pids) {
-      const name = yield* unlessGone(
-        fs.readFileString(`/proc/${pid}/comm`),
-        "",
-      );
-
-      if (pid === process.pid || /^(pitchfork|herdr)/.test(name)) return true;
-    }
-
-    return false;
-  });
-
-/** Seconds of processor a group has used, its ended processes' too. */
-const processorOf = (group: Group) =>
-  Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem;
-    const stat = yield* fs.readFileString(`${group.directory}/cpu.stat`);
-    const usage = /^usage_usec (\d+)/m.exec(stat)?.[1];
-
-    return usage === undefined ? undefined : Number(usage) / 1e6;
-  }).pipe(Effect.orElseSucceed(() => undefined));
-
-export const factsOf = (group: Group, output: string | undefined) =>
-  Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem;
-
-    const value = (file: string) =>
-      fs
-        .readFileString(`${group.directory}/${file}`)
-        .pipe(Effect.orElseSucceed(() => undefined));
-
-    const number = (text: string | undefined) =>
-      text === undefined || Number.isNaN(Number(text))
-        ? undefined
-        : Number(text);
-
-    const frozen = (yield* value("cgroup.freeze"))?.trim();
-
-    const holds = yield* held(group.pids, output).pipe(
-      Effect.orElseSucceed(() => ({
-        writing: undefined,
-        connected: undefined,
-        away: undefined,
-        waiting: undefined,
-      })),
-    );
-
-    return {
-      processor: yield* processorOf(group),
-      peak: number(yield* value("memory.peak")) ?? group.memory,
-      frozen: frozen === undefined ? undefined : frozen === "1",
-      weight: number(yield* value("cpu.weight")),
-      supervises: yield* supervisesIn(group.pids).pipe(
-        Effect.orElseSucceed(() => undefined),
-      ),
-      ...holds,
-    } satisfies Facts;
-  });
-
-/** Processor seconds used by a moment, one a look, oldest first. */
-export type Sample = readonly [at: number, processor: number];
-
-/** The share of one core, in percent, over at least the last `minutes`; undefined until it's been watched that long. */
-export const shareOver = (
-  samples: ReadonlyArray<Sample>,
-  now: number,
-  minutes: number,
-) => {
-  const latest = samples.at(-1);
-
-  const before = samples.findLast(([at]) => at <= now - minutes * 60_000);
-
-  if (latest === undefined || latest[0] !== now || before === undefined)
-    return undefined;
-
-  return (
-    ((latest[1] - before[1]) / Math.max(1, (now - before[0]) / 1000)) * 100
-  );
-};
-
-export interface Seen {
-  readonly now: number;
-  /** When its agent ended; undefined while it's at work or carried on. */
-  readonly endedAt: number | undefined;
-  readonly facts: Facts;
-  readonly samples: ReadonlyArray<Sample>;
-  /** When it was first watched since its agent ended. */
-  readonly watchedAt: number;
-  /** When it was last seen with something to lose, or that couldn't be told. */
-  readonly heldAt: number | undefined;
-  /** Put at the lowest priority, here. */
-  readonly lowered: boolean;
-  /** Paused, here. */
-  readonly paused: boolean;
-  /** Someone undid what was done here, so nothing more is. */
-  readonly letBe: boolean;
-  /** When it was asked to stop. */
-  readonly termedAt: number | undefined;
-}
-
-export type Verdict =
-  | { readonly do: "nothing" | "stop" | "kill" | "slow" | "pause" }
-  /** Unpause it. */
-  | { readonly do: "resume" }
-  /** Give it back its priority. */
-  | { readonly do: "restore" }
-  | { readonly do: "leave"; readonly why: string };
-
-/** What to do with a group. Nothing that could lose work is done on a reading that failed. */
-export const judge = (
-  seen: Seen,
-  limits: LeftLimits,
-  full: boolean,
-): Verdict => {
-  const { facts, now, paused, lowered } = seen;
-
-  // Replaced, moved or waiting to carry on: it's a working agent's again
-  if (seen.endedAt === undefined)
-    return { do: paused ? "resume" : lowered ? "restore" : "nothing" };
-
-  if (facts.supervises !== false) {
-    if (paused) return { do: "resume" };
-
-    return facts.supervises === true
-      ? {
-          do: "leave",
-          why: "It runs a dev server's or a terminal's supervisor.",
-        }
-      : { do: "nothing" };
-  }
-
-  if (seen.letBe) return { do: "leave", why: "Someone let it go on." };
-
-  if (seen.termedAt !== undefined)
-    return {
-      do:
-        now - seen.termedAt >= limits.killSeconds * 1000 &&
-        facts.writing === false
-          ? "kill"
-          : "nothing",
-    };
-
-  // Paused uses no processor, which says nothing about whether it's idle
-  if (paused) return { do: full ? "nothing" : "resume" };
-
-  // Someone else paused it, or that can't be told
-  if (facts.frozen !== false) return { do: "nothing" };
-
-  const over = shareOver(seen.samples, now, limits.idleMinutes);
-  const lately = shareOver(seen.samples, now, limits.busyMinutes);
-  const idleFor = limits.idleMinutes * 60_000;
-  const endedLong = now - seen.endedAt >= limits.endedMinutes * 60_000;
-
-  // Stopping these would lose nothing on disk, and nobody is on the other end
-  const harmless =
-    facts.writing === false &&
-    facts.connected === false &&
-    facts.away === false &&
-    facts.waiting === false;
-
-  if (
-    harmless &&
-    over !== undefined &&
-    over < limits.idlePercent &&
-    lately !== undefined &&
-    lately < limits.idlePercent &&
-    (seen.heldAt === undefined || now - seen.heldAt >= idleFor)
-  ) {
-    // It may only be quiet for being last in line, so it's counted again at its own priority
-    if (lowered) return { do: full ? "nothing" : "restore" };
-
-    return { do: endedLong ? "stop" : "nothing" };
-  }
-
-  if (lately !== undefined && lately >= limits.idlePercent) {
-    if (full && facts.away === false && facts.connected === false)
-      return { do: "pause" };
-
-    return { do: lowered ? "nothing" : "slow" };
-  }
-
-  const kept =
-    endedLong &&
-    now - seen.watchedAt >= idleFor &&
-    (!harmless || over === undefined);
-
-  return { do: kept && !lowered ? "slow" : "nothing" };
-};
-
 const Tracked = Schema.Struct({
+  /** Left out by a version before, whose entries are only put back as they were. */
+  invocation: Schema.optionalKey(Schema.String),
   session: Schema.String,
   root: Schema.String,
-  command: Schema.String,
+  command: Schema.optionalKey(Schema.String),
   output: Schema.optionalKey(Schema.String),
+  persistent: Schema.optionalKey(Schema.Boolean),
   watchedAt: Schema.Finite,
   samples: Schema.Array(Schema.Tuple([Schema.Finite, Schema.Finite])),
   heldAt: Schema.optionalKey(Schema.Finite),
@@ -666,29 +310,30 @@ const Tracked = Schema.Struct({
   left: Schema.optionalKey(Schema.Boolean),
   directory: Schema.String,
   lowered: Schema.optionalKey(Schema.Boolean),
+  /** Only a version before paused anything. */
   paused: Schema.optionalKey(Schema.Boolean),
   letBe: Schema.optionalKey(Schema.Boolean),
-  /** Once seen to wait, or started to outlive its agent: never stopped. */
-  waits: Schema.optionalKey(Schema.Boolean),
   termedAt: Schema.optionalKey(Schema.Finite),
   peak: Schema.optionalKey(Schema.Finite),
   /** Set once its working agent has been asked whether it's still needed. */
   asked: Schema.optionalKey(Schema.Boolean),
   /** What's been reported of it, once each. */
-  told: Schema.Array(LeftOutcome),
+  told: Schema.Array(Schema.String),
 });
 
 const State = Schema.fromJsonString(
   Schema.Struct({
     groups: Schema.Record(Schema.String, Tracked),
-    /** Reports the server hasn't had yet. */
-    reports: Schema.Array(LeftReport),
+    /** Reports the server hasn't had yet; one it no longer takes is dropped. */
+    reports: Schema.Array(Schema.Unknown),
     /** Browsers with no known owner already reported. */
     strays: Schema.Array(Schema.String),
   }),
 );
 
 type Kept = Schema.Schema.Type<typeof Tracked>;
+
+const decodeReport = Schema.decodeUnknownOption(LeftReport);
 
 const stateFile = Effect.gen(function* () {
   const path = yield* Path.Path;
@@ -720,56 +365,20 @@ const writeState = (state: Schema.Schema.Type<typeof State>) =>
   });
 
 /** Whether a systemd command went through. */
-const ran = (command: string, args: ReadonlyArray<string>) =>
+const systemctl = (...args: ReadonlyArray<string>) =>
   Effect.gen(function* () {
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
 
     return yield* spawner.exitCode(
-      ChildProcess.make(command, args, { stdout: "ignore", stderr: "ignore" }),
+      ChildProcess.make("systemctl", ["--user", ...args], {
+        stdout: "ignore",
+        stderr: "ignore",
+      }),
     );
   }).pipe(
     Effect.timeout("10 seconds"),
     Effect.map((code) => Number(code) === 0),
     Effect.orElseSucceed(() => false),
-  );
-
-const systemctl = (...args: ReadonlyArray<string>) =>
-  ran("systemctl", ["--user", ...args]);
-
-const thawer = (unit: string) =>
-  `upkeep-thaw-${unit.replace(/\.(scope|service)$/, "")}.service`;
-
-/**
- * Pauses a group, only once a unit of its own is waiting for this process to
- * end, however it ends, to unpause it: a paused group is never left behind by a
- * worker that restarts, crashes or stops.
- */
-const pause = (unit: string) =>
-  Effect.gen(function* () {
-    yield* systemctl("stop", thawer(unit));
-
-    const waiting = yield* ran("systemd-run", [
-      "--user",
-      "--quiet",
-      "--collect",
-      `--unit=${thawer(unit)}`,
-      "--",
-      "/bin/sh",
-      "-c",
-      'tail --pid="$1" -f /dev/null; systemctl --user thaw "$2"',
-      "sh",
-      String(process.pid),
-      unit,
-    ]);
-
-    return waiting && (yield* systemctl("freeze", unit));
-  });
-
-const resume = (unit: string) =>
-  systemctl("thaw", unit).pipe(
-    Effect.tap((thawed) =>
-      thawed ? systemctl("stop", thawer(unit)) : Effect.void,
-    ),
   );
 
 const priority = (unit: string, weight: string) =>
@@ -781,19 +390,47 @@ const priority = (unit: string, weight: string) =>
     `IOWeight=${weight}`,
   );
 
-/** Unpauses whatever was paused here, as nothing now says it should stay so. */
-export const release = Effect.gen(function* () {
-  const state = yield* readState;
-  const groups = { ...state.groups };
+/** A session and what it's a subagent of, up to the top; undefined when OpenCode can't say. */
+const rootOf = (oc: OpenCode["Service"], session: string) =>
+  Effect.gen(function* () {
+    const seen = new Set<string>();
+    let at = session;
 
-  for (const [unit, kept] of Object.entries(groups)) {
-    if (kept.paused !== true) continue;
+    while (!seen.has(at)) {
+      seen.add(at);
 
-    if (yield* resume(unit)) groups[unit] = { ...kept, paused: false };
-  }
+      const { parentID } = yield* oc.get(at);
 
-  yield* writeState({ ...state, groups });
-});
+      if (parentID === undefined || parentID === null) break;
+
+      at = parentID;
+    }
+
+    return at;
+  }).pipe(Effect.orElseSucceed(() => undefined));
+
+/** One side of `endedOf`, asking OpenCode only about one the server says has ended. */
+const sideOf = (
+  oc: OpenCode["Service"],
+  active: ReadonlySet<string>,
+  session: string,
+  ended: DateTime.Utc | undefined,
+) =>
+  Effect.gen(function* () {
+    if (ended === undefined)
+      return { endedAt: undefined, changedAt: undefined };
+
+    const endedAt = DateTime.toEpochMillis(ended);
+
+    const changedAt = active.has(session)
+      ? Number.POSITIVE_INFINITY
+      : yield* oc.get(session).pipe(
+          Effect.map(({ time }) => time.updated ?? time.created),
+          Effect.orElseSucceed(() => undefined),
+        );
+
+    return { endedAt, changedAt };
+  });
 
 /** One look at the groups in a slice: whose they are, and what's done with those an ended agent left. */
 export const look = (at: Slices) =>
@@ -804,65 +441,162 @@ export const look = (at: Slices) =>
     const { machine } = yield* Identity;
     const state = yield* readState;
     const found = yield* groups(at);
-
-    if (
-      found.every((group) => group.browser) &&
-      state.reports.length === 0 &&
-      Object.keys(state.groups).length === 0
-    )
-      return;
-
     const now = yield* Clock.currentTimeMillis;
     const tracked = new Map<string, Kept>(Object.entries(state.groups));
-    const reports = [...state.reports];
+
+    const reports = state.reports.flatMap((report) =>
+      Option.toArray(decodeReport(report)),
+    );
+
     let strays: ReadonlyArray<string> = state.strays;
-    const strangers = found.filter((group) => !tracked.has(group.unit));
 
     const save = () =>
       writeState({ groups: Object.fromEntries(tracked), reports, strays });
 
-    // Noted while OpenCode still lists them and a browser's parent lives
-    if (strangers.length > 0) {
+    const report = (
+      unit: string,
+      kept: Kept,
+      outcome: LeftOutcome,
+      why?: string,
+    ): Kept => {
+      if (kept.told.includes(outcome)) return kept;
+
+      const processor = kept.samples.at(-1)?.[1];
+
+      reports.push({
+        session: decodeSession(kept.session),
+        group: unit,
+        ...(kept.invocation !== undefined && { invocation: kept.invocation }),
+        outcome,
+        command: kept.command ?? unit,
+        ...(why !== undefined && { why }),
+        ...(processor !== undefined && { processor }),
+        ...(kept.peak !== undefined && { memory: kept.peak }),
+        ...(kept.output !== undefined && { output: kept.output }),
+      });
+
+      return { ...kept, told: [...kept.told, outcome] };
+    };
+
+    const ended = (unit: string, kept: Kept) => {
+      if (kept.termedAt !== undefined)
+        report(unit, kept, "stopped", "It was idle and had nothing to lose.");
+      else if (kept.left === true && kept.told.length === 0)
+        report(unit, kept, "left", "It ended by itself.");
+
+      tracked.delete(unit);
+    };
+
+    // A version before kept no InvocationID, so nothing of it is carried over
+    // but the putting back of what it paused or slowed
+    for (const [unit, kept] of tracked) {
+      if (kept.invocation !== undefined) continue;
+
+      const there = yield* fs.exists(kept.directory);
+
+      if (there && kept.paused === true) {
+        if (!(yield* systemctl("thaw", unit))) continue;
+
+        report(unit, kept, "resumed", "Upkeep no longer pauses commands.");
+      }
+
+      if (there && kept.lowered === true && !(yield* priority(unit, "")))
+        continue;
+
+      tracked.delete(unit);
+    }
+
+    for (const [unit, kept] of tracked) {
+      const group = found.find((each) => each.unit === unit);
+
+      // Another unit under its name: the one watched has ended
+      if (
+        group?.invocation !== undefined &&
+        kept.invocation !== undefined &&
+        group.invocation !== kept.invocation
+      )
+        ended(unit, kept);
+    }
+
+    const strangers = found.filter(
+      (group) => group.invocation !== undefined && !tracked.has(group.unit),
+    );
+
+    // A browser is only ever an agent's through an agent's group
+    if (strangers.length > 0 && found.some((group) => !group.browser)) {
       const { commands } = yield* running(oc);
-      const rootOf = rootsIn(yield* oc.list());
 
       const owners = yield* ownersOf(
         found,
         commands,
-        new Map([...tracked].map(([unit, kept]) => [unit, kept.session])),
+        new Map(
+          [...tracked].map(([unit, kept]) => [
+            unit,
+            { session: kept.session, persistent: kept.persistent },
+          ]),
+        ),
       );
 
       for (const group of strangers) {
         const owner = owners.get(group.unit);
 
-        if (owner === undefined) continue;
+        if (owner === undefined || group.invocation === undefined) continue;
+
+        const root = yield* rootOf(oc, owner.session);
+
+        if (root === undefined) continue;
 
         const output = owner.command?.output;
+        const text = owner.command?.text;
 
         tracked.set(group.unit, {
+          invocation: group.invocation,
           session: owner.session,
-          root: rootOf(owner.session),
-          command: yield* textOf(group, owner.command),
+          root,
           directory: group.directory,
+          ...(text !== undefined && { command: short(text) }),
           ...(output !== undefined && { output }),
-          ...(owner.command?.persistent === true && { waits: true }),
+          ...(owner.persistent !== undefined && {
+            persistent: owner.persistent,
+          }),
           watchedAt: now,
           samples: [],
           told: [],
         });
       }
-
-      // Kept even when the server can't be asked
-      yield* save();
     }
 
-    const asked = new Set(
-      [...tracked.values()].flatMap((kept) => [kept.session, kept.root]),
+    // Headless browsers nothing says the owner of, not yet listed
+    const unowned = (yield* Effect.forEach(
+      found.filter(
+        (group) =>
+          group.browser &&
+          !tracked.has(group.unit) &&
+          !strays.includes(`${group.unit} ${group.invocation}`),
+      ),
+      (group) =>
+        textOf(group, undefined).pipe(
+          Effect.map((command) => ({ group, command })),
+        ),
+    )).filter(({ command }) => command.includes("--headless"));
+
+    strays = strays.filter((key) =>
+      found.some((each) => key === `${each.unit} ${each.invocation}`),
     );
+
+    // Kept even when the server can't be asked
+    yield* save();
+
+    if (tracked.size === 0 && reports.length === 0 && unowned.length === 0)
+      return;
 
     const answer = yield* sessions.leftOvers({
       machine,
-      sessions: [...asked].map((id) => decodeSession(id)),
+      sessions: [
+        ...new Set(
+          [...tracked.values()].flatMap((kept) => [kept.session, kept.root]),
+        ),
+      ].map((id) => decodeSession(id)),
       reports,
     });
 
@@ -870,36 +604,20 @@ export const look = (at: Slices) =>
 
     const { limits, full } = answer;
 
-    const agents = new Map<string, (typeof answer.agents)[number]>(
-      answer.agents.map((agent) => [agent.session, agent]),
-    );
-
-    const active = new Set(yield* oc.active());
-
-    const long: Array<
-      NonNullable<LeftOvers["long"]>[number] & { readonly unit: string }
-    > = [];
-
-    const window = Math.max(limits.idleMinutes, limits.busyMinutes) * 60_000;
-
-    // A browser left without a window and no known owner is only listed
-    for (const group of found) {
+    // Only listed, once it's been there as long as an ended agent's would
+    for (const { group, command } of unowned) {
       if (
-        !group.browser ||
-        tracked.has(group.unit) ||
-        strays.includes(group.unit) ||
         group.since === undefined ||
         now - group.since < limits.endedMinutes * 60_000
       )
         continue;
 
-      const command = yield* textOf(group, undefined);
-
-      if (!command.includes("--headless")) continue;
-
-      strays = [...strays, group.unit];
+      strays = [...strays, `${group.unit} ${group.invocation}`];
       reports.push({
         group: group.unit,
+        ...(group.invocation !== undefined && {
+          invocation: group.invocation,
+        }),
         outcome: "left",
         command,
         why: "Nothing says whose it is, so it's only listed.",
@@ -907,67 +625,51 @@ export const look = (at: Slices) =>
       });
     }
 
-    strays = strays.filter((unit) => found.some((each) => each.unit === unit));
+    const agents = new Map<string, (typeof answer.agents)[number]>(
+      answer.agents.map((agent) => [agent.session, agent]),
+    );
+
+    const active = new Set(yield* oc.active());
+
+    const long: Array<{
+      readonly unit: string;
+      readonly ask: NonNullable<LeftOvers["long"]>[number];
+    }> = [];
+
+    const window = Math.max(limits.idleMinutes, limits.busyMinutes) * 60_000;
 
     for (const [unit, before] of tracked) {
-      const group = found.find((each) => each.unit === unit);
+      const group = found.find(
+        (each) => each.unit === unit && each.invocation === before.invocation,
+      );
+
       let kept = before;
-
-      const tell = (outcome: LeftOutcome, why?: string) => {
-        if (kept.told.includes(outcome)) return;
-
-        const processor = kept.samples.at(-1)?.[1];
-
-        reports.push({
-          session: decodeSession(kept.session),
-          group: unit,
-          outcome,
-          command: kept.command,
-          ...(why !== undefined && { why }),
-          ...(processor !== undefined && { processor }),
-          ...(kept.peak !== undefined && { memory: kept.peak }),
-          ...(kept.output !== undefined && { output: kept.output }),
-        });
-        kept = { ...kept, told: [...kept.told, outcome] };
-      };
 
       if (group === undefined) {
         // Only one whose directory is gone has ended; else it wasn't read
-        if (yield* fs.exists(kept.directory)) continue;
+        if (!(yield* fs.exists(kept.directory))) ended(unit, kept);
 
-        if (kept.termedAt !== undefined)
-          tell(
-            "stopped",
-            `It had been idle for over ${limits.idleMinutes} min.`,
-          );
-        else if (kept.left === true && kept.told.length === 0)
-          tell("left", "It ended by itself.");
-
-        if (kept.paused === true) yield* systemctl("stop", thawer(unit));
-
-        tracked.delete(unit);
         continue;
       }
 
-      const agent = agents.get(kept.session) ?? agents.get(kept.root);
+      const own = agents.get(kept.session);
+      const root = agents.get(kept.root);
 
-      // One the server doesn't know isn't Upkeep's to touch
-      if (agent === undefined) continue;
+      // Only linked, or not known: the user's own, so nothing of it is read
+      if (own?.started !== true || root?.started !== true) continue;
 
-      const endedAt =
-        agent.endedAt === undefined ||
-        active.has(kept.session) ||
-        active.has(kept.root)
-          ? undefined
-          : DateTime.toEpochMillis(agent.endedAt);
+      if (kept.command === undefined)
+        kept = { ...kept, command: yield* textOf(group, undefined) };
 
-      if (
-        endedAt === undefined &&
-        kept.lowered !== true &&
-        kept.paused !== true
-      ) {
+      const endedAt = endedOf(
+        yield* sideOf(oc, active, kept.session, own.endedAt),
+        yield* sideOf(oc, active, kept.root, root.endedAt),
+      );
+
+      if (endedAt === undefined && kept.lowered !== true) {
+        // Asked of the agent at the top, and only while that one is at work
         const processor =
-          kept.asked === true || group.browser
+          root.endedAt !== undefined || kept.asked === true || group.browser
             ? undefined
             : yield* processorOf(group);
 
@@ -977,29 +679,27 @@ export const look = (at: Slices) =>
         )
           long.push({
             unit,
-            session: decodeSession(
-              agents.has(kept.session) ? kept.session : kept.root,
-            ),
-            command: kept.command,
-            processor,
+            ask: {
+              session: decodeSession(kept.root),
+              ...(kept.root !== kept.session && {
+                of: decodeSession(kept.session),
+              }),
+              command: kept.command ?? unit,
+              processor,
+            },
           });
 
         tracked.set(unit, { ...kept, watchedAt: now, samples: [] });
         continue;
       }
 
-      const reading = yield* factsOf(group, kept.output);
+      const facts = yield* factsOf(group, kept.output);
 
-      // Seen to wait once, or started to outlive its agent, it stays so
-      const facts =
-        kept.waits === true ? { ...reading, waiting: true } : reading;
-
-      // Unpaused, or given its priority back, by someone else: on their word
+      // Given its priority back by someone else: on their word
       const theirs =
-        (kept.paused === true && facts.frozen === false) ||
-        (kept.lowered === true &&
-          facts.weight !== undefined &&
-          facts.weight !== 1);
+        kept.lowered === true &&
+        facts.weight !== undefined &&
+        facts.weight !== 1;
 
       const samples: Array<Sample> = [
         ...kept.samples,
@@ -1011,21 +711,16 @@ export const look = (at: Slices) =>
       // The newest from before the longest window stays, to measure from
       const first = samples.findLastIndex(([each]) => each <= now - window);
 
-      // Paused time doesn't count towards being idle
       const holds =
-        kept.paused === true ||
         facts.writing !== false ||
         facts.connected !== false ||
-        facts.away !== false ||
-        facts.waiting !== false ||
         facts.processor === undefined;
 
       kept = {
         ...kept,
         ...(endedAt !== undefined && { left: true }),
-        ...(theirs && { letBe: true, paused: false, lowered: false }),
+        ...(theirs && { letBe: true, lowered: false }),
         ...(holds && { heldAt: now }),
-        ...(facts.waiting === true && { waits: true }),
         ...(facts.peak !== undefined && { peak: facts.peak }),
         samples: samples.slice(Math.max(0, first)),
       };
@@ -1034,13 +729,12 @@ export const look = (at: Slices) =>
         {
           now,
           endedAt,
+          persistent: kept.persistent,
           facts,
           samples: kept.samples,
-          watchedAt: kept.watchedAt,
           // This look's own are in the facts
           heldAt: before.heldAt,
           lowered: kept.lowered === true,
-          paused: kept.paused === true,
           letBe: kept.letBe === true,
           termedAt: kept.termedAt,
         },
@@ -1048,36 +742,20 @@ export const look = (at: Slices) =>
         full,
       );
 
-      if (verdict.do === "leave") tell("left", verdict.why);
+      if (verdict.do === "leave")
+        kept = report(unit, kept, "left", verdict.why);
       else if (verdict.do === "stop") {
-        if (yield* systemctl("kill", "--signal=SIGTERM", unit))
+        if (
+          (yield* still(oc, unit, kept)) &&
+          (yield* systemctl("kill", "--signal=SIGTERM", unit))
+        )
           kept = { ...kept, termedAt: now };
-      } else if (verdict.do === "kill")
-        yield* systemctl("kill", "--signal=SIGKILL", unit);
-      else if (verdict.do === "slow") {
-        if (yield* priority(unit, "1")) {
-          kept = { ...kept, lowered: true };
-          tell("slowed");
-        }
-      } else if (verdict.do === "pause") {
-        // Written first, so a worker that dies here still knows to unpause it
-        tracked.set(unit, { ...kept, paused: true });
-        yield* save();
-
-        if (yield* pause(unit)) {
-          kept = { ...kept, paused: true };
-          tell("paused");
-        }
-      } else if (verdict.do === "resume") {
-        if (yield* resume(unit)) {
-          kept = { ...kept, paused: false };
-          tell(
-            "resumed",
-            endedAt === undefined
-              ? "Its agent carries on."
-              : "The machine has room again.",
-          );
-        }
+      } else if (verdict.do === "kill") {
+        if (yield* still(oc, unit, kept))
+          yield* systemctl("kill", "--signal=SIGKILL", unit);
+      } else if (verdict.do === "slow") {
+        if (yield* priority(unit, "1"))
+          kept = report(unit, { ...kept, lowered: true }, "slowed");
       } else if (verdict.do === "restore") {
         if (yield* priority(unit, ""))
           kept = { ...kept, lowered: false, heldAt: now };
@@ -1091,7 +769,12 @@ export const look = (at: Slices) =>
     if (reports.length === 0 && long.length === 0) return;
 
     // Now rather than in a minute: agents are asked by these
-    yield* sessions.leftOvers({ machine, sessions: [], reports, long });
+    yield* sessions.leftOvers({
+      machine,
+      sessions: [],
+      reports,
+      long: long.map(({ ask }) => ask),
+    });
     reports.length = 0;
 
     // Only once they've been asked
@@ -1102,10 +785,23 @@ export const look = (at: Slices) =>
     }
 
     yield* save();
-  }).pipe(
-    // Nothing stays paused with no word from the server
-    Effect.tapCause(() => release.pipe(Effect.ignore)),
-  );
+  });
+
+/** Read again right before a stop: the same unit, still nobody else's, and not started to go on. */
+const still = (oc: OpenCode["Service"], unit: string, kept: Kept) =>
+  Effect.gen(function* () {
+    const fields = (yield* shown([unit])).get(unit);
+
+    if (fields?.get("InvocationID") !== kept.invocation) return false;
+
+    const { commands } = yield* running(oc);
+    const command = commandOf(unit, commands);
+
+    return (
+      command === undefined ||
+      (command.session === kept.session && command.persistent !== true)
+    );
+  }).pipe(Effect.orElseSucceed(() => false));
 
 /**
  * Looks once a minute, only in a worker that's a user service: one run by hand
@@ -1122,11 +818,6 @@ export const layer = Layer.effectDiscard(
     const at = slicesIn(cgroup);
 
     if (at === undefined || unitOf(cgroup) === undefined) return;
-
-    yield* Effect.addFinalizer(() => release.pipe(Effect.ignore));
-
-    // The last run may have ended with something paused
-    yield* release.pipe(Effect.ignore);
 
     yield* look(at).pipe(
       Effect.catchCause((cause) =>
@@ -1159,42 +850,41 @@ export const textOf = (group: Group, command: Command | undefined) =>
     return short(line.replaceAll("\0", " ")) || group.unit;
   });
 
-/** Each group's owner, of those with one known: by its own description or command, and for a browser by its parent. */
+/** Each group's owner, of those with one known: by its own command or description, and for a browser by its parent. */
 export const ownersOf = (
   found: ReadonlyArray<Group>,
   commands: ReadonlyArray<Command>,
-  /** Sessions already known by unit, which OpenCode may have forgotten. */
-  known: ReadonlyMap<string, string> = new Map(),
+  /** Owners already known by unit, which OpenCode may have forgotten. */
+  known: ReadonlyMap<string, Owner> = new Map(),
 ) =>
   Effect.gen(function* () {
-    const owners = new Map<
-      string,
-      { readonly session: string; readonly command: Command | undefined }
-    >();
-
-    const sessionOf = new Map<number, string>();
+    const owners = new Map<string, Owner>();
+    const byProcess = new Map<number, Owner>();
 
     for (const group of found) {
       if (group.browser) continue;
 
-      const owner = ownerOf(group, commands);
-      const session = known.get(group.unit) ?? owner?.session;
+      const owner = known.get(group.unit) ?? ownerOf(group, commands);
 
-      if (session === undefined) continue;
+      if (owner === undefined) continue;
 
-      owners.set(group.unit, { session, command: owner?.command });
+      owners.set(group.unit, owner);
 
-      for (const pid of group.pids) sessionOf.set(pid, session);
+      for (const pid of group.pids) byProcess.set(pid, owner);
     }
 
     for (const group of found) {
       if (!group.browser) continue;
 
-      const session =
-        known.get(group.unit) ?? (yield* parentOwner(group, sessionOf));
+      const owner =
+        known.get(group.unit) ?? (yield* parentOwner(group, byProcess));
 
-      if (session !== undefined)
-        owners.set(group.unit, { session, command: undefined });
+      // Its parent's command is what it was started by, not the browser itself
+      if (owner !== undefined)
+        owners.set(group.unit, {
+          session: owner.session,
+          persistent: owner.persistent,
+        });
     }
 
     return owners;

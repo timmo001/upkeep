@@ -4538,7 +4538,6 @@ export const layerSql = Layer.effectContext(
     const leftDid = {
       stopped: "Stopped",
       slowed: "Slowed to the lowest priority",
-      paused: "Paused",
       resumed: "Resumed",
       left: "Left alone",
     } as const;
@@ -4591,7 +4590,7 @@ export const layerSql = Layer.effectContext(
         level: "info",
         ...(coordinator !== undefined && { coordinator }),
         ...(row !== undefined && { session: decodeSessionId(row.id) }),
-        key: `left:${machine}:${report.group}:${report.outcome}`,
+        key: `left:${machine}:${report.group}:${report.invocation ?? ""}:${report.outcome}`,
         data: {
           leftRunning: {
             machine,
@@ -4606,7 +4605,7 @@ export const layerSql = Layer.effectContext(
         },
       });
 
-      if (report.outcome !== "slowed" && report.outcome !== "paused") return;
+      if (report.outcome !== "slowed") return;
 
       if (row === undefined || coordinator === undefined) return;
 
@@ -4618,10 +4617,10 @@ export const layerSql = Layer.effectContext(
         session: decodeSessionId(asked.id),
         reason: "check",
         message: [
-          `A command left running by ${row.title}, which has ended, is still working or waiting to, so it's ${report.outcome === "paused" ? "paused (the machine is full)" : "at the lowest priority"}: ${report.command}`,
+          `A command left running by ${row.title}, which has ended, is still working, so it's at the lowest priority: ${report.command}`,
           `On ${name}. ${facts}`,
-          `To let it go on, run there: ${report.outcome === "paused" ? `systemctl --user thaw ${report.group} && ` : ""}systemctl --user set-property --runtime ${report.group} CPUWeight= IOWeight=`,
-          `To stop it: ${report.outcome === "paused" ? `systemctl --user thaw ${report.group} && ` : ""}systemctl --user stop ${report.group}`,
+          `To let it go on, run there: systemctl --user set-property --runtime ${report.group} CPUWeight= IOWeight=`,
+          `To stop it: systemctl --user stop ${report.group}`,
           "Without an answer it stays as it is.",
         ].join("\n"),
       }).pipe(logged("asking about a command left running"));

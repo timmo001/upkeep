@@ -315,11 +315,10 @@ export const LeftLimits = Schema.Struct({
 
 export interface LeftLimits extends Schema.Schema.Type<typeof LeftLimits> {}
 
-/** What a worker did with a command an ended agent left running. */
+/** What a worker did with a command an ended agent left running. `resumed` is one a version before had paused. */
 export const LeftOutcome = Schema.Literals([
   "stopped",
   "slowed",
-  "paused",
   "resumed",
   "left",
 ]);
@@ -330,6 +329,8 @@ export type LeftOutcome = typeof LeftOutcome.Type;
 export const LeftReport = Schema.Struct({
   session: Schema.optionalKey(SessionId),
   group: Schema.String,
+  /** Systemd's InvocationID, which tells a new unit from an old one of its name. */
+  invocation: Schema.optionalKey(Schema.String),
   outcome: LeftOutcome,
   command: Schema.String,
   /** Why, where the outcome alone doesn't say. */

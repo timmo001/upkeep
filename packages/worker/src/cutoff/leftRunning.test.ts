@@ -1,21 +1,27 @@
 /**
  * What's done with a command an ended agent left, over its readings: the cases
- * where work could be lost.
+ * where work could be lost. Nothing is stopped unless it's known to do nothing
+ * by itself.
  */
+/* oxlint-disable timmo-effect/prefer-platform-services -- the test reads a real process of its own */
 import { expect, test } from "bun:test";
 import { BunServices } from "@effect/platform-bun";
 import { defaultLeftLimits as limits } from "@upkeep/api/infra/Schema";
 import { Effect } from "effect";
 import {
   connections,
+  endedOf,
+  factsOf,
   judge,
-  ownerOf,
-  parentOwner,
-  waits,
+  kindOf,
+  unixConnected,
+  unixIn,
   type Facts,
+  type Process,
   type Sample,
   type Seen,
-} from "./leftRunning.ts";
+} from "./judge.ts";
+import { ownerOf, parentOwner } from "./leftRunning.ts";
 
 const minute = 60_000;
 const now = 200 * minute;
@@ -32,22 +38,20 @@ const facts: Facts = {
   peak: 1,
   frozen: false,
   weight: 100,
+  kind: "server",
   writing: false,
   connected: false,
-  away: false,
-  waiting: false,
   supervises: false,
 };
 
 const idle: Seen = {
   now,
   endedAt: now - 90 * minute,
+  persistent: false,
   facts,
   samples: used(0),
-  watchedAt: now - 40 * minute,
   heldAt: undefined,
   lowered: false,
-  paused: false,
   letBe: false,
   termedAt: undefined,
 };
@@ -60,79 +64,237 @@ const read = (over: Partial<Facts>) => ({
 });
 
 test("only what's idle, long after its agent ended, is stopped", () => {
-  expect(verdict({})).toBe("stop");
+  for (const kind of ["server", "browser"] as const)
+    expect(verdict(read({ kind }))).toBe("stop");
+
   expect(verdict({ endedAt: now - 30 * minute })).toBe("nothing");
-  expect(verdict({ samples: used(0, 20), watchedAt: now - 20 * minute })).toBe(
-    "nothing",
-  );
-});
-
-test("nothing with something to lose, or that couldn't be read, is stopped", () => {
-  for (const over of [
-    read({ writing: true }),
-    read({ writing: undefined }),
-    read({ connected: true }),
-    read({ connected: undefined }),
-    read({ away: true }),
-    read({ away: undefined }),
-    read({ waiting: true }),
-    read({ waiting: undefined }),
-    { samples: [] },
-  ])
-    expect(verdict(over)).toBe("slow");
-
-  expect(verdict(read({ frozen: undefined }))).toBe("nothing");
-  expect(verdict(read({ supervises: undefined }))).toBe("nothing");
-  expect(verdict(read({ supervises: true }))).toBe("leave");
+  expect(verdict({ samples: used(0, 20) })).toBe("nothing");
+  // A new unit under an old name starts with nothing known of it
+  expect(verdict({ samples: used(0, 0) })).toBe("nothing");
   // Written to some minutes ago
   expect(verdict({ heldAt: now - 5 * minute })).toBe("nothing");
 });
 
-test("an agent that was replaced, moved or is waiting to carry on keeps its commands", () => {
-  expect(verdict({ endedAt: undefined })).toBe("nothing");
-  expect(verdict({ endedAt: undefined, paused: true })).toBe("resume");
-  expect(verdict({ endedAt: undefined, lowered: true })).toBe("restore");
-});
+test("with anything to lose, or a fact that couldn't be read, it's only listed", () => {
+  for (const over of [
+    read({ kind: "other" }),
+    read({ kind: undefined }),
+    read({ writing: true }),
+    read({ writing: undefined }),
+    read({ connected: true }),
+    read({ connected: undefined }),
+    { persistent: true },
+    { persistent: undefined },
+  ])
+    expect(verdict(over)).toBe("leave");
 
-test("neither being slowed nor being paused ever turns into a stop", () => {
-  expect(verdict({ lowered: true })).toBe("restore");
-  expect(verdict({ lowered: true }, true)).toBe("nothing");
-  expect(verdict({ paused: true }, true)).toBe("nothing");
-  expect(verdict({ paused: true })).toBe("resume");
+  expect(verdict(read({ frozen: undefined }))).toBe("nothing");
+  expect(verdict(read({ supervises: undefined }))).toBe("nothing");
+  expect(verdict(read({ supervises: true }))).toBe("leave");
   expect(verdict({ letBe: true })).toBe("leave");
 });
 
-test("working is slowed, and paused on a full machine only with nobody on the other end", () => {
-  const busy = { samples: used(50) };
+test("an agent that's at work, replaced, moved or carried on keeps its commands", () => {
+  expect(verdict({ endedAt: undefined })).toBe("nothing");
+  expect(verdict({ endedAt: undefined, lowered: true })).toBe("restore");
 
-  expect(verdict(busy)).toBe("slow");
-  expect(verdict(busy, true)).toBe("pause");
+  const ended = now - 90 * minute;
+  const done = { endedAt: ended, changedAt: ended };
 
-  for (const over of [
-    { away: true },
-    { away: undefined },
-    { connected: true },
-    { connected: undefined },
-  ])
-    expect(verdict({ ...busy, ...read(over) }, true)).toBe("slow");
+  expect(endedOf(done, done)).toBe(ended);
+
+  for (const other of [
+    // A chat carried on after it was archived, and one in a turn
+    { endedAt: ended, changedAt: now },
+    { endedAt: ended, changedAt: Number.POSITIVE_INFINITY },
+    // OpenCode can't say
+    { endedAt: ended, changedAt: undefined },
+    // A subagent's parent still at work
+    { endedAt: undefined, changedAt: undefined },
+  ]) {
+    expect(endedOf(done, other)).toBeUndefined();
+    expect(endedOf(other, done)).toBeUndefined();
+  }
 });
 
-test("asked to stop, it isn't killed while it writes", () => {
+test("one still working goes to the lowest weight, which never turns into a stop", () => {
+  expect(verdict({ samples: used(50) })).toBe("slow");
+  expect(verdict({ samples: used(50) }, true)).toBe("slow");
+  expect(verdict({ samples: used(50), lowered: true })).toBe("nothing");
+  expect(verdict({ lowered: true })).toBe("restore");
+  expect(verdict({ lowered: true }, true)).toBe("nothing");
+});
+
+test("asked to stop, it isn't killed while it writes or serves someone", () => {
   const termedAt = now - 2 * minute;
 
   expect(verdict({ termedAt })).toBe("kill");
   expect(verdict({ termedAt, ...read({ writing: true }) })).toBe("nothing");
+  expect(verdict({ termedAt, ...read({ connected: true }) })).toBe("nothing");
 });
 
-test("one that sleeps, watches files or follows a process is waiting to act", () => {
-  expect(waits("sleep\n", "sleep\0" + "30\0")).toBe(true);
-  expect(waits("inotifywait\n", "inotifywait\0-m\0.\0")).toBe(true);
-  expect(waits("tail\n", "tail\0--pid=7\0-f\0/dev/null\0")).toBe(true);
-  expect(waits("tail\n", "tail\0-f\0server.log\0")).toBe(false);
-  expect(waits("bun\n", "bun\0sleep.ts\0")).toBe(false);
+const chain = (
+  ...processes: ReadonlyArray<
+    [name: string, args: string, state?: string, parent?: number]
+  >
+): ReadonlyArray<Process> =>
+  processes.map(([name, args, state = "S", parent], at) => ({
+    pid: at + 1,
+    parent: parent ?? at,
+    name,
+    args: args.replaceAll(" ", "\0"),
+    state,
+  }));
+
+test.each([
+  ["a bun timer", chain(["bun", "bun -e setTimeout(deploy,3.6e6)"]), []],
+  ["a python sleep", chain(["python3", "python3 -c time.sleep(3600)"]), []],
+  ["a bash read", chain(["bash", "bash -c read -t 3600; make"]), []],
+  ["a REPL", chain(["python3", "python3"]), []],
+  ["a flock wait", chain(["flock", "flock /tmp/x.lock make"]), []],
+  ["gdb", chain(["gdb", "gdb ./app"], ["app", "./app", "t"]), []],
+  ["gdbserver", chain(["gdbserver", "gdbserver :2345 ./app"]), [1]],
+  // Its only port is the debugger's, which `connections` leaves out
+  ["node --inspect", chain(["node", "node --inspect script.js"]), []],
+  ["node --inspect=0", chain(["node", "node --inspect-brk=0 script.js"]), [1]],
+  ["a stopped download", chain(["curl", "curl -O https://x.test", "T"]), []],
+  ["a database on a Unix socket", chain(["postgres", "postgres -k /tmp"]), []],
+  [
+    "a script that waits beside a server",
+    chain(
+      ["bash", "bash -c serve & sleep 3600; deploy"],
+      ["bun", "bun server.ts"],
+      ["sleep", "sleep 3600", "S", 1],
+    ),
+    [2],
+  ],
+  [
+    "a browser driven by a script in its group",
+    chain(["node", "node test.js"], ["chromium", "chromium --headless"]),
+    [],
+  ],
+  ["a browser with a window", chain(["chromium", "chromium"]), []],
+] as const)("%s is never stopped", (_, processes, listeners) => {
+  const kind = kindOf(processes, new Set(listeners));
+
+  expect(kind).toBe("other");
+  expect(verdict(read({ kind }))).toBe("leave");
 });
 
-test("a group with no known owner has none", () => {
+test("a headless browser, and a server with its shells and helpers, can be stopped", () => {
+  expect(
+    kindOf(
+      chain(
+        ["chromium", "/usr/lib/chromium/chromium --headless=new"],
+        ["chrome_crashpad", "chrome_crashpad_handler"],
+      ),
+      new Set(),
+    ),
+  ).toBe("browser");
+  expect(
+    kindOf(
+      chain(
+        ["bash", "bash -c bun run dev"],
+        ["node", "node vite"],
+        ["esbuild", "esbuild --service"],
+      ),
+      new Set([2]),
+    ),
+  ).toBe("server");
+});
+
+const socket = (
+  local: string,
+  remote: string,
+  state: string,
+  inode: string,
+) => ({
+  udp: false,
+  local,
+  remote,
+  state,
+  inode,
+});
+
+test("a server's own processes aren't someone connected to it, and anything else is", () => {
+  const server = socket("0100007F:1F90", "00000000:0000", "0A", "1");
+  const accepted = socket("0100007F:1F90", "0100007F:C000", "01", "2");
+  const client = socket("0100007F:C000", "0100007F:1F90", "01", "3");
+  const all = [server, accepted, client];
+
+  expect(connections(all, new Set(["1", "2", "3"])).connected).toBe(false);
+  expect(connections(all, new Set(["1", "2"])).connected).toBe(true);
+  // A database on this machine that it's a client of
+  expect(connections(all, new Set(["3"])).connected).toBe(true);
+  expect(connections(all, new Set(["1"])).served).toEqual(new Set(["1"]));
+  // 9229, the debugger's
+  expect(
+    connections(
+      [socket("0100007F:240D", "00000000:0000", "0A", "4")],
+      new Set(["4"]),
+    ).served,
+  ).toEqual(new Set());
+});
+
+test("a Unix socket with something outside the group at the other end is a connection", () => {
+  const sockets = unixIn(
+    [
+      'u_str ESTAB 0 0 /tmp/db.sock 10 * 11 users:(("postgres",pid=1,fd=3))',
+      'u_str ESTAB 0 0 * 11 * 10 users:(("psql",pid=2,fd=3))',
+      'u_str ESTAB 0 0 * 20 * 21 users:(("node",pid=3,fd=1))',
+      'u_str ESTAB 0 0 /run/systemd/journal/stdout 21 * 20 users:(("systemd-journal",pid=4,fd=9))',
+    ].join("\n"),
+  );
+
+  expect(unixConnected(sockets, new Set(["10"]))).toBe(true);
+  expect(unixConnected(sockets, new Set(["11"]))).toBe(true);
+  expect(unixConnected(sockets, new Set(["10", "11"]))).toBe(false);
+  expect(unixConnected(sockets, new Set(["20"]))).toBe(false);
+});
+
+test("a server's own facts are read, with a file it writes under the temp folder as work", async () => {
+  const file = `/tmp/upkeep-left-${process.pid}`;
+
+  const serve = (more: string) =>
+    Bun.spawn(
+      [
+        process.execPath,
+        "-e",
+        `${more}; Bun.serve({ port: 0, fetch: () => new Response() }); console.log("up")`,
+      ],
+      { stdout: "pipe", stderr: "inherit" },
+    );
+
+  const factsFor = async (more: string) => {
+    const child = serve(more);
+
+    try {
+      await child.stdout.getReader().read();
+
+      return await Effect.runPromise(
+        factsOf(
+          { directory: "/nowhere", pids: [child.pid], memory: 0 },
+          undefined,
+        ).pipe(Effect.provide(BunServices.layer)),
+      );
+    } finally {
+      child.kill();
+      await child.exited;
+    }
+  };
+
+  expect(await factsFor("")).toMatchObject({
+    kind: "server",
+    writing: false,
+  });
+  expect(
+    await factsFor(`require("node:fs").openSync("${file}", "w")`),
+  ).toMatchObject({ writing: true });
+
+  await Bun.file(file).delete();
+}, 60_000);
+
+test("a group's owner is OpenCode's command's, or else the one its description names", () => {
   const unit = "agent-command-7-1798835000000000000.scope";
   const plain = "OpenCode agent command";
 
@@ -144,67 +306,40 @@ test("a group with no known owner has none", () => {
     started: 1798835000015,
   };
 
-  expect(ownerOf({ unit, description: plain }, [command])?.session).toBe(
-    "ses_a",
-  );
+  const named = (description: string, commands = [command]) =>
+    ownerOf({ unit, description }, commands)?.session;
 
+  expect(named(plain)).toBe("ses_a");
+  expect(ownerOf({ unit, description: plain }, [command])?.persistent).toBe(
+    false,
+  );
+  expect(named(`${plain} ses_a`)).toBe("ses_a");
+  // The two disagree
+  expect(named(`${plain} ses_b`)).toBeUndefined();
+  // A command line that mentions a session says nothing
+  expect(named("/bin/sh -c grep ses_b log", [])).toBeUndefined();
+  expect(named(`${plain} ses_b and more`, [])).toBeUndefined();
   // The same process number, used again an hour on
   expect(
-    ownerOf({ unit, description: plain }, [
-      { ...command, started: command.started + 60 * minute },
-    ]),
+    named(plain, [{ ...command, started: command.started + 60 * minute }]),
   ).toBeUndefined();
-  expect(
-    ownerOf({ unit, description: `${plain} ses_a ses_b` }, [command]),
-  ).toBeUndefined();
-  expect(
-    ownerOf(
-      { unit: "x.scope", description: "Code Mode job mise.run ses_b" },
-      [],
-    )?.session,
-  ).toBe("ses_b");
-});
-
-test("a server's own processes aren't someone connected to it, and another's are", () => {
-  const server = {
-    udp: false,
-    local: "0100007F:1F90",
-    remote: "00000000:0000",
-    state: "0A",
-    inode: "1",
-  };
-
-  const accepted = {
-    udp: false,
-    local: "0100007F:1F90",
-    remote: "0100007F:C000",
-    state: "01",
-    inode: "2",
-  };
-
-  const client = {
-    udp: false,
-    local: "0100007F:C000",
-    remote: "0100007F:1F90",
-    state: "01",
-    inode: "3",
-  };
-
-  expect(
-    connections([server, accepted, client], new Set(["1", "2", "3"])),
-  ).toEqual({ connected: false, away: false });
-  expect(connections([server, accepted, client], new Set(["1", "2"]))).toEqual({
-    connected: true,
-    away: false,
+  // Off OpenCode's list, so whether it was to go on can't be told
+  expect(ownerOf({ unit, description: `${plain} ses_b` }, [])).toMatchObject({
+    session: "ses_b",
+    persistent: undefined,
   });
   expect(
-    connections([{ ...client, remote: "08080808:01BB" }], new Set(["3"])).away,
-  ).toBe(true);
+    ownerOf(
+      { unit: "x.service", description: "Code Mode job mise.run ses_b" },
+      [],
+    ),
+  ).toMatchObject({ session: "ses_b", persistent: false });
 });
 
 test("a browser is its agent's only through a living parent in one of its groups", async () => {
   const browser = {
     unit: `app-org.chromium.Chromium-${process.pid}.scope`,
+    invocation: "a",
     directory: "",
     description: "",
     since: 0,
@@ -213,9 +348,9 @@ test("a browser is its agent's only through a living parent in one of its groups
     browser: true,
   };
 
-  const owner = (sessionOf: ReadonlyMap<number, string>) =>
+  const owner = (owners: ReadonlyMap<number, string>) =>
     Effect.runPromise(
-      parentOwner(browser, sessionOf).pipe(Effect.provide(BunServices.layer)),
+      parentOwner(browser, owners).pipe(Effect.provide(BunServices.layer)),
     );
 
   expect(await owner(new Map([[process.ppid, "ses_a"]]))).toBe("ses_a");
