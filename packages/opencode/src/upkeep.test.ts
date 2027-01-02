@@ -8,11 +8,12 @@
 /* oxlint-disable timmo-effect/prefer-platform-services -- the test stands in for the binary with a script on disk */
 import { Tool } from "@opencode/schema/tool";
 import { afterEach, expect, test } from "bun:test";
-import { Effect } from "effect";
+import { Effect, Fiber } from "effect";
+import { TestClock } from "effect/testing";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { call, callTool, inputOf } from "./upkeep";
+import { call, callTool, inputOf, loadManifest } from "./upkeep";
 
 const folders: Array<string> = [];
 const bin = process.env.UPKEEP_BIN;
@@ -39,6 +40,28 @@ test("a 300 KB input reaches the binary on standard input, where as an argument 
   expect(await Effect.runPromise(call("wiki", "propose", input))).toBe(
     JSON.stringify(input).length,
   );
+});
+
+test("a binary that never prints its manifest is given up on after 30 seconds, so the folder opens", async () => {
+  const folder = mkdtempSync(join(tmpdir(), "upkeep-call-"));
+  const file = join(folder, "upkeep");
+
+  folders.push(folder);
+  writeFileSync(file, "#!/bin/sh\nexec sleep 30\n");
+  chmodSync(file, 0o755);
+  process.env.UPKEEP_BIN = file;
+
+  const failed = await Effect.runPromise(
+    Effect.gen(function* () {
+      const loading = yield* Effect.forkChild(Effect.flip(loadManifest));
+
+      yield* TestClock.adjust("30 seconds");
+
+      return yield* Fiber.join(loading);
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  expect(failed.message).toBe("upkeep ops --json gave no answer in 30 seconds");
 });
 
 test("only the binary the plugin runs for a call is told it's a tool's, not the shells beside it", async () => {

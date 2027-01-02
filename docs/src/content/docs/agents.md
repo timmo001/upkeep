@@ -12,7 +12,9 @@ Upkeep's own packages use.
 
 At load, the plugin reads the operations a session may call from
 `upkeep ops --json` and makes one tool for each, named
-`upkeep_<service>_<op>`, such as `upkeep_coordinators_route`. Each tool runs
+`upkeep_<service>_<op>`, such as `upkeep_coordinators_route`. With no answer in
+30 seconds, the folder opens without Upkeep's tools and the log says so once.
+Each tool runs
 `upkeep <service> <op> --json -` with the input on standard input (one argument
 holds at most 128 KiB, too little for a whole wiki page), so the binary decodes
 the input against the real contract and a bad call fails with the error's name

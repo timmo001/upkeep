@@ -225,20 +225,31 @@ export const usable = (
     : Result.succeed(loaded.success);
 };
 
-/** The tools manifest from `upkeep ops --json`. */
-export const loadManifest = Effect.flatMap(execute(["ops", "--json"]), (run) =>
-  run.exitCode === 0
-    ? decodeManifest(run.stdout).pipe(
-        Effect.mapError(
-          (error) =>
-            new Tool.Error({
-              message: `upkeep ops --json didn't print a manifest: ${error.message}`,
-            }),
-        ),
-      )
-    : Effect.fail(
+/** The tools manifest from `upkeep ops --json`, which a folder waits on to open. */
+export const loadManifest = execute(["ops", "--json"]).pipe(
+  Effect.timeoutOrElse({
+    duration: "30 seconds",
+    orElse: () =>
+      Effect.fail(
         new Tool.Error({
-          message: `upkeep ops --json exited ${run.exitCode}: ${failureMessage(run.stderr)}`,
+          message: "upkeep ops --json gave no answer in 30 seconds",
         }),
       ),
+  }),
+  Effect.flatMap((run) =>
+    run.exitCode === 0
+      ? decodeManifest(run.stdout).pipe(
+          Effect.mapError(
+            (error) =>
+              new Tool.Error({
+                message: `upkeep ops --json didn't print a manifest: ${error.message}`,
+              }),
+          ),
+        )
+      : Effect.fail(
+          new Tool.Error({
+            message: `upkeep ops --json exited ${run.exitCode}: ${failureMessage(run.stderr)}`,
+          }),
+        ),
+  ),
 );
