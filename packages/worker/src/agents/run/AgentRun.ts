@@ -257,6 +257,9 @@ const checkMinutes = 30;
 /** How long one look for an open permission has, subagents and all. */
 const lookWithin = Duration.seconds(10);
 
+/** How long the warning or the interrupt at a time-box's end has, so a stuck OpenCode doesn't stretch it. */
+const stopWithin = Duration.seconds(20);
+
 /** How long a failed turn's session has to reply again, a compaction included. */
 const carriesOnWithin = Duration.minutes(3);
 
@@ -467,6 +470,9 @@ export const make = Effect.gen(function* () {
   const workspaces = yield* Workspaces.make;
   const handoffs = yield* Handoffs.make;
 
+  const interrupted = (session: SessionId) =>
+    opencode.interrupt(session).pipe(Effect.timeout(stopWithin), Effect.ignore);
+
   /**
    * Ends the session on the server; if the link or lease is gone, stops and
    * archives it here instead. A dropped link or a refusal comes back as a
@@ -477,12 +483,13 @@ export const make = Effect.gen(function* () {
       .end({ session })
       .pipe(
         Effect.catchCause(() =>
-          opencode
-            .interrupt(session)
-            .pipe(
-              Effect.ignore,
-              Effect.andThen(opencode.archive(session).pipe(Effect.ignore)),
+          interrupted(session).pipe(
+            Effect.andThen(
+              opencode
+                .archive(session)
+                .pipe(Effect.timeout(stopWithin), Effect.ignore),
             ),
+          ),
         ),
       );
 
@@ -600,11 +607,15 @@ export const make = Effect.gen(function* () {
         yield* runLog.warn(
           `Timed out after ${minutes} minutes, asking it to stop`,
         );
-        yield* opencode
+
+        const told = yield* opencode
           .prompt(session, phase.text)
-          .pipe(Effect.mapError(problem));
+          .pipe(Effect.mapError(problem), Effect.timeoutOption(stopWithin));
+
+        if (Option.isNone(told))
+          yield* runLog.warn("OpenCode didn't take the warning");
       } else {
-        yield* opencode.interrupt(session).pipe(Effect.ignore);
+        yield* interrupted(session);
 
         return yield* failed(`Timed out after ${minutes} minutes`);
       }
@@ -689,7 +700,7 @@ export const make = Effect.gen(function* () {
 
     do {
       if (!(yield* idleWithin(session, graceMinutes, excuse))) {
-        yield* opencode.interrupt(session).pipe(Effect.ignore);
+        yield* interrupted(session);
 
         return yield* failed(`Broken output: ${issue}`);
       }
