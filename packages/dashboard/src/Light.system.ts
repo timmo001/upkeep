@@ -37,6 +37,7 @@
  * coordinator.
  */
 import { choice, expect } from "@anomaly/tear/mbt";
+import { CurrentCaller } from "@upkeep/api/auth";
 import * as Coordinators from "@upkeep/api/coordinators/Service";
 import {
   CoordinatorId,
@@ -276,17 +277,22 @@ const paired = Effect.gen(function* () {
 /**
  * The page's token starts light, as a reload after a switch doesn't always get
  * its answer here; and General has a session on a machine that's away, so a
- * request is kept for it.
+ * request is kept for it. It's the page's own sign-in that makes it light: a
+ * sign-in that may be the user's can't be lowered by a call that names none.
  */
 const seed = Effect.gen(function* () {
   const general = CoordinatorId.make("general");
   const session = SessionId.make("ses_general");
   const token = yield* paired;
 
-  yield* (yield* Infra.Service).setTokenScope({
-    id: token.id,
-    scope: "light",
-  });
+  yield* (yield* Infra.Service)
+    .setTokenScope({ id: token.id, scope: "light" })
+    .pipe(
+      Effect.provideService(CurrentCaller, {
+        token: token.id,
+        scope: token.scope,
+      }),
+    );
   yield* Machines.Service.use((machines) =>
     machines.hello({
       machine: MachineId.make("away"),
