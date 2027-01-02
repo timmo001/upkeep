@@ -372,6 +372,8 @@ export const check = Effect.fn("activity.check")(function* (
   if (Predicate.isTagged(events, "Modified")) {
     const listed = events.value.filter((event) => wantedEvents.has(event.type));
     const seen = new Set(eventCursor?.seen);
+    // Another coordinator's events, which a run for one leaves to be seen
+    const left = new Set<string>();
 
     const fresh = listed
       .filter(
@@ -385,8 +387,13 @@ export const check = Effect.fn("activity.check")(function* (
 
       const routed = yield* coordinators.route({ repo: event.repo.name });
 
-      if (!wanted.some((coordinator) => coordinator.id === routed.coordinator))
+      if (
+        !wanted.some((coordinator) => coordinator.id === routed.coordinator)
+      ) {
+        if (input.coordinator !== undefined) left.add(event.id);
+
         continue;
+      }
 
       const payload = event.payload;
 
@@ -420,13 +427,20 @@ export const check = Effect.fn("activity.check")(function* (
       );
     }
 
+    // Added to, so an event an older page brings back isn't logged twice
+    const handled = listed.flatMap((event) =>
+      left.has(event.id) ? [] : [event.id],
+    );
+
     moves.push({
       key: `events:${me.login}`,
       value: encodeJson({
-        seen: listed.map((event) => event.id),
-        ...(events.validators.etag !== undefined && {
-          etag: events.validators.etag,
-        }),
+        seen: [...new Set([...handled, ...seen])].slice(0, 500),
+        // Without it the next run reads the page again, for what was left
+        ...(left.size === 0 &&
+          events.validators.etag !== undefined && {
+            etag: events.validators.etag,
+          }),
       }),
     });
   }

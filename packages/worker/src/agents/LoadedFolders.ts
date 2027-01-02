@@ -60,7 +60,12 @@ const used = Effect.fnUntraced(function* (oc: Client, directory: string) {
     if (session.location.directory === directory && !(yield* over(oc, session)))
       return true;
 
-  return false;
+  // One started while those were asked about isn't in the list above
+  return (yield* soon(oc.list())).some(
+    (session) =>
+      session.location.directory === directory &&
+      !open.some((each) => each.id === session.id),
+  );
 });
 
 const unloadUnused = Effect.fnUntraced(function* (

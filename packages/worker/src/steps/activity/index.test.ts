@@ -6,6 +6,7 @@
  * keep the cursors back.
  */
 import { Service as Coordinators } from "@upkeep/api/coordinators/Service";
+import type { CoordinatorId } from "@upkeep/api/ids";
 import { Service as GitHubService } from "@upkeep/api/github/Service";
 import { Unauthorized } from "@upkeep/api/infra/Schema";
 import { StepCall, isBound, type StepInput } from "@upkeep/api/steps";
@@ -22,8 +23,10 @@ import {
 import { context } from "../releases/testing.ts";
 import { act, check } from "./index.ts";
 
-const input = (): StepInput<"activity"> => {
-  const call = StepCall.cases.activity.make({});
+const input = (coordinator?: CoordinatorId): StepInput<"activity"> => {
+  const call = StepCall.cases.activity.make(
+    coordinator === undefined ? {} : { coordinator },
+  );
 
   if (!isBound(call) || !Predicate.isTagged(call, "activity"))
     throw new Error("The activity step's input didn't bind");
@@ -133,6 +136,66 @@ test("a Try it run reads without keeping a cursor or validators, and a real one 
   expect(kept.kept.events).toEqual(Option.some({ seen: [], etag: "e1" }));
   expect(kept.kept.commits).toEqual(Option.some({ etag: "c1" }));
   expect(kept.kept.signals).toEqual(Option.some({ etag: "s1" }));
+});
+
+test("a run for one coordinator leaves another's events for a later run", async () => {
+  const event = (id: string, repo: string) => ({
+    id,
+    type: "ReleaseEvent",
+    actor: { login: "me" },
+    repo: { name: repo },
+    created_at: new Date(start - hour).toISOString(),
+  });
+
+  const { fake } = scripted((asked) =>
+    asked.path === "/users/me/events"
+      ? { body: [event("1", "acme/widgets"), event("2", "other/thing")] }
+      : quiet(asked),
+  );
+
+  const found = await execute(
+    fake,
+    "activity",
+    Effect.gen(function* () {
+      const coordinators = yield* Coordinators;
+
+      yield* owning;
+
+      const [one, other] = (yield* coordinators.list()).filter(
+        (each) => each.state === "active",
+      );
+
+      if (one === undefined || other === undefined)
+        throw new Error("Two active coordinators are needed");
+
+      yield* coordinators.update({
+        coordinator: other.id,
+        remit: {
+          repos: [],
+          ownerGlobs: ["other/*"],
+          paths: [],
+          machines: [],
+          topics: [],
+        },
+      });
+
+      const first = yield* check(input(one.id), context(false));
+
+      // With something found, it's `act` that moves the cursor. It moves even
+      // when the refresh of Attention after it fails
+      yield* act(first, input(one.id), context(false)).pipe(
+        Effect.provideService(GitHubService, refused),
+        Effect.exit,
+      );
+
+      return [first, yield* check(input(), context(false))];
+    }),
+  );
+
+  expect(found.map((each) => each.map((finding) => finding.key))).toEqual([
+    ["activity:acme/widgets:event:1"],
+    ["activity:other/thing:event:2"],
+  ]);
 });
 
 test("a release is logged once, though a push before it has a higher id", async () => {

@@ -85,6 +85,7 @@ const openAlerts = Effect.fnUntraced(function* (repo: string) {
         : Effect.fail(
             new DepsError({
               message: `couldn't read ${repo}'s Dependabot alerts: ${messageOf(cause)}`,
+              transient: githubFailure("deps", cause).transient,
             }),
           ),
     ),
