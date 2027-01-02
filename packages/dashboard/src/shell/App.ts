@@ -81,6 +81,8 @@ import { emptyHeld, handoverContext, HeldFeed, heldContext } from "./held.ts";
 import { reconnectingStyles } from "./reconnecting.ts";
 import { emptyMoving, MovesFeed, movingContext } from "./moves.ts";
 import { lastHome, HomeFeed, homeContext } from "./home.ts";
+import { lastMarks, MarksFeed, marksContext } from "./marks.ts";
+import { serverOf } from "./plain-http.ts";
 import {
   entryChanged,
   entryHere,
@@ -514,6 +516,7 @@ export class App extends LitElement {
   private readonly movingProvider: ContextProvider<typeof movingContext>;
   private readonly movesFeed: MovesFeed;
   private readonly homeFeed: HomeFeed;
+  private readonly marksFeed: MarksFeed;
   private readonly handoverProvider: ContextProvider<typeof handoverContext>;
   private readonly sessionBarProvider: ContextProvider<
     typeof sessionBarContext
@@ -607,6 +610,13 @@ export class App extends LitElement {
     });
 
     this.homeFeed = new HomeFeed((home) => homeProvider.setValue(home));
+
+    const marksProvider = new ContextProvider(this, {
+      context: marksContext,
+      initialValue: lastMarks(),
+    });
+
+    this.marksFeed = new MarksFeed((marks) => marksProvider.setValue(marks));
 
     this.handoverProvider = new ContextProvider(this, {
       context: handoverContext,
@@ -716,6 +726,7 @@ export class App extends LitElement {
     this.heldFeed.start(this.remote);
     this.movesFeed.start(this.remote);
     this.homeFeed.start(this.remote);
+    this.marksFeed.start(this.remote, serverOf(this.server));
 
     if (this.remote !== undefined) this.roster.start(this.remote);
 
@@ -749,6 +760,7 @@ export class App extends LitElement {
     this.heldFeed.stop();
     this.movesFeed.stop();
     this.homeFeed.stop();
+    this.marksFeed.stop();
 
     // The runtime holds the socket and its reconnecting fibers
     void this.remote?.dispose();

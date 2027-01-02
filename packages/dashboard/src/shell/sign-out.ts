@@ -6,6 +6,7 @@
  */
 import { clearAppToken, forgetSharing } from "../android-app.ts";
 import { forgetChats } from "./kept-chats.ts";
+import { marksStorageKey } from "./marks.ts";
 import { scopeKey, tokenKey } from "./token.ts";
 import { forgetWorkerSession } from "./worker-session.ts";
 
@@ -32,6 +33,8 @@ const forgetWritten = () => {
 export const signOut = () => {
   localStorage.removeItem(tokenKey);
   localStorage.removeItem(scopeKey);
+  // The marks hold private repositories' names and logos
+  localStorage.removeItem(marksStorageKey);
   forgetWritten();
   // A chat box keeps its draft again as the page goes: added after its
   // listener, this one runs after it

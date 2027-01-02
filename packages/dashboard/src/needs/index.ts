@@ -57,6 +57,8 @@ import { type OpenHeld, heldContext } from "../shell/held.ts";
 import { Refused, type Server, serverOf } from "../shell/plain-http.ts";
 import type { Remote } from "../shell/remote.ts";
 import { serverContext } from "../shell/contexts.ts";
+import { markElement } from "../shell/mark-element.ts";
+import { markFor, marksContext } from "../shell/marks.ts";
 import { followGithubLink } from "../shell/github-link.ts";
 import { isPlainClick } from "../shell/plain-click.ts";
 import { caughtUp, fetchCatchUp, fetchCommits } from "./client.ts";
@@ -275,6 +277,11 @@ export class Needs extends Sheet {
   declare private counts: Counts | undefined;
 
   private readonly roster = new Roster(this);
+
+  private readonly marks = new ContextConsumer(this, {
+    context: marksContext,
+    subscribe: true,
+  });
 
   private readonly server = new ContextConsumer(this, {
     context: serverContext,
@@ -865,6 +872,18 @@ export class Needs extends Sheet {
             ></upkeep-permissions>`
       }
       <header>
+        ${
+          coordinator === undefined
+            ? nothing
+            : markElement(
+                markFor(
+                  this.marks.value,
+                  coordinator,
+                  this.roster.nameOf(coordinator),
+                ),
+                { size: "large" },
+              )
+        }
         <h2 data-coordinator>
           ${coordinator === undefined ? "" : this.roster.nameOf(coordinator)}
         </h2>

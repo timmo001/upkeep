@@ -33,6 +33,7 @@ import { staleIdle } from "./menu.ts";
 import type { Names } from "./moves.ts";
 import { badgeOf, repositoryOf, unprefixed } from "./names.ts";
 import type { Branch, Node, Row } from "./tree.ts";
+import { type Marks, markFor } from "../shell/marks.ts";
 import { capitalised } from "./title.ts";
 
 type Tone = NonNullable<NavItem["chipTone"]>;
@@ -146,6 +147,8 @@ export interface NavInput {
   readonly ticked?: ReadonlySet<SessionId>;
   /** The session that's open, which never folds away. */
   readonly keep?: SessionId;
+  /** Each coordinator's mark, beside its name; letters for one with none yet. */
+  readonly marks?: Marks;
 }
 
 const squashed = (text: string) => text.toLowerCase().replaceAll(/[\s-]+/g, "");
@@ -366,9 +369,11 @@ export const navOf = (input: NavInput): NavItem[] => {
     const agents = [...(own?.children ?? []), ...rest];
     const old = agents.filter((node) => foldsAway(node, input));
 
+    // The agents under the row are its own, so only the row has the mark
     const item: NavItem = {
       label: coordinator.name,
       value: coordinatorKey(coordinator.id),
+      mark: markFor(input.marks, coordinator.id, coordinator.name),
       children: [
         ...agents.flatMap((node) =>
           old.includes(node) ? [] : [rowItem(node, input, coordinator, slugs)],

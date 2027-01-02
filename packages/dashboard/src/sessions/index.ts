@@ -32,6 +32,7 @@ import "@timmo001/groundwork-ui/define/gw-nav-list.ts";
 import type { NavItem } from "@timmo001/groundwork-ui/gw-nav-list.ts";
 import { placeOf } from "../shell/order.ts";
 import { homeContext } from "../shell/home.ts";
+import { type Marks, marksContext } from "../shell/marks.ts";
 import "@timmo001/groundwork-ui/define/gw-popover.ts";
 import {
   defaultSheetBelow,
@@ -521,6 +522,10 @@ export class Sessions extends LitElement {
   private opened: CoordinatorId | undefined;
   private read: CoordinatorId | undefined;
 
+  private readonly marksConsumer = new ContextConsumer(this, {
+    context: marksContext,
+    subscribe: true,
+  });
   private readonly selectedConsumer = new ContextConsumer(this, {
     context: selectedContext,
     subscribe: true,
@@ -1636,6 +1641,7 @@ export class Sessions extends LitElement {
       minute: number,
       ticked: ReadonlySet<SessionId> | undefined,
       keep: SessionId | undefined,
+      marks: Marks | undefined,
     ) =>
       navOf({
         branches,
@@ -1649,6 +1655,7 @@ export class Sessions extends LitElement {
         now: minute * 60_000,
         ...(ticked !== undefined && { ticked }),
         ...(keep !== undefined && { keep }),
+        ...(marks !== undefined && { marks }),
       }),
   );
 
@@ -1708,6 +1715,7 @@ export class Sessions extends LitElement {
         Math.floor(Date.now() / 60_000),
         this.selection,
         selected?.session,
+        this.marksConsumer.value,
       ),
       tree,
     );
