@@ -435,8 +435,9 @@ export class Review extends Sheet implements AnswerHost {
         margin-block: calc(-1 * var(--gw-space-2));
       }
 
-      /* The heading only receives the focus on opening, as somewhere to start from; it isn't a control */
-      h3[data-title]:focus {
+      /* The heading only receives the focus on opening, as somewhere to start from; it isn't a control. Nor is the review, which holds it once the item has gone */
+      h3[data-title]:focus,
+      :host(:focus) {
         outline: none;
       }
 
@@ -597,13 +598,16 @@ export class Review extends Sheet implements AnswerHost {
   /** The pull request whose card was shown last. */
   private pulled: string | undefined;
   private opening = false;
+  private hadFocus = false;
 
   private readonly picked = new Picked(this, {
     param: "change",
     sheet: "review",
     mark: "upkeepReviewFromList",
     widthKey: "upkeep.review.list.width",
-    row: (id) => this.proposalRow(id),
+    // A row answered elsewhere leaves the first of what's left to come back to
+    row: (id) =>
+      this.proposalRow(id) ?? this.proposalRow(this.order()[0] ?? ""),
     enter: () => within(this, "[data-back]"),
   });
 
@@ -1481,6 +1485,8 @@ export class Review extends Sheet implements AnswerHost {
   };
 
   override willUpdate() {
+    this.hadFocus = this.matches(":focus-within");
+
     const item = this.item();
     const target = this.open.value?.target;
 
@@ -1550,9 +1556,35 @@ export class Review extends Sheet implements AnswerHost {
 
     this.takeToPicked();
 
+    if (this.hadFocus) this.keepFocus();
+
+
     if (this.opening) return;
 
     this.place();
+  }
+
+  /**
+   * What had the focus was answered or landed somewhere else: it goes to what
+   * is there now, not to the page.
+   */
+  private keepFocus() {
+    if (document.activeElement !== document.body) return;
+
+    const next = this.picked.narrow ? this.order()[0] : this.picked.selected;
+
+    if (this.item() !== undefined && next !== undefined) {
+      this.focusProposal(next);
+
+      return;
+    }
+
+    // Nothing here to take it yet: the review itself holds it until it leaves
+    this.tabIndex = -1;
+    this.addEventListener("blur", () => this.removeAttribute("tabindex"), {
+      once: true,
+    });
+    this.focus({ preventScroll: true });
   }
 
   /** A file the address names is where the diff starts, unless it's the first: the diff opens at the top, under the summary. */

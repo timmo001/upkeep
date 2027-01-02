@@ -94,6 +94,8 @@ export class PickedRow<Id extends string> implements ReactiveController {
   private returnTo: string | undefined;
   private listScroll = { top: 0, left: 0 };
   private focusBack = false;
+  /** The screen changed shape with a row open, which can leave the list at its top. */
+  private resized = false;
   private readonly leaving: Leaving;
 
   private readonly screen = window.matchMedia(pagedQuery);
@@ -159,6 +161,7 @@ export class PickedRow<Id extends string> implements ReactiveController {
   }
 
   private readonly onScreen = () => {
+    this.resized = this.selected !== undefined;
     this.narrow = this.screen.matches;
     this.host.toggleAttribute("data-bottom", this.bottom.matches);
     this.host.requestUpdate();
@@ -207,6 +210,8 @@ export class PickedRow<Id extends string> implements ReactiveController {
 
   /** What picking or leaving a row shows, noting where to come back to while the list is out of sight or narrowed. */
   private show(id: Id | undefined) {
+    if (this.selected === undefined) this.resized = false;
+
     if (this.narrow || this.listAlone) {
       if (id === undefined) this.returnTo = this.selected;
       else {
@@ -259,9 +264,11 @@ export class PickedRow<Id extends string> implements ReactiveController {
     this.cursor = id;
     this.host.requestUpdate();
 
-    // Out of sight behind the detail, the list kept its own place
+    // Out of sight behind the detail, the list kept its own place, unless the
+    // screen changed shape: then the row is brought back into view
     if (layout.paged) {
-      this.focusInPlace(id);
+      if (this.resized) this.focusOpen(id);
+      else this.focusInPlace(id);
 
       return;
     }
