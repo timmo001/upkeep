@@ -554,6 +554,49 @@ test("a check the machine failed is tried again at the end of the run, and its u
   }
 }, 60_000);
 
+/** Beta's check stops once on a fault on the machine, and passes after. */
+const betaStopsOnce = (world: ReturnType<typeof open>) => {
+  const marker = `${world.root}/failed-once`;
+
+  world.registry.get("alpha")?.push("1.1.0");
+  world.registry.get("beta")?.push("1.1.0");
+  world.recording.settings.deps = {
+    checks: {
+      [repo]: [
+        `! grep -q '"beta": "1.1.0"' package.json || [ -f ${marker} ] || { : > ${marker}; echo 'mise ERROR Failed to install npm:tool@1.0.0: no' >&2; exit 1; }`,
+      ],
+    },
+  };
+};
+
+test("a second attempt that fails gives its own reason, and what the first pushed stays pushed", async () => {
+  const world = open();
+
+  try {
+    betaStopsOnce(world);
+
+    const found = await world.check();
+
+    // Takes the first push and refuses every one after it
+    writeFileSync(
+      `${originOf(world.root, repo)}/hooks/pre-receive`,
+      "#!/bin/sh\n[ ! -f taken ] && : > taken\n",
+      { mode: 0o755 },
+    );
+
+    const outcome = await world.act(found, false);
+
+    expect(outcomeOf(outcome)).toBe("failed");
+    expect(outcome.outputs.map((output) => output._tag)).toEqual(["Push"]);
+    expect(outcome.findings.map((finding) => finding.summary)).toEqual([
+      expect.stringContaining("the push to main was rejected"),
+    ]);
+    expect(world.manifest()).toContain('"alpha": "1.1.0"');
+  } finally {
+    await world.close();
+  }
+}, 60_000);
+
 test("a submodule update that passes is pushed as a pointer change", async () => {
   const world = openWithSubmodule("new\n");
 

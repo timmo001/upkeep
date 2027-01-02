@@ -336,8 +336,8 @@ export const listedTools = Effect.fnUntraced(function* (path: string) {
 
 /**
  * `sweep`, then once more, at its end, for each repository a fault on the
- * machine stopped. Nothing in the second pass fails the step, which would lose
- * what the first did.
+ * machine stopped. A failure in the second pass is listed as its repository's
+ * rather than ending the sweep, which would lose what the first did.
  */
 export const sweepAgain = <
   T extends { readonly repo: RepoSlug },
@@ -356,6 +356,8 @@ export const sweepAgain = <
     readonly failed: (target: T, message: string) => boolean;
     /** What both attempts came to, where the first finished. */
     readonly merge: (first: A, second: A, again: T) => A;
+    /** What of the first attempt still stands when the second fails, if any. */
+    readonly standing: (first: A, again: T, error: StepFailed) => A | undefined;
   },
 ) =>
   Effect.gen(function* () {
@@ -412,7 +414,14 @@ export const sweepAgain = <
 
       yield* host.log.error(second.failure.message);
 
-      if (Option.isNone(first)) failed.set(target.repo, second.failure);
+      failed.set(target.repo, second.failure);
+
+      if (Option.isNone(first)) continue;
+
+      const stands = fault.standing(first.value, target, second.failure);
+
+      if (stands === undefined) done.delete(target.repo);
+      else done.set(target.repo, stands);
     }
 
     return {

@@ -399,10 +399,13 @@ const summarise = (
     return {
       outcome: "failed",
       summary: `Couldn't update ${listed(failed.map((each) => each.repo))}: ${failed.map((each) => each.error.message).join("; ")}`,
+      // A repository that finished once has already said what of it was left
       findings: [
         ...kept,
-        ...findings.filter((finding) =>
-          failed.some((each) => each.repo === finding.repo),
+        ...findings.filter(
+          (finding) =>
+            failed.some((each) => each.repo === finding.repo) &&
+            !done.some((each) => each.repo === finding.repo),
         ),
       ],
       outputs,
@@ -513,6 +516,16 @@ export const act = Effect.fn("deps.act")(function* (
           unchecked: first.unchecked || second.unchecked,
         };
       },
+      standing: (first, { wanted }, error) => ({
+        ...first,
+        kept: first.kept.map((finding) => {
+          const retried = wanted.find((each) => each.key === finding.key);
+
+          return retried === undefined
+            ? finding
+            : withReason(retried, error.message);
+        }),
+      }),
     },
   );
 

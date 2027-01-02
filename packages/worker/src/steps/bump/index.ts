@@ -672,6 +672,8 @@ export const act = Effect.fn("bump.act")(function* (
           : undefined,
       failed: ({ repo }, message) => machine(repo, message),
       merge: (_, second) => second,
+      // A consumer is tried again only when nothing was pushed to it
+      standing: () => undefined,
     },
   );
 
