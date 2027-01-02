@@ -98,7 +98,7 @@ test("settings read back as set, and a change writes one notable system row nami
   ]);
 });
 
-test("a save that leaves out who answers, where coordinators run, the load limits or the marks keeps them, and null clears them", async () => {
+test("a save that leaves out who answers, where coordinators run, the load limits, the marks or what GitHub runs keeps them, and null clears them", async () => {
   const loadLimits = {
     full: { memory: 60, swap: 40 },
     stressed: { memory: 80, swap: 70 },
@@ -109,6 +109,8 @@ test("a save that leaves out who answers, where coordinators run, the load limit
     "acme/kettle": { icon: "kettle", colour: "teal" as const },
     general: { logo: "art/mark.svg" },
   };
+
+  const ciChecks = { "acme/kettle": { CI: ["mise run check"] } };
 
   const saved = await run(
     Effect.gen(function* () {
@@ -121,6 +123,7 @@ test("a save that leaves out who answers, where coordinators run, the load limit
           coordinatorMachine: MachineId.make("desk"),
           loadLimits,
           marks,
+          ciChecks,
         }),
       );
 
@@ -133,6 +136,7 @@ test("a save that leaves out who answers, where coordinators run, the load limit
           coordinatorMachine: null,
           loadLimits: null,
           marks: null,
+          ciChecks: null,
         }),
       );
 
@@ -145,6 +149,7 @@ test("a save that leaves out who answers, where coordinators run, the load limit
     coordinatorMachine: "desk",
     loadLimits,
     marks,
+    ciChecks,
   });
   expect(saved.cleared).toEqual(saved.before);
 });

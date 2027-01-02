@@ -14,8 +14,8 @@
  * - `inputs`: a lockfile that changed since the pass makes it stale.
  * - `day`: a full pass is fresh for 24 hours and no longer.
  * - `fast`: a fast pass is fresh for the session that ran it only.
- * - `ci`: a CI pass on the commit counts for every name; a CI failure
- *   doesn't.
+ * - `ci`: a CI pass on the commit counts for the names Settings lists under
+ *   that workflow and no other; a CI failure doesn't.
  *
  * Across the trial: a check is started only after `fresh` said stale, so
  * each scenario starts exactly as many as it was stale.
@@ -233,7 +233,7 @@ const ci = async (app: Checks): Promise<Reply> => {
         key: `${app.seed}:${app.calls++}`,
         repo,
         commit,
-        name: "CI",
+        name: "ci:CI",
         kind: "suite",
         speed: "full",
         inputs: "ci",
@@ -258,6 +258,7 @@ const ci = async (app: Checks): Promise<Reply> => {
     answers: [
       await runUnlessFresh(app, { commit: green }),
       await runUnlessFresh(app, { commit: green, name: "mise run lint" }),
+      await runUnlessFresh(app, { commit: green, name: "mise run test:tear" }),
       await runUnlessFresh(app, { commit: red }),
       await runUnlessFresh(app, { commit: red }),
     ],
@@ -277,10 +278,13 @@ const scenario: Record<Scenario, (app: Checks) => Promise<Reply>> = {
 
 const system = host<Checks, Act, Reply, Snap>({
   open: async (ctx) =>
-    Object.assign(await openApp(ctx, { workers: false }), {
-      last: undefined,
-      commits: 0,
-    }),
+    Object.assign(
+      await openApp(ctx, {
+        workers: false,
+        ciChecks: { [repo]: { CI: [test_, "mise run lint"] } },
+      }),
+      { last: undefined, commits: 0 },
+    ),
   act: async (app, a) => {
     app.last = await scenario[a.op](app);
 
@@ -327,8 +331,8 @@ const expected: Record<
     started: 2,
   },
   ci: {
-    answers: ["Fresh", "Fresh", "Stale never-ran", "Fresh"],
-    started: 3,
+    answers: ["Fresh", "Fresh", "Stale never-ran", "Stale never-ran", "Fresh"],
+    started: 4,
   },
 };
 

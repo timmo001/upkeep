@@ -10,12 +10,14 @@ import { expect, test } from "bun:test";
 import { Freshness, Ran, StartCheck } from "@upkeep/api/checks/Schema";
 import { Service } from "@upkeep/api/checks/Service";
 import { CheckId, SessionId } from "@upkeep/api/ids";
+import * as Infra from "@upkeep/api/infra/Service";
 import type { NewEntry } from "@upkeep/api/log/Schema";
-import { Effect, Fiber, Layer, Schema, Stream } from "effect";
+import { Effect, Fiber, Layer, Schema, Stream, Struct } from "effect";
 import { SqlClient } from "effect/sql";
 import { TestClock } from "effect/testing";
 import { layerSqlWithoutHousekeeping as logLayer } from "../log/Sql.ts";
 import { recording } from "../log/testing.ts";
+import { layerMemory as settingsLayer } from "../settings/testing.ts";
 import * as Config from "../store/Config.ts";
 import * as Store from "../store/Store.ts";
 import { layerSql } from "./Sql.ts";
@@ -37,6 +39,7 @@ const input = (
     name: string;
     speed: "fast" | "full";
     inputs: string;
+    ran: Ran;
   }> = {},
 ) =>
   decodeStart({
@@ -385,4 +388,52 @@ test("the sweep prunes finished checks older than 30 days but keeps the newest p
   expect(new Set(result.left.map((check) => check.id))).toEqual(
     new Set([result.ids.newerTest, result.ids.lint, result.ids.recent]),
   );
+});
+
+test("a save of what GitHub runs counts from the next question", async () => {
+  const name = "mise run check";
+
+  const answers = await Effect.runPromise(
+    Effect.gen(function* () {
+      const checks = yield* Service;
+      const infra = yield* Infra.Service;
+
+      const row = yield* checks.start(
+        input("ci-1", {
+          name: "ci:CI",
+          inputs: sha,
+          ran: Ran.cases.Ci.make({ url: "https://ci.test" }),
+        }),
+      );
+
+      yield* checks.finish({ check: row.id, passed: true, summary: "success" });
+
+      const ask = checks.fresh({
+        repo: row.repo,
+        commit: row.commit,
+        name,
+        speed: "full",
+        inputs: "lock-1",
+      });
+
+      const before = yield* ask;
+      const settings = yield* infra.settings();
+
+      yield* infra.setSettings(
+        Struct.assign(settings, { ciChecks: { [row.repo]: { CI: [name] } } }),
+      );
+
+      const listed = yield* ask;
+
+      yield* infra.setSettings(Struct.assign(settings, { ciChecks: null }));
+
+      return [before, listed, yield* ask];
+    }).pipe(Effect.provide(layerSql.pipe(Layer.provideMerge(settingsLayer)))),
+  );
+
+  expect(answers.map((answer) => answer._tag)).toEqual([
+    "Stale",
+    "Fresh",
+    "Stale",
+  ]);
 });

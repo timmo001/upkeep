@@ -121,6 +121,14 @@ export const Marks = Schema.Record(Schema.NonEmptyString, ProjectMark);
 
 export type Marks = typeof Marks.Type;
 
+/** By repository slug, then GitHub workflow name: the checks that workflow runs whole. */
+export const CiChecks = Schema.Record(
+  Schema.NonEmptyString,
+  Schema.Record(Schema.NonEmptyString, Schema.Array(Schema.NonEmptyString)),
+);
+
+export type CiChecks = typeof CiChecks.Type;
+
 /** Settings he can change. Every time and rule is a setting, never hard-coded. */
 export const Settings = Schema.Struct({
   decisionCheck: Schema.Struct({
@@ -151,6 +159,8 @@ export const Settings = Schema.Struct({
   terminalOpener: Schema.optionalKey(Schema.String),
   /** What's set for projects' marks. */
   marks: Schema.optionalKey(Marks),
+  /** What a GitHub pass on a commit counts for. Left out, nothing. */
+  ciChecks: Schema.optionalKey(CiChecks),
   /** The Herdr workspace each coordinator's visible sessions open in. */
   herdrSpaces: Schema.Record(CoordinatorId, Schema.NonEmptyString),
   /** Coordinators whose fresh session is due after this many days. */
@@ -179,8 +189,9 @@ export interface Settings extends Schema.Schema.Type<typeof Settings> {}
 
 /**
  * What a save sends: the whole settings, except that `coordinatorMachine`,
- * `homeCoordinator`, `loadLimits` and `marks` keep what's stored when left
- * out, so a client that doesn't know one can't clear it. `null` clears one.
+ * `homeCoordinator`, `loadLimits`, `marks` and `ciChecks` keep what's stored
+ * when left out, so a client that doesn't know one can't clear it. `null`
+ * clears one.
  */
 export const SettingsSave = Schema.Struct({
   ...Settings.fields,
@@ -188,6 +199,7 @@ export const SettingsSave = Schema.Struct({
   homeCoordinator: Schema.optionalKey(Schema.NullOr(CoordinatorId)),
   loadLimits: Schema.optionalKey(Schema.NullOr(LoadLimits)),
   marks: Schema.optionalKey(Schema.NullOr(Marks)),
+  ciChecks: Schema.optionalKey(Schema.NullOr(CiChecks)),
 });
 
 export interface SettingsSave extends Schema.Schema.Type<typeof SettingsSave> {}

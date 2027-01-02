@@ -1,9 +1,9 @@
 /**
  * Property tests of the pure freshness rule over generated check histories:
  * a failed latest check is never fresh, a full pass older than 24 hours never
- * is, a fast pass from another session never is, a CI pass on the commit
- * covers any name only while no CI check on it failed or is running, and
- * changing the inputs alone turns a fresh answer into `inputs-changed`.
+ * is, a fast pass from another session never is, a CI pass covers a name only
+ * where the list says a passed workflow runs it, and changing the inputs alone
+ * turns a fresh answer into `inputs-changed`.
  */
 import { expect } from "bun:test";
 import { gen, property } from "@anomaly/tear/pbt";
@@ -205,31 +205,75 @@ propTest(
   }),
 );
 
-propTest(
-  "a CI pass covers any name only while no CI check on the commit failed or is running",
-  property(history(["s1", "run", "ci"]), query, (specs, q) => {
-    // CI checks carry their own name, so only the CI rule can make a query's name fresh from one
-    const checks = checksOf(
-      specs.map((item) => (item.ran === "ci" ? { ...item, name: "ci" } : item)),
-    );
+const workflow = gen.constantFrom("CI", "Deploy events", "Nightly");
 
-    const ci = checks.filter((check) => Ran.guards.Ci(check.ran));
-    const answer = fresh(asQuery(q), checks, now);
+const names = gen.array(gen.constantFrom("a", "b"), { maxLength: 2 });
 
-    if (ci.length > 0 && ci.every((check) => check.state === "passed")) {
-      expect(Freshness.guards.Fresh(answer)).toBe(true);
-
-      if (Freshness.guards.Fresh(answer)) {
-        expect(Ran.guards.Ci(answer.check.ran)).toBe(true);
-      }
-    }
-
-    if (ci.some((check) => check.state !== "passed")) {
-      if (Freshness.guards.Fresh(answer)) {
-        expect(Ran.guards.Ci(answer.check.ran)).toBe(false);
-      }
-    }
+/** What each workflow of the query's repository, or of another, is listed as running. */
+const listed = gen.record({
+  repo: gen.constantFrom(repo, "timmo001/other"),
+  workflows: gen.record({
+    CI: gen.option(names),
+    "Deploy events": gen.option(names),
+    Nightly: gen.option(names),
   }),
+});
+
+propTest(
+  "a GitHub pass counts only for a name listed under a workflow that passed, with none of them failed or running",
+  property(
+    history(["s1", "run", "ci"]),
+    gen.array(workflow, { minLength: 7, maxLength: 7 }),
+    listed,
+    query,
+    (specs, workflows, list, q) => {
+      // CI checks are named for their workflow, as GitHub's are
+      const checks = checksOf(
+        specs.map((item, index) =>
+          item.ran === "ci"
+            ? { ...item, name: `ci:${workflows[index]}` }
+            : item,
+        ),
+      );
+
+      const runs = Object.fromEntries(
+        Object.entries(list.workflows).flatMap(([name, ran]) =>
+          ran === null || ran === undefined ? [] : [[name, ran]],
+        ),
+      );
+
+      const covering = checks.filter(
+        (check) =>
+          Ran.guards.Ci(check.ran) &&
+          list.repo === repo &&
+          runs[check.name.slice(3)]?.includes(q.name),
+      );
+
+      const answer = fresh(asQuery(q), checks, now, { [list.repo]: runs });
+
+      if (
+        covering.length > 0 &&
+        covering.every((check) => check.state === "passed")
+      ) {
+        expect(Freshness.guards.Fresh(answer)).toBe(true);
+
+        if (Freshness.guards.Fresh(answer)) {
+          expect(covering).toContainEqual(answer.check);
+        }
+
+        return;
+      }
+
+      // Otherwise GitHub says nothing, and local checks count as they would without it
+      expect(answer).toEqual(
+        fresh(
+          asQuery(q),
+          checks.filter((check) => !Ran.guards.Ci(check.ran)),
+          now,
+        ),
+      );
+    },
+  ),
 );
 
 propTest(

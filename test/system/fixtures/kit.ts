@@ -19,6 +19,7 @@ import {
   type SessionId,
 } from "@upkeep/api/ids";
 import { Service as Automations } from "@upkeep/api/automations/Service";
+import type { CiChecks } from "@upkeep/api/infra/Schema";
 import { Service as Infra } from "@upkeep/api/infra/Service";
 import { Service as Inbox } from "@upkeep/api/inbox/Service";
 import { Service as Machines } from "@upkeep/api/machines/Service";
@@ -112,6 +113,8 @@ export interface Options {
   readonly automations?: ReadonlyArray<string> | "all";
   /** The repositories Settings tracks. */
   readonly repos?: ReadonlyArray<string>;
+  /** What a GitHub pass counts for, in Settings. */
+  readonly ciChecks?: CiChecks;
   /** Whether to start the two workers; without them only the server runs. */
   readonly workers?: boolean;
   /** Where the server's clock starts, as milliseconds from real time. */
@@ -405,15 +408,20 @@ export const openApp = async (
 
       const infra = yield* Infra;
 
-      if (options.repos !== undefined) {
+      if (options.repos !== undefined || options.ciChecks !== undefined) {
         const settings = yield* infra.settings();
 
         yield* infra.setSettings(
-          Object.assign({}, settings, {
-            repos: options.repos.map((repo) =>
-              Schema.decodeSync(RepoSlug)(repo),
-            ),
-          }),
+          Object.assign(
+            {},
+            settings,
+            options.repos && {
+              repos: options.repos.map((repo) =>
+                Schema.decodeSync(RepoSlug)(repo),
+              ),
+            },
+            options.ciChecks && { ciChecks: options.ciChecks },
+          ),
         );
       }
 

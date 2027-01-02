@@ -1,9 +1,10 @@
 /**
  * The pure freshness rule: whether running a check again would tell anything
- * new. A CI pass on the commit counts for every name; failures are never
- * skipped; a full pass is fresh for 24 hours at the same inputs and a fast
- * one for the session that ran it. It takes everything as values so it can
- * be property-tested.
+ * new. A GitHub pass on the commit counts only for the names the `ciChecks`
+ * setting lists under a workflow that passed; failures are never skipped; a
+ * full pass is fresh for 24 hours at the same inputs and a fast one for the
+ * session that ran it. It takes everything as values so it can be
+ * property-tested.
  */
 import {
   type Check,
@@ -11,6 +12,7 @@ import {
   Freshness,
   Ran,
 } from "@upkeep/api/checks/Schema";
+import type { CiChecks } from "@upkeep/api/infra/Schema";
 import { DateTime } from "effect";
 
 const day = 24 * 60 * 60 * 1000;
@@ -29,21 +31,40 @@ const ended = (check: Check) =>
 const stale = (reason: (typeof Freshness.cases.Stale)["Type"]["reason"]) =>
   Freshness.cases.Stale.make({ reason });
 
+/**
+ * The GitHub pass that counts for the query's name: the newest row of the
+ * workflows listed as running it, once none of their rows is anything but
+ * passed. GitHub rows are named `ci:` and the workflow.
+ */
+const githubPass = (
+  query: FreshQuery,
+  onCommit: ReadonlyArray<Check>,
+  workflows: CiChecks[string],
+) => {
+  const running = onCommit.filter(
+    (check) =>
+      Ran.guards.Ci(check.ran) &&
+      workflows[check.name.slice("ci:".length)]?.includes(query.name),
+  );
+
+  return running.every((check) => check.state === "passed")
+    ? newest(running)
+    : undefined;
+};
+
 export const fresh = (
   query: FreshQuery,
   checks: ReadonlyArray<Check>,
   now: DateTime.Utc,
+  ciChecks?: CiChecks,
 ): Freshness => {
   const onCommit = checks.filter(
     (check) => check.repo === query.repo && check.commit === query.commit,
   );
 
-  const ci = onCommit.filter((check) => Ran.guards.Ci(check.ran));
-  const ciNewest = newest(ci);
+  const ci = githubPass(query, onCommit, ciChecks?.[query.repo] ?? {});
 
-  if (ciNewest !== undefined && ci.every((check) => check.state === "passed")) {
-    return Freshness.cases.Fresh.make({ check: ciNewest });
-  }
+  if (ci !== undefined) return Freshness.cases.Fresh.make({ check: ci });
 
   const finished = onCommit
     .filter((check) => check.name === query.name && check.state !== "running")

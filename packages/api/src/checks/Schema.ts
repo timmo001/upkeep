@@ -2,7 +2,8 @@
  * The checks' shapes: test, lint and suite runs reported by whoever ran them,
  * so a suite that just passed isn't run again. A full suite counts as fresh
  * for 24 hours at the same inputs, a fast one for the session, and a CI pass
- * on the same commit counts. Failures are never skipped.
+ * on the same commit counts for the names `ciChecks` lists under its
+ * workflow. Failures are never skipped.
  */
 import { Schema } from "effect";
 import { CheckId, Instant, RepoSlug, RunId, SessionId, Sha } from "../ids.ts";

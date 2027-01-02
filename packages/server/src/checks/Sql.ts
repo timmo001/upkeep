@@ -17,6 +17,7 @@ import {
 } from "@upkeep/api/checks/Schema";
 import { Service } from "@upkeep/api/checks/Service";
 import { CheckId } from "@upkeep/api/ids";
+import { Settings } from "@upkeep/api/infra/Schema";
 import { Service as Log } from "@upkeep/api/log/Service";
 import {
   DateTime,
@@ -53,6 +54,11 @@ const ranJson = Schema.fromJsonString(Ran);
 const encodeRan = Schema.encodeSync(ranJson);
 const decodeCheck = Schema.decodeUnknownSync(Check);
 const decodeCheckId = Schema.decodeUnknownSync(CheckId);
+
+/** The one setting `fresh` reads, from the row Infra keeps. */
+const decodeCiChecks = Schema.decodeSync(
+  Schema.fromJsonString(Schema.Struct({ ciChecks: Settings.fields.ciChecks })),
+);
 
 /** A check run by an automation or by CI, not in an agent's session. */
 const isOutsideSession = Ran.isAnyOf(["Run", "Ci"]);
@@ -197,8 +203,16 @@ export const layerSql = Layer.effect(
           Effect.orDie,
         );
 
+      // Read on every question, so a save counts at once
+      const [saved] = yield* sql<{
+        readonly value: string;
+      }>`SELECT value FROM settings WHERE key = 'settings'`.pipe(Effect.orDie);
+
+      const ciChecks =
+        saved === undefined ? undefined : decodeCiChecks(saved.value).ciChecks;
+
       const now = yield* DateTime.now;
-      const answer = fresh(query, rows.map(toCheck), now);
+      const answer = fresh(query, rows.map(toCheck), now, ciChecks);
 
       if (Freshness.guards.Fresh(answer) && query.session !== undefined) {
         yield* log.append({
