@@ -3140,6 +3140,26 @@ export const layerSql = Layer.effectContext(
 
     // ---- waiting starts ------------------------------------------------
 
+    /**
+     * The machine a waiting start names, only to hold its place: the one it
+     * asked for, else one it's likely to go to, never `not`.
+     */
+    const placeholder = (
+      spec: StartSpec,
+      prefer: ReadonlyArray<MachineId>,
+      known: ReadonlyArray<Machine>,
+      not?: MachineId,
+    ) =>
+      spec.machine ??
+      prefer.find((id) => id !== not && known.some((each) => each.id === id)) ??
+      known.find(
+        (each) =>
+          each.id !== not &&
+          each.connected &&
+          (spec.runner === undefined ||
+            each.capabilities.runners.includes(spec.runner)),
+      )?.id;
+
     /** Stores a start nothing has room for, and answers with its waiting session. */
     const enqueue = Effect.fnUntraced(function* (
       spec: StartSpec,
@@ -3150,17 +3170,7 @@ export const layerSql = Layer.effectContext(
       until: string,
     ) {
       // Only where it's likely to go: nothing counts a waiting start against it
-      const known = yield* machines.list();
-
-      const machine =
-        spec.machine ??
-        prefer.find((id) => known.some((each) => each.id === id)) ??
-        known.find(
-          (each) =>
-            each.connected &&
-            (spec.runner === undefined ||
-              each.capabilities.runners.includes(spec.runner)),
-        )?.id;
+      const machine = placeholder(spec, prefer, yield* machines.list());
 
       if (machine === undefined)
         return yield* noRunnerFor(spec.runner, undefined, prefer);
@@ -3543,6 +3553,8 @@ export const layerSql = Layer.effectContext(
           row.state === "waiting" && row.until !== null
             ? row.until
             : waitingForRoom,
+          // Not the machine that failed it, unless it was asked for there
+          placeholder(spec, prefer, known, placed),
         );
 
         return;

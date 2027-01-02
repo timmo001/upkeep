@@ -7526,6 +7526,49 @@ test("a start its caller waits on that gets no answer gives the place back after
   expect(result.slow.state).toBe("running");
 });
 
+test("a waiting start that failed to start no longer names the machine that failed it, unless it was asked for there", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const sessions = yield* Service;
+
+      yield* fixture.connect("beta");
+      yield* fixture.busy("alpha", true);
+      yield* fixture.busy("beta", true);
+
+      // Holds alpha's name, as the first machine there is
+      const anywhere = yield* begin({ title: "Anywhere" });
+
+      const there = yield* begin({
+        title: "There",
+        machine: beta,
+      });
+
+      // Beta is asked, and has no model it can start them on
+      yield* Ref.set(
+        fixture.refusals,
+        new Map(
+          (anywhere.models ?? []).map((model) => [
+            model,
+            "OpenCode refused (429): rate limit reached",
+          ]),
+        ),
+      );
+      yield* fixture.busy("beta", false);
+      yield* drained;
+
+      return { anywhere, there, after: yield* sessions.list({}) };
+    }),
+  );
+
+  const { anywhere, there, after } = result;
+  const one = (id: SessionId) => after.find((each) => each.id === id);
+
+  expect(anywhere.machine).toBe(alpha);
+  expect(one(anywhere.id)).toMatchObject({ state: "waiting", machine: alpha });
+  expect(one(there.id)).toMatchObject({ state: "waiting", machine: beta });
+});
+
 test("a wake sent to a waiting start reaches what it becomes, and so does reading its transcript", async () => {
   const result = await run(
     Effect.gen(function* () {
