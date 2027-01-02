@@ -71,6 +71,9 @@ export const markingFor = (
   },
 });
 
+/** What a session whose start was given up is left with, so nothing finds it as its own again. */
+export const abandonedMetadata = { upkeep: { abandoned: true } };
+
 /** Whether a session is left from a start that never returned. */
 export const cutShort = (info: {
   readonly parentID?: string | null | undefined;

@@ -67,6 +67,7 @@ import * as Herdr from "./Herdr.ts";
 import { inert } from "./inert.ts";
 import {
   cutShort,
+  abandonedMetadata,
   finishedStart,
   markingOfSession,
   sameStep,
@@ -277,7 +278,7 @@ export const layer = Layer.effect(
       const abandon = oc
         .update(session, {
           archived: true,
-          metadata: { upkeep: { abandoned: true } },
+          metadata: abandonedMetadata,
         })
         .pipe(
           Effect.match({ onFailure: () => false, onSuccess: () => true }),

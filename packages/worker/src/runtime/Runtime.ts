@@ -54,6 +54,7 @@ import * as CheckRunner from "../agents/run/Checks.ts";
 import * as OpenCodeAccess from "../agents/run/OpenCodeAccess.ts";
 import * as Outages from "../agents/run/Outages.ts";
 import * as Attachments from "../agents/runners/Attachments.ts";
+import * as LeftStarts from "../agents/runners/LeftStarts.ts";
 import * as Runners from "../agents/runners/Runners.ts";
 import * as Media from "../agents/runners/Media.ts";
 import * as RunnersWatcher from "../agents/runners/Watcher.ts";
@@ -189,6 +190,7 @@ export const layerOn = <E, EL>(
         ? Layer.mergeAll(
             Runners.layer,
             RunnersWatcher.layer,
+            LeftStarts.layer,
             options.server === undefined
               ? Layer.empty
               : Media.layer({
