@@ -191,7 +191,7 @@ const inLine = Effect.fnUntraced(function* (repo: RepoSlug, sha: Sha) {
     .get({ session: own.value.session })
     .pipe(Effect.option);
 
-  if (Option.isSome(current) && !(yield* connected(current.value.machine)))
+  if (Option.isNone(current) || !(yield* connected(current.value.machine)))
     return line;
 
   line.push({
@@ -236,7 +236,7 @@ const message = (
     running.length === 0
       ? "Nothing else is still running on this commit."
       : `Still running on this commit: ${running.join(", ")}.`,
-    "No second wake comes for this commit, so look at how its other workflows end yourself. Fix it, or say who will.",
+    "No second wake comes while this commit is failing, so look at how its other workflows end yourself. Fix it, or say who will.",
   ].join("\n\n");
 };
 
