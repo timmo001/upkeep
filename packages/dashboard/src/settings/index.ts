@@ -1518,7 +1518,11 @@ export class SettingsSheet extends Sheet implements Guard {
       data-find="home-coordinator"
       .value=${picked}
       .options=${[
-        { value: "", label: "General" },
+        {
+          value: "",
+          label: "General",
+          mark: markFor(this.marks.value, "general", "General"),
+        },
         ...others.map((found) => ({
           value: found.id,
           label: found.name,
@@ -1527,7 +1531,13 @@ export class SettingsSheet extends Sheet implements Guard {
         // A retired one stays listed, so it can be seen and changed
         ...(picked === "" || others.some((found) => found.id === picked)
           ? []
-          : [{ value: picked, label: `${picked} (retired)` }]),
+          : [
+              {
+                value: picked,
+                label: `${picked} (retired)`,
+                mark: markFor(this.marks.value, picked, picked),
+              },
+            ]),
       ]}
       @change=${(event: Event) => {
         this.edit({ homeCoordinator: valueOf(event) });

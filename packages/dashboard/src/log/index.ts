@@ -836,9 +836,17 @@ export class LogPanel extends LitElement {
             (part) => part !== undefined,
           )
             ? html`<span class="quiet meta"
-                >${[entry.coordinator, entry.run, entry.automation]
+                >${[
+                  this.everyone && entry.coordinator !== undefined
+                    ? this.markedCoordinator(entry.coordinator)
+                    : entry.coordinator,
+                  entry.run,
+                  entry.automation,
+                ]
                   .filter((part) => part !== undefined)
-                  .join(" · ")}</span
+                  .flatMap((part, index) =>
+                    index === 0 ? [part] : [" · ", part],
+                  )}</span
               >`
             : nothing
         }
