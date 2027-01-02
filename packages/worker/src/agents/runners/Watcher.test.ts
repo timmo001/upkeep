@@ -1061,6 +1061,59 @@ test("a denial always reaches the agent with words, as OpenCode ends the turn on
   await base.dispose();
 });
 
+test("an answer given while the worker was down is applied before the other sessions are looked at", async () => {
+  const { base, relay, session, recording } = open(0);
+  const before = await base.runPromise(relay);
+  const other = fake.seed({ title: "u", directory: "/d", metadata: {} });
+
+  recording.known.add(other.id);
+  fake.ask(session.id, "Run ls");
+  await base.runPromise(before.pass);
+
+  const [item] = await base.runPromise(held);
+
+  if (item === undefined) throw new Error("The permission wasn't held");
+
+  await base.runPromise(
+    Effect.flatMap(HeldService, (service) =>
+      service.answer({
+        held: item.id,
+        choice: "allow-once",
+        from: "dashboard",
+      }),
+    ),
+  );
+
+  const repliedBy: Array<number> = [];
+
+  const after = await base.runPromise(
+    Effect.gen(function* () {
+      const real = yield* SessionsService;
+
+      return yield* relay.pipe(
+        Effect.provideService(
+          SessionsService,
+          SessionsService.of({
+            ...real,
+            ownerOf: (input) => {
+              if (`${input.session}` === other.id)
+                repliedBy.push(fake.replies.length);
+
+              return real.ownerOf(input);
+            },
+          }),
+        ),
+      );
+    }),
+  );
+
+  await base.runPromise(after.pass);
+
+  expect(repliedBy).toEqual([1]);
+
+  await base.dispose();
+});
+
 test("an answer two passes see at once is replied to OpenCode once", async () => {
   const { base, relay, session } = open(0);
   const { pass } = await base.runPromise(relay);

@@ -493,12 +493,18 @@ export const make = Effect.gen(function* () {
   let resumed = false;
   let unresumed = false;
 
+  // Sessions with a request from before this worker started, not yet looked at
+  const waiting = new Set<string>();
+
   // The requests still open from before this worker started. Apart from the
   // cards, and nothing waits on it: a server older than the worker has no
   // records, and its prompts still need their cards and their answers
   const resume = held.records({ open: true, machine: identity.machine }).pipe(
     Effect.map((records) => {
-      for (const record of records) permissions.resume(record);
+      for (const record of records) {
+        permissions.resume(record);
+        waiting.add(record.session);
+      }
 
       resumed = true;
     }),
@@ -1078,6 +1084,14 @@ export const make = Effect.gen(function* () {
 
   const passing = yield* Semaphore.make(1);
 
+  const answer = (id: HeldId) =>
+    held.get({ held: id }).pipe(
+      Effect.flatMap(apply),
+      Effect.catchTag("HeldNotFound", () =>
+        Effect.sync(() => holds.delete(id)),
+      ),
+    );
+
   // When the server was last asked for this machine's linked sessions
   let linksCheckedAt = Number.NEGATIVE_INFINITY;
 
@@ -1168,6 +1182,20 @@ export const make = Effect.gen(function* () {
         ...[...holds.values()].map((hold) => hold.session),
       ]);
 
+      // The ones in `waiting` first, each with its answers applied as it's
+      // looked at: one given while the worker was down shouldn't wait for the
+      // rest
+      const ordered = [...ids].toSorted(
+        (a, b) => Number(waiting.has(b)) - Number(waiting.has(a)),
+      );
+
+      const answers = (session: string) =>
+        Effect.forEach(
+          [...holds].filter(([, hold]) => hold.session === session),
+          ([id]) => answer(id),
+          { discard: true },
+        );
+
       const look = (id: string) =>
         watchOne(id, byId.get(id), running.has(id), now, restarted).pipe(
           Effect.catchTags({
@@ -1177,23 +1205,18 @@ export const make = Effect.gen(function* () {
               }),
             OpenCodeRejected: () => Effect.void,
           }),
+          Effect.andThen(
+            Effect.suspend(() =>
+              waiting.delete(id) ? answers(id) : Effect.void,
+            ),
+          ),
         );
 
-      yield* Effect.forEach(ids, look, { discard: true });
+      yield* Effect.forEach(ordered, look, { discard: true });
 
       yield* permissions.settle(renewed);
 
-      yield* Effect.forEach(
-        [...holds.keys()],
-        (id) =>
-          held.get({ held: id }).pipe(
-            Effect.flatMap(apply),
-            Effect.catchTag("HeldNotFound", () =>
-              Effect.sync(() => holds.delete(id)),
-            ),
-          ),
-        { discard: true },
-      );
+      yield* Effect.forEach([...holds.keys()], answer, { discard: true });
 
       // Last, so a server that's slow or failing here holds up nothing else
       yield* Effect.forEach(yield* unlistedLinks(ids, now), look, {
