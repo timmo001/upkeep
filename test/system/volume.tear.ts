@@ -46,6 +46,7 @@ import {
   on,
   openApp,
 } from "./fixtures/kit.ts";
+import { Connections, type WorkerClient } from "./harness.ts";
 
 const scenarios = ["workday", "storm", "weekend"] as const;
 
@@ -186,14 +187,37 @@ const ingest = (app: App, events: ReadonlyArray<Event>) =>
     }),
   );
 
-/** The machine that takes every queued run and finishes it with nothing done, as a worker would. */
+/**
+ * The machine that takes every queued run and finishes it with nothing done, as
+ * a worker would. It's connected on a channel that answers every call with
+ * nothing, since waiting scheduled runs only leave the queue on a machine that
+ * is.
+ */
 const drainer = machineId("drainer");
+
+/** A worker's channel that answers every call with nothing. */
+const silent = (): WorkerClient =>
+  new Proxy(Object.create(null), { get: () => () => Effect.void });
 
 const register = (app: App) =>
   on(
     app,
-    Effect.flatMap(Machines, (machines) =>
-      machines.hello({
+    Effect.gen(function* () {
+      const connections = yield* Connections;
+      const machines = yield* Machines;
+
+      yield* connections.ready(
+        {
+          number: yield* connections.next,
+          machine: drainer,
+          client: silent(),
+          close: Effect.void,
+          isOpen: () => true,
+        },
+        Effect.void,
+      );
+
+      return yield* machines.hello({
         machine: drainer,
         protocol,
         version: "x2-volume",
@@ -205,8 +229,8 @@ const register = (app: App) =>
           tools: [],
           steps: [],
         },
-      }),
-    ),
+      });
+    }),
   );
 
 /**
