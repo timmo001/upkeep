@@ -209,6 +209,7 @@ import { Snapshots } from "../moves/Snapshots.ts";
 import { ListChanges } from "./ListChanges.ts";
 import { type Placement, Relocation } from "./Relocation.ts";
 import { lacksMethod } from "./outdated.ts";
+import { linkedWhy } from "./linked.ts";
 import {
   activityOf,
   asksYou,
@@ -3929,7 +3930,7 @@ export const layerSql = Layer.effectContext(
         title: input.title ?? folderTitle(input.directory),
         role,
         owner,
-        why: input.why ?? "Linked from OpenCode",
+        why: input.why ?? linkedWhy,
         profile: input.profile ?? Profile.make(unknownProfile),
         machine: input.machine,
         runner: input.runner,
@@ -4389,6 +4390,25 @@ export const layerSql = Layer.effectContext(
       return found.toReversed();
     });
 
+    /** Whether Upkeep started it. One that was only linked wasn't, and neither were its subagents. */
+    const startedHere = Effect.fnUntraced(function* (row: Row) {
+      let current: Row | undefined = row;
+      const seen = new Set<string>();
+
+      while (current !== undefined && !seen.has(current.id)) {
+        if (current.why === linkedWhy) return false;
+
+        // A subagent OpenCode made is linked as it starts: its parent's row says
+        if (current.parent === null || !current.why.endsWith(" subagent"))
+          return true;
+
+        seen.add(current.id);
+        current = yield* rowOf(decodeSessionId(current.parent));
+      }
+
+      return false;
+    });
+
     const endOne = Effect.fnUntraced(function* (
       row: Row,
       ended: Ended,
@@ -4422,10 +4442,13 @@ export const layerSql = Layer.effectContext(
         return;
       }
 
+      // One Upkeep didn't start is the user's own: what it runs isn't looked at
+      const asks = left !== undefined && (yield* startedHere(row));
+
       const named = yield* viaWorker(row.machine, (worker) =>
         worker["worker.stopSession"]({
           session: decodeSessionId(row.id),
-          ...(left !== undefined && { leftRunning: true }),
+          ...(asks && { leftRunning: true }),
         }),
       ).pipe(Effect.orElseSucceed(() => undefined));
 
@@ -4618,44 +4641,67 @@ export const layerSql = Layer.effectContext(
 
         if (row === undefined) continue;
 
-        // One a fresh session replaced, moved or waiting to carry on hasn't ended
-        const latest = yield* latestSuccessor(row);
+        const started = yield* startedHere(row);
 
-        const endedAt =
-          latest.state !== "ended" ||
-          (latest.role === "coordinator" &&
+        // One a fresh session replaced, moved or waiting to carry on hasn't
+        // ended, even once what took over has
+        const over =
+          started &&
+          row.state === "ended" &&
+          row.machine === input.machine &&
+          (yield* latestSuccessor(row)).id === row.id &&
+          !(
+            row.role === "coordinator" &&
             (yield* liveSessionOf(
-              decodeCoordinatorId(latest.owner_coordinator),
-            )) !== undefined)
-            ? null
-            : latest.ended_at;
+              decodeCoordinatorId(row.owner_coordinator),
+            )) !== undefined
+          );
 
         agents.push({
           session,
-          ...(endedAt !== null && {
-            endedAt: DateTime.makeUnsafe(endedAt),
-          }),
+          ...(started && { started }),
+          ...(over &&
+            row.ended_at !== null && {
+              endedAt: DateTime.makeUnsafe(row.ended_at),
+            }),
         });
       }
 
+      const name = machine?.name ?? input.machine;
+
       for (const report of input.reports)
-        yield* reportLeft(
-          input.machine,
-          machine?.name ?? input.machine,
-          report,
-        );
+        yield* reportLeft(input.machine, name, report);
 
       for (const each of input.long ?? []) {
+        const asked = yield* rowOf(each.session);
+
+        const of = each.of === undefined ? undefined : yield* rowOf(each.of);
+
+        const theirs = of ?? asked;
+
+        if (
+          asked === undefined ||
+          theirs === undefined ||
+          !(yield* startedHere(asked)) ||
+          !(yield* startedHere(theirs))
+        )
+          continue;
+
         const used =
           each.processor >= 3600 && each.processor < 5400
             ? "an hour"
             : usedTime(each.processor);
 
+        const whose =
+          of === undefined
+            ? "Your command"
+            : `A command your subagent ${of.title} started`;
+
         // A working agent is only asked: its command is never slowed or stopped
         yield* wake({
           session: each.session,
           reason: "check",
-          message: `Your command has used ${used} of processor: ${each.command}. Still needed?`,
+          message: `${whose} on ${name} has used ${used} of processor: ${each.command}. Still needed? Without an answer nothing happens: it keeps running.`,
         }).pipe(logged("asking about a long command"));
       }
 

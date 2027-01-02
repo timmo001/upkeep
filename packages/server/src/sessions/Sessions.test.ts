@@ -1829,7 +1829,7 @@ test("an ended session stays ended when observed again, so a turn in it after a 
   expect(result.after.endedAt).toEqual(result.before.endedAt);
 });
 
-test("what a replaced agent left running is its successor's: it hasn't ended until that has", async () => {
+test("what a replaced agent left running is never taken as ended, as it may be its successor's", async () => {
   const result = await run(
     Effect.gen(function* () {
       yield* ready;
@@ -1844,8 +1844,16 @@ test("what a replaced agent left running is its successor's: it hasn't ended unt
       });
 
       const ask = sessions
-        .leftOvers({ machine: old.machine, sessions: [old.id], reports: [] })
-        .pipe(Effect.map(({ agents }) => agents[0]?.endedAt !== undefined));
+        .leftOvers({
+          machine: old.machine,
+          sessions: [old.id, successor.id],
+          reports: [],
+        })
+        .pipe(
+          Effect.map(({ agents }) =>
+            agents.map((agent) => agent.endedAt !== undefined),
+          ),
+        );
 
       const carried = yield* ask;
 
@@ -1855,7 +1863,88 @@ test("what a replaced agent left running is its successor's: it hasn't ended unt
     }),
   );
 
-  expect(result).toEqual({ carried: false, after: true });
+  expect(result).toEqual({ carried: [false, false], after: [false, true] });
+});
+
+test("only what Upkeep started is said to be, and asked about its long command", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      yield* ready;
+
+      const sessions = yield* Service;
+      const work = yield* newWork(kestrel);
+      const own = yield* begin({ work: work.id });
+
+      const link = {
+        machine: own.machine,
+        runner: "headless",
+        directory: "/work",
+      } as const;
+
+      // The user's own terminal session and its subagent
+      const linked = yield* sessions.link({
+        ...link,
+        session: SessionId.make("ses_terminal"),
+        work: work.id,
+      });
+
+      const child = yield* sessions.link({
+        ...link,
+        session: SessionId.make("ses_terminalchild"),
+        parent: linked.id,
+        why: "explore subagent",
+      });
+
+      const subagent = yield* sessions.link({
+        ...link,
+        session: SessionId.make("ses_subagent"),
+        parent: own.id,
+        title: "Read the logs",
+        why: "explore subagent",
+      });
+
+      yield* sessions.end({ session: linked.id });
+
+      const answer = yield* sessions.leftOvers({
+        machine: own.machine,
+        sessions: [own.id, subagent.id, linked.id, child.id],
+        reports: [],
+        long: [
+          { session: linked.id, command: "make world", processor: 3600 },
+          {
+            session: own.id,
+            of: subagent.id,
+            command: "cargo build",
+            processor: 3600,
+          },
+        ],
+      });
+
+      return { answer, delivered: yield* (yield* Fixture).delivered };
+    }),
+  );
+
+  expect(
+    result.answer.agents.map((agent) => [
+      agent.started === true,
+      agent.endedAt !== undefined,
+    ]),
+  ).toEqual([
+    [true, false],
+    [true, false],
+    [false, false],
+    [false, false],
+  ]);
+
+  const asked = result.delivered
+    .map((each) => each.message)
+    .filter((message) => message.includes("of processor"));
+
+  expect(asked).toHaveLength(1);
+  expect(asked[0]).toContain(
+    "A command your subagent Read the logs started on ",
+  );
+  expect(asked[0]).toContain("Without an answer nothing happens");
 });
 
 test("fresh keeps the title and owner, ends the old session and moves its pending wakes, and a wake for the old one follows", async () => {

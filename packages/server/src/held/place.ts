@@ -24,6 +24,7 @@ import { Service as Works } from "@upkeep/api/work/Service";
 import { DateTime, Effect, Option, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { talkThread, threadAddresses } from "../inbox/address.ts";
+import { linkedWhy } from "../sessions/linked.ts";
 import { ServerConfig } from "../store/Config.ts";
 
 const unsure = "Not certain which piece of work this session is on";
@@ -282,7 +283,7 @@ export const place = Effect.gen(function* () {
 
     // A linked session's "why" only says it was linked
     const why =
-      session.role === "coordinator" || session.why === "Linked from OpenCode"
+      session.role === "coordinator" || session.why === linkedWhy
         ? ""
         : session.why.trim();
 

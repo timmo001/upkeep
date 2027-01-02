@@ -358,6 +358,8 @@ export const LeftOvers = Schema.Struct({
         command: Schema.String,
         /** Seconds of processor. */
         processor: Schema.Finite,
+        /** The subagent of `session` whose command it is, where it isn't its own. */
+        of: Schema.optionalKey(SessionId),
       }),
     ),
   ),
@@ -373,6 +375,8 @@ export const LeftAnswer = Schema.Struct({
   agents: Schema.Array(
     Schema.Struct({
       session: SessionId,
+      /** Upkeep started it. Without this it was only linked, so what it runs is left alone. */
+      started: Schema.optionalKey(Schema.Boolean),
       endedAt: Schema.optionalKey(Instant),
     }),
   ),
