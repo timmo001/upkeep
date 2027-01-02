@@ -1813,20 +1813,40 @@ const doChat = async (page: Page, action: ChatAction) => {
     );
 
   if (action.kind === "link-trip") {
-    const read = () =>
-      page.evaluate(async () => {
-        await new Promise((done) => setTimeout(done, 200));
+    // Tear holds timers while a step runs, so give the page turns of the event loop until `want` holds
+    const read = (want?: (seen: { sheet: string | null; chat: string; length: number }) => boolean) =>
+      page.evaluate(async (expected) => {
+        const current = () => {
+          const chat = document
+            .querySelector("upkeep-app")
+            ?.shadowRoot?.querySelector("upkeep-chat");
 
-        const chat = document
-          .querySelector("upkeep-app")
-          ?.shadowRoot?.querySelector("upkeep-chat");
-
-        return {
-          sheet: new URL(location.href).searchParams.get("sheet"),
-          chat: `${chat?.getAttribute("data-coordinator") ?? ""}/${chat?.getAttribute("data-worker") ?? ""}`,
-          length: history.length,
+          return {
+            sheet: new URL(location.href).searchParams.get("sheet"),
+            chat: `${chat?.getAttribute("data-coordinator") ?? ""}/${chat?.getAttribute("data-worker") ?? ""}`,
+            length: history.length,
+          };
         };
-      });
+
+        for (let turn = 0; turn < 50; turn++) {
+          const seen = current();
+
+          if (
+            expected === null ||
+            (expected === "open" ? seen.sheet !== null : seen.sheet === null)
+          )
+            return seen;
+
+          await new Promise<void>((resolve) => {
+            const channel = new MessageChannel();
+
+            channel.port1.onmessage = () => resolve();
+            channel.port2.postMessage(null);
+          });
+        }
+
+        return current();
+      }, want === undefined ? null : want({ sheet: "x", chat: "", length: 0 }) ? "open" : "closed");
 
     const press = () =>
       page.evaluate(() => {
@@ -1847,16 +1867,17 @@ const doChat = async (page: Page, action: ChatAction) => {
 
     await press();
 
-    const opened = await read();
+    const opened = await read((seen) => seen.sheet !== null);
 
     await page.evaluate(() => history.back());
 
-    const back = await read();
+    const back = await read((seen) => seen.sheet === null);
 
     for (let time = 0; time < 3; time += 1) {
       await press();
-      await read();
+      await read((seen) => seen.sheet !== null);
       await page.keyboard.press("Escape");
+      await read((seen) => seen.sheet === null);
     }
 
     const after = await read();
@@ -1934,19 +1955,43 @@ const doChat = async (page: Page, action: ChatAction) => {
     }, action.id);
 
   if (action.kind === "trip") {
-    // The chat shown, as the address and the chat itself say it
-    const shown = () =>
-      page.evaluate(async () => {
-        await new Promise((done) => setTimeout(done, 150));
+    // The chat shown, as the address and the chat itself say it. Tear holds
+    // timers while a step runs, so give the page turns of the event loop until
+    // the expected worker is drawn
+    const shown = (want?: string) =>
+      page.evaluate(async (expected) => {
+        const current = () => {
+          const chat = document
+            .querySelector("upkeep-app")
+            ?.shadowRoot?.querySelector("upkeep-chat");
 
-        const chat = document
-          .querySelector("upkeep-app")
-          ?.shadowRoot?.querySelector("upkeep-chat");
+          return {
+            coordinator: chat?.getAttribute("data-coordinator") ?? "",
+            worker: chat?.getAttribute("data-worker") ?? "",
+          };
+        };
 
-        return `${chat?.getAttribute("data-coordinator") ?? ""}/${chat?.getAttribute("data-worker") ?? ""}`;
-      });
+        for (let turn = 0; turn < 50; turn++) {
+          const seen = current();
+
+          if (expected === null || seen.worker === expected)
+            return `${seen.coordinator}/${seen.worker}`;
+
+          await new Promise<void>((resolve) => {
+            const channel = new MessageChannel();
+
+            channel.port1.onmessage = () => resolve();
+            channel.port2.postMessage(null);
+          });
+        }
+
+        const seen = current();
+
+        return `${seen.coordinator}/${seen.worker}`;
+      }, want ?? null);
 
     const before = await shown();
+    const [, prior = ""] = before.split("/");
 
     await page.evaluate((id) => {
       const link = document
@@ -1957,15 +2002,15 @@ const doChat = async (page: Page, action: ChatAction) => {
       if (link instanceof HTMLElement) link.click();
     }, action.id);
 
-    const opened = await shown();
+    const opened = await shown(action.id);
 
     await page.evaluate(() => history.back());
 
-    const back = await shown();
+    const back = await shown(prior);
 
     await page.evaluate(() => history.forward());
 
-    const forward = await shown();
+    const forward = await shown(action.id);
 
     return page.evaluate(
       (trip) => {
