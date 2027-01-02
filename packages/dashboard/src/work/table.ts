@@ -196,13 +196,18 @@ export const columnsOf = (
 export const filtersOf = (
   coordinators: ReadonlyArray<CoordinatorId>,
   nameOf: (id: CoordinatorId) => string,
+  marks: Marks | undefined,
 ): ReadonlyArray<TableFilter> => [
   {
     id: "coordinator",
     label: "Coordinator",
     as: "select",
     allLabel: "Every coordinator",
-    choices: coordinators.map((id) => ({ value: id, label: nameOf(id) })),
+    choices: coordinators.map((id) => ({
+      value: id,
+      label: nameOf(id),
+      mark: markFor(marks, id, nameOf(id)),
+    })),
   },
   {
     id: "group",

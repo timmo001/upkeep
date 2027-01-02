@@ -2221,6 +2221,11 @@ export class UpkeepPullRequests extends LitElement {
       <div class="group" data-group=${group.id}>
         <gw-section
           heading=${group.heading}
+          .mark=${
+            repository
+              ? markFor(this.marks.value, group.heading, group.heading)
+              : undefined
+          }
           count=${group.items.length}
           storage-key=${
             section === undefined
@@ -2330,7 +2335,10 @@ export class UpkeepPullRequests extends LitElement {
       label: "Repository",
       as: "select",
       allLabel: "Any repository",
-      choices: counted(found, this.repo, count),
+      choices: counted(found, this.repo, count).map((choice) => ({
+        ...choice,
+        mark: markFor(this.marks.value, choice.value, choice.value),
+      })),
     });
 
     const watched = watchedRepos(this.prs);

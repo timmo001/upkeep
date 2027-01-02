@@ -48,7 +48,7 @@ import { decisionWords } from "../automations/trial.ts";
 import type { Remote } from "../shell/remote.ts";
 import { inOrder, type Home } from "../shell/order.ts";
 import { homeContext } from "../shell/home.ts";
-import { marksContext } from "../shell/marks.ts";
+import { markFor, marksContext } from "../shell/marks.ts";
 import { memoised } from "../live/support.ts";
 import { ContextConsumer } from "@lit/context";
 import { isSheet, launchers, sheet as sheetOf } from "../shell/registry.ts";
@@ -600,10 +600,16 @@ export class SearchMenu extends Sheet {
       themes: themeList(),
     };
 
-    const name =
-      here?.title ??
-      this.loaded.coordinators.find((found) => found.id === selected)?.name ??
-      "Upkeep";
+    const coordinator = this.loaded.coordinators.find(
+      (found) => found.id === selected,
+    );
+
+    const name = here?.title ?? coordinator?.name ?? "Upkeep";
+
+    const mark =
+      here === undefined && coordinator !== undefined
+        ? markFor(this.marks.value, coordinator.id, coordinator.name)
+        : undefined;
 
     return html`<gw-control-group class="jump" label="Jump to">
         <gw-command-button
@@ -611,6 +617,7 @@ export class SearchMenu extends Sheet {
           appearance="plain"
           label=${name}
           icon=${hereIcon(open?.sheet)}
+          .mark=${mark}
         ></gw-command-button>
         <gw-button
           data-held-count

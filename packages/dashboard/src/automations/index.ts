@@ -140,7 +140,8 @@ import { columnsOf, failingIn, filtersOf, outcomeChip } from "./table.ts";
 import { inOrder, type Home } from "../shell/order.ts";
 import { homeContext } from "../shell/home.ts";
 import { withMark } from "../shell/mark-element.ts";
-import { markFor, marksContext } from "../shell/marks.ts";
+import type { MarkData } from "@timmo001/groundwork-ui/mark.ts";
+import { type Marks, markFor, marksContext } from "../shell/marks.ts";
 import { coalesceWords, triggerWords, whenWords } from "./schedule.ts";
 import { targetBindings } from "./target.ts";
 import {
@@ -1884,14 +1885,29 @@ export class AutomationsSheet extends LitElement {
       : [];
   };
 
-  private readonly columns = columnsOf(
-    {
-      entry: (row) => this.entries.get(String(row["id"])),
-      now: () => Date.now(),
-      setEnabled: (automation, enabled) => this.setEnabled(automation, enabled),
-    },
-    (group) => this.groupLabel(group),
-    (rows, shown) => this.failing(rows, shown),
+  /** A coordinator's mark; none for a machine's group or "By repository". */
+  private readonly markOf = memoised(
+    (marks: Marks | undefined, names: Readonly<Record<string, string>>) =>
+      (owner: string) => {
+        const name = names[owner];
+
+        return name === undefined ? undefined : markFor(marks, owner, name);
+      },
+  );
+
+  private readonly columns = memoised(
+    (markOf: (owner: string) => MarkData | undefined) =>
+      columnsOf(
+        {
+          entry: (row) => this.entries.get(String(row["id"])),
+          now: () => Date.now(),
+          setEnabled: (automation, enabled) =>
+            this.setEnabled(automation, enabled),
+        },
+        (group) => this.groupLabel(group),
+        (rows, shown) => this.failing(rows, shown),
+        markOf,
+      ),
   );
 
   private groupLabel(group: string) {
@@ -1941,6 +1957,8 @@ export class AutomationsSheet extends LitElement {
     this.entries = entries;
     this.groups = this.groupsIn(rows);
 
+    const markOf = this.markOf(this.marks.value, this.names);
+
     return html`<gw-table
       ${ref(this.table)}
       label="Automations"
@@ -1959,10 +1977,10 @@ export class AutomationsSheet extends LitElement {
       empty-label="No automations"
       no-match-label="No automation matches"
       no-filter-match-label="No automation matches"
-      .columns=${this.columns}
+      .columns=${this.columns(markOf)}
       .rows=${rows}
       .menu=${this.menu}
-      .filters=${this.filterSets(view.items, view.order)}
+      .filters=${this.filterSets(view.items, view.order, markOf)}
       .filterValues=${this.filterValues(this.filters)}
       .query=${this.filters.query}
       .toggledGroups=${this.foldedNow()}

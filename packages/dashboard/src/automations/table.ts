@@ -7,6 +7,7 @@
 import "@timmo001/groundwork-ui/define/gw-checkbox.ts";
 import "@timmo001/groundwork-ui/define/gw-chip.ts";
 import "@timmo001/groundwork-ui/define/gw-table.ts";
+import type { MarkData } from "@timmo001/groundwork-ui/mark.ts";
 import type {
   TableColumn,
   TableFilter,
@@ -137,6 +138,7 @@ export const columnsOf = (
   cells: Cells,
   groupLabel: (group: string) => string,
   groupExtra: NonNullable<TableColumn["groupExtra"]>,
+  markOf: (owner: string) => MarkData | undefined,
 ): ReadonlyArray<TableColumn> => [
   {
     id: "found",
@@ -164,6 +166,7 @@ export const columnsOf = (
     header: "Group",
     searchable: false,
     groupLabel: (value) => groupLabel(String(value ?? "")),
+    groupMark: (value) => markOf(String(value ?? "")),
     groupExtra,
   },
   {
@@ -210,6 +213,7 @@ const words = (row: TableRow, key: "states" | "kinds") =>
 export const filtersOf = (
   items: ReadonlyArray<Item>,
   { labelOf, placeOf }: Order,
+  markOf: (owner: string) => MarkData | undefined,
 ): ReadonlyArray<TableFilter> => [
   {
     id: "coordinator",
@@ -221,7 +225,15 @@ export const filtersOf = (
         (a, b) =>
           placeOf(a) - placeOf(b) || labelOf(a).localeCompare(labelOf(b)),
       )
-      .map((owner) => ({ value: owner, label: labelOf(owner) })),
+      .map((owner) => {
+        const mark = markOf(owner);
+
+        return {
+          value: owner,
+          label: labelOf(owner),
+          ...(mark !== undefined && { mark }),
+        };
+      }),
   },
   {
     id: "state",

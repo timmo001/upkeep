@@ -1388,6 +1388,7 @@ export class Decisions extends Sheet implements AnswerHost {
         ...coordinators.map((id): MenuItem => ({
           value: `coordinator:${id}`,
           label: `${this.roster.nameOf(id)} ${countWith({ coordinator: id })}`,
+          mark: markFor(this.marks.value, id, this.roster.nameOf(id)),
           checked: this.filter.coordinator === id,
           group: "Coordinator",
         })),

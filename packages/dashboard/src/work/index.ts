@@ -428,6 +428,7 @@ export class WorkSheet extends Sheet {
       rows: ReadonlyArray<Row>,
       coordinators: ReadonlyArray<Coordinator>,
       home: Home,
+      marks: Marks | undefined,
     ) =>
       filtersOf(
         [
@@ -437,6 +438,7 @@ export class WorkSheet extends Sheet {
           ]),
         ],
         (id) => this.nameOf(id),
+        marks,
       ),
   );
 
@@ -1880,7 +1882,12 @@ export class WorkSheet extends Sheet {
       .columns=${this.columns}
       .rows=${table.rows}
       .menu=${this.menu}
-      .filters=${this.filterSets(rows, this.coordinators, this.homeCoordinator.value)}
+      .filters=${this.filterSets(
+        rows,
+        this.coordinators,
+        this.homeCoordinator.value,
+        this.marks.value,
+      )}
       .filterValues=${this.filterValues(this.filters)}
       .query=${this.filters.query}
       .toggledGroups=${narrowing(this.filters) ? this.peeked : this.folded}
